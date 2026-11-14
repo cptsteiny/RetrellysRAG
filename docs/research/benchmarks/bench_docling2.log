@@ -1,0 +1,4 @@
+Loading weights:   0%|          | 0/770 [00:00<?, ?it/s]Loading weights:  25%|##4       | 192/770 [00:00<00:00, 1898.03it/s]Loading weights:  50%|####9     | 382/770 [00:00<00:00, 1117.91it/s]Loading weights:  66%|######6   | 512/770 [00:00<00:00, 1160.57it/s]Loading weights: 100%|##########| 770/770 [00:00<00:00, 1561.20it/s]
+threads=4 cold-ish 56.3s
+threads=4 warm 34.2s => 0.26 pages/s
+rss MB 1139.412992

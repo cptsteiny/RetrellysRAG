@@ -1,0 +1,520 @@
+# 00 - RetrellysRAG master specification
+
+| | |
+|---|---|
+| Status | draft |
+| Last changed | 2026-11-14 |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042 |
+| Requirement prefix | `MST` |
+
+This file defines everything the subsystem specs share. A subsystem spec may add
+detail to a definition made here. It must not redefine one. Where a subsystem spec
+and this file disagree, this file wins and the subsystem spec is in error.
+
+## 1. Purpose
+
+RetrellysRAG is a retrieval system for AI agents that scales its own complexity to
+the job. A small project gets fast keyword-plus-embedding search and may never need
+more. A large, highly interconnected body of documents with hard questions can
+climb, tier by tier, to knowledge-graph retrieval. The system measures the corpus
+and the queries made against it, and moves up only when the evidence says a higher
+tier is needed and, for costly tiers, only when the user agrees.
+
+It ships as a Python MCP server that any MCP-capable agent can use, wrapped by a
+Claude Code plugin, with a command-line interface for people.
+
+### 1.1 Goals
+
+| ID | Goal |
+|---|---|
+| MST-001 | A new corpus is searchable within seconds of ingestion at Tier 1, with no LLM and no GPU. |
+| MST-002 | Retrieval capability is organized as six tiers, T0 to T5, each a named preset over independent capability switches (section 6). |
+| MST-003 | The system assesses corpus properties and query history and escalates automatically when the next step is cheap, and with explicit user consent when it is costly (spec 06). |
+| MST-004 | Agents subscribe to a chosen subset of many separate corpora. A query runs across all subscribed corpora (spec 07). |
+| MST-005 | Every returned item is attributed and traceable to its original source in as much detail as the source format allows (spec 01). |
+| MST-006 | Conflicts between sources are detected, classified and resolved by deterministic, explainable policy, with losing claims kept visible (spec 08). |
+| MST-007 | Ingestion is part of the plugin and covers the common document formats and source code, with special objects (tables, figures, scanned pages) as per-corpus toggles (spec 03). |
+| MST-008 | Expensive algorithms have a lazy variant that defers work until queries show it is needed. Lazy is the default at every tier. |
+| MST-009 | Users can evaluate and adopt new models for every role without a plugin release (spec 09). |
+| MST-010 | Users can administer everything they would expect: add, update and delete documents; list a manifest; export and import corpora; snapshot and restore (spec 13). |
+
+### 1.2 Non-goals
+
+- A chat interface. The calling agent is the interface.
+- Multi-tenant roles, single sign-on, or security against a hostile local user.
+- A hosted service. Everything runs on the user's machine.
+- Many cloud-drive connectors. Folders, files, URLs and git working trees are the supported sources.
+- A semantic answer cache that is on by default.
+- A "graph suitability score" presented as predictive. Probe results are shown as a ceiling, never as a recommendation on their own.
+
+## 2. Principles
+
+These hold everywhere. Each is a requirement.
+
+| ID | Principle |
+|---|---|
+| MST-011 | **One chunk universe.** Every index, graph element, summary and citation refers to the same content-addressed chunks. |
+| MST-012 | **Merge, never replace.** A higher tier adds candidates that are fused and ranked together with lower-tier results. It never takes over a query. |
+| MST-013 | **Every tier can abstain.** Any stage may report that it found nothing relevant. An abstention is a normal result. |
+| MST-014 | **Lazy by default, eager by explicit choice.** Eager operations state their expected time and cost before they start. |
+| MST-015 | **No single signal triggers a costly action.** Costly steps need agreement between independent signals, and costly tier changes need user consent. |
+| MST-016 | **A tier must prove it helps.** A tier firing is not evidence. Promotion and retention depend on measured contribution. |
+| MST-017 | **Resolve outside the model.** Conflict resolution is deterministic policy. An LLM is involved only when the user opts in. |
+| MST-018 | **Provenance is load-bearing.** No item is returned without its source version, content hash and at least one locator. Derived items list the chunks that ground them. |
+| MST-019 | **SQLite is the source of truth.** Every other on-disk structure (vector files, optional approximate indexes) can be rebuilt from the corpus database. |
+| MST-020 | **No resident daemon.** Each agent's server process reads stores directly. Background work is done by one elected worker. |
+| MST-021 | **Local first.** Nothing leaves the machine except calls to providers the user configured and downloads the user approved. Sending a corpus's text to a cloud LLM needs a recorded per-corpus decision. |
+| MST-022 | **Permissive dependencies only.** Anything bundled is MIT, Apache-2.0, BSD or similarly permissive. Copyleft or restricted tools are optional extras the user installs. |
+| MST-023 | **Models are data.** Model choices live in a catalog and configuration, not in code. |
+| MST-024 | **Everything is measurable.** Every stage records tier, model, tokens, latency, cache status and reason. |
+| MST-025 | **CPU-only is a supported baseline.** Every default works on a 4-core, 16 GB machine with no GPU. Heavier options are always selectable, with a stated time and latency cost, and are never refused. |
+| MST-026 | **Thresholds are labelled.** Every threshold in a spec is marked either `[LIT]` (supported by cited literature or measurement) or `[CAL]` (a starting value to calibrate per corpus). |
+
+## 3. Architecture
+
+### 3.1 Components
+
+```
+   Claude Code            Other MCP hosts            Person at a terminal
+   (plugin: skills,       (Codex, Gemini CLI,              |
+    subagents, hook)       Cursor, ...)                    |
+        |                       |                          |
+        +-----------+-----------+                          |
+                    | MCP (stdio)                          | CLI
+            +-------v--------+                    +--------v-------+
+            |  MCP server    |  one per agent     |  retrellys CLI |
+            |  process       |                    |                |
+            +-------+--------+                    +--------+-------+
+                    |                                      |
+                    +------------------+-------------------+
+                                       |
+                              +--------v--------+
+                              |     Engine      |  in-process library
+                              +--------+--------+
+                                       |
+   +-----------+-----------+-----------+-----------+-----------+-----------+
+   |           |           |           |           |           |           |
+Ingestion   Retrieval   Query      Escalation  Conflict    Models and  Evaluation
+            tiers       pipeline               resolution  providers   and telemetry
+   |           |           |           |           |           |           |
+   +-----------+-----------+-----+-----+-----------+-----------+-----------+
+                                 |
+                        +--------v--------+
+                        |     Storage     |
+                        +--------+--------+
+                                 |
+        +------------------------+------------------------+
+        |                        |                        |
+   registry.db            corpora/<corpus>/          logs/queries.db
+   (corpora, profiles,    corpus.db, vectors/,
+    groups, election)     originals/
+```
+
+### 3.2 Processes
+
+| ID | Requirement |
+|---|---|
+| MST-030 | Each agent host starts its own MCP server process over stdio. The process hosts the engine in-process. |
+| MST-031 | Any number of processes may read a corpus at the same time. All writes to a corpus go through SQLite in WAL mode. |
+| MST-032 | Exactly one process at a time holds the **worker lease** for a corpus and runs its jobs. The lease is a file lock plus a heartbeat row. If the holder exits or its heartbeat lapses, another process takes the lease. |
+| MST-033 | Jobs are rows in a durable queue. A job survives the exit of every process and resumes when a worker next holds the lease. |
+| MST-034 | `retrellys worker` runs a standalone worker for long builds. It competes for the same lease. |
+| MST-035 | No operation that can exceed a few seconds blocks a tool call. It returns a job ID at once (D-026). |
+
+### 3.3 Python package layout
+
+Package name `retrellysrag`. One subpackage per subsystem. A subpackage imports
+from another only through that subpackage's public interface module.
+
+```
+retrellysrag/
+├── engine/        the facade the server and CLI call
+├── model/         dataclasses for every shared entity (spec 01)
+├── storage/       corpus database, vector files, registry, jobs (spec 02)
+├── ingest/        sources, parsers, special objects, chunkers (spec 03)
+├── tiers/         T0–T5 index builders and retrievers (spec 04)
+├── query/         routing, fusion, evidence packaging, answer mode (spec 05)
+├── escalation/    signals, probes, recommender (spec 06)
+├── corpora/       lifecycle, subscriptions, linked groups (spec 07)
+├── conflicts/     detection, classification, cascade, rulings (spec 08)
+├── models/        roles, providers, catalog, bake-off (spec 09)
+├── evaluation/    query log, metrics, golden queries (spec 14)
+├── ops/           export, import, snapshots, audit, budgets (spec 13)
+├── security/      secret scan, envelope, model-file checks (spec 15)
+├── config/        layered configuration (spec 12)
+├── mcp/           MCP server, tool definitions (spec 10)
+└── cli/           command-line interface (spec 11)
+```
+
+| ID | Requirement |
+|---|---|
+| MST-040 | Storage, embedding, reranking, LLM access, parsing and vector search are each programmed against a Python `Protocol`, so an implementation can be replaced without touching callers. |
+| MST-041 | Any wrapper over a third-party library normalizes that library's return shapes in one place. Callers never depend on a third-party return type. |
+| MST-042 | Every parse of LLM output tolerates malformed and wrongly shaped responses, retries once, and on a second failure records the item on a dead-letter list and continues. A single bad response never fails a job. |
+
+### 3.4 Platforms
+
+| ID | Requirement |
+|---|---|
+| MST-050 | Supported operating systems: Windows 10/11, macOS, Linux. |
+| MST-051 | The plugin runs on a uv-managed Python 3.12 or 3.13. It does not depend on the system Python. |
+| MST-052 | Hardware profiles: `cpu` (no usable GPU), `gpu-small` (8–12 GB VRAM), `gpu-large` (24 GB or more), `apple` (Apple Silicon). The profile is detected at setup and refined by a timing run (spec 09). |
+
+## 4. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Corpus** | A named, independent collection of documents with its own database, tier, settings and export. |
+| **Source** | One logical document in a corpus, identified by where it came from. |
+| **Source version** | The content of a source at one point in time, identified by its content hash. |
+| **Origin record** | What is known about where a source's file came from, kept so a lost original can be recovered. |
+| **Original** | The stored copy of a source version's raw bytes. |
+| **Extracted text** | The exact text produced by parsing a source version. All character offsets refer to it. |
+| **Chunk** | A contiguous span of extracted text that is indexed and retrieved as a unit. |
+| **Locator** | The set of coordinates that pin a chunk or quote to its source: character offsets, lines, page, heading path, regions. |
+| **Derived artifact** | Anything produced from chunks by computation or a model: context prefix, entity, relation, community, community report, claim, corpus card. |
+| **Derivation link** | A record that a derived artifact was built from a given chunk or artifact. |
+| **Evidence item** | One returned unit of a query result, with its citation. |
+| **Evidence package** | The complete result of a query: evidence items, conflicts, confidence, notices. |
+| **Tier** | A per-corpus capability level, T0 to T5. A named preset over capability switches. |
+| **Capability switch** | An independent on/off or mode setting that enables one technique. |
+| **Lazy / eager** | Lazy defers index-time work until queries show it is needed. Eager does it all up front. |
+| **Subscription** | An agent's choice to query a corpus, with a retrieval weight and a trust tier. |
+| **Retrieval weight** | A per-subscription number that biases ranking only. |
+| **Trust tier** | A per-subscription level used only when resolving conflicts. |
+| **Linked group** | A set of corpora the user has declared to share an entity namespace, enabling cross-corpus graph links. |
+| **Query shape** | The structural type of a question: lookup, multi-entity, global, whole-document, temporal, comparative. |
+| **Depth** | How far one query may go: `fast`, `auto`, `deep`. |
+| **Weak-result signal** | A cheap indication that base retrieval did not find good evidence. |
+| **Probe** | A cheap measurement of a corpus property that bears on whether a tier could help. |
+| **Shadow comparison** | Running the tier below on a sample of live queries to measure what the higher tier adds. |
+| **Pilot** | Building a costly tier only for the documents queries keep hitting, to measure benefit before a full build. |
+| **Authority class** | A per-corpus ranking of document kinds used in conflict resolution. |
+| **Ruling** | A stored human decision on a specific conflict. |
+| **Role** | A job a model does in the plugin (section 7). |
+| **Provider** | A way of reaching a model: local runtime, API, or host-delegated. |
+| **Host-delegated work** | LLM work done by a plugin subagent in the user's agent session and validated by the server. |
+| **Worker lease** | The right to run a corpus's jobs, held by one process at a time. |
+| **Data home** | The user-level directory holding all plugin state. |
+| **Golden query** | A test question with known relevant sources, used to compare configurations. |
+| **Bake-off** | A measured comparison of candidate models for one role. |
+
+## 5. Identifiers
+
+| ID | Requirement |
+|---|---|
+| MST-060 | All content hashes are SHA-256, stored as lowercase hex. |
+| MST-061 | Identifiers are derived from content wherever possible, so re-ingesting unchanged content is a no-op. |
+
+| Identifier | Form | Derivation |
+|---|---|---|
+| `corpus_id` | slug, `[a-z0-9][a-z0-9-]{0,47}` | Chosen by the user. May be renamed. |
+| `corpus_uid` | UUIDv7 | Assigned at creation. Never changes, including across export and import. |
+| `source_id` | `src_` + 20 hex | SHA-256 of `corpus_uid` and the canonical source URI. Stable across versions. |
+| `source_version_id` | `sv_` + 20 hex | SHA-256 of `source_id` and the content hash. |
+| `chunk_id` | `ch_` + 24 hex | SHA-256 of `source_version_id`, character start, character end, chunker version. |
+| `artifact_id` | `ar_` + 24 hex | SHA-256 of artifact kind, sorted input identifiers, generator fingerprint. |
+| `entity_id` | `en_` + 20 hex | SHA-256 of `corpus_uid`, normalized name, entity type. |
+| `job_id` | `job_` + UUIDv7 | Assigned at enqueue. |
+| `query_id` | `q_` + UUIDv7 | Assigned per query. |
+| `conflict_id` | `cf_` + 20 hex | SHA-256 of the sorted member chunk hashes. |
+| `ruling_id` | `rl_` + UUIDv7 | Assigned at creation. |
+| Evidence label | `E1`, `E2`, ... | Per evidence package. |
+| Conflict label | `K1`, `K2`, ... | Per evidence package. |
+
+**Resource address.** A source is addressable as
+`kb://<corpus_id>/<source_id>`. An optional `@<first 16 hex of content hash>`
+pins a version, and an optional fragment pins a place: `#page=12`,
+`#line=40-52`, `#char=40213-40245`.
+
+## 6. Tiers and capability switches
+
+### 6.1 Tiers
+
+| Tier | Name | Adds | Index-time cost | How a corpus gets there |
+|---|---|---|---|---|
+| T0 | Direct | No search index. Brute-force scan; whole sections or documents returned. | None | User choice only. Corpora under about 200k tokens `[LIT]`. |
+| T1 | Hybrid | Keyword index, dense embeddings, fusion, parent expansion. | CPU embedding | Default for every new corpus. |
+| T2 | Precision | Local reranking, multi-phrasing search, weak-result signals. | None | Automatic. |
+| T3 | Contextual | LLM-written context prefix per chunk; iterative retrieval. | One LLM call per chunk | User consent. |
+| T4 | Associative | Entity graph built without an LLM; graph walk; communities; budgeted community pass. | Heavy CPU | Automatic, with notice. |
+| T5 | Knowledge graph | LLM-extracted entities and relations; entity merging; community reports; global search; follow-up sub-questions. | LLM calls per chunk and per community | User consent. |
+
+| ID | Requirement |
+|---|---|
+| MST-070 | Each corpus has exactly one tier. A tier is a named preset over the switches in 6.2. |
+| MST-071 | Tier presets are cumulative: the preset for tier N turns on everything in the preset for tier N-1. |
+| MST-072 | Individual switches may be set independently of the tier preset. A corpus whose switches differ from its preset is reported as `T<n> (custom)`. This allows, for example, the T4 entity graph without T3 enrichment. |
+| MST-073 | The escalation recommender speaks in tiers. Switches are for users and for skipping a rung. |
+| MST-074 | A query never uses a capability above the tier (and switches) of the corpus being searched. |
+| MST-075 | When a query spans corpora at different tiers, each corpus contributes what its own tier allows, and the results are fused (spec 05). |
+
+### 6.2 Capability switches
+
+These names are canonical. Configuration, tools and logs use them exactly.
+
+| Switch | Values | On from | Meaning |
+|---|---|---|---|
+| `index.lexical` | on, off | T1 | BM25 keyword index. |
+| `index.dense` | on, off | T1 | Dense embedding index. |
+| `retrieve.fusion` | `rrf`, `convex` | T1 | How keyword and dense lists are combined. Default `rrf`. |
+| `retrieve.parent_expansion` | on, off | T1 | Return a matching chunk's parent section on request or when budget allows. |
+| `rerank.enabled` | on, off | T2 | Local cross-encoder reranking of fused candidates. |
+| `query.multi_phrasing` | on, off | T2 | Search several phrasings of the query and fuse. |
+| `query.weak_result_signals` | on, off | T2 | Compute weak-result signals and report confidence. |
+| `enrich.context_prefix` | off, lazy, eager | T3 (lazy) | LLM-written context prefix per chunk. |
+| `query.iterative` | on, off | T3 | Iterative retrieval for multi-entity questions. |
+| `graph.entities` | off, lazy, eager | T4 (lazy) | Entity recognition and the passage–sentence–entity graph, no LLM. |
+| `graph.walk` | on, off | T4 | Personalized PageRank from query entities. |
+| `graph.communities` | on, off | T4 | Community detection on the graph. |
+| `query.community_pass` | on, off | T4 | Budgeted LLM relevance tests over communities for global questions. |
+| `graph.llm_extraction` | off, lazy, eager | T5 (lazy) | LLM extraction of typed entities and relations. |
+| `graph.entity_merging` | on, off | T5 | Merging of duplicate entities. |
+| `summaries.community_reports` | off, lazy, eager | T5 (lazy) | LLM-written community reports. |
+| `query.global_search` | on, off | T5 | Map-reduce over community reports. |
+| `query.follow_ups` | on, off | T5 | Follow-up sub-questions for compound queries. |
+| `conflicts.detection` | `free`, `local`, `llm` | `free` at T0–T1, `local` from T2 | Depth of conflict detection (spec 08). |
+
+### 6.3 Cost classes
+
+Every operation belongs to one cost class. The class decides whether consent is needed (D-010).
+
+| Class | Definition | Consent |
+|---|---|---|
+| `free` | No LLM tokens, no long processing. | None. |
+| `cpu-heavy` | No LLM tokens, but expected to run longer than 5 minutes `[CAL]` or to use most of the machine. | None, but the user is told beforehand with an estimate and may defer it. |
+| `paid` | Spends LLM tokens through an API provider. | Explicit, with a cost and time estimate, unless covered by a standing budget (spec 13). |
+| `delegated` | Spends the user's agent-session capacity through host-delegated work. | Explicit, with an estimate of items and time. |
+
+## 7. Model roles
+
+A role is a job a model does. Each role is assigned a model in configuration (spec 09).
+
+| Role | Used for | Kind of model |
+|---|---|---|
+| `embed` | Embedding chunks and queries | Embedding model |
+| `rerank` | Scoring query–passage pairs | Cross-encoder |
+| `nli` | Contradiction detection between passages | Classifier |
+| `ner` | Entity recognition for the T4 graph | Tagger |
+| `classify` | Query-shape classification | Small classifier, optionally an LLM |
+| `prefix` | Context prefixes (T3) | LLM, high volume |
+| `extract` | Entity and relation extraction (T5) | LLM, high volume |
+| `summarize` | Community reports, map and reduce steps | LLM, low volume |
+| `judge` | Conflict classification and adjudication | LLM, low volume |
+| `synthesize` | Answer mode | LLM, low volume |
+| `vision` | Figure description | Vision model |
+| `eval_judge` | Grading in evaluations | LLM, kept distinct from the model under test |
+
+## 8. The evidence package
+
+Every query returns an evidence package. Its shape is defined here. Spec 05
+defines how it is filled, spec 01 the citation fields, spec 08 the conflict records.
+
+### 8.1 Compact form (default)
+
+```json
+{
+  "query_id": "q_0193...",
+  "confidence": { "level": "strong", "reasons": [] },
+  "corpora": [
+    { "corpus": "specs", "tier": "T2", "contributed": 3 },
+    { "corpus": "notes", "tier": "T1", "contributed": 1 }
+  ],
+  "evidence": [
+    {
+      "id": "E1",
+      "kind": "source_text",
+      "text": "Tokens expire after 15 minutes.",
+      "source": { "corpus": "specs", "title": "Auth Service Spec",
+                  "address": "kb://specs/src_8f3a...#page=12" },
+      "where": { "page": 12, "lines": [311, 311],
+                 "heading_path": ["3 Design", "3.2 Sessions"] },
+      "doc_date": "2026-10-30",
+      "verification": "verified",
+      "conflicts": ["K1"]
+    }
+  ],
+  "conflicts": [
+    { "id": "K1", "type": "outdated_vs_current", "members": ["E1", "E3"],
+      "preferred": "E1", "reason": "E1 is newer and higher authority" }
+  ],
+  "notices": [],
+  "deeper": [],
+  "next_cursor": null
+}
+```
+
+### 8.2 Expanded form
+
+Requested per call. Adds to each evidence item: the full locator (text quote with
+prefix and suffix, character position, regions), source version (`content_hash`,
+`ingested_at`, all date candidates), `authority_class`, retrieval detail (rank,
+scores per stage, stages run, contributing tier, weight applied), and for derived
+items the `grounding` list. Adds to each conflict: type confidence, the policy
+trace, rulings applied. Adds a `trace` block when explain mode is on.
+
+### 8.3 Rules
+
+| ID | Requirement |
+|---|---|
+| MST-080 | `kind` is `source_text` or `derived`. A `derived` item carries `derived_kind` and `grounding`, and is never presented as source text. |
+| MST-081 | `confidence.level` is `strong`, `weak` or `none`. `none` means the system abstains. |
+| MST-082 | `verification` is `verified`, `stale` or `missing` (spec 01). |
+| MST-083 | `notices` carries short messages for the agent and user, such as a pending tier recommendation or a partly built index. A given notice appears once per session. |
+| MST-084 | `deeper` lists further steps that exist but were not run, each with what it needs: a higher depth, a budget, or a higher tier. |
+| MST-085 | The compact form of a default query stays under 4,000 tokens `[CAL]`. The caller may set a token budget. Results beyond the budget are reachable through `next_cursor`. |
+| MST-086 | All text taken from documents is returned inside the untrusted-content envelope defined in spec 15. |
+
+## 9. Shared operational contracts
+
+### 9.1 Jobs
+
+| ID | Requirement |
+|---|---|
+| MST-090 | A job has: `job_id`, kind, corpus, parameters, cost class, state, progress, estimate, result summary, dead-letter count. |
+| MST-091 | States: `queued`, `running`, `paused`, `succeeded`, `failed`, `cancelled`. |
+| MST-092 | A job checkpoints after each unit of work (document, chunk batch, community). Cancelling or killing a job loses at most the unit in progress. |
+| MST-093 | Every job writes a run report: counts per stage, timings, tokens and cost, peak memory where available, and the dead-letter list. |
+
+### 9.2 Errors
+
+| ID | Requirement |
+|---|---|
+| MST-100 | Every error returned to a caller has: a stable `code`, a plain-language `message`, `retryable` (true or false), and a `hint` saying what to do next. |
+| MST-101 | Error codes are namespaced by subsystem prefix, for example `ING_UNSUPPORTED_FORMAT`, `QRY_NO_SUBSCRIPTIONS`. |
+| MST-102 | A missing optional capability (a model not installed, an extra not present, a provider not configured) is never a crash. The operation degrades to what is available and says so in `notices`. |
+
+### 9.3 Telemetry events
+
+| ID | Requirement |
+|---|---|
+| MST-110 | Every stage of ingestion and query emits one event with: timestamp, `query_id` or `job_id`, corpus, stage name, tier, switch that enabled it, model and provider if any, input and output tokens, cost, latency, cache status, outcome, reason code. |
+| MST-111 | Events are written to the local query log or the job's run report. Nothing is sent off the machine. |
+
+### 9.4 Versioning
+
+| ID | Requirement |
+|---|---|
+| MST-120 | Each corpus database records a schema version. Migrations are forward-only, numbered, and applied automatically on open, after a snapshot of the database file. |
+| MST-121 | Each index asset records the fingerprint of whatever produced it: chunker version, embedding model and its settings, extraction prompt hash. A changed fingerprint marks the asset stale; it does not silently mix old and new. |
+| MST-122 | The plugin follows semantic versioning. A corpus exported by one minor version imports into any later version of the same major version. |
+
+## 10. Configuration roots
+
+Spec 12 defines every key. These are the top-level namespaces. All configuration
+is TOML. Layers, most specific last: built-in defaults, user config, corpus
+config, project file, per-call parameters.
+
+| Root | Covers |
+|---|---|
+| `data` | Data home, corpus locations |
+| `hardware` | Detected profile, timing results, thread limits |
+| `providers` | Provider definitions and credentials references |
+| `models` | Role-to-model assignment, catalog options, provenance policy |
+| `ingest` | Sources, parsers, special-object toggles, chunking, secret scan, retention |
+| `tiers` | Tier, capability switches, lazy and eager modes |
+| `query` | Depth default, budgets, fusion, result size |
+| `escalation` | Mode, thresholds, dwell times, sampling rates |
+| `conflicts` | Detection level, policy per type, authority classes, date precedence |
+| `subscriptions` | Subscribed corpora, weights, trust tiers, linked groups |
+| `evaluation` | Query log retention, golden sets, shadow sampling |
+| `budgets` | Spend caps |
+| `privacy` | Cloud LLM permission per corpus, network policy |
+| `access` | Per-corpus access rules |
+
+## 11. Tool catalog
+
+Spec 10 defines parameters and results. This table fixes names, toolset and the
+spec that owns each tool's behaviour.
+
+| Tool | Toolset | Owner | Approval each call |
+|---|---|---|---|
+| `search` | query | 05 | no |
+| `expand` | query | 05 | no |
+| `related` | query | 05 | no |
+| `open_source` | query | 01 | no |
+| `verify_citation` | query | 01 | no |
+| `feedback` | query | 14 | no |
+| `corpus_list` | query | 07 | no |
+| `corpus_info` | query | 07 | no |
+| `subscription_list` | query | 07 | no |
+| `subscribe` | query | 07 | no |
+| `unsubscribe` | query | 07 | no |
+| `status` | query | 13 | no |
+| `job_status` | query | 13 | no |
+| `corpus_create` | admin | 07 | no |
+| `corpus_configure` | admin | 07 | no |
+| `corpus_delete` | admin | 07 | yes |
+| `link_groups` | admin | 07 | no (applying a link: yes) |
+| `ingest` | admin | 03 | no |
+| `sync` | admin | 03 | no |
+| `document_list` | admin | 03 | no |
+| `document_remove` | admin | 03 | yes |
+| `job_cancel` | admin | 13 | no |
+| `tier_status` | admin | 06 | no |
+| `tier_analyze` | admin | 06 | no |
+| `tier_set` | admin | 06 | yes |
+| `tier_pin` | admin | 06 | no |
+| `conflict_list` | admin | 08 | no |
+| `ruling_save` | admin | 08 | yes |
+| `ruling_list` | admin | 08 | no |
+| `ruling_revoke` | admin | 08 | yes |
+| `model_list` | admin | 09 | no |
+| `model_bakeoff` | admin | 09 | no (paid runs: consent) |
+| `model_assign` | admin | 09 | yes |
+| `eval_run` | admin | 14 | no (paid runs: consent) |
+| `eval_report` | admin | 14 | no |
+| `golden_add` | admin | 14 | no |
+| `config` | admin | 12 | no (writes: yes) |
+| `export_corpus` | admin | 13 | no |
+| `import_corpus` | admin | 13 | no |
+| `snapshot` | admin | 13 | no (restore: yes) |
+| `query_log` | admin | 14 | no (purge: yes) |
+| `originals_purge` | admin | 13 | yes |
+| `work_next` | admin | 09 | no |
+| `work_submit` | admin | 09 | no |
+
+| ID | Requirement |
+|---|---|
+| MST-130 | The `query` toolset is the default. The `admin` toolset is enabled per agent configuration. The CLI always offers every operation. |
+| MST-131 | Tools marked "approval each call" set `_meta["anthropic/requiresUserInteraction"]` to `true` and, where the host supports it, confirm through MCP elicitation showing what will happen and any estimate. On hosts without either mechanism they require an explicit `confirm` parameter. |
+| MST-132 | `search` sets `_meta["anthropic/alwaysLoad"]` to `true`. No other tool does. |
+
+## 12. Intellectual-property register
+
+| ID | Requirement |
+|---|---|
+| MST-140 | The repository carries `docs/research/07-ip-and-patent-screening.md` and a user-facing notice summarizing it. |
+| MST-141 | Feature names are descriptive. Published methods are cited by name only as references. |
+| MST-142 | LLM-written summaries and answers are stored as derived artifacts, separate from graph nodes and edges. |
+| MST-143 | The project does not train word2vec-style embedding models. It uses published pre-trained weights. |
+
+**Notice.** The screening rated the T5 combination of a knowledge graph with
+pre-built community summaries queried in several modes as elevated risk, because of
+a pending Microsoft application (US20250131289A1, not granted as of 2026-11-14),
+and rated the T4 community pass, query routing and semantic caching as medium. The
+project owner chose to keep these as designed (D-042). They are individually
+switchable (`summaries.community_reports`, `query.global_search`,
+`query.community_pass`). The screening is not legal advice. Anyone distributing
+RetrellysRAG commercially should obtain legal review.
+
+## 13. Spec index
+
+| Spec | Owns |
+|---|---|
+| 01 | Entities, provenance chain, citation fields, verification, change propagation |
+| 02 | Database schema, vector files, registry, job queue, worker lease, migrations |
+| 03 | Sources, sync, parsers, special objects, metadata, chunking |
+| 04 | What each tier builds and how it retrieves; lazy and eager variants |
+| 05 | Query shape, routing, cross-corpus fusion, evidence packaging, answer mode |
+| 06 | Signals, probes, promotion and demotion, pilots, consent |
+| 07 | Corpus lifecycle, corpus cards, subscriptions, linked groups, access rules |
+| 08 | Conflict detection, classification, cascade, dates, authority, rulings |
+| 09 | Roles, providers, host-delegated work, catalog, discovery, scout, bake-off, switching |
+| 10 | Tool parameters and results, resources, toolsets, server instructions |
+| 11 | Plugin manifest, skills, subagents, hook; CLI commands |
+| 12 | Every configuration key, default and layer |
+| 13 | Jobs, export and import, snapshots, audit trail, budgets, near-duplicate report, housekeeping |
+| 14 | Query log, quality signals, metrics, golden queries, shadow comparison, bake-off tests |
+| 15 | Threat model, untrusted-content envelope, secret scan, model-file safety, privacy |
+| 16 | Milestones and the requirements each delivers |

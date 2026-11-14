@@ -1,0 +1,6 @@
+n=20000 m=199098 modularity=True res=1.0 -> quality=0.8874 communities=100 time=2.5s rss=82MB
+n=20000 m=199098 modularity=False res=0.05 -> quality=0.3590 communities=429 time=7.8s rss=83MB
+n=20000 m=199098 modularity=False res=0.01 -> quality=0.7923 communities=100 time=2.8s rss=83MB
+n=100000 m=995653 modularity=True res=1.0 -> quality=0.8939 communities=500 time=16.2s rss=253MB
+n=100000 m=995653 modularity=False res=0.05 -> quality=0.3575 communities=2078 time=42.5s rss=257MB
+n=100000 m=995653 modularity=False res=0.01 -> quality=0.7837 communities=513 time=15.0s rss=256MB

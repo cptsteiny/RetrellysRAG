@@ -1,0 +1,20 @@
+data N=100000 D=384 gen 2.4s rss=191MB
+numpy brute force (matmul, all 50 queries) 0.47s => 9 ms/query (batched)
+sqlite-vec float32: insert 8s (12468/s) file=157MB query p50=579ms p95=822ms recall@10=1.000
+sqlite-vec int8: insert 7s (13631/s) file=41MB query p50=163ms p95=189ms recall@10=0.982
+sqlite-vec bit: insert 1s (69684/s) file=7MB query p50=14ms p95=19ms recall@10=0.474
+usearch HNSW f32: build 58s (1714/s) file=168MB rss=441MB query p50=0.93ms recall@10=0.998
+   usearch view(mmap) query p50=6.40ms recall=0.998
+usearch HNSW i8: build 130s (771/s) file=53MB rss=326MB query p50=2.03ms recall@10=0.900
+   usearch view(mmap) query p50=2.43ms recall=0.900
+lancedb create 1s
+lancedb flat (no index): p50=242ms p95=324ms recall=1.000
+C:\Users\<user>\AppData\Local\Temp\claude\<id>\b10670c3-58fc-4e7c-ba09-f125f51742b9\scratchpad\bench_vec.py:76: DeprecationWarning: The create_index() API with metric/num_partitions parameters is deprecated and will be removed in a future version. Please migrate to the new unified API:
+  # Old (deprecated):
+  table.create_index('l2', vector_column_name='my_vector')
+  # New (recommended):
+  table.create_index('my_vector', config=IvfPq(distance_type='l2'))
+  T.create_index(vector_column_name="vector",replace=True,**kw); tb=time.time()-t
+[2026-11-14T15:00:59Z WARN  lance::index::vector] Build Vector Index: training 390 of the 1024 requested IVF partitions; column 'vector' holds 100000 vectors
+lancedb IVF_PQ: build 73s dir=160MB query p50=34ms p95=59ms recall=0.996 rss=358MB
+lancedb IVF_HNSW_SQ: build 20s dir=217MB query p50=26ms p95=64ms recall=0.980 rss=426MB

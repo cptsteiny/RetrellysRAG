@@ -1,0 +1,21 @@
+import docling: 60.6s
+Loading weights:   0%|          | 0/770 [00:00<?, ?it/s]Loading weights:  19%|#9        | 147/770 [00:00<00:00, 1438.45it/s]Loading weights:  38%|###7      | 291/770 [00:00<00:00, 812.36it/s] Loading weights:  50%|#####     | 387/770 [00:00<00:00, 667.53it/s]Loading weights:  60%|######    | 463/770 [00:00<00:00, 635.30it/s]Loading weights:  98%|#########7| 753/770 [00:00<00:00, 1213.96it/s]Loading weights: 100%|##########| 770/770 [00:00<00:00, 1010.86it/s]
+first convert (incl. model download/load): 286.2s pages=9
+second convert (warm): 107.3s => 0.08 pages/s
+texts 734 tables 3 pictures 5
+page_header 'arXiv:2408.09869v5 [cs.CL] 9 Dec 2024' [(1, [18.8, 237.0, 36.2, 575.8], 'BOTTOMLEFT', (0, 37))]
+section_header 'Docling Technical Report' [(1, [212.6, 551.2, 399.4, 566.6], 'BOTTOMLEFT', (0, 24))]
+section_header 'Version 1.0' [(1, [283.3, 503.4, 328.7, 512.0], 'BOTTOMLEFT', (0, 11))]
+text 'Structure' [(3, [337.7, 597.6, 363.1, 602.9], 'BOTTOMLEFT', (0, 9))]
+text 'OCR' [(3, [250.9, 603.2, 262.8, 608.6], 'BOTTOMLEFT', (0, 3))]
+table prov [(5, (133.4628143310547, 542.3849945068359, 478.2607727050781, 634.9833984375), (0, 0))] cells 26 rows 4 cols 8
+cell fields ['bbox', 'row_span', 'col_span', 'start_row_offset_idx', 'end_row_offset_idx', 'start_col_offset_idx', 'end_col_offset_idx', 'text', 'column_header', 'row_header', 'row_section', 'fillable']
+Table 1: Runtime characteristics of Docling with the standard model pipeline and settings, on our test dataset of 225 pages, on two different systems. OCR is disabled. We show the time-to-solution (TTS), computed throughput in pages per second, and the peak memory used (resident set size) for both t
+picture prov [(1, (256.2114562988281, 622.1918792724609, 354.84320068359375, 719.3181610107422))] captions []
+C:\Users\<user>\AppData\Local\Temp\claude\<id>\b10670c3-58fc-4e7c-ba09-f125f51742b9\scratchpad\vdoc\Lib\site-packages\huggingface_hub\file_download.py:149: UserWarning: `huggingface_hub` cache-system uses symlinks by default to efficiently store duplicated files but your machine does not support them in C:\Users\<user>\.cache\huggingface\hub\models--sentence-transformers--all-MiniLM-L6-v2. Caching files will still work but in a degraded version that might require more space on your disk. This warning can be disabled by setting the `HF_HUB_DISABLE_SYMLINKS_WARNING` environment variable. For more details, see https://huggingface.co/docs/huggingface_hub/how-to-cache#limitations.
+To support symlinks on Windows, you either need to activate Developer Mode or to run Python as an administrator. In order to activate developer mode, see this article: https://docs.microsoft.com/en-us/windows/apps/get-started/enable-your-device-for-development
+  warnings.warn(message)
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+HybridChunker: 40 chunks in 1.0s
+chunk meta keys ['schema_name', 'version', 'doc_items', 'headings', 'captions', 'origin']
+headings ['Layout Analysis Model'] n doc_items 2 prov [(3, (108.0, 252.23077439292047, 504.00338739999967, 293.5096526000001)), (3, (108.0, 192.2057743929205, 504.0033873999996, 244.3936526000001))]
