@@ -1,0 +1,9 @@
+RetrellysRAG
+Copyright 2026 The RetrellysRAG authors
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+RetrellysRAG re-implements retrieval methods described in published research.
+Those works are cited in docs/research/ and in the specification. A screening of
+intellectual-property risk for these methods is in
+docs/research/07-ip-and-patent-screening.md. It is not legal advice.

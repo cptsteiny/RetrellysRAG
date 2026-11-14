@@ -171,7 +171,12 @@ retrellysrag/
 | **Original** | The stored copy of a source version's raw bytes. |
 | **Extracted text** | The exact text produced by parsing a source version. All character offsets refer to it. |
 | **Chunk** | A contiguous span of extracted text that is indexed and retrieved as a unit. |
+| **Chunk placement** | Where a chunk sits in one source version: character offsets, lines, page, regions. |
+| **Index text** | What is embedded and keyword-indexed for a chunk: heading path, any repeated table header, any context prefix, then the chunk's text. |
 | **Locator** | The set of coordinates that pin a chunk or quote to its source: character offsets, lines, page, heading path, regions. |
+| **Date candidate** | One date found for a source version, with its kind, where it was found, and a confidence. |
+| **Ledger** | The permanent per-corpus record of every source version ever ingested and what happened to it. |
+| **Index epoch** | A per-corpus counter that increases on every change visible to queries. |
 | **Derived artifact** | Anything produced from chunks by computation or a model: context prefix, entity, relation, community, community report, claim, corpus card. |
 | **Derivation link** | A record that a derived artifact was built from a given chunk or artifact. |
 | **Evidence item** | One returned unit of a query result, with its citation. |
@@ -212,7 +217,7 @@ retrellysrag/
 | `corpus_uid` | UUIDv7 | Assigned at creation. Never changes, including across export and import. |
 | `source_id` | `src_` + 20 hex | SHA-256 of `corpus_uid` and the canonical source URI. Stable across versions. |
 | `source_version_id` | `sv_` + 20 hex | SHA-256 of `source_id` and the content hash. |
-| `chunk_id` | `ch_` + 24 hex | SHA-256 of `source_version_id`, character start, character end, chunker version. |
+| `chunk_id` | `ch_` + 24 hex | SHA-256 of `source_id`, the hash of the chunk's text, its heading path, the chunker version, and an occurrence number when the same text repeats in the source. |
 | `artifact_id` | `ar_` + 24 hex | SHA-256 of artifact kind, sorted input identifiers, generator fingerprint. |
 | `entity_id` | `en_` + 20 hex | SHA-256 of `corpus_uid`, normalized name, entity type. |
 | `job_id` | `job_` + UUIDv7 | Assigned at enqueue. |
@@ -222,10 +227,16 @@ retrellysrag/
 | Evidence label | `E1`, `E2`, ... | Per evidence package. |
 | Conflict label | `K1`, `K2`, ... | Per evidence package. |
 
+| ID | Requirement |
+|---|---|
+| MST-062 | A chunk's identifier does not depend on the source version or on the chunk's position. A chunk whose text and heading path are unchanged in a new version keeps its identifier, so its embeddings and derived artifacts stay valid. |
+| MST-063 | Where a chunk sits in a given source version (character offsets, lines, page, regions) is recorded separately, as a **chunk placement**, one per chunk per version. |
+| MST-064 | A chunk has two texts. Its **text** is the exact span of extracted text it covers, and is what is quoted. Its **index text** is what is embedded and keyword-indexed: the heading path, a repeated table header where there is one, a context prefix where there is one, then the text. Index text is never quoted. |
+
 **Resource address.** A source is addressable as
-`kb://<corpus_id>/<source_id>`. An optional `@<first 16 hex of content hash>`
-pins a version, and an optional fragment pins a place: `#page=12`,
-`#line=40-52`, `#char=40213-40245`.
+`kb://<corpus_id>/<source_id>`. `@<first 16 hex of content hash>` pins a
+version, and an optional fragment pins a place: `#page=12`, `#line=40-52`,
+`#char=40213-40245`. Addresses returned in evidence always carry the version pin.
 
 ## 6. Tiers and capability switches
 
@@ -326,7 +337,7 @@ defines how it is filled, spec 01 the citation fields, spec 08 the conflict reco
       "kind": "source_text",
       "text": "Tokens expire after 15 minutes.",
       "source": { "corpus": "specs", "title": "Auth Service Spec",
-                  "address": "kb://specs/src_8f3a...#page=12" },
+                  "address": "kb://specs/src_8f3a...@9f2c41d07ab35e61#page=12" },
       "where": { "page": 12, "lines": [311, 311],
                  "heading_path": ["3 Design", "3.2 Sessions"] },
       "doc_date": "2026-10-30",
@@ -364,6 +375,31 @@ trace, rulings applied. Adds a `trace` block when explain mode is on.
 | MST-084 | `deeper` lists further steps that exist but were not run, each with what it needs: a higher depth, a budget, or a higher tier. |
 | MST-085 | The compact form of a default query stays under 4,000 tokens `[CAL]`. The caller may set a token budget. Results beyond the budget are reachable through `next_cursor`. |
 | MST-086 | All text taken from documents is returned inside the untrusted-content envelope defined in spec 15. |
+| MST-087 | `where` carries whichever of `page`, `lines` and `heading_path` the source format provides. When a format provides neither page nor lines, `where` carries a `native` entry naming the format's own coordinate, for example a slide number, a sheet and cell range, or a notebook cell (spec 01). |
+| MST-088 | The package records the index epoch of each corpus searched, in the expanded form. |
+
+### 8.4 Shared vocabularies
+
+These values are used across tools, configuration and logs. Specs use them exactly.
+
+| Vocabulary | Values | Defined in detail by |
+|---|---|---|
+| Query shape | `lookup`, `multi_entity`, `global`, `whole_document`, `temporal`, `comparative` | 05 |
+| Depth | `fast`, `auto` (default), `deep` | 05 |
+| Mode | `evidence` (default), `answer` | 05 |
+| Resolution | `auto` (default), `show_all`, `strict` | 08 |
+| Conflict type | `outdated_vs_current`, `scope_difference`, `authority_gap`, `opinion`, `ambiguous_question`, `error`, `unresolved`, `intra_document` | 08 |
+| Trust tier | `high`, `normal` (default), `low` | 07, 08 |
+| Verification | `verified`, `stale`, `missing` | 01 |
+| Confidence level | `strong`, `weak`, `none` | 05 |
+| Cloud permission | `unset` (default), `allow`, `local_only` | 15 |
+| Escalation mode | `auto` (default: automatic when cheap, consent when costly), `advisory`, `manual` | 06 |
+
+| ID | Requirement |
+|---|---|
+| MST-200 | `as_of` is an ISO 8601 date accepted by `search`. Sources dated after it are ignored in conflict resolution, and where a corpus keeps version history the query sees the versions current on that date. |
+| MST-201 | A notice is an object with `code`, `message` and, where it concerns one corpus, `corpus`. Notice codes are namespaced by subsystem prefix like error codes, for example `ESC_TIER_RECOMMENDED`, `CFL_UNRESOLVED`. |
+| MST-202 | A **scope qualifier** is a label that says what a source is about in a way that can make two apparently conflicting statements both true: project, product, version, jurisdiction, or a user-defined label. Scope qualifiers are stored on the source version as `scope_hints`. Spec 03 populates them from corpus settings, path rules and document metadata; spec 08 uses them. |
 
 ## 9. Shared operational contracts
 
@@ -398,6 +434,14 @@ trace, rulings applied. Adds a `trace` block when explain mode is on.
 | MST-120 | Each corpus database records a schema version. Migrations are forward-only, numbered, and applied automatically on open, after a snapshot of the database file. |
 | MST-121 | Each index asset records the fingerprint of whatever produced it: chunker version, embedding model and its settings, extraction prompt hash. A changed fingerprint marks the asset stale; it does not silently mix old and new. |
 | MST-122 | The plugin follows semantic versioning. A corpus exported by one minor version imports into any later version of the same major version. |
+| MST-123 | Each corpus has an index epoch. Any change visible to queries (content added, changed or removed; an index built or dropped; a tier or switch change) increases it. Result caches are keyed on it. |
+
+### 9.5 Secrets in content
+
+| ID | Requirement |
+|---|---|
+| MST-124 | A secret found at ingestion is masked in the stored extracted text with a mask of the same length, so every character offset stays valid. Quotes and index text therefore never contain the secret. Spec 15 defines detection; spec 03 applies it. |
+| MST-125 | The stored original file is kept byte-for-byte and flagged as containing a secret. Spec 15 defines how flagged originals are handled in export and by `open_source`. |
 
 ## 10. Configuration roots
 
@@ -477,7 +521,9 @@ spec that owns each tool's behaviour.
 | ID | Requirement |
 |---|---|
 | MST-130 | The `query` toolset is the default. The `admin` toolset is enabled per agent configuration. The CLI always offers every operation. |
-| MST-131 | Tools marked "approval each call" set `_meta["anthropic/requiresUserInteraction"]` to `true` and, where the host supports it, confirm through MCP elicitation showing what will happen and any estimate. On hosts without either mechanism they require an explicit `confirm` parameter. |
+| MST-131 | Tools marked "approval each call" set `_meta["anthropic/requiresUserInteraction"]` to `true` and, where the host supports it, confirm through MCP elicitation showing what will happen and any estimate. |
+| MST-133 | On a host that supports neither mechanism, such a tool does not act. It records the request as a **pending approval** and returns its identifier. The action runs only when a person approves it with `retrellys approve <id>` at a terminal. An agent cannot approve its own request. |
+| MST-134 | A user may switch off approval for named tools in user configuration, for unattended use. This is off by default and cannot be set from a project file or by a tool call. |
 | MST-132 | `search` sets `_meta["anthropic/alwaysLoad"]` to `true`. No other tool does. |
 
 ## 12. Intellectual-property register
