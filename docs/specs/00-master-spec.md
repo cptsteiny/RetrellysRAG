@@ -158,7 +158,7 @@ retrellysrag/
 |---|---|
 | MST-050 | Supported operating systems: Windows 10/11, macOS, Linux. |
 | MST-051 | The plugin runs on a uv-managed Python 3.12 or 3.13. It does not depend on the system Python. |
-| MST-052 | Hardware profiles: `cpu` (no usable GPU), `gpu-small` (8–12 GB VRAM), `gpu-large` (24 GB or more), `apple` (Apple Silicon). The profile is detected at setup and refined by a timing run (spec 09). |
+| MST-052 | Hardware profiles: `cpu` (no usable GPU, or under 8 GB VRAM), `gpu-small` (8 GB up to 20 GB VRAM), `gpu-large` (20 GB or more), `apple` (Apple Silicon). The boundaries are `[CAL]`. The profile is detected at setup and refined by a timing run (spec 09). |
 
 ## 4. Glossary
 
@@ -200,6 +200,10 @@ retrellysrag/
 | **Role** | A job a model does in the plugin (section 7). |
 | **Provider** | A way of reaching a model: local runtime, API, or host-delegated. |
 | **Host-delegated work** | LLM work done by a plugin subagent in the user's agent session and validated by the server. |
+| **Work item** | One unit of LLM work handed to a plugin subagent under host-delegated work. |
+| **Model fingerprint** | What identifies a model configuration: provider, model identifier, revision, and the settings that change its output. |
+| **Generator record** | What produced a derived artifact: model fingerprint, prompt hash, parameters. |
+| **Model catalog** | The data file describing every model the plugin knows how to drive. |
 | **Worker lease** | The right to run a corpus's jobs, held by one process at a time. |
 | **Data home** | The user-level directory holding all plugin state. |
 | **Golden query** | A test question with known relevant sources, used to compare configurations. |
@@ -319,6 +323,10 @@ A role is a job a model does. Each role is assigned a model in configuration (sp
 | `vision` | Figure description | Vision model |
 | `eval_judge` | Grading in evaluations | LLM, kept distinct from the model under test |
 
+| ID | Requirement |
+|---|---|
+| MST-076 | Role assignments are user-level defaults. The `embed` assignment is also recorded on each corpus, because a corpus's vectors belong to one model. Any role may be overridden for one corpus. |
+
 ## 8. The evidence package
 
 Every query returns an evidence package. Its shape is defined here. Spec 05
@@ -435,7 +443,7 @@ These values are used across tools, configuration and logs. Specs use them exact
 | ID | Requirement |
 |---|---|
 | MST-120 | Each corpus database records a schema version. Migrations are forward-only, numbered, and applied automatically on open, after a snapshot of the database file. |
-| MST-121 | Each index asset records the fingerprint of whatever produced it: chunker version, embedding model and its settings, extraction prompt hash. A changed fingerprint marks the asset stale; it does not silently mix old and new. |
+| MST-121 | Each index asset records the fingerprint of whatever produced it: chunker version, embedding model and its settings, extraction prompt hash. A changed fingerprint marks the asset stale; it does not silently mix old and new. This applies to assets that cannot be mixed, such as vectors from different embedding models. A derived artifact written by an LLM stays valid when the model assigned to its role changes; it keeps the record of what generated it and is regenerated only on request. |
 | MST-126 | Each source version records a **processing fingerprint**: the parser and its version, the special-object toggles in force, the chunker version, and the tokenizer used to size chunks. When the fingerprint that would be produced now differs from the one recorded, the version is eligible for reprocessing from its stored original, with no change to its content hash or identifier. Reprocessing is recorded in the ledger. |
 | MST-127 | The tokenizer used to size chunks is fixed per corpus when the corpus is created, so that switching the embedding model does not change chunk boundaries or chunk identifiers. |
 | MST-122 | The plugin follows semantic versioning. A corpus exported by one minor version imports into any later version of the same major version. |

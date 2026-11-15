@@ -29,7 +29,7 @@ Update this table every time a sub-agent finishes, then commit.
 | `08-conflict-resolution.md` | Drafted and revised (490 lines). | Reviewer pass |
 | `03-ingestion.md` | Drafted and revised (528 lines, 141 requirements). | Reviewer pass |
 | `02-storage.md` | Being drafted. | When it lands, send it the needs of spec 03 (its section 22): tables for the table cell grid, figure crops, the dead-letter list, and the `processing_fingerprint` and `parse_status` columns |
-| `09-models-and-providers.md` | Being drafted. | none yet |
+| `09-models-and-providers.md` | Drafted (556 lines, 118 requirements); revision in progress to settle its open points. | Confirm the revision landed; name the `nli` default after the research task below; reviewer pass |
 | 04, 05, 06, 07, 10, 11, 12, 13, 14, 15, 16 | Not started. | Waves 3 to 8 below |
 
 Things later files must pick up (already in the master spec unless noted):
@@ -53,6 +53,31 @@ Things later files must pick up (already in the master spec unless noted):
 - Spec 13 must implement the `originals_purge` selection options and the restore
   action that spec 01 names, and note that a corpus-wide conflict audit job is a
   later addition (spec 08 open point).
+- Spec 05 owns the query-shape rules for the `classify` role. The first release
+  ships rules only, with an optional LLM classifier; a trained local classifier
+  comes later (spec 09).
+- Spec 15 must say that evidence returned to a cloud-hosted agent leaves the
+  machine by the user's choice of agent, and that a `local_only` corpus is never
+  sent by the plugin to any model it does not run locally, host-delegated work
+  included (spec 09, MOD-030).
+
+## Research still owed
+
+- **Default model for the `nli` role.** No research report covers
+  contradiction-detection models in depth. Dispatch the `researcher` agent
+  (web only) to compare small, CPU-usable natural-language-inference models:
+  licence of the weights, training data and its licence, size, published
+  accuracy, reported CPU latency. Output: `docs/research/08-nli-models.md`.
+  Then name the default in specs 08 and 09.
+
+## Questions for the project owner
+
+Collect these and raise them when the specification is presented for review.
+
+- Who holds the signing key for the community model catalog (spec 09)? Needed
+  before the online catalog ships in M3.
+- The copyright line in `NOTICE` reads "The RetrellysRAG authors". Confirm or
+  replace.
 
 ## Wave order
 
