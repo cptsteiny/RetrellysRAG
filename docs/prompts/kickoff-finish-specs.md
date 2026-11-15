@@ -27,15 +27,22 @@ Update this table every time a sub-agent finishes, then commit.
 | `00-master-spec.md` | Written. Update it whenever a draft finds a shared definition missing. | none |
 | `01-data-model-and-provenance.md` | Drafted and revised (552 lines). Fields added for spec 03: `processing_fingerprint`, `parse_status`, `doc_properties`, `scope_hints`, ledger event `reprocessed`, artifact kind `figure_description`. | Reviewer pass |
 | `08-conflict-resolution.md` | Drafted and revised (490 lines). | Reviewer pass |
-| `03-ingestion.md` | Drafted (609 lines); revision in progress to settle its open points and shorten it. | Confirm the revision landed; reviewer pass |
-| `02-storage.md` | Being drafted. | When it lands, send it the needs of spec 03: tables for the table cell grid, figure crops, the dead-letter list, and the `processing_fingerprint` and `parse_status` columns |
-| 04, 05, 06, 07, 09, 10, 11, 12, 13, 14, 15, 16 | Not started. | Waves 3 to 8 below |
+| `03-ingestion.md` | Drafted and revised (528 lines, 141 requirements). | Reviewer pass |
+| `02-storage.md` | Being drafted. | When it lands, send it the needs of spec 03 (its section 22): tables for the table cell grid, figure crops, the dead-letter list, and the `processing_fingerprint` and `parse_status` columns |
+| `09-models-and-providers.md` | Being drafted. | none yet |
+| 04, 05, 06, 07, 10, 11, 12, 13, 14, 15, 16 | Not started. | Waves 3 to 8 below |
 
 Things later files must pick up (already in the master spec unless noted):
 
 - Spec 04 must provide the indexing entry point that spec 03 hands chunks to,
   index table-summary and figure-description artifacts, and use parent links for
   section spans.
+- Spec 04 must reuse embeddings by content: before embedding a chunk, look for an
+  existing vector with the same embedding-model fingerprint and the same
+  index-text hash in the corpus. A moved or renamed file gets a new `source_id`
+  and so new chunk identifiers (spec 03, ING-040); without this lookup its
+  chunks would be embedded again. Spec 02 must store the index-text hash beside
+  each vector.
 - Spec 09 must check, when an embedder is switched, that existing chunks fit the
   new model's input limit (chunk sizing is fixed per corpus, MST-127), and must
   have the setup timing run measure the `nli` role (spec 08 open point).
