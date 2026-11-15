@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-14 |
+| Last changed | 2026-11-15 |
 | Implements decisions | D-016, D-017, D-020, D-032 (provenance parts), D-037 (provenance parts) |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md` |
@@ -59,7 +59,7 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | | `replaced_by` | id, null | The version that superseded this one. |
 | | `parser_name`, `parser_version`, `extracted_text_sha256` | text, hex | Producer and hash of the extracted text. |
 | | `processing_fingerprint` | text | Parser and version, special-object toggles, chunker version and chunk-sizing tokenizer in force when this version was processed (MST-126). |
-| | `parse_status` | enum | `ok`, `partial`, `failed`. A failed version is on the dead-letter list and has no chunks. |
+| | `parse_status` | enum | `ok`, `partial`, `failed`, `no_text`. A failed version is on the dead-letter list and has no chunks. `no_text` is a file that parsed but has no text to extract (a scanned PDF without the OCR extra, ING-153): empty extracted text, no chunks, and not a failure. |
 | | `doc_properties` | json | Author, language and other document properties found at ingestion (spec 03). |
 | | `scope_hints` | json | Scope qualifiers for this version (MST-202), populated by spec 03 and used by spec 08. |
 | | `page_count`, `language` | integer, text, null | |
@@ -323,7 +323,7 @@ A `table_summary` is grounded in the row-group chunks of its table through
 | DAT-144 | A derived artifact is never returned as source text. Its evidence item has `kind` `derived` (MST-080). |
 | DAT-145 | `input_fingerprint` is recomputable from the current inputs and the generator record without calling a model. A mismatch means stale. |
 | DAT-146 | `artifact_id` never changes after creation. |
-| DAT-147 | Embedding vectors, keyword rows and graph passage nodes are index assets with fingerprints (MST-121), not artifacts. They are removed with their chunks. |
+| DAT-147 | Embedding vectors, keyword rows and graph passage nodes are index assets with fingerprints (MST-121), not artifacts. They are removed with their chunks. Storage may keep a removed chunk's vector for a short grace period, marked orphaned, so that the same index text reappearing under a new chunk identifier (a moved or renamed file) reuses it instead of being embedded again (STO-102, STO-103). An orphaned vector is not an index entry: no search reads it and the audit of DAT-170 ignores it. |
 | DAT-148 | A `table_summary` has `support` links to every row-group chunk of its table in that version. Its text is never stored in a chunk's `text`. |
 
 ## 9. Change propagation
@@ -350,9 +350,11 @@ trigger invalidation.
    A lost `context` input sets `stale` when support remains.
 7. Repeat 5 and 6 for artifacts whose inputs include an artifact just changed, until no
    artifact is added. The closure uses a recursive query over links.
-8. Purge caches holding old content: result-cache entries (increase the index epoch,
-   MST-123), LLM response cache entries whose inputs include a lost chunk, and summary
-   and report caches depending on an affected artifact.
+8. Invalidate caches holding old content by raising the index epoch (MST-123), on
+   which every result-cache entry is keyed. LLM output is held only as derived
+   artifacts (context prefixes, summaries, reports), which steps 5 to 7 have already
+   handled. Any other cache a spec adds is keyed on the index epoch or on the content
+   hashes of its inputs, so it never needs purging here.
 9. Delete chunk rows with no placement left in a retained version (DAT-011).
 10. Write the ledger event with the counts of artifacts staled and tombstoned. Commit.
 11. Enqueue regeneration for stale artifacts per the corpus's lazy or eager mode. Paid
@@ -549,4 +551,4 @@ synced, the tool says so and does not parse it.
 ## Open points
 
 1. **OS download metadata.** The research reports do not cover the three operating-system mechanisms in section 4. The attribute names come from general platform knowledge and were not checked against a primary source while drafting.
-2. **Interfaces needed from other specs.** Spec 02 must store the index epoch (MST-123), remove chunks from all indexes atomically inside the propagation transaction, and compact the vector file. Spec 08 must state how the document date is chosen for `as_of` (DAT-078). Spec 13 must implement the `originals_purge` selection options and the restore action in DAT-222. Spec 03 must produce `table_summary` input as row-group chunks whose `text` is contiguous rows (DAT-148), and honor DAT-126.
+2. **Interface still needed from another spec.** Spec 13 must implement the `originals_purge` selection options and the restore action in DAT-222. The other interfaces this spec asked for are met: spec 02 stores the index epoch (STO-150 to STO-153), removes chunks from all indexes inside the propagation transaction (STO-060) and compacts the vector file (STO-114); spec 08 chooses the document date used for `as_of` (CFL-105); spec 03 builds `table_summary` support from row-group chunks (ING-144) and honors DAT-126 (ING-111).

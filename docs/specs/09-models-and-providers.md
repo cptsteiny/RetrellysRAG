@@ -252,7 +252,7 @@ The catalog is data (D-028, MST-023): TOML files, one `[[model]]` table per entr
 | `dimensions`, `mrl_dimensions` | int, list | Embedding output size and the truncations the model supports. |
 | `max_input_tokens` | int | Input limit. For an LLM, the context window. |
 | `query_prefix`, `document_prefix` | text | Strings added before queries and documents, or empty. |
-| `pooling`, `normalize` | enum, bool | `mean`, `cls`, `last_token`, `none`; whether vectors are L2-normalized. |
+| `pooling`, `normalize` | enum, bool | `mean`, `cls`, `last_token`, `none`; whether the provider L2-normalizes the model's output. Storage normalizes every stored vector and every query vector whatever this says (STO-100), so dense scores are always cosine similarity. |
 | `tokenizer` | text | Tokenizer identifier (used as the corpus sizing tokenizer, MST-127). |
 | `runtime`, `quantization` | text | For example `model2vec`, `onnx`, `torch`, `ollama`; `fp32`, `int8`, `q4_k_m`. |
 | `files` | list | Each: `name`, `format`, `sha256`, `size_bytes`; and `revision` (commit hash). |

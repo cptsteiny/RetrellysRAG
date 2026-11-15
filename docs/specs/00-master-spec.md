@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-14 |
+| Last changed | 2026-11-15 |
 | Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042 |
 | Requirement prefix | `MST` |
 
@@ -229,6 +229,8 @@ retrellysrag/
 | `query_id` | `q_` + UUIDv7 | Assigned per query. |
 | `conflict_id` | `cf_` + 20 hex | SHA-256 of the sorted member chunk hashes. |
 | `ruling_id` | `rl_` + UUIDv7 | Assigned at creation. |
+| `approval_id` | `ap_` + UUIDv7 | Assigned when a pending approval is recorded (MST-133). |
+| `holder_id` | `wk_` + UUIDv7 | Assigned to a process each time it starts, to identify it as a worker-lease holder (spec 02). |
 | Evidence label | `E1`, `E2`, ... | Per evidence package. |
 | Conflict label | `K1`, `K2`, ... | Per evidence package. |
 
@@ -464,7 +466,7 @@ config, project file, per-call parameters.
 
 | Root | Covers |
 |---|---|
-| `data` | Data home, corpus locations |
+| `data` | Data home, corpus locations, storage settings (SQLite, keyword index, vector files, worker lease, job retention) |
 | `hardware` | Detected profile, timing results, thread limits |
 | `providers` | Provider definitions and credentials references |
 | `models` | Role-to-model assignment, catalog options, provenance policy |

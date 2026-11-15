@@ -18,20 +18,21 @@ file.
    same thing), fix stale cross-references, and commit.
 5. When all files exist, run the review pass at the end of this file.
 
-## State (keep this table current; last updated 2026-11-15, after the `nli` research landed)
+## State (keep this table current; last updated 2026-11-15, after the spec 02 draft)
 
 Update this table every time a sub-agent finishes, then commit.
 
 | File | State | Follow-up still owed |
 |---|---|---|
 | `00-master-spec.md` | Written. Update it whenever a draft finds a shared definition missing. | none |
-| `01-data-model-and-provenance.md` | Drafted and revised (552 lines). Fields added for spec 03: `processing_fingerprint`, `parse_status`, `doc_properties`, `scope_hints`, ledger event `reprocessed`, artifact kind `figure_description`. | Reviewer pass |
+| `01-data-model-and-provenance.md` | Drafted and revised (552 lines). Fields added for spec 03: `processing_fingerprint`, `parse_status`, `doc_properties`, `scope_hints`, ledger event `reprocessed`, artifact kind `figure_description`. Changed for spec 02: `parse_status` gains `no_text`; DAT-147 allows a short-lived orphaned vector; propagation step 8 states the cache rule. | Reviewer pass |
 | `08-conflict-resolution.md` | Drafted and revised (490 lines). Names the `nli` default by reference to spec 09; open points 5 and 6 settled. | Reviewer pass |
 | `03-ingestion.md` | Drafted and revised (528 lines, 141 requirements). | Reviewer pass |
-| `02-storage.md` | Dispatched 2026-11-15 with the brief below. An earlier run on 2026-11-14 left no file. | When it lands, check it against the needs table in its brief; then trim open point 2 of spec 01 |
+| `02-storage.md` | Drafted (500 lines, 107 requirements). Meets every need in its brief (its section 21 lists them). Open points 2, 3 and 5 settled in specs 01 and 09. Those left need a test at M0 or M1 (1, 6, 8) or a later spec (4, 7, 9; see the pick-up list). | Reviewer pass |
+| `04-retrieval-tiers.md` | Dispatched 2026-11-15 on Opus with the brief below plus the needs specs 02, 03, 08 and 09 place on it. | When it lands, settle its open points; check its graph node and edge kinds against spec 02 section 5 |
 | `09-models-and-providers.md` | Drafted and revised (120 requirements). The `nli` default is named in section 2.1 from research 08. Open points left are things only measurement or the owner can settle: `nli` CPU latency, host-delegated throughput, estimated GPU speeds, signing-key custody. | Reviewer pass |
-| `14-evaluation-and-telemetry.md` | Dispatched 2026-11-15 with the brief below plus the needs spec 09 places on it (MOD-133, MOD-142, MOD-144, MOD-145, MOD-152, MOD-158: test sets per role, quality with an interval, and exact meanings of "significantly better" and "not significantly worse"). | When it lands, settle its open points |
-| 04, 05, 06, 07, 10, 11, 12, 13, 15, 16 | Not started. | Waves 3 to 8 below |
+| `14-evaluation-and-telemetry.md` | Dispatched 2026-11-15 with the brief below plus the needs spec 09 places on it (MOD-133, MOD-142, MOD-144, MOD-145, MOD-152, MOD-158: test sets per role, quality with an interval, and exact meanings of "significantly better" and "not significantly worse"). It started before spec 02 existed. | When it lands, settle its open points and check its query log against STO-270 to STO-272 |
+| 05, 06, 07, 10, 11, 12, 13, 15, 16 | Not started. | Waves 4 to 8 below |
 
 Things later files must pick up (already in the master spec unless noted):
 
@@ -64,6 +65,24 @@ Things later files must pick up (already in the master spec unless noted):
 - Spec 07's `corpus_configure` must add and remove a `source` authority rule
   (CFL-111), which is how one source is tagged by hand. No separate tagging tool
   is added (spec 08 open point 5).
+- Specs 07 and 12 must confirm that the corpus configuration layer is the
+  `corpus_settings` table inside `corpus.db`, so it travels with export and
+  snapshots, and must say which keys affect queries and so raise the index
+  epoch when written (spec 02 open point 4, STO-151).
+- Spec 07 defines the content of the registry tables `profiles` and
+  `linked_groups`, and uses the registration, creation and deletion rules of
+  STO-015 to STO-017. Spec 13 defines the content of `audit_events`,
+  `spend_ledger`, `budgets` and `snapshots`, and builds on `copy_consistent`,
+  `disk_usage`, `purge_originals`, `delete_space` and the check and repair
+  primitives (spec 02 sections 16 and 17).
+- Spec 05's result cache must be keyed on the index epoch, be deletable at any
+  time, and be named among the `empty_tables` choices of STO-300 (spec 01
+  section 9 step 8; spec 02 open point 7).
+- Spec 12 must list the environment variable `RETRELLYSRAG_HOME` and the
+  data-home resolution order (STO-011). Spec 11 must say how the host exposes
+  the plugin's own data directory, which holds caches only (STO-019).
+- Spec 10 uses `approval_id` (`ap_` + UUIDv7, master section 5) for pending
+  approvals.
 
 ## Research still owed
 
