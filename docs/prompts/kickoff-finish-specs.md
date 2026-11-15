@@ -18,7 +18,7 @@ file.
    same thing), fix stale cross-references, and commit.
 5. When all files exist, run the review pass at the end of this file.
 
-## State (keep this table current; last updated 2026-11-15, after the spec 14 draft)
+## State (keep this table current; last updated 2026-11-15, after the spec 04 and 07 drafts)
 
 Update this table every time a sub-agent finishes, then commit.
 
@@ -29,11 +29,13 @@ Update this table every time a sub-agent finishes, then commit.
 | `08-conflict-resolution.md` | Drafted and revised (490 lines). Names the `nli` default by reference to spec 09; open points 5 and 6 settled. | Reviewer pass |
 | `03-ingestion.md` | Drafted and revised (528 lines, 141 requirements). | Reviewer pass |
 | `02-storage.md` | Drafted (500 lines, 107 requirements). Meets every need in its brief (its section 21 lists them). Open points 2, 3 and 5 settled in specs 01 and 09. Those left need a test at M0 or M1 (1, 6, 8) or a later spec (4, 7, 9; see the pick-up list). | Reviewer pass |
-| `04-retrieval-tiers.md` | Dispatched 2026-11-15 on Opus with the brief below plus the needs specs 02, 03, 08 and 09 place on it. | When it lands, settle its open points; check its graph node and edge kinds against spec 02 section 5 |
+| `04-retrieval-tiers.md` | Drafted on Opus (about 570 lines, 116 requirements). Seven of its nine open points settled across specs 00, 01, 02, 09 and 14: the `query_assist` role, index ids for indexable artifacts, communities as graph rows, the graph generation counter, `get_vectors`, the `llm_cache` tables, `source_hits`. Left: the switch key form (spec 12) and unmeasured defaults. | Reviewer pass |
 | `09-models-and-providers.md` | Drafted and revised (120 requirements). The `nli` default is named in section 2.1 from research 08. Open points left are things only measurement or the owner can settle: `nli` CPU latency, host-delegated throughput, estimated GPU speeds, signing-key custody. | Reviewer pass |
 | `14-evaluation-and-telemetry.md` | Drafted (514 lines, 98 requirements). Defines "significantly better" and "not significantly worse" once (section 6.4), which specs 09 and 06 cite. Reconciled with spec 02 (golden-query tables, `eval_records`, `evals/`, history keyed on `corpus_uid`) and the master spec (four identifiers, drafting under `synthesize`). Open points left: two owner questions below, and five that need real data or M1 work. | Reviewer pass |
-| `07-corpora-and-subscriptions.md` | Dispatched 2026-11-15 with the brief below plus the needs specs 02, 03, 08, 09 and 14 place on it. | When it lands, settle its open points; check that corpus deletion purges that corpus's query-log rows (EVL-013) |
-| 05, 06, 10, 11, 12, 13, 15, 16 | Not started. | Waves 4 to 8 below |
+| `07-corpora-and-subscriptions.md` | Drafted (561 lines, 97 requirements). Six open points settled across specs 00, 01, 02, 03 and 09 (settings writes by any process, `link_suggestions`, the embedder pick at first ingestion with the sizing tokenizer fixed at creation, `history_searchable` turned off). Left: an owner question on the trust cap (below) and unmeasured host behaviour. | Reviewer pass |
+| `05-query-pipeline.md` | Dispatched 2026-11-15 on Opus with the brief below plus the needs specs 01, 02, 04, 07, 08 and 14 place on it. | When it lands, settle its open points; check `found_by`, `ranked_by_tier` and the signal fields against spec 14 section 1.1 |
+| `13-operations.md` | Dispatched 2026-11-15 with the brief below plus the needs specs 01, 02, 04, 08, 09 and 14 place on it. It started before spec 07 was reconciled. | When it lands, settle its open points; check corpus deletion against COR-042 |
+| 06, 10, 11, 12, 15, 16 | Not started. Next: 15 when a slot frees, 06 (Opus) when 05 lands, then 10 and 12, then 11 and 16. | Waves 5 to 8 below |
 
 Things later files must pick up (already in the master spec unless noted):
 
@@ -91,6 +93,17 @@ Things later files must pick up (already in the master spec unless noted):
   orientation and fired flag (EVL-111); `run_query(corpus, query, overrides,
   origin)` and `retrieve(corpus, query, tier, local_only)`; and the stop-word
   list used to normalize query text (spec 14, section 3.2).
+- Spec 12 fixes the spelling of switch keys. Switch names contain dots, so
+  specs 04 and 07 write `tiers.switches."index.dense"` with a quoted key (spec
+  04 open point 8).
+- Spec 15 defines the cloud-permission prompt and the masking it applies; the
+  value itself is stored per corpus in the registry by spec 07
+  (`get_cloud_permission`), is machine-local, and resets to `unset` on import.
+  Spec 15 also owns the check every LLM step makes before corpus text goes to
+  a cloud provider (TIR-006).
+- Spec 06 uses spec 04's hooks: `build_progress`, `build_subset` (pilots),
+  `source_hits`, `contribution_counts`, `drop_asset` (TIR-270 to TIR-274), the
+  graph diagnostics (TIR-190 to TIR-192) and `t0_eligible` (TIR-041).
 - Spec 06 names the tier and comparator pair per corpus, reads
   `tier_contribution` (spec 14, 4.4) and `SignalValidation` (section 7), and
   uses the labels of EVL-096 without restating them. It must say what happens
@@ -123,6 +136,26 @@ Collect these and raise them when the specification is presented for review.
   before the online catalog ships in M3.
 - The copyright line in `NOTICE` reads "The RetrellysRAG authors". Confirm or
   replace.
+- **A new model role, `query_assist`** (master section 7; spec 04 open point
+  1). The tier design needs short LLM calls inside a query: phrasings, hop
+  queries, sub-queries, relevance tests, report ratings, follow-up questions.
+  No existing role covered them. The alternatives were to run them under
+  `summarize` (the low-volume model, which makes a community pass of 50
+  relevance tests costly) or under `classify` (a stretch of its meaning). The
+  drafts add the role and default it to the high-volume model, in line with
+  D-035. Confirm, or name the role you would rather use.
+- **Trust cap by layer** (spec 07, COR-122). The session and project layers
+  can lower a corpus's trust tier but not raise it, so that a repository file
+  or an injected instruction cannot steer conflict resolution. D-024 puts the
+  trust tier on every layer without that limit. Confirm this reading.
+- **Choices made in the spec 07 draft**, to confirm at review: the cloud
+  permission is kept in the registry, so it is machine-local and resets to
+  `unset` on import; access rules live in user configuration and are changed
+  only through `config` or the CLI; a renamed corpus keeps its old name as an
+  alias; a corpus belongs to at most one linked group.
+- **Vectors at half precision in SQLite** (spec 02, STO-100). The default
+  halves database size; the search file stays float32. Confirm, or make
+  float32 the default.
 - **Noise margin for "not significantly worse"** (spec 14, EVL-095 and open
   point 5). The draft uses 0.02. Showing that within 0.02 needs about 860 test
   queries at the assumed spread, so on an ordinary golden set the embedder

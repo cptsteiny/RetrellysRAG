@@ -62,6 +62,7 @@ Storage decides where every byte lives and how several processes share it safely
 | `corpora` | `corpus_uid` | One row per corpus | `corpus_id` (unique), `path`, `location_kind` (`home`, `external`), `state` (`active`, `deleting`, `missing`), `created_at`, `registered_at`. Spec 07 adds lifecycle columns by migration |
 | `profiles` | `name` | Named subscription profiles (D-024) | `body_json`, `updated_at`. Content: spec 07 |
 | `linked_groups`, `linked_group_members` | `group_id`; (`group_id`, `corpus_uid`) | Linked groups (D-032) | `name` (unique), `body_json`; index on `corpus_uid`. Content: spec 07 |
+| `link_suggestions` | `pair_key` | Link advisor findings per pair of corpora (spec 07, sections 4 and 12.6) | `state`, `created_at`, `updated_at`, `body_json`. Content: spec 07 |
 | `worker_leases` | `corpus_uid` | Election state (section 12) | `holder_id`, `pid`, `host`, `process_started_at`, `holder_kind`, `generation`, `acquired_at`, `heartbeat_at`, `holds_os_lock`, `yield_requested` |
 | `rulings`, `ruling_members` | `ruling_id`; (`ruling_id`, `text_sha256`) | User-scope rulings (CFL-134) | As section 5; index on `text_sha256` |
 | `conflict_observations`, `pair_verdicts` | `conflict_id`; as section 5 | Observations whose `corpora` list has several corpora; verdicts for cross-corpus pairs | As section 5 |
@@ -95,7 +96,7 @@ Storage decides where every byte lives and how several processes share it safely
 | STO-050 | The settings apply to all three databases unless a row says otherwise, and are set by one function so no connection skips them. |
 | STO-051 | **Writes** are `BEGIN IMMEDIATE`, short, one commit. A read transaction is never upgraded to a write (it fails at once with `SQLITE_BUSY_SNAPSHOT`). No write transaction spans a model call, parse, network request or file copy: file work happens first and the transaction records the result. |
 | STO-052 | **Reads.** A query reads inside one deferred read transaction, so all its SELECTs see one snapshot, and reads the index epoch in that transaction (STO-152). An ordinary read transaction lasts at most `data.sqlite.read_txn_max_s` (2 s `[CAL]`) so checkpoints can finish (STO-231); repair and copy primitives are exempt. |
-| STO-053 | Exactly one process writes content to a corpus: the lease holder (STO-190). Other processes write only work-item leases and acceptances (MOD-020), job enqueue and control (STO-160, STO-164), no-wait writes (STO-055) and registry rows. |
+| STO-053 | Exactly one process writes content to a corpus: the lease holder (STO-190). Other processes write only work-item leases and acceptances (MOD-020), job enqueue and control (STO-160, STO-164), `corpus_settings` rows with their epoch raise (COR-062), no-wait writes (STO-055) and registry rows. |
 | STO-055 | After the timeout a write retries up to 3 `[CAL]` times with a random 50 to 250 ms delay, then raises `STO_DB_BUSY` (retryable). Deleting `-wal` or `-shm` is never a response to BUSY. A **no-wait write** (used by the verification mtime refresh, DAT-215 step 5) sets `busy_timeout` to 0 for its statement and gives up silently on `SQLITE_BUSY`. |
 | STO-056 | Every write transaction first checks `user_version` equals the schema the code expects, else raises `STO_SCHEMA_TOO_NEW` (STO-252). |
 | STO-060 | Change propagation (spec 01 section 9, steps 1 to 10) and the document commit of ING-003 are each one transaction: base rows, keyword rows, `indexed` flags, embedding orphan marks, artifact status, ledger event and epoch increase commit together or not at all. |
@@ -289,7 +290,7 @@ An accelerator for corpora where exact search is too slow or the matrix will not
 
 ## 12. Jobs and the worker lease
 
-**Job tables.** `jobs` holds the MST-090 fields: `job_id`, `kind`, `cost_class`, `state` (MST-091), `parameters_json`, `estimate_json`, `progress_json`, `result_json`, `dead_letter_count`, `created_at`, `started_at`, `finished_at`; and physical `priority` (higher first, default 0), `not_before`, `parent_job_id`, `requested_by`, `control` (`none`, `pause`, `cancel`), `pause_reason` (`deferred` for ING-290, `consent`), `lease_holder`, `lease_generation` (set while `running`), `attempts`, `error_code`, `error_message`.
+**Job tables.** `jobs` holds the MST-090 fields: `job_id`, `kind`, `cost_class`, `state` (MST-091), `parameters_json`, `estimate_json`, `progress_json`, `result_json`, `dead_letter_count`, `created_at`, `started_at`, `finished_at`; and physical `priority` (higher first, default 0), `not_before`, `parent_job_id`, `requested_by`, `control` (`none`, `pause`, `cancel`), `pause_reason` (`deferred` for ING-290, `consent`, `access` for COR-302), `lease_holder`, `lease_generation` (set while `running`), `attempts`, `error_code`, `error_message`.
 
 | ID | Requirement |
 |---|---|

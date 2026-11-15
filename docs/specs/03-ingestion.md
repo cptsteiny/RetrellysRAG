@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-14 |
+| Last changed | 2026-11-15 |
 | Implements decisions | D-006, D-030, D-037; ingestion parts of D-016, D-017, D-020, D-032 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 08, 15 (section 22) |
@@ -23,7 +23,7 @@ Nine steps (D-037) run per document as background jobs (MST-035): 1 discover (se
 | ING-003 | Steps 3 to 7 commit in one transaction per document together with the keyword rows of step 8 (DAT-160). A reader never sees chunks without keyword rows, or a `current` version without chunks. |
 | ING-004 | Outputs that cost model calls (figure descriptions, OCR text) are cached keyed by input hash and processing fingerprint, so a resumed or repeated document does not pay twice. |
 | ING-005 | Ingestion reads and writes only its own corpus (D-032). The same file in two corpora is ingested twice, independently, with its own `source_id` and its own originals (DAT-051). |
-| ING-006 | Chunk size is counted with the corpus's fixed sizing tokenizer (MST-127, `ingest.chunk.tokenizer`), set to the embedding model's tokenizer when the corpus is created. A later embedding switch does not change chunk boundaries; a notice is raised when the new model's input limit is below `ingest.chunk.max_tokens`. |
+| ING-006 | Chunk size is counted with the corpus's fixed sizing tokenizer (MST-127, `ingest.chunk.tokenizer`), set when the corpus is created (MOD-075). The embedder is picked once the first ingestion has sized the corpus, after the discover step (MOD-070). A later embedding switch does not change chunk boundaries; a notice is raised when the new model's input limit is below `ingest.chunk.max_tokens`. |
 
 ## 3. Sources
 

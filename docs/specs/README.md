@@ -13,10 +13,10 @@ Subsystem specs refer to those definitions and do not redefine them.
 | `01-data-model-and-provenance.md` | Entities, identifiers, provenance, citations | `DAT` | draft |
 | `02-storage.md` | Corpus database, vector files, registry, jobs, migrations | `STO` | draft |
 | `03-ingestion.md` | Sources, parsing, special objects, chunking, sync | `ING` | draft |
-| `04-retrieval-tiers.md` | T0–T5 algorithms, lazy and eager variants | `TIR` | not started |
+| `04-retrieval-tiers.md` | T0–T5 algorithms, lazy and eager variants | `TIR` | draft |
 | `05-query-pipeline.md` | Per-query routing, cross-corpus fusion, evidence package, answer mode | `QRY` | not started |
 | `06-escalation-and-diagnostics.md` | Signals, probes, tier promotion and demotion, consent | `ESC` | not started |
-| `07-corpora-and-subscriptions.md` | Corpus lifecycle, subscriptions, weights, linked groups, access rules | `COR` | not started |
+| `07-corpora-and-subscriptions.md` | Corpus lifecycle, subscriptions, weights, linked groups, access rules | `COR` | draft |
 | `08-conflict-resolution.md` | Detection, classification, policy cascade, rulings | `CFL` | draft |
 | `09-models-and-providers.md` | Roles, providers, catalog, discovery, scout, switching | `MOD` | draft |
 | `10-mcp-api.md` | Tools, resources, toolsets, server instructions | `API` | not started |

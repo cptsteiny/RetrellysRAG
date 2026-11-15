@@ -481,7 +481,7 @@ config, project file, per-call parameters.
 | `query` | Depth default, budgets, fusion, result size |
 | `escalation` | Mode, thresholds, dwell times, sampling rates |
 | `conflicts` | Detection level, policy per type, authority classes, date precedence |
-| `subscriptions` | Subscribed corpora, weights, trust tiers, linked groups |
+| `subscriptions` | Subscribed corpora, weights, trust tiers, linked groups, corpus cards, the link advisor |
 | `evaluation` | Query log retention, golden sets, shadow sampling |
 | `budgets` | Spend caps |
 | `privacy` | Cloud LLM permission per corpus, network policy |
