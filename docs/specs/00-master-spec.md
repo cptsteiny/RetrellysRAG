@@ -165,6 +165,7 @@ retrellysrag/
 | Term | Meaning |
 |---|---|
 | **Corpus** | A named, independent collection of documents with its own database, tier, settings and export. |
+| **Source root** | A location a corpus ingests from: a folder with include and exclude patterns, a single file, a URL, or a git working tree. |
 | **Source** | One logical document in a corpus, identified by where it came from. |
 | **Source version** | The content of a source at one point in time, identified by its content hash. |
 | **Origin record** | What is known about where a source's file came from, kept so a lost original can be recovered. |
@@ -231,7 +232,9 @@ retrellysrag/
 |---|---|
 | MST-062 | A chunk's identifier does not depend on the source version or on the chunk's position. A chunk whose text and heading path are unchanged in a new version keeps its identifier, so its embeddings and derived artifacts stay valid. |
 | MST-063 | Where a chunk sits in a given source version (character offsets, lines, page, regions) is recorded separately, as a **chunk placement**, one per chunk per version. |
-| MST-064 | A chunk has two texts. Its **text** is the exact span of extracted text it covers, and is what is quoted. Its **index text** is what is embedded and keyword-indexed: the heading path, a repeated table header where there is one, a context prefix where there is one, then the text. Index text is never quoted. |
+| MST-064 | A chunk has two texts. Its **text** is the exact span of extracted text it covers, and is what is quoted. Its **index text** is what is embedded and keyword-indexed: the heading path, an **index header** where there is one (a repeated table header, or the signature of the function or class a code fragment belongs to), a context prefix where there is one, then the text. Index text is never quoted. |
+| MST-065 | A figure is a chunk whose text is its caption, which may be empty, and whose placement carries the figure's region. A figure description is a derived artifact grounded in that figure chunk. A figure chunk with neither caption nor description is never returned as evidence. |
+| MST-066 | A table summary is a derived artifact grounded in the table's row-group chunks. By default it is built without a model, from the caption, header, first rows and shape. |
 
 **Resource address.** A source is addressable as
 `kb://<corpus_id>/<source_id>`. `@<first 16 hex of content hash>` pins a
@@ -433,6 +436,8 @@ These values are used across tools, configuration and logs. Specs use them exact
 |---|---|
 | MST-120 | Each corpus database records a schema version. Migrations are forward-only, numbered, and applied automatically on open, after a snapshot of the database file. |
 | MST-121 | Each index asset records the fingerprint of whatever produced it: chunker version, embedding model and its settings, extraction prompt hash. A changed fingerprint marks the asset stale; it does not silently mix old and new. |
+| MST-126 | Each source version records a **processing fingerprint**: the parser and its version, the special-object toggles in force, the chunker version, and the tokenizer used to size chunks. When the fingerprint that would be produced now differs from the one recorded, the version is eligible for reprocessing from its stored original, with no change to its content hash or identifier. Reprocessing is recorded in the ledger. |
+| MST-127 | The tokenizer used to size chunks is fixed per corpus when the corpus is created, so that switching the embedding model does not change chunk boundaries or chunk identifiers. |
 | MST-122 | The plugin follows semantic versioning. A corpus exported by one minor version imports into any later version of the same major version. |
 | MST-123 | Each corpus has an index epoch. Any change visible to queries (content added, changed or removed; an index built or dropped; a tier or switch change) increases it. Result caches are keyed on it. |
 

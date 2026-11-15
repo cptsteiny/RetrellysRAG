@@ -18,15 +18,34 @@ file.
    same thing), fix stale cross-references, and commit.
 5. When all files exist, run the review pass at the end of this file.
 
-## State when this prompt was written (2026-11-14)
+## State (keep this table current; last updated 2026-11-14, after the spec 03 draft)
 
-| File | State |
-|---|---|
-| `00-master-spec.md` | Written. Update it whenever a draft finds a shared definition missing. |
-| `01-data-model-and-provenance.md` | Drafted and revised. |
-| `08-conflict-resolution.md` | Drafted and revised. |
-| `02-storage.md`, `03-ingestion.md` | Being drafted. |
-| All others | Not started. |
+Update this table every time a sub-agent finishes, then commit.
+
+| File | State | Follow-up still owed |
+|---|---|---|
+| `00-master-spec.md` | Written. Update it whenever a draft finds a shared definition missing. | none |
+| `01-data-model-and-provenance.md` | Drafted and revised (552 lines). Fields added for spec 03: `processing_fingerprint`, `parse_status`, `doc_properties`, `scope_hints`, ledger event `reprocessed`, artifact kind `figure_description`. | Reviewer pass |
+| `08-conflict-resolution.md` | Drafted and revised (490 lines). | Reviewer pass |
+| `03-ingestion.md` | Drafted (609 lines); revision in progress to settle its open points and shorten it. | Confirm the revision landed; reviewer pass |
+| `02-storage.md` | Being drafted. | When it lands, send it the needs of spec 03: tables for the table cell grid, figure crops, the dead-letter list, and the `processing_fingerprint` and `parse_status` columns |
+| 04, 05, 06, 07, 09, 10, 11, 12, 13, 14, 15, 16 | Not started. | Waves 3 to 8 below |
+
+Things later files must pick up (already in the master spec unless noted):
+
+- Spec 04 must provide the indexing entry point that spec 03 hands chunks to,
+  index table-summary and figure-description artifacts, and use parent links for
+  section spans.
+- Spec 09 must check, when an embedder is switched, that existing chunks fit the
+  new model's input limit (chunk sizing is fixed per corpus, MST-127), and must
+  have the setup timing run measure the `nli` role (spec 08 open point).
+- Spec 15 must list fetching a user-declared URL source as an approved network
+  use, define the secret mask (`*` repeated to the same length), and say how
+  originals flagged as containing a secret are handled in export and by
+  `open_source`.
+- Spec 13 must implement the `originals_purge` selection options and the restore
+  action that spec 01 names, and note that a corpus-wide conflict audit job is a
+  later addition (spec 08 open point).
 
 ## Wave order
 

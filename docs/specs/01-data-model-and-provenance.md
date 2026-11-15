@@ -58,6 +58,10 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | | `ingested_at`, `superseded_at`, `removed_at`, `expired_at` | timestamps | Set when the status changes. |
 | | `replaced_by` | id, null | The version that superseded this one. |
 | | `parser_name`, `parser_version`, `extracted_text_sha256` | text, hex | Producer and hash of the extracted text. |
+| | `processing_fingerprint` | text | Parser and version, special-object toggles, chunker version and chunk-sizing tokenizer in force when this version was processed (MST-126). |
+| | `parse_status` | enum | `ok`, `partial`, `failed`. A failed version is on the dead-letter list and has no chunks. |
+| | `doc_properties` | json | Author, language and other document properties found at ingestion (spec 03). |
+| | `scope_hints` | json | Scope qualifiers for this version (MST-202), populated by spec 03 and used by spec 08. |
 | | `page_count`, `language` | integer, text, null | |
 | | `original_state` | enum | `stored`, `purged`, `not_stored`. |
 | | `original_has_secret` | bool | True when the secret scan found a secret in this version (MST-125). |
@@ -75,7 +79,7 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | | `storage_ref` | text | Location in the corpus directory (spec 02). |
 | ledger event | `event_id`, `at` | UUIDv7, timestamp | Append-only; never deleted while the corpus exists. |
 | | `source_id`, `source_version_id` | ids | |
-| | `kind` | enum | `added`, `superseded`, `removed`, `expired`, `original_stored`, `original_purged`. |
+| | `kind` | enum | `added`, `superseded`, `removed`, `expired`, `reprocessed`, `original_stored`, `original_purged`. |
 | | `detail` | map | For example `replaced_by`, `content_sha256`, `bytes_freed`, `artifacts_staled`, `artifacts_tombstoned`. |
 
 A version whose original is purged or never stored has no `original` row; its
@@ -292,7 +296,7 @@ version and parser version are unchanged.
 | Entity | Field | Type | Meaning |
 |---|---|---|---|
 | derived artifact | `artifact_id`, `corpus_uid` | ids | |
-| | `kind` | enum | `context_prefix`, `table_summary`, `entity`, `relation`, `community`, `community_report`, `corpus_card`. |
+| | `kind` | enum | `context_prefix`, `table_summary`, `figure_description`, `entity`, `relation`, `community`, `community_report`, `corpus_card`. |
 | | `text`, `text_sha256` | text, hex | `text` is null after tombstoning. |
 | | `generator` | record | Below. |
 | | `input_fingerprint` | hex | SHA-256 over the sorted (`input_id`, `input_hash`) of all links, plus the generator fingerprint. |
