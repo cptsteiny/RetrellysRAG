@@ -1,0 +1,300 @@
+# Kickoff: finish the specification
+
+Use this prompt to resume or complete the RetrellysRAG specification from a cold
+start. It records what is done, what remains, and the brief for each remaining
+file.
+
+## How to use it
+
+1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` and the end of
+   `docs/decisions/decision-log.md`.
+2. List `docs/specs/`. A file that exists is drafted. Compare with the table
+   below to see what remains.
+3. Dispatch the `spec-writer` agent for each remaining file, **two at a time at
+   most**, in the wave order below. Give each agent the brief from this file. The
+   agent reads `docs/prompts/agent-spec-writer.md` itself.
+4. After each draft: read the agent's final message, settle its open points
+   (add shared definitions to the master spec; never let two specs define the
+   same thing), fix stale cross-references, and commit.
+5. When all files exist, run the review pass at the end of this file.
+
+## State when this prompt was written (2026-11-14)
+
+| File | State |
+|---|---|
+| `00-master-spec.md` | Written. Update it whenever a draft finds a shared definition missing. |
+| `01-data-model-and-provenance.md` | Drafted and revised. |
+| `08-conflict-resolution.md` | Drafted and revised. |
+| `02-storage.md`, `03-ingestion.md` | Being drafted. |
+| All others | Not started. |
+
+## Wave order
+
+| Wave | Files | Why this order |
+|---|---|---|
+| 2 | 02 storage, 03 ingestion | Both build on 01. |
+| 3 | 04 retrieval tiers, 09 models and providers | 04 needs 02 and 03; 09 is independent. |
+| 4 | 05 query pipeline, 14 evaluation and telemetry | 05 needs 04; 14 needs only the master spec. |
+| 5 | 06 escalation, 07 corpora and subscriptions | 06 needs 05 and 14. |
+| 6 | 13 operations, 15 security and privacy | Need most earlier files. |
+| 7 | 10 MCP API, 12 configuration | Compiled from every other file. |
+| 8 | 11 plugin and CLI, 16 roadmap | 11 needs 10; 16 maps requirement IDs to milestones. |
+
+Models: `spec-writer` runs on Sonnet at high effort. Override to Opus for 04, 05
+and 06, which hold the core design, and for 10, which needs exactness.
+
+## Briefs for the remaining files
+
+Each brief lists the decisions implemented, the extra inputs, and the scope. Add
+to every dispatch: "Follow docs/prompts/agent-spec-writer.md exactly. Read the
+spec files already written that this file depends on. Aim for 500 lines or
+fewer."
+
+### 04 - retrieval tiers (`TIR`)
+
+Decisions: D-011, D-012, D-022, D-042, and the tier parts of D-033.
+Inputs: research 01 (sections 2, 4, 5, 6); research 03 (embedding and reranking
+measurements); research 04 (sections 6 to 8, the measured numbers); specs 01, 02, 03.
+
+Scope:
+1. For each tier T0 to T5: what is built, the build procedure as numbered steps,
+   the retrieval procedure, the cost class, the lazy and eager variants, the
+   fingerprint that marks an asset stale, how it updates incrementally, what is
+   logged.
+2. T0: on-the-fly keyword scoring over chunk text, return of whole sections or
+   documents within the caller's token budget, the size limit of about 200k
+   tokens.
+3. T1: keyword search with field weights; dense search with the `embed` role;
+   index text (MST-064); fusion (reciprocal rank fusion by default, convex
+   combination once calibrated, with the evidence for each); candidate counts;
+   parent expansion; lazy embedding backfill with coverage reported in results.
+4. T2: reranking of the top candidates with the `rerank` role (candidate count
+   by hardware profile), multi-phrasing fusion, and the scores it hands to the
+   query pipeline for weak-result signals.
+5. T3: the context-prefix contract (inputs, output length, storage as a derived
+   artifact, re-indexing of index text afterwards), prompt caching and batch use
+   for API providers, the host-delegated path, the lazy promotion rule
+   (documents queries keep hitting), eager mode, staleness rules; iterative
+   retrieval with a hop budget.
+6. T4: entity recognition with the `ner` role and no LLM; entity normalization
+   and alias merging; the passage / sentence / entity graph; code identifiers as
+   ordinary entities; the graph walk (seed selection, Personalized PageRank
+   settings, measured latency); community detection with the Constant Potts
+   Model and resolution set to graph density; the budgeted community pass
+   (sub-queries, ranking communities by their best chunks, LLM relevance tests
+   under a budget, best-first with deepening, map then reduce, discard any point
+   without a citation); background build; diagnostics for a degenerate graph.
+7. T5: the extraction contract (entities with name, type and grounded
+   description; relations with source, target, predicate, description and
+   strength); optional gleaning; tolerant parsing (MST-042); entity merging
+   (blocking, adjudication, union-find, incremental one-sided comparison);
+   relation-aware graph walk; community reports (written on first use, cached,
+   identity is the hash of level and sorted members, wiped and never edited when
+   members or a member's description change, orphan collection); global search
+   (dynamic selection of reports, map-reduce, cite-or-discard); follow-up
+   sub-questions (no recursion); per-region lazy extraction; eager mode with
+   batch; summaries stored apart from the graph (MST-142).
+8. A table mapping each capability switch to the procedure it enables.
+9. Configuration keys under `tiers`.
+10. Milestones: T0 and T1 in M1, T2 in M2, T3 in M4, T4 in M5, T5 in M6.
+
+### 05 - query pipeline (`QRY`)
+
+Decisions: D-003, D-015 (retrieval weight), D-032, D-036 (level 1), D-040
+(explain mode, exact-match cache), and the answer-mode part of D-023.
+Inputs: research 05 (sections 1, 6.1, 6.3); research 01 (section 4); research 02
+(sections 6 and 7.2); research 06 (output limits); specs 01, 04, 08.
+
+Scope:
+1. The stages in order: resolve subscriptions, type the query shape, retrieve
+   per corpus, fuse across corpora, rerank together, check for weak results, run
+   deeper steps, handle conflicts (spec 08), verify citations (spec 01), package.
+2. Shape typing: sources in priority order (the calling agent's hint; rules
+   plus the `classify` role; an optional LLM classifier), the concrete rules per
+   shape, confidence, and the published accuracy range.
+3. Depth: exactly which stages run at `fast`, `auto` and `deep`; the per-query
+   budget for paid steps.
+4. Cross-corpus fusion: rank-based with retrieval weights (state the clamp
+   range), the per-corpus candidate floor, the relevance bar for final results,
+   one query embedding per distinct embedding model, joint reranking.
+5. Weak-result signals: definitions, the keep-only-if-predictive gate, cold
+   start before about 100 logged queries, and how the confidence level and its
+   reasons are computed.
+6. Deeper steps: the rule (the shape calls for it and at least one weak-result
+   signal agrees), the shape-to-step table, free versus paid, fusing and
+   reranking the added candidates, recording which tier contributed each item,
+   and the `deeper` list.
+7. Linked groups at query time (entities from one corpus seed the graph walk in
+   the others; spec 07 defines the groups).
+8. Packaging: compact and expanded forms, token budget, paging, parent
+   expansion, near-duplicate collapse, notices, the untrusted-content envelope.
+9. The tools `search`, `expand`, `related`.
+10. Answer mode: with an API provider, synthesis by the `synthesize` role with
+    citations (note that the Anthropic citations feature cannot be combined with
+    structured outputs); cite-by-label for other providers; dropping or flagging
+    unsupported statements; abstaining; presenting conflicts. With no API
+    provider, the result is evidence plus instructions for the calling agent,
+    which writes the answer. At T0, the whole corpus goes in the prompt.
+11. The exact-match result cache (key, invalidation by index epoch) and the
+    opt-in semantic cache.
+12. Explain mode.
+13. Latency targets per depth on the CPU baseline, and per-stage logging.
+14. Degraded modes: no subscriptions, a partly built index, a missing model.
+
+### 06 - escalation and diagnostics (`ESC`)
+
+Decisions: D-010, D-036 (level 2), D-026, and the use of D-019's signals.
+Inputs: research 05 (sections 2, 3, 6.2, 6.3); research 01 (section 4.2);
+research 03 (cost and timing figures); specs 04, 05, 14.
+
+Scope:
+1. The per-corpus tier state machine: states (tier, pinned, on trial, in pilot),
+   transitions, a promote bar higher than the demote bar, minimum time at a
+   tier, cold start.
+2. The three kinds of evidence. Demand: share of recent queries of the relevant
+   shape that got weak results. Potential: a cheap probe per tier (reranking
+   headroom for T2; chunks that depend on missing context for T3; entity
+   density, cross-document overlap, degree statistics and community stability
+   for T4 and T5), with the probe procedure as numbered steps and the mandatory
+   wording that a probe shows a ceiling only. Proof: comparison with the tier
+   below on sampled live queries and the golden set, with the statistical test
+   and sample sizes.
+3. The rule for each rung, including skipping a rung.
+4. Trials for cheap tiers; pilots for costly tiers (which documents, size and
+   cost caps, what is measured, the report).
+5. The time and cost estimate, and the break-even query count.
+6. Consent: what a recommendation contains, where it is shown, how it is
+   approved or deferred, standing budgets (spec 13).
+7. De-escalation: suppressing a tier that stops contributing, demoting cheap
+   tiers, removing an index only on request.
+8. Escalation modes and pinning.
+9. The analysis report.
+10. Re-validating each weak-result signal per corpus.
+11. The decision math: rules plus a Beta-Binomial estimate; no learned router.
+12. The tools `tier_status`, `tier_analyze`, `tier_set`, `tier_pin`.
+13. One table of every threshold, each marked `[LIT]` or `[CAL]`.
+
+### 07 - corpora and subscriptions (`COR`)
+
+Decisions: D-015, D-024, D-032, D-040 (corpus cards, access rules), and the
+per-corpus settings named in D-016 and D-039.
+Inputs: research 02 (section 6); research 06; specs 01, 02.
+
+Scope: corpus lifecycle (create, configure, rename, delete, register one stored
+at another path); the inventory of per-corpus settings; corpus cards (contents,
+cheap computation, refresh); subscription resolution order; the project file
+`.retrellysrag.toml` with an example; named profiles; session overrides;
+retrieval weight and trust tier; linked groups and the link advisor (entity
+overlap with examples, names that look shared but appear in different contexts,
+detection of cross-corpus demand, a preview before applying); access rules
+(read-only, visible only to named profiles) and their limits; how the server
+learns the project directory and which profile it serves; the tools
+`corpus_list`, `corpus_info`, `corpus_create`, `corpus_configure`,
+`corpus_delete`, `subscription_list`, `subscribe`, `unsubscribe`, `link_groups`.
+
+### 09 - models and providers (`MOD`)
+
+Decisions: D-004, D-023, D-028, D-033, D-034, D-035.
+Inputs: research 03 (all); research 06 (section 3).
+
+Scope: default model per role per hardware profile; the provider interface (the
+Anthropic API through its native SDK with prompt caching and batch; any
+OpenAI-compatible endpoint; local runtimes for the embedding, reranking,
+contradiction and entity roles; host-delegated work through `work_next` and
+`work_submit` with validation of what is submitted; none); credentials; hardware
+detection and the timing run; adaptive embedder selection with its time budget
+and the user's right to choose a heavier model after being told the cost; the
+model catalog (fields including license and training-data note); discovery; the
+opt-in online catalog; the model scout and its three gates; running a bake-off
+(the tests themselves are in spec 14); switching (an LLM role at once; an
+embedder by building beside the old index, checking, then swapping);
+fingerprints; the provenance policy; rate limits, backoff and concurrency;
+tolerant parsing of model output; the tools `model_list`, `model_bakeoff`,
+`model_assign`, `work_next`, `work_submit`.
+
+### 10 - MCP API (`API`)
+
+Compiled from every other spec. For every tool in master spec section 11: exact
+parameters, result shape, error codes, toolset, approval behaviour. Also:
+resources (`kb://`), the server instructions text within the 4,096-character
+limit, output-size limits, tool metadata flags, use of elicitation, pending
+approvals, paging, and how the API is versioned.
+
+### 11 - plugin and CLI (`PLG`)
+
+Decisions: D-001, D-038. Inputs: research 06; spec 10.
+
+Scope: the plugin manifest; the MCP server entry; setup prompts; each skill with
+its purpose and outline (usage, setup, ingestion, escalation review, conflict
+resolution, model bake-off and scout, golden set and tier comparison, linking
+corpora, administration); the subagents (enrichment worker, model scout,
+evaluation judge); the session-start hook; packaging and installation; setup on
+other MCP hosts; the full `retrellys` command tree, including `approve`,
+`worker`, `mcp` and `doctor`.
+
+### 12 - configuration (`CFG`)
+
+Compiled from every other spec: every key with type, default and meaning; the
+layers and how they combine; file locations and formats; environment variables;
+validation; `config explain`; which keys a project file may not set; the
+`config` tool.
+
+### 13 - operations (`OPS`)
+
+Decisions: D-026, D-040 (snapshots, audit trail, spend budgets, near-duplicate
+report), and the purge part of D-016.
+Inputs: research 04 (section 10); specs 01, 02.
+
+Scope: job status and cancellation; the export bundle (format, manifest,
+embedding fingerprint) and import (including re-embedding when the target uses a
+different model); snapshots and restore; the audit trail; the spend ledger and
+budgets; the near-duplicate report; purging originals; disk-usage reporting;
+`status` and `doctor`; upgrades; removing data; pending approvals; the tools
+`status`, `job_status`, `job_cancel`, `export_corpus`, `import_corpus`,
+`snapshot`, `originals_purge`.
+
+### 14 - evaluation and telemetry (`EVL`)
+
+Decisions: D-018, D-019, and the test side of D-028.
+Inputs: research 05 (sections 3.2, 4, 6.4).
+
+Scope: the query log (contents, retention, purge, per-agent attribution); the
+feedback tool; implicit signals with exact definitions; golden queries (manual,
+mined from the log, LLM-drafted with a filter against vocabulary leakage, a
+share of unanswerable questions); metrics implemented directly with confidence
+intervals; tier comparison (shadow sampling, interleaving, crediting the
+contributing tier); the bake-off test for each role with bundled test data and
+its licenses; judge hygiene; reports; sample-size guidance; the tools
+`feedback`, `eval_run`, `eval_report`, `golden_add`, `query_log`.
+
+### 15 - security and privacy (`SEC`)
+
+Decisions: D-039, and the security posture in D-038.
+Inputs: research 05 (section 5.5); research 06.
+
+Scope: the threat model and what is out of scope; the untrusted-content
+envelope; instructions hidden in documents; secret detection rules and masking
+(MST-124, MST-125); model-file safety; network policy; the per-corpus cloud
+permission and the ask-on-first-need flow; originals that contain secrets;
+approvals (MST-131 to MST-134); what access rules do and do not protect against;
+data at rest; query-log privacy; export hygiene; dependency supply chain;
+poisoned corpora.
+
+### 16 - roadmap (`RDM`)
+
+Decision: D-041. Compiled from every other spec: for each milestone M0 to M7,
+what it delivers, the requirement IDs it covers, what it depends on, its exit
+criteria, and its risks. Every requirement ID in every spec must appear in
+exactly one milestone.
+
+## Review pass, after all files exist
+
+1. Mechanical checks: every requirement ID is unique; every `MST-` reference in
+   a subsystem spec exists in the master spec; every tool in the master catalog
+   is specified in its owner spec and in spec 10; every configuration key appears
+   in spec 12; no placeholder words.
+2. Dispatch the `spec-reviewer` agent on each file, two at a time. Fix the
+   must-fix findings.
+3. Set each file's status to `in review` in `docs/specs/README.md`. Commit.
+4. Ask the user to review. On approval, set status to `approved`.
+5. Then use the `start-milestone` skill for M0.
