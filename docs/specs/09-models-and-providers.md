@@ -17,9 +17,9 @@ adopted, model switching, the provenance policy, and the price and speed data us
 for estimates. It does not decide what a tier does with a model (spec 04) or what a
 bake-off measures (spec 14).
 
-Evidence tags: `[LIT]` means supported by a measurement or source in `docs/research/`
-(cited as research NN, section X; "reference CPU" is the i7-1065G7, 4 cores, 16 GB, no
-GPU). `[CAL]` means a starting value to calibrate.
+`[LIT]` marks a figure supported by `docs/research/` (cited as research NN, section X;
+"reference CPU" is the i7-1065G7, 4 cores, 16 GB, no GPU). `[CAL]` marks a starting
+value to calibrate.
 
 ## 2. Roles and default models
 
@@ -37,28 +37,23 @@ calls them `cpu16`, `gpu12`, `gpu24`, `apple`.
 | | Cheaper | none (hybrid fusion only) | MiniLM-class ONNX cross-encoder | gte-reranker-modernbert-base | granite-embedding-reranker-english-r2 |
 | | Stronger | bge-reranker-base (ONNX, opt-in precision mode) | Qwen3-Reranker-0.6B | Qwen3-Reranker-4B | Qwen3-Reranker-4B |
 | `ner` | Default, cheaper, stronger | spaCy `en_core_web_lg` / `en_core_web_sm` / GLiNER medium, on every profile | | | |
-| `nli` | Default | See open point 1 | | | |
-| `classify` | Default | Rules (spec 05), no model; optional LLM (2.2) | | | |
+| `nli` | Default | Provisional catalog entry, all profiles (open point 1) | | | |
+| `classify` | Default | Rules only in the first release (spec 05 owns them); optional LLM (2.2). A trained local classifier comes later, once enough labelled queries exist. | | | |
 
-Basis: research 03, sections 1.2, 3.4, 5.2, 5.3, 9. Measured on the reference CPU:
-static embedders about 1,000 chunks/s, small ONNX transformers 8 to 18 chunks/s,
-149M-class models 0.3 to 0.7 chunks/s `[LIT: research 03, 3.4]`; MiniLM-class ONNX
-cross-encoders 37 to 83 ms per pair, 149M-class rerankers about 760 ms per pair
-`[LIT: research 03, 5.2]`. `en_core_web_lg` runs at 10,014 words/s on CPU
-`[LIT: research 03, 9]`; GLiNER CPU speed is unmeasured, so the timing run (section 5)
-measures it. The `ms-marco-MiniLM-L6` cross-encoder (37 ms per pair) is a catalog
-alternative to jina-reranker-v1-tiny-en (53 ms per pair); its training data is a
-provenance trap (section 11).
+Basis: research 03, sections 1.2, 3.4, 5.2, 5.3, 9. On the reference CPU, static
+embedders run about 1,000 chunks/s, small ONNX transformers 8 to 18, 149M-class models
+0.3 to 0.7 `[LIT: research 03, 3.4]`; MiniLM-class ONNX cross-encoders take 37 to 83 ms
+per pair, 149M-class rerankers about 760 ms `[LIT: research 03, 5.2]`; `en_core_web_lg`
+runs at 10,014 words/s `[LIT: research 03, 9]`. GLiNER CPU speed is unmeasured, so the
+timing run (section 6) measures it. `ms-marco-MiniLM-L6` (37 ms per pair) is a catalog
+alternative to jina-reranker-v1-tiny-en (53 ms); its training data is a trap (section 11).
 
 ### 2.2 LLM roles
 
 | Role | Default (provider `anthropic`) | Cheaper | Stronger |
 |---|---|---|---|
-| `prefix`, `extract` | Claude Haiku 5.5 (`claude-haiku-5-5`) | gpt-5-nano ($0.05 / $0.40 per million tokens) or a free tier | None given by research; a bake-off decides |
-| `classify` (LLM option), `vision` | Claude Haiku 5.5 | same | same |
-| `summarize`, `synthesize` | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | Claude Haiku 5.5 | Claude Opus 5.5 |
-| `judge` | Claude Sonnet 5.5 | Claude Haiku 5.5 | Claude Opus 5.5 (adjudication only) `[LIT: research 03, 1.2]` |
-| `eval_judge` | Claude Sonnet 5.5 | | Claude Opus 5.5 |
+| `prefix`, `extract`, `classify` (LLM option), `vision` | Claude Haiku 5.5 (`claude-haiku-5-5`) | gpt-5-nano ($0.05 / $0.40 per million tokens) or a free tier | None given by research; a bake-off decides |
+| `summarize`, `synthesize`, `judge`, `eval_judge` | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | Claude Haiku 5.5 (not for `eval_judge`) | Claude Opus 5.5 (research names it for adjudication only) `[LIT: research 03, 1.2]` |
 
 Local LLM option, query-time roles first (research 03, 1.2, 6.4): `cpu` Gemma 4 E4B or
 Qwen3.5-2B (Q4); `gpu-small` Qwen3.5-9B or Gemma 4 12B; `gpu-large` Gemma 4 26B-A4B
@@ -66,7 +61,7 @@ or Qwen3.5-27B; `apple` Gemma 4 26B-A4B or Qwen3.5-27B (MLX builds).
 
 | ID | Requirement |
 |---|---|
-| MOD-001 | Role assignment is data (MST-023): `models.assign.<role>` names a provider and a model; the catalog (section 8) describes the model. Defaults come from the tables in 2.1 and 2.2 for the detected profile and are starting values that a bake-off can revise (D-028, D-035). |
+| MOD-001 | Role assignment is data (MST-023): `models.assign.<role>` names a provider and a model; the catalog (section 8) describes the model. Scope follows MST-076: the user-level assignment is the default, `embed` is also recorded on each corpus, and any role may be overridden for one corpus. Defaults come from 2.1 and 2.2 for the detected profile and are starting values that a bake-off can revise (D-028, D-035). |
 | MOD-002 | The default provider for an LLM role is `anthropic` if a credential resolves (section 5), otherwise `none`. Host-delegated work is never the silent default: at setup the user picks per role between `anthropic`, `openai_compatible`, `host_delegated` and `none` (D-023). |
 | MOD-003 | A role whose assignment is `none`, or whose model is missing, degrades to the LLM-free behaviour of its tier and says so in `notices` (MST-102). It is never an error. |
 | MOD-004 | On the `cpu` profile the plugin states plainly that `prefix` and `extract` have **no workable local option**: a 2B to 4B local model takes 25 to 150 s per 800-token-in, 100-token-out call, which is 2.8 to 6 days per 10k chunks `[LIT: research 03, 6.4, 7.4]`. `summarize`, `judge` and `synthesize` are possible locally only for offline use at minutes per call (1 to 7 generated tokens/s, 10 to 80 prompt tokens/s `[LIT: research 03, 6.4]`). `vision` has no measured local CPU figure and is treated as having no workable option (research 03, section 14 item 7). `classify` through a local LLM works for short prompts. `embed`, `rerank`, `ner` and (subject to the timing run) `nli` are workable locally. |
@@ -99,9 +94,9 @@ protocols and the dataclasses they return (MST-041).
 | MOD-010 | The provider layer is written in-house: one adapter over the native Anthropic SDK and one generic OpenAI-compatible adapter. There is no dependency on a third-party provider-abstraction library (D-035). |
 | MOD-011 | Reasons, each cited: (a) Anthropic's OpenAI-compatibility layer drops prompt caching, ignores `strict` for tools, and is described by Anthropic as not production-ready, so Claude needs the native SDK (research 03, 10.1); (b) LiteLLM had malicious PyPI releases on 2026-03-24 (1.82.7 and 1.82.8) and has a heavy dependency tree, which is unacceptable in a tool that holds API keys (research 03, 2 item 7, 10.1); (c) a library that wraps provider SDKs adds a layer to audit for little gain over two thin adapters (research 03, 10.1). |
 | MOD-012 | The Anthropic adapter sets cache breakpoints on the system prompt and any document prefix shared by several calls, uses the Batch API when a job is eager and asynchronous, and records cached-read and cache-write tokens in usage. A cache write is requested only when at least two calls are expected to reuse the prefix within the 5-minute lifetime, because a write costs 1.25 times the base input price `[LIT: research 03, 7.3 notes]`. |
-| MOD-013 | Adapters return `Usage` (input, output, cached-read, cache-write tokens), `latency_ms`, the model string the provider reported, and a cost computed from the catalog price (section 13). Every call emits a telemetry event (MST-110). |
+| MOD-013 | Adapters return `Usage` (input, output, cached-read, cache-write tokens), `latency_ms`, the model string the provider reported, and a cost computed from the catalog price (section 14). Every call emits a telemetry event (MST-110). |
 | MOD-014 | An `EmbeddingProvider` applies the catalog entry's query or document prefix, pooling and normalization itself. Callers pass raw text and `kind`. |
-| MOD-015 | Reranking through an API is not part of this release's adapters (open point 3). A role `rerank` assigned to a non-local provider is rejected at assignment. |
+| MOD-015 | The `rerank` role is local-only in the first release. A `rerank` assignment to a non-local provider is rejected. `RerankProvider` is a protocol, so an API reranker can be added later without changing callers. |
 
 ## 4. Host-delegated work
 
@@ -143,7 +138,7 @@ calls `work_next` and `work_submit`.
 | MOD-027 | Progress is reported by `work_next`, `work_submit` and `job_status`: counts of `pending`, `leased`, `accepted`, `dead` for the job, the share complete, and a time estimate from the observed accept rate. |
 | MOD-028 | A job whose role is host-delegated has cost class `delegated` (master spec section 6.3). Its estimate (items, batches, expected time) is shown and approved before the first item is issued. |
 | MOD-029 | When `pending` items exceed `models.work.volume_warn_items` (500 `[CAL]`), the plan notice recommends an API provider, since the path needs a live session, runs at the speed of one subagent, consumes the session's rate limits and gets no batch discount. Work submitted by `host_delegated` for a role that is queried synchronously (`judge`) is queued, and the query does not wait (CFL-045). |
-| MOD-030 | Before any item is issued for a corpus, the corpus's cloud permission is checked as for any cloud provider (MST-021, D-039), because the subagent's model is a cloud model. `local_only` corpora get no work items. (Open point 6.) |
+| MOD-030 | A `local_only` corpus (D-039) is never sent to any model the plugin does not run locally. Host-delegated work counts as the plugin sending it, because the subagent's model is a cloud model. Before any item is issued for a corpus, its cloud permission is checked as for an API provider (MST-021): `local_only` corpora get no work items, and `unset` triggers the D-039 prompt. |
 | MOD-031 | Items are enqueued lazily, only for what the tier's lazy rules call for (spec 04). Host-delegated work is a poor fit for bulk eager runs: such a run is refused with a hint to choose an API provider or a local model, unless the user confirms after seeing the time estimate. |
 | MOD-032 | Item inputs are untrusted document text. The instructions say so, and a result is never executed or followed. A result that contains tool-call syntax or markup outside the schema fails shape validation. |
 | MOD-033 | Dead-lettered items appear in the job's run report (MST-093) with reasons, and the corpus keeps working without their artifacts. |
@@ -152,8 +147,8 @@ calls `work_next` and `work_submit`.
 
 | ID | Requirement |
 |---|---|
-| MOD-040 | A provider's `providers.<name>.credential_ref` is a reference, never a key. Forms: `env:<VARIABLE>`, `keyring:<service>/<name>`, `ant-profile:<name>`. |
-| MOD-041 | Sources, in the order tried when no reference is set for `anthropic`: the environment variable `ANTHROPIC_API_KEY`; the key stored in the operating system's credential store (Windows Credential Manager, macOS Keychain, Secret Service) by the plugin's setup prompt; an existing Anthropic CLI login profile from `ant auth login` (D-023). An explicit reference always wins. |
+| MOD-040 | A provider's `providers.<name>.credential_ref` is a reference, never a key. Forms: `env:<VARIABLE>` and `keyring:<service>/<name>`. For `anthropic` an empty reference means "use the SDK's own resolution" (MOD-041). |
+| MOD-041 | The `anthropic` adapter constructs the Anthropic SDK's default client, so the SDK's own credential resolution applies: an API key in the environment, an auth token, or an Anthropic CLI login profile (`ant auth login`, D-023). The plugin does not read or parse a login profile itself. The plugin adds one source: the key collected by its setup prompt and stored in the operating system's credential store (Windows Credential Manager, macOS Keychain, Secret Service), which it passes to the client when no explicit reference is set and the SDK's resolution finds nothing. An explicit `credential_ref` always wins. |
 | MOD-042 | The setup prompt stores a typed key in the credential store only. It is never echoed and never written to any file. |
 | MOD-043 | A credential value never appears in project files, user config, logs, run reports, telemetry, exports, snapshots, error messages or `config` output. A project file (`.retrellysrag.toml`) that contains a key-like value for a `providers` entry is rejected on load with `MOD_CREDENTIAL_IN_PROJECT_FILE`. Spec 15 defines redaction. |
 | MOD-044 | A rejected credential (HTTP 401 or 403) is not retried. The job fails with `MOD_AUTH_FAILED` (`retryable` false, hint: re-run setup). |
@@ -166,7 +161,7 @@ calls `work_next` and `work_submit`.
 | ID | Requirement |
 |---|---|
 | MOD-050 | Detection records: physical and logical cores and RAM (`psutil`); CPU instruction flags such as AVX2, AVX-512, VNNI (`py-cpuinfo`); NVIDIA GPU name and VRAM from `nvidia-ml-py` or `nvidia-smi`, without importing torch; Apple Silicon from `platform.machine() == "arm64"` on Darwin, with unified memory from `psutil`; ONNX Runtime execution providers; free disk space at the model cache. All from research 03, section 10.2. |
-| MOD-051 | Profile mapping: Apple Silicon is `apple`; an NVIDIA GPU with 20 GB or more of VRAM is `gpu-large` `[LIT: research 03, 10.2]`; 8 GB up to 20 GB is `gpu-small` `[CAL]` (research maps 8 to 12 GB only); everything else, including an Intel or AMD integrated GPU, is `cpu`. `hardware.profile` overrides the detected value. |
+| MOD-051 | Profile mapping follows MST-052: Apple Silicon is `apple`; an NVIDIA GPU with 20 GB or more of VRAM is `gpu-large`; 8 GB up to 20 GB is `gpu-small`; everything else, including an Intel or AMD integrated GPU and a GPU under 8 GB, is `cpu`. `hardware.profile` overrides the detected value. |
 | MOD-052 | Detection results go under `hardware.detected` and the profile under `hardware.profile`. Detection runs at setup and again when the hardware fingerprint (CPU model, core count, RAM, GPU name and VRAM) changes. |
 | MOD-053 | On `cpu`, runtimes are chosen in this order: model2vec for static models, ONNX Runtime for transformers, torch only for a model with no ONNX export, flagged `slow_runtime` in the catalog (research 03, 3.4: torch fp32 Granite-small 3.1 chunks/s against 8 to 18 for ONNX models). On GPU and `apple`, bf16 or fp16 is used. |
 | MOD-054 | Threads: `hardware.threads` (0 means physical cores `[LIT: research 03, 3.4 measured at 4 threads on 4 cores]`). Background jobs use `hardware.background_threads` (0 means physical cores minus one, minimum one `[CAL]`). |
@@ -200,18 +195,18 @@ Decision D-033. The static embedder is the floor on every profile.
 **Algorithm `pick_embedder(corpus)`**
 
 1. **Size the corpus.** Take the chunk count `N` and median chunk tokens `L` from the corpus (spec 03). Before chunking finishes, estimate `N` as discovered bytes divided by 4 divided by 350 tokens `[CAL]`, with `L` = 350.
-2. **Collect candidates.** Catalog entries (section 8) with role `embed` that: pass the provenance policy (section 11); have a runtime available for the pinned Python (section 14); fit memory (resident size under 60% of free RAM `[CAL]`); and are on disk. Entries not on disk are not timed and are listed under "available with download".
+2. **Collect candidates.** Catalog entries (section 8) with role `embed` that: pass the provenance policy (section 11); have a runtime available for the pinned Python (section 16); fit memory (resident size under 60% of free RAM `[CAL]`); and are on disk. Entries not on disk are not timed and are listed under "available with download".
 3. **Rate each candidate.** `rate = chunks_per_s * 150 / L` from the timing results (MOD-064).
 4. **Estimate time.** `T = N / rate * 1.1` `[CAL]` (10% for index writes).
 5. **Filter by budget.** Feasible if `T` is at most `models.embed.time_budget_minutes` (30 `[CAL]`; D-033).
 6. **Order by strength.** Order feasible candidates by (a) the result of the latest bake-off for role `embed` on this machine (spec 14 quality), if any; otherwise (b) the catalog `strength_rank`. Candidates within the bake-off's noise margin tie, and the smaller wins.
 7. **Pick.** The top feasible candidate. If none is feasible, the floor: the static embedder (multilingual variant if more than 10% `[CAL]` of the corpus is non-English). Under a strict-provenance setting with no eligible candidate, see MOD-073.
 8. **Start lazily.** Keyword search is live at once and embeddings backfill with coverage shown (D-022). Record the pick, `T`, and the rejected candidates with reasons in the corpus's model record.
-9. **Offer a backfill.** If an infeasible candidate would finish within `models.embed.backfill_budget_hours` (8 `[CAL]`) and is stronger than the pick, state its time and, depending on `models.embed.backfill` (`off`, `ask` default, `auto`), start a low-priority background job to build its index beside the current one (section 10). The cost class is `cpu-heavy`: the user is told beforehand and may defer.
+9. **Offer a backfill.** If an infeasible candidate would finish within `models.embed.backfill_budget_hours` (8 `[CAL]`) and is stronger than the pick, state its time and its cost class (`cpu-heavy`: the user is told beforehand and may defer). Then act on `models.embed.backfill`: `off` does nothing; `ask` (default) builds nothing until the user agrees, then builds and asks again when the new index is ready; `upgrade` is the user's advance approval ("start fast, upgrade in the background"), builds a low-priority index beside the current one (section 10.3) and swaps automatically once the check passes (MOD-158).
 
 | ID | Requirement |
 |---|---|
-| MOD-070 | `pick_embedder` runs when a corpus is created and when the timing results or catalog change enough to alter the pick. It never changes a corpus's assigned embedder by itself: the pick only applies to a corpus with no embedder assigned. A backfilled model replaces the assigned one only through section 10 and an approval. |
+| MOD-070 | `pick_embedder` runs when a corpus is created and when the timing results or catalog change enough to alter the pick. The pick only applies to a corpus with no embedder assigned. A backfilled model replaces the assigned one only through section 10.3: the check must pass and the swap needs approval, which `models.embed.backfill = upgrade` gives in advance (MOD-158). |
 | MOD-071 | The user can choose any embedder in the catalog for a corpus, however heavy. The plugin states the expected indexing time (`N / rate`), the query-embedding latency (`query_ms`), the disk size of the new vectors (N times dimensions times bytes) and the download size, then proceeds on approval. It never refuses on speed (D-033, MST-025). It may say a choice is slower than the budget and by how much. |
 | MOD-072 | Every pick records why: the budget, each candidate's `T`, and the reason each was excluded. `model_list` and `corpus_info` show it. |
 | MOD-073 | Under `models.provenance = strict`, candidates are limited to eligible models. If none is feasible within the budget, the fastest eligible one is picked and its time is stated. If no eligible embedder exists, `index.dense` is off for the corpus with a notice and the corpus runs keyword-only. |
@@ -251,8 +246,7 @@ The catalog is data (D-028, MST-023): TOML files, one `[[model]]` table per entr
 | `requires_custom_code` | bool | Needs downloaded code to load (spec 15). |
 | `weights_license`, `license_class` | text, enum | SPDX or name; `permissive`, `restricted`, `unknown`. |
 | `training_data_note`, `training_data_class` | text, enum | What the publisher says about training data; `documented_commercial_ok`, `non_commercial_or_unclear`, `unknown`. Shown when the model is selected (D-034, CFL-210). |
-| `size_on_disk_bytes`, `memory_bytes` | int | Download size and expected resident size. |
-| `languages`, `code_capable` | list, bool | |
+| `size_on_disk_bytes`, `memory_bytes`, `languages`, `code_capable` | int, int, list, bool | Download size, expected resident size, languages, code ability. |
 | `price` | record | API models: input, output, cached-read, cache-write per million tokens, `batch_discount`, `as_of`, `source`. |
 | `supports` | list | `structured_output`, `prompt_caching`, `batch`, `vision`, `thinking_toggle`. |
 | `strength_rank` | int | Curated order within a role for adaptive selection; lower is stronger. |
@@ -333,13 +327,14 @@ rules for each role.
 | ID | Requirement |
 |---|---|
 | MOD-150 | A switch is recommend, then approve (D-028). `model_assign` needs approval on every call (master spec section 11). |
-| MOD-151 | **LLM role.** On approval the new assignment applies at once to future calls. Existing derived artifacts keep their `generator` record (spec 01) and are not regenerated. `corpus_info` reports how many artifacts of the role were made by a model other than the current one, and a job to regenerate them is offered, with an estimate, but runs only if asked. |
-| MOD-152 | **Embedder switch**, steps: (1) *Fit check*. Count chunks whose index text, as tokenized by the new model's tokenizer, exceeds its `max_input_tokens`, and say how many and what share. (2) *Estimate* time, disk and cost; approval for a `cpu-heavy` job. (3) *Build* a new vector file for the new model beside the old one (spec 02), checkpointed, at background priority. Queries keep using the old index. (4) *Check*: run the corpus's test queries (golden queries, or drafted ones, spec 14) on both indexes and report quality, latency and disk for each. (5) *Swap* only on approval: set the corpus's `embed` assignment to the new model and raise the index epoch (MST-123). (6) The old index is kept, marked `retired`, until the swap is confirmed and after it until removed on request (spec 13 reports its size). Rollback while a retired index exists is a reassignment with no rebuild. |
+| MOD-151 | **LLM role.** On approval the new assignment applies at once to future calls. Existing derived artifacts stay valid (MST-121), keep their generator record (spec 01) and are not regenerated. No artifact status changes. `corpus_info` reports how many artifacts of the role were made by a model other than the current one, and a job to regenerate them is offered, with an estimate, but runs only if asked. |
+| MOD-152 | **Embedder switch**, steps: (1) *Fit check*. Count chunks whose index text, as tokenized by the new model's tokenizer, exceeds its `max_input_tokens`, and say how many and what share. (2) *Estimate* time, disk and cost; approval for a `cpu-heavy` job. (3) *Build* a new vector file for the new model beside the old one (spec 02), checkpointed, at background priority. Queries keep using the old index. (4) *Check*: run the corpus's test queries (golden queries, or drafted ones, spec 14) on both indexes and report quality, latency and disk for each. (5) *Swap* only when the check has passed and on approval (MOD-158): set the corpus's `embed` assignment to the new model and raise the index epoch (MST-123). (6) The old index is kept, marked `retired`, until the swap is confirmed and after it until removed on request (spec 13 reports its size). Rollback while a retired index exists is a reassignment with no rebuild. |
 | MOD-153 | Chunk boundaries and identifiers do not change on an embedder switch, because the sizing tokenizer is fixed per corpus (MST-127, ING-006). |
 | MOD-154 | Chunks that exceed the new model's input limit are embedded from their first `max_input_tokens` tokens and flagged `truncated` in the vector file's side table. The plugin states the count in step 1 and again in the check report, raises `MOD_EMBED_TRUNCATION` if the share passes `models.embed.truncation_warn_pct` (5% `[CAL]`), and recommends a model with a larger limit. It proceeds if the user approves; it does not refuse. Queries longer than the limit are truncated the same way. |
 | MOD-155 | During step 3 the plugin never mixes vectors of two models in one index (MST-121). Cross-corpus queries embed the query once per distinct embedding model in use (D-032). |
 | MOD-156 | Cancelling a switch before step 5 deletes the new vector file on request and changes nothing else. A crash resumes from the last checkpoint. |
 | MOD-157 | A switch of a non-embedding local model (`rerank`, `nli`, `ner`) applies on approval. Pair verdicts cached by spec 08 are keyed by model fingerprint (CFL-031) and are bypassed, not deleted. A `ner` switch marks the T4 entity graph for rebuild by spec 04's rules. |
+| MOD-158 | An embedder swap always needs both the check of step 4 to pass and approval. The check passes when spec 14 reports the new index not significantly worse than the old on the corpus's test queries, with no query-embedding failures. Approval may be given in advance: with `models.embed.backfill = upgrade` the swap runs automatically when the check passes, and is recorded in the audit trail as approved in advance. Otherwise the plugin asks when the new index is ready. A failed check never swaps; the plugin reports it and asks what to do. |
 
 ## 11. Provenance policy
 
@@ -352,6 +347,7 @@ Decision D-034. The plugin never bundles weights; the user downloads them.
 | MOD-172 | Whenever a model is selected, assigned, or offered for download, the plugin shows its `training_data_note` and `training_data_class`. An entry with `unknown` says so. |
 | MOD-173 | Under `strict`, only entries with `training_data_class = documented_commercial_ok` can be selected or assigned, including by the user. Roles with no eligible model fall back as in MOD-003; `rerank` falls back to hybrid fusion alone and `nli` to level `free` (CFL-212). |
 | MOD-174 | `training_data_class` is `documented_commercial_ok` only when the entry's `training_data_note` cites a publisher statement and its status is `verified`. Models are never inferred to be clean. |
+| MOD-175 | When `strict` is set, or a profile is changed under it, the plugin lists every role that loses its default model, with the fallback for each: `embed` the fastest eligible model or, with none, keyword-only retrieval (MOD-073); `rerank` hybrid fusion alone; `nli` level `free` (CFL-212); `ner` no entity graph from T4 until an eligible model exists. Expect a CPU-only machine to lose its default reranker and `nli` model, since the small candidates have permissive weights but non-commercial training data (D-034). The plugin says this before the setting takes effect and proceeds on approval. |
 
 Licence and training-data traps found by the research (research 03, 1.4; research 05,
 4.4; CFL-211). The built-in catalog marks each:
@@ -361,13 +357,11 @@ Licence and training-data traps found by the research (research 03, 1.4; researc
 | EmbeddingGemma 1 (embeddinggemma-300m) | Gemma terms; EmbeddingGemma 2 is Apache-2.0. |
 | jina-embeddings-v5-text-small and -nano, jina-reranker-v2 and v3, jina-colbert-v2 | CC BY-NC 4.0. FastEmbed lists some of them. |
 | GLiREL, ReLiK | CC BY-NC-SA 4.0. No relation-extraction default comes from them. |
-| Liquid LFM2 and later | LFM Open License: commercial use only under US$10M annual revenue. |
-| Surya OCR | Code Apache-2.0, weights restricted. |
+| Liquid LFM2 and later; Surya OCR weights | LFM Open License (commercial use only under US$10M annual revenue); Surya code is Apache-2.0 but its weights are restricted. |
 | ColPali v1.3, ColQwen2.5 | Adapters MIT, but the base model is under Gemma terms or the Qwen Research License. |
 | `cross-encoder/ms-marco-*` | Weights tagged Apache-2.0, trained on MS MARCO, which is non-commercial. IBM states it excluded MS MARCO for that reason from Granite. Needs counsel's review before it is a default. |
 | NLI models | Permissive weights but training data such as ANLI (CC BY-NC 4.0); a 7B fact-check model has CC BY-NC weights (CFL-211). |
-| Llama family | Llama community licence; restricted by policy. |
-| Qwen3.8-Max | Custom licence; the 27B is Apache-2.0. Do not assume a family shares one licence. |
+| Llama family; Qwen3.8-Max | Llama community licence, restricted by policy; Qwen3.8-Max has a custom licence while the 27B is Apache-2.0, so a family does not share one licence. |
 | jina-reranker-v1-tiny-en | Apache-2.0 weights; its own training-data terms were not verified (research 03, 5.3). |
 | Test data | MS MARCO, ContractNLI, SNLI (share-alike), Few-NERD (share-alike) and similar are not bundled (research 05, 4.4; spec 14). |
 
@@ -424,10 +418,8 @@ read, $0.50 output per million tokens; Batch half price)
 
 | Case | 10k chunks | 100k chunks | 1M chunks |
 |---|---|---|---|
-| 800 in, 100 out, synchronous | $1.30 | $13.00 | $130.00 |
-| Same, Batch | $0.65 | $6.50 | $65.00 |
-| With a 5,000-token cached document prefix, synchronous | $2.76 | $27.58 | $275.83 |
-| Same, Batch | $1.38 | $13.79 | $137.92 |
+| 800 in, 100 out: synchronous / Batch | $1.30 / $0.65 | $13.00 / $6.50 | $130.00 / $65.00 |
+| With a 5,000-token cached document prefix: synchronous / Batch | $2.76 / $1.38 | $27.58 / $13.79 | $275.83 / $137.92 |
 | Synchronous wall-clock, Start tier | about 4 min | about 40 min | about 6.7 h |
 | Local, `cpu` profile (Qwen3.5-2B, measured) | 2.8 to 6 days | 28 to 60 days | 280 to 600 days |
 
@@ -438,9 +430,9 @@ $2 / $10; Opus 5.5 $4 / $20; gpt-5-nano $0.05 / $0.40 `[LIT: research 03, 6.1]`.
 
 | ID | Requirement |
 |---|---|
-| MOD-240 | A **model fingerprint** is the first 16 hex of SHA-256 over canonical JSON of: `provider_kind`, `model_id`, weights `revision` or the sha256 of each file, `runtime` and `quantization`, `query_prefix`, `document_prefix`, `pooling`, `normalize`, the dimensions in use (after any MRL truncation), and the input limit in use. |
-| MOD-241 | An embedding index asset records the model fingerprint (MST-121). A different fingerprint marks the index stale and a new vector file is needed; vectors are never mixed. Changing only the serving endpoint for identical files and settings leaves the fingerprint unchanged. |
-| MOD-242 | For an LLM role the **generator fingerprint** (spec 01) hashes `model_id`, the prompt template hash, and sampling parameters. The model string a provider returns is stored as `model_version` in the generator record, not hashed, so a provider's alias update does not mark every artifact stale. |
+| MOD-240 | The **model fingerprint** (master spec section 4) is the first 16 hex of SHA-256 over canonical JSON of: `provider_kind`, `model_id`, weights `revision` or the sha256 of each file, `runtime` and `quantization`, `query_prefix`, `document_prefix`, `pooling`, `normalize`, the dimensions in use (after any MRL truncation), and the input limit in use. |
+| MOD-241 | An embedding index asset records the model fingerprint (MST-121). A different fingerprint marks the vectors stale and a new vector file is needed; vectors are never mixed. Changing only the serving endpoint for identical files and settings leaves the fingerprint unchanged. |
+| MOD-242 | For an LLM role the generator record's fingerprint (spec 01) hashes `model_id`, the prompt template hash, and sampling parameters. The model string a provider returns is stored as `model_version` in the generator record, not hashed, so a provider's alias update does not mark every artifact stale. |
 | MOD-243 | Cached verdicts (CFL-031, CFL-046) and gate and timing records are keyed by the model fingerprint. |
 | MOD-244 | `model_list` and `corpus_info` show each assigned model's fingerprint. |
 
@@ -457,34 +449,22 @@ $2 / $10; Opus 5.5 $4 / $20; gpt-5-nano $0.05 / $0.40 `[LIT: research 03, 6.1]`.
 
 Spec 10 turns these into schemas. All five are in the `admin` toolset.
 
-### `model_list`
+**`model_list`.** Lists models and their state. Inputs: `role` (optional), `view` (`assigned`, `catalog`, `discovered`, `drafts`, `bakeoffs`, `all`; default `assigned`), `corpus` (optional, for per-corpus assignment and the adaptive pick record), `refresh` (run live discovery). Output per model: key, roles, layer, installed, sizes, `license_class`, training-data note and class, field statuses that are not verified, gate results, timing results, fingerprint, assigned roles, price and `price_stale`. Also reports hardware profile and timing age. Errors: `MOD_UNKNOWN_ROLE`.
 
-Lists models and their state. Inputs: `role` (optional), `view` (`assigned`, `catalog`, `discovered`, `drafts`, `bakeoffs`, `all`; default `assigned`), `corpus` (optional, for per-corpus assignment and the adaptive pick record), `refresh` (run live discovery). Output per model: key, roles, layer, installed, sizes, `license_class`, training-data note and class, field statuses that are not verified, gate results, timing results, fingerprint, assigned roles, price and `price_stale`. Also reports hardware profile and timing age. Errors: `MOD_UNKNOWN_ROLE`.
+**`model_bakeoff`.** Starts a bake-off job (10.2). Inputs: `role`, `candidates` (catalog keys; default per MOD-140), `corpus` (optional), `estimate_only`, `time_limit_minutes` (optional, reduced bake-off). Output: estimate per candidate, then `job_id`. A paid run asks consent. Errors: `MOD_GATE_FAILED` (a candidate has not passed gates 1 and 2; the response lists them, and gate runs are offered), `MOD_DOWNLOAD_DECLINED`, `MOD_UNKNOWN_ROLE`, budget errors from spec 13.
 
-### `model_bakeoff`
+**`model_assign`.** Requires approval on every call. Inputs: `role`, `model` (catalog key), `provider`, `scope` (`user` or a corpus), `action`. Actions: `assign` (LLM-role or non-embedding apply, MOD-151, MOD-157); `embed_switch_start` (steps 1 to 4 of MOD-152, returns `job_id` and the fit-check result); `embed_switch_confirm` (step 5); `embed_switch_cancel`; `rollback`; `draft` (the scout stores a draft); `download` (approved download, section 12); `gate` (run gate 1 or 2). The result carries the provenance note, estimates, and what changes. Errors: `MOD_GATE_FAILED`, `MOD_LICENCE_BLOCKED`, `MOD_CUSTOM_CODE_REFUSED`, `MOD_PROVENANCE_BLOCKED`, `MOD_DOWNLOAD_DECLINED`, `MOD_HASH_MISMATCH`, `MOD_MODEL_NOT_INSTALLED`.
 
-Starts a bake-off job (10.2). Inputs: `role`, `candidates` (catalog keys; default per MOD-140), `corpus` (optional), `estimate_only`, `time_limit_minutes` (optional, reduced bake-off). Output: estimate per candidate, then `job_id`. A paid run asks consent. Errors: `MOD_GATE_FAILED` (a candidate has not passed gates 1 and 2; the response lists them, and gate runs are offered), `MOD_DOWNLOAD_DECLINED`, `MOD_UNKNOWN_ROLE`, budget errors from spec 13.
+**`work_next`.** Inputs: `role` (optional), `corpus` (optional), `max_items` (optional, capped by MOD-021). Output: a batch (`batch_id`, `lease_token`, `lease_expires_at`, items as in 4.1) or an empty batch, plus progress (MOD-027). No approval is needed: the job's estimate was approved when it was created (MOD-028). Errors: `MOD_WORK_DISABLED` (no job uses `host_delegated`).
 
-### `model_assign`
-
-Requires approval on every call. Inputs: `role`, `model` (catalog key), `provider`, `scope` (`user` or a corpus), `action`. Actions: `assign` (LLM-role or non-embedding apply, MOD-151, MOD-157); `embed_switch_start` (steps 1 to 4 of MOD-152, returns `job_id` and the fit-check result); `embed_switch_confirm` (step 5); `embed_switch_cancel`; `rollback`; `draft` (the scout stores a draft); `download` (approved download, section 12); `gate` (run gate 1 or 2). The result carries the provenance note, estimates, and what changes. Errors: `MOD_GATE_FAILED`, `MOD_LICENCE_BLOCKED`, `MOD_CUSTOM_CODE_REFUSED`, `MOD_PROVENANCE_BLOCKED`, `MOD_DOWNLOAD_DECLINED`, `MOD_HASH_MISMATCH`, `MOD_MODEL_NOT_INSTALLED`.
-
-### `work_next`
-
-Inputs: `role` (optional), `corpus` (optional), `max_items` (optional, capped by MOD-021). Output: a batch (`batch_id`, `lease_token`, `lease_expires_at`, items as in 4.1) or an empty batch, plus progress (MOD-027). No approval is needed: the job's estimate was approved when it was created (MOD-028). Errors: `MOD_WORK_DISABLED` (no job uses `host_delegated`).
-
-### `work_submit`
-
-Inputs: `batch_id`, `lease_token`, `results` (one per item: `item_id`, the output object). Output per item: `accepted`, `already_accepted`, `rejected` with reasons and whether it will be re-issued, or `dead`; plus progress. Errors: `MOD_BATCH_UNKNOWN`, `MOD_LEASE_EXPIRED` (whole batch lapsed and re-issued), `MOD_LEASE_SUPERSEDED` (per item).
+**`work_submit`.** Inputs: `batch_id`, `lease_token`, `results` (one per item: `item_id`, the output object). Output per item: `accepted`, `already_accepted`, `rejected` with reasons and whether it will be re-issued, or `dead`; plus progress. Errors: `MOD_BATCH_UNKNOWN`, `MOD_LEASE_EXPIRED` (whole batch lapsed and re-issued), `MOD_LEASE_SUPERSEDED` (per item).
 
 | Error or notice code | Meaning | `retryable` |
 |---|---|---|
-| `MOD_AUTH_FAILED` | Credential rejected | no |
+| `MOD_AUTH_FAILED`, `MOD_MODEL_NOT_INSTALLED` | Credential rejected; weights not on disk | no |
 | `MOD_PROVIDER_UNREACHABLE` | Provider down after retries | yes |
-| `MOD_MODEL_NOT_INSTALLED` | Weights not on disk | no |
 | `MOD_GATE_FAILED`, `MOD_LICENCE_BLOCKED`, `MOD_PROVENANCE_BLOCKED`, `MOD_CUSTOM_CODE_REFUSED` | A gate or policy blocked the model | no |
-| `MOD_CATALOG_SIGNATURE_INVALID`, `MOD_HASH_MISMATCH` | Integrity check failed | no |
-| `MOD_CREDENTIAL_IN_PROJECT_FILE` | A project file holds a key | no |
+| `MOD_CATALOG_SIGNATURE_INVALID`, `MOD_HASH_MISMATCH`, `MOD_CREDENTIAL_IN_PROJECT_FILE` | Integrity check failed; a project file holds a key | no |
 | `MOD_BATCH_UNKNOWN`, `MOD_LEASE_EXPIRED`, `MOD_LEASE_SUPERSEDED`, `MOD_WORK_DISABLED` | Work-protocol errors | no |
 | `MOD_TIMING_STALE`, `MOD_PRICE_STALE`, `MOD_EMBED_TRUNCATION` | Notices (MST-201) | not applicable |
 
@@ -495,10 +475,8 @@ Spec 12 compiles these.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `hardware.profile` | text | `auto` | `auto`, `cpu`, `gpu-small`, `gpu-large`, `apple`. |
-| `hardware.detected` | table | written by plugin | Detection results (MOD-052). |
-| `hardware.timings` | table | written by plugin | Timing results (MOD-062). |
-| `hardware.threads` | int | 0 | 0 means physical cores. |
-| `hardware.background_threads` | int | 0 | 0 means physical cores minus one. |
+| `hardware.detected`, `hardware.timings` | table | written by plugin | Detection results (MOD-052); timing results (MOD-062). |
+| `hardware.threads`, `hardware.background_threads` | int | 0, 0 | Threads for foreground and background work; 0 means physical cores, and physical cores minus one for background (MOD-054). |
 | `hardware.timing_max_age_days` | int | 90 `[CAL]` | Age after which timings are stale. |
 | `providers.<name>.kind` | text | none | `anthropic`, `openai_compatible`, `local`, `host_delegated`, `none`. |
 | `providers.<name>.base_url` | text | none | For `openai_compatible`. |
@@ -510,25 +488,18 @@ Spec 12 compiles these.
 | `models.custom_code_allowlist` | list | empty | Catalog keys allowed to run custom code. User config only. |
 | `models.cache_dir` | text | `<data home>/models/weights` | Weight cache. |
 | `models.embed.time_budget_minutes` | int | 30 `[CAL]` | Adaptive budget (D-033). |
-| `models.embed.backfill` | text | `ask` | `off`, `ask`, `auto`. |
+| `models.embed.backfill` | text | `ask` | `off`, `ask`, `upgrade` (advance approval to swap once the check passes, MOD-158). |
 | `models.embed.backfill_budget_hours` | int | 8 `[CAL]` | Longest backfill offered. |
 | `models.embed.truncation_warn_pct` | int | 5 `[CAL]` | Share of truncated chunks that raises a notice. |
 | `models.catalog.community_enabled` | bool | false | Opt-in community catalog. |
 | `models.catalog.check_days` | int | 30 `[CAL]` | Interval between update checks when enabled. |
 | `models.scout.max_drafts` | int | 20 `[CAL]` | Drafts per run. |
-| `models.bakeoff.max_candidates` | int | 4 `[CAL]` | |
-| `models.bakeoff.overrun_factor` | float | 1.2 `[CAL]` | Abort threshold against the estimate. |
-| `models.bakeoff.speed_margin_pct` | int | 30 `[CAL]` | MOD-145. |
+| `models.bakeoff.max_candidates`, `.overrun_factor`, `.speed_margin_pct` | int, float, int | 4, 1.2, 30 `[CAL]` | MOD-140, MOD-141, MOD-145. |
 | `models.price_stale_days` | int | 90 `[CAL]` | MOD-221. |
-| `models.calls.max_retries` | int | 5 `[CAL]` | MOD-191. |
-| `models.calls.timeout_read_s` | int | 120 `[CAL]` | MOD-192. |
-| `models.calls.batch_requests` | int | 10000 `[CAL]` | Requests per Batch API batch. |
-| `models.calls.batch_poll_s` | int | 60 `[CAL]` | |
-| `models.work.batch_items` | int | 20 `[CAL]` | MOD-021. |
-| `models.work.max_batch_items` | int | 50 `[CAL]` | |
-| `models.work.lease_s` | int | 900 `[CAL]` | MOD-022. |
-| `models.work.max_lease_expiries` | int | 3 `[CAL]` | MOD-023. |
-| `models.work.max_attempts` | int | 2 `[CAL]` | MOD-025. |
+| `models.calls.max_retries`, `.timeout_read_s` | int | 5, 120 `[CAL]` | MOD-191, MOD-192. |
+| `models.calls.batch_requests`, `.batch_poll_s` | int | 10000, 60 `[CAL]` | Requests per Batch API batch; poll interval (MOD-194). |
+| `models.work.batch_items`, `.max_batch_items` | int | 20, 50 `[CAL]` | MOD-021. |
+| `models.work.lease_s`, `.max_lease_expiries`, `.max_attempts` | int | 900, 3, 2 `[CAL]` | MOD-022, MOD-023, MOD-025. |
 | `models.work.volume_warn_items` | int | 500 `[CAL]` | MOD-029. |
 
 ## 19. Milestones (D-041)
@@ -536,21 +507,14 @@ Spec 12 compiles these.
 | Milestone | What this spec delivers |
 |---|---|
 | M1 | `EmbeddingProvider` and `local` kind (model2vec, ONNX); the built-in catalog file read-only; role assignment for `embed`; hardware detection; the timing run for `embed`; download approval and the weight cache; fingerprints. Default is the static embedder; the adaptive pick is a fixed floor until M3. |
-| M2 | `RerankProvider`, `ClassifyProvider` for `nli`; timing run extended to `rerank` and `nli` (MOD-063); gate 1 and gate 2 checks used at download; provenance policy. |
+| M2 | `RerankProvider`, `ClassifyProvider` for `nli`; timing run extended to `rerank` and `nli` (MOD-063); gate 1 and 2 checks at download; provenance policy; the `nli` default chosen (open point 1). |
 | M3 | Catalog layers, live discovery, community catalog, scout, gates, bake-off, `model_list`, `model_bakeoff`, `model_assign`, adaptive selection with backfill and side-by-side re-embedding (sections 7, 9, 10). |
 | M4 | `anthropic` and `openai_compatible` text providers, credentials, Batch API, structured output, cost estimates and price handling; host-delegated work with `work_next` and `work_submit`. |
 | Later | `ner` with T4 (M5); `extract` and `summarize` with T5 (M6); `vision` with rich ingestion (M7). |
 
 ## 20. Open points
 
-1. **`nli` default.** The inputs name no concrete default model or measured latency for `nli`. Spec 08 (CFL-211) lists a DeBERTa-v3-base NLI cross-encoder (Apache-2.0 weights, training data unchecked) and larger candidates with non-commercial training data. The built-in catalog must pick one, record its training-data note as `unknown` until verified, and the timing run measures it. Under `strict` the role will fall back to level `free` until a model with documented training data is found.
-2. **Local `classify` model.** No permissive public dataset fits the query-shape taxonomy (research 05, 4.4). Whether a small local classifier model is shipped, or only rules plus the optional LLM, is for spec 05.
-3. **API embedders and rerankers beyond OpenAI-compatible endpoints.** Voyage and Cohere are recommended optional upgrades (research 03, 4, 5.4) but are not OpenAI-compatible. No adapter is specified here, and `rerank` has no API provider.
-4. **Host-delegated throughput.** No measurement exists of items per minute for a subagent. The lease, batch and warning defaults are `[CAL]`. The model name is self-reported by the subagent and cannot be verified by the server.
-5. **Reading an `ant auth login` profile.** The inputs do not say how a profile's credentials are read. The plugin should use the Anthropic SDK's own profile support if it has one; this needs confirming.
-6. **Cloud permission for host-delegated work.** D-039 speaks of a "cloud LLM provider". This spec applies it to host-delegated work because the subagent's model is a cloud model (MOD-030). The decision log should confirm this.
-7. **Adaptive backfill swap.** D-033 says a backfilled model is "swapped in once complete"; D-028 says an embedding switch swaps on approval. This spec follows D-028 (MOD-070, MOD-152), so the swap needs approval even for a backfill the plugin started itself.
-8. **MST-121 and LLM-role switches.** MST-121 marks an asset stale when its fingerprint changes. This spec, following D-028, keeps old LLM-generated artifacts valid with their original generator record after an LLM-role switch (MOD-151). Spec 01's artifact `status` enum has no value for "made by an earlier model"; the count is reported instead.
-9. **Strength order and speeds not measured.** `strength_rank` is curated, since vendor scores are not comparable across benchmarks (research 03, 3.1). ONNX or OpenVINO speeds for Granite R2, Qwen3-Reranker CPU latency and GPU and Apple speeds were not measured; the table in 2.1 for those profiles is a starting default only, until the timing run runs there.
-10. **Signing key custody.** Who holds the release key for the community catalog, and how the key rotates, is not settled.
-11. **Strict-provenance coverage.** Of the embedders in the research, only the Granite R2 family has a documented permissive training-data statement (research 03, 3.1). The static potion models' training-data status is unverified, so under `strict` the CPU floor may be keyword-only until a model is verified (MOD-073).
+1. **`nli` default and CPU latency.** No concrete default model or measured latency for `nli` exists in the inputs. Spec 08 (CFL-211) lists a DeBERTa-v3-base NLI cross-encoder (Apache-2.0 weights, training data unchecked) and larger candidates with non-commercial training data. A short research task and the M2 bake-off will choose the default. Until then the built-in `nli` catalog entry is provisional, with its training-data note `unknown`, and the timing run measures it (MOD-063).
+2. **Host-delegated throughput.** Items per minute for a subagent are unmeasured, so the lease, batch and warning defaults are `[CAL]`. The model name a subagent reports is self-reported and the server cannot verify it.
+3. **Estimated speeds.** Speeds for the `gpu-small`, `gpu-large` and `apple` profiles, for ONNX or OpenVINO Granite R2, for Qwen3-Reranker on CPU and for GLiNER are estimates or unmeasured (research 03, 14), so the defaults in 2.1 for those are starting values until the timing run measures them. `strength_rank` is curated because vendor scores are not comparable across benchmarks (research 03, 3.1).
+4. **Signing key custody.** Who holds the signing key for the community catalog, and how it rotates, is for the project owner to settle before the online catalog ships in M3 (MOD-106).
