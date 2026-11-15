@@ -18,7 +18,7 @@ file.
    same thing), fix stale cross-references, and commit.
 5. When all files exist, run the review pass at the end of this file.
 
-## State (keep this table current; last updated 2026-11-15, after the spec 09 revision landed)
+## State (keep this table current; last updated 2026-11-15, after the `nli` research landed)
 
 Update this table every time a sub-agent finishes, then commit.
 
@@ -26,11 +26,12 @@ Update this table every time a sub-agent finishes, then commit.
 |---|---|---|
 | `00-master-spec.md` | Written. Update it whenever a draft finds a shared definition missing. | none |
 | `01-data-model-and-provenance.md` | Drafted and revised (552 lines). Fields added for spec 03: `processing_fingerprint`, `parse_status`, `doc_properties`, `scope_hints`, ledger event `reprocessed`, artifact kind `figure_description`. | Reviewer pass |
-| `08-conflict-resolution.md` | Drafted and revised (490 lines). | Reviewer pass |
+| `08-conflict-resolution.md` | Drafted and revised (490 lines). Names the `nli` default by reference to spec 09; open points 5 and 6 settled. | Reviewer pass |
 | `03-ingestion.md` | Drafted and revised (528 lines, 141 requirements). | Reviewer pass |
 | `02-storage.md` | Dispatched 2026-11-15 with the brief below. An earlier run on 2026-11-14 left no file. | When it lands, check it against the needs table in its brief; then trim open point 2 of spec 01 |
-| `09-models-and-providers.md` | Drafted and revised (521 lines, 120 requirements). Open points left: the `nli` default, two calibration notes, and signing-key custody (an owner question below). | Name the `nli` default after the research task below; reviewer pass |
-| 04, 05, 06, 07, 10, 11, 12, 13, 14, 15, 16 | Not started. | Waves 3 to 8 below |
+| `09-models-and-providers.md` | Drafted and revised (120 requirements). The `nli` default is named in section 2.1 from research 08. Open points left are things only measurement or the owner can settle: `nli` CPU latency, host-delegated throughput, estimated GPU speeds, signing-key custody. | Reviewer pass |
+| `14-evaluation-and-telemetry.md` | Dispatched 2026-11-15 with the brief below plus the needs spec 09 places on it (MOD-133, MOD-142, MOD-144, MOD-145, MOD-152, MOD-158: test sets per role, quality with an interval, and exact meanings of "significantly better" and "not significantly worse"). | When it lands, settle its open points |
+| 04, 05, 06, 07, 10, 11, 12, 13, 15, 16 | Not started. | Waves 3 to 8 below |
 
 Things later files must pick up (already in the master spec unless noted):
 
@@ -66,13 +67,15 @@ Things later files must pick up (already in the master spec unless noted):
 
 ## Research still owed
 
-- **Default model for the `nli` role.** Dispatched 2026-11-15 to the
-  `researcher` agent (web only): compare small, CPU-usable
-  natural-language-inference models by licence of the weights, training data
-  and its licence, size, published accuracy and reported CPU latency. Output:
-  `docs/research/08-nli-models.md`. If that file is missing, dispatch again.
-  When it exists, name the default in specs 08 (CFL-211) and 09 (section 2.1,
-  open point 1, milestone M2).
+None. The `nli` research is done (`docs/research/08-nli-models.md`) and the
+default is named in spec 09, section 2.1 and cited from spec 08 (CFL-034,
+CFL-211, CFL-212). Its findings that later files must respect:
+
+- No three-way NLI model has a publisher statement of commercially usable
+  training data, so under the strict-provenance setting contradiction detection
+  runs at level `free`. Spec 15 and the setup skill in spec 11 should say so.
+- SNLI is share-alike and is not bundled as test data. Spec 14 must choose
+  `nli` test data with that in mind.
 
 ## Questions for the project owner
 
@@ -82,6 +85,11 @@ Collect these and raise them when the specification is presented for review.
   before the online catalog ships in M3.
 - The copyright line in `NOTICE` reads "The RetrellysRAG authors". Confirm or
   replace.
+- The default `nli` model was trained on share-alike data (SNLI, CC BY-SA 4.0).
+  Whether share-alike terms reach trained weights is a legal question the
+  research could not settle (research 08, section 3). The catalog discloses it,
+  as D-034 requires. Raise it with the legal review the IP register already
+  recommends.
 
 ## Wave order
 

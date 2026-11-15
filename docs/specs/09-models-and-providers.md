@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-14 |
+| Last changed | 2026-11-15 |
 | Implements decisions | D-004, D-023, D-028, D-033, D-034, D-035 |
 | Requirement prefix | `MOD` |
 | Depends on | 00 (master), 01 (generator record), 02 (job queue, vector files), 03 (sizing tokenizer), 04 (what tiers do with a role), 08 (`nli`, `judge`), 12 (configuration), 13 (budgets, jobs), 14 (bake-off tests), 15 (model-file safety, privacy, network policy) |
@@ -37,7 +37,9 @@ calls them `cpu16`, `gpu12`, `gpu24`, `apple`.
 | | Cheaper | none (hybrid fusion only) | MiniLM-class ONNX cross-encoder | gte-reranker-modernbert-base | granite-embedding-reranker-english-r2 |
 | | Stronger | bge-reranker-base (ONNX, opt-in precision mode) | Qwen3-Reranker-0.6B | Qwen3-Reranker-4B | Qwen3-Reranker-4B |
 | `ner` | Default, cheaper, stronger | spaCy `en_core_web_lg` / `en_core_web_sm` / GLiNER medium, on every profile | | | |
-| `nli` | Default | Provisional catalog entry, all profiles (open point 1) | | | |
+| `nli` | Default | `cross-encoder/nli-deberta-v3-xsmall` (ONNX int8; Apache-2.0; three-way output), on every profile | | | |
+| | Cheaper | none (spec 08 runs at detection level `free`, CFL-033), on every profile | | | |
+| | Stronger | `cross-encoder/nli-deberta-v3-base` (same licence and training data), suited to the GPU profiles; on `cpu` it is expected to fail spec 08's time check | | | |
 | `classify` | Default | Rules only in the first release (spec 05 owns them); optional LLM (2.2). A trained local classifier comes later, once enough labelled queries exist. | | | |
 
 Basis: research 03, sections 1.2, 3.4, 5.2, 5.3, 9. On the reference CPU, static
@@ -47,6 +49,18 @@ per pair, 149M-class rerankers about 760 ms `[LIT: research 03, 5.2]`; `en_core_
 runs at 10,014 words/s `[LIT: research 03, 9]`. GLiNER CPU speed is unmeasured, so the
 timing run (section 6) measures it. `ms-marco-MiniLM-L6` (37 ms per pair) is a catalog
 alternative to jina-reranker-v1-tiny-en (53 ms); its training data is a trap (section 11).
+
+Basis for `nli`: research 08. The default has published MNLI-mismatched accuracy of
+87.77 `[LIT: research 08, 2.1]` and ships an 87 MB int8 ONNX build. It was trained on
+SNLI (CC BY-SA 4.0) and MNLI, with no ANLI; its publisher makes no statement on
+commercial use of that data, so it is not `documented_commercial_ok` and is not
+available under `strict` (MOD-173). No source reports a CPU latency for any NLI model.
+The estimate for 40 sentence pairs on the reference CPU is 0.7 to 1.1 s in int8 and
+1.8 to 2.8 s in fp32 `[CAL]`, scaled from the reranker measurements (research 08,
+section 4); the timing run measures the real figure (MOD-063). The stronger model is
+estimated at 4 to 6 times slower `[CAL]`. Two-way fact-checking models are not
+candidates for this role: they cannot tell a contradiction from an unrelated pair
+(research 08, section 5).
 
 ### 2.2 LLM roles
 
@@ -347,7 +361,7 @@ Decision D-034. The plugin never bundles weights; the user downloads them.
 | MOD-172 | Whenever a model is selected, assigned, or offered for download, the plugin shows its `training_data_note` and `training_data_class`. An entry with `unknown` says so. |
 | MOD-173 | Under `strict`, only entries with `training_data_class = documented_commercial_ok` can be selected or assigned, including by the user. Roles with no eligible model fall back as in MOD-003; `rerank` falls back to hybrid fusion alone and `nli` to level `free` (CFL-212). |
 | MOD-174 | `training_data_class` is `documented_commercial_ok` only when the entry's `training_data_note` cites a publisher statement and its status is `verified`. Models are never inferred to be clean. |
-| MOD-175 | When `strict` is set, or a profile is changed under it, the plugin lists every role that loses its default model, with the fallback for each: `embed` the fastest eligible model or, with none, keyword-only retrieval (MOD-073); `rerank` hybrid fusion alone; `nli` level `free` (CFL-212); `ner` no entity graph from T4 until an eligible model exists. Expect a CPU-only machine to lose its default reranker and `nli` model, since the small candidates have permissive weights but non-commercial training data (D-034). The plugin says this before the setting takes effect and proceeds on approval. |
+| MOD-175 | When `strict` is set, or a profile is changed under it, the plugin lists every role that loses its default model, with the fallback for each: `embed` the fastest eligible model or, with none, keyword-only retrieval (MOD-073); `rerank` hybrid fusion alone; `nli` level `free` (CFL-212); `ner` no entity graph from T4 until an eligible model exists. Expect a CPU-only machine to lose its default reranker and `nli` model, since the small candidates have permissive weights but training data that is non-commercial, share-alike or undocumented (D-034; research 08, section 1). The plugin says this before the setting takes effect and proceeds on approval. |
 
 Licence and training-data traps found by the research (research 03, 1.4; research 05,
 4.4; CFL-211). The built-in catalog marks each:
@@ -360,7 +374,7 @@ Licence and training-data traps found by the research (research 03, 1.4; researc
 | Liquid LFM2 and later; Surya OCR weights | LFM Open License (commercial use only under US$10M annual revenue); Surya code is Apache-2.0 but its weights are restricted. |
 | ColPali v1.3, ColQwen2.5 | Adapters MIT, but the base model is under Gemma terms or the Qwen Research License. |
 | `cross-encoder/ms-marco-*` | Weights tagged Apache-2.0, trained on MS MARCO, which is non-commercial. IBM states it excluded MS MARCO for that reason from Granite. Needs counsel's review before it is a default. |
-| NLI models | Permissive weights but training data such as ANLI (CC BY-NC 4.0); a 7B fact-check model has CC BY-NC weights (CFL-211). |
+| NLI models | Permissive weights but training data such as ANLI (CC BY-NC 4.0); a 7B fact-check model has CC BY-NC weights (CFL-211). The default's own data (SNLI) is share-alike. Some small models with Apache-2.0 or MIT weights were trained on a dataset tagged CC BY-NC 4.0, or distilled from a teacher trained on ANLI (research 08, 2.2 and 3). |
 | Llama family; Qwen3.8-Max | Llama community licence, restricted by policy; Qwen3.8-Max has a custom licence while the 27B is Apache-2.0, so a family does not share one licence. |
 | jina-reranker-v1-tiny-en | Apache-2.0 weights; its own training-data terms were not verified (research 03, 5.3). |
 | Test data | MS MARCO, ContractNLI, SNLI (share-alike), Few-NERD (share-alike) and similar are not bundled (research 05, 4.4; spec 14). |
@@ -507,14 +521,14 @@ Spec 12 compiles these.
 | Milestone | What this spec delivers |
 |---|---|
 | M1 | `EmbeddingProvider` and `local` kind (model2vec, ONNX); the built-in catalog file read-only; role assignment for `embed`; hardware detection; the timing run for `embed`; download approval and the weight cache; fingerprints. Default is the static embedder; the adaptive pick is a fixed floor until M3. |
-| M2 | `RerankProvider`, `ClassifyProvider` for `nli`; timing run extended to `rerank` and `nli` (MOD-063); gate 1 and 2 checks at download; provenance policy; the `nli` default chosen (open point 1). |
+| M2 | `RerankProvider`, `ClassifyProvider` for `nli`; timing run extended to `rerank` and `nli` (MOD-063); gate 1 and 2 checks at download; provenance policy; the `nli` default of section 2.1, confirmed by the timing run and a bake-off (open point 1). |
 | M3 | Catalog layers, live discovery, community catalog, scout, gates, bake-off, `model_list`, `model_bakeoff`, `model_assign`, adaptive selection with backfill and side-by-side re-embedding (sections 7, 9, 10). |
 | M4 | `anthropic` and `openai_compatible` text providers, credentials, Batch API, structured output, cost estimates and price handling; host-delegated work with `work_next` and `work_submit`. |
 | Later | `ner` with T4 (M5); `extract` and `summarize` with T5 (M6); `vision` with rich ingestion (M7). |
 
 ## 20. Open points
 
-1. **`nli` default and CPU latency.** No concrete default model or measured latency for `nli` exists in the inputs. Spec 08 (CFL-211) lists a DeBERTa-v3-base NLI cross-encoder (Apache-2.0 weights, training data unchecked) and larger candidates with non-commercial training data. A short research task and the M2 bake-off will choose the default. Until then the built-in `nli` catalog entry is provisional, with its training-data note `unknown`, and the timing run measures it (MOD-063).
+1. **`nli` CPU latency and input limit.** The default is named in section 2.1 from research 08, but no source reports a CPU latency for any NLI model, so the figures in section 2.1 are estimates. The research also could not confirm the default's maximum input length (512 tokens assumed) or that its int8 build runs on the reference CPU. The timing run (MOD-063) and the M2 bake-off settle all three. Whether share-alike training data (SNLI) affects trained weights is a legal question the research did not resolve; the catalog records it in the training-data note.
 2. **Host-delegated throughput.** Items per minute for a subagent are unmeasured, so the lease, batch and warning defaults are `[CAL]`. The model name a subagent reports is self-reported and the server cannot verify it.
 3. **Estimated speeds.** Speeds for the `gpu-small`, `gpu-large` and `apple` profiles, for ONNX or OpenVINO Granite R2, for Qwen3-Reranker on CPU and for GLiNER are estimates or unmeasured (research 03, 14), so the defaults in 2.1 for those are starting values until the timing run measures them. `strength_rank` is curated because vendor scores are not comparable across benchmarks (research 03, 3.1).
 4. **Signing key custody.** Who holds the signing key for the community catalog, and how it rotates, is for the project owner to settle before the online catalog ships in M3 (MOD-106).
