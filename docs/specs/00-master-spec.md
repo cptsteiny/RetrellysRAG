@@ -178,7 +178,8 @@ retrellysrag/
 | **Date candidate** | One date found for a source version, with its kind, where it was found, and a confidence. |
 | **Ledger** | The permanent per-corpus record of every source version ever ingested and what happened to it. |
 | **Index epoch** | A per-corpus counter that increases on every change visible to queries. |
-| **Derived artifact** | Anything produced from chunks by computation or a model: context prefix, entity, relation, community, community report, claim, corpus card. |
+| **Graph generation** | A per-corpus counter that increases whenever the entity graph changes. A process rebuilds its in-memory view of the graph only when this changes (spec 02). |
+| **Derived artifact** | Text produced from chunks by computation or a model and kept with a record of what made it: context prefix, table summary, figure description, entity description, relation, community report, corpus card. Graph structure with no text of its own (entity nodes, communities) is held in the graph tables, not as artifacts (spec 04). |
 | **Derivation link** | A record that a derived artifact was built from a given chunk or artifact. |
 | **Evidence item** | One returned unit of a query result, with its citation. |
 | **Evidence package** | The complete result of a query: evidence items, conflicts, confidence, notices. |
@@ -321,6 +322,7 @@ A role is a job a model does. Each role is assigned a model in configuration (sp
 | `nli` | Contradiction detection between passages | Classifier |
 | `ner` | Entity recognition for the T4 graph | Tagger |
 | `classify` | Query-shape classification | Small classifier, optionally an LLM |
+| `query_assist` | Short LLM steps inside a query: phrasings, hop queries, sub-queries, relevance tests, report ratings, follow-up questions (spec 04) | LLM, short calls, many per deep query |
 | `prefix` | Context prefixes (T3) | LLM, high volume |
 | `extract` | Entity and relation extraction (T5) | LLM, high volume |
 | `summarize` | Community reports, map and reduce steps | LLM, low volume |

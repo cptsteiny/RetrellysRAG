@@ -108,7 +108,7 @@ Conventions. `chunk_seq` is an `INTEGER PRIMARY KEY AUTOINCREMENT` on `chunks`, 
 | Table | Primary key | Logical fields | Physical additions | Indexes |
 |---|---|---|---|---|
 | `corpus_meta` | `key` | Master 5, 7, 9.4 | Rows: `schema_version`, `min_compatible_version`, `corpus_uid`, `corpus_id`, `created_at`, `sizing_tokenizer` (name, file sha256; MST-127), `embed_assignment` (json), `embed_fingerprint` (MOD-240) | none |
-| `index_epoch` | `id` (check `id = 1`) | MST-123 | `epoch` (starts at 1), `changed_at`, `last_reason` | none |
+| `index_epoch` | `id` (check `id = 1`) | MST-123 | `epoch` (starts at 1), `changed_at`, `last_reason`, `graph_generation` (starts at 0, STO-154) | none |
 | `corpus_settings` | `key` | Specs 07, 12 | `value_json`, `updated_at`. The corpus configuration layer: tier, switches, `store_originals`, `history_searchable`, source roots | none |
 | `sources` | `source_id` | Spec 01 2.1 | `removed_by_user` (ING-044) | unique `canonical_uri`; `status` |
 | `source_versions` | `source_version_id` | Spec 01 2.1 (incl. `processing_fingerprint`, `parse_status`, `searchable`, `original_state`) | `ingest_state` (ING-002: `acquired`, `processed`, `indexed`, `recorded`, `failed`; `discovered` lives only in checkpoints); `parse_status` also allows `no_text` (ING-153). FK `source_id` | (`source_id`, `status`); `content_sha256`; (`status`, `superseded_at`); `processing_fingerprint` where `status = 'current'` |
@@ -123,9 +123,9 @@ Conventions. `chunk_seq` is an `INTEGER PRIMARY KEY AUTOINCREMENT` on `chunks`, 
 | `tables` | (`source_version_id`, `table_id`) | ING-140 | `n_rows`, `n_cols`, `page`, box `x0` to `y1`, `coord_origin`, `unit`, `caption`; meaning: spec 03 | none |
 | `table_cells` | (`source_version_id`, `table_id`, `row_idx`, `col_idx`), without rowid | ING-140 | `row_span`, `col_span`, `text`, `header_kind` (`none`, `column`, `row`), `page`, box. FK to `tables` | none |
 | `figures` | (`source_version_id`, `figure_id`) | ING-150 | `page`, box, `coord_origin`, `unit`, `caption`, `chunk_seq` (the figure chunk), `crop_sha256`, `crop_bytes`, `crop_format` | `crop_sha256` |
-| `derived_artifacts` | `artifact_id` | Spec 01 8.1 | Generator record flattened: `generator_kind`, `provider`, `model`, `model_version`, `prompt_sha256`, `parameters_json`, `code_version`, `generator_fingerprint` | (`kind`, `status`); `input_fingerprint` |
+| `derived_artifacts` | `artifact_id` | Spec 01 8.1 | `artifact_seq` (unique integer, never reused; STO-108). Generator record flattened: `generator_kind`, `provider`, `model`, `model_version`, `prompt_sha256`, `parameters_json`, `code_version`, `generator_fingerprint` | (`kind`, `status`); `input_fingerprint` |
 | `derivation_links` | (`artifact_id`, `input_kind`, `input_id`, `role`), without rowid | Spec 01 8.1 | FK to `derived_artifacts` | (`input_kind`, `input_id`) for DAT-143 |
-| `graph_nodes` | `node_id` INTEGER | Spec 04 | `node_kind`, `ref` (an `entity_id` or `chunk_seq`), `body_json` | (`node_kind`, `ref`) |
+| `graph_nodes` | `node_id` INTEGER | Spec 04 | `node_kind`, `ref` (an `entity_id`, a `chunk_seq` or a community key; spec 04, section 8.1), `body_json` | (`node_kind`, `ref`) |
 | `graph_edges` | `edge_id` INTEGER | Spec 04 | `src`, `dst`, `edge_kind`, `weight`, `chunk_seq` (null), `artifact_id` (null) | (`src`, `edge_kind`); (`dst`, `edge_kind`); `chunk_seq` |
 | `chunk_fts`, `chunk_trgm` | rowid = `chunk_seq` | Section 6 | FTS5 virtual tables (the second optional) | n/a |
 | `embedding_spaces` | `model_fingerprint` | MOD-240, MOD-152 | `state` (`building`, `active`, `retired`), `dim`, `db_dtype`, `fingerprint_json`, `file_name`, `file_generation`, `created_at`, `retired_at` | none |
@@ -139,6 +139,8 @@ Conventions. `chunk_seq` is an `INTEGER PRIMARY KEY AUTOINCREMENT` on `chunks`, 
 | `conflict_observations` | `conflict_id` | CFL 12.2 | `state`, `first_seen`, `last_seen`, `seen_count`, `body_json` | `state`; `last_seen` |
 | `rulings`, `ruling_members` | `ruling_id`; (`ruling_id`, `text_sha256`), without rowid | CFL 12.4 | `conflict_id`, `state`, `created_at`, `body_json` (all 12.4 fields); members for lookup by hash | `conflict_id`; `state`; `text_sha256` |
 | `pair_verdicts` | (`hash_a`, `hash_b`, `detector`, `model_fingerprint`, `level`), without rowid | CFL 12.5 | `hash_a` < `hash_b`; `label`, `probabilities_json`, `rule_hits_json`, `judge_type`, `scored_at` | `scored_at` |
+| `llm_cache` | `cache_key` (hex) | Spec 04, TIR-276 | `kind`, `model_fingerprint`, `value_json`, `created_at`, `last_used_at` | `last_used_at` |
+| `llm_cache_inputs` | (`cache_key`, `text_sha256`), without rowid | Spec 04, TIR-276 | The text hash of each chunk an entry was computed from. FK to `llm_cache`, deleting with it | `text_sha256` |
 | `golden_queries` | `golden_id` | Spec 14 5.1 | `status`, `answerable`, `review`, `created_at`, `body_json` (the other 5.1 fields) | `status` |
 | `golden_entries` | (`golden_id`, `entry_no`), without rowid | Spec 14 5.1 (`gold`), 5.4 | `source_id`, `content_sha256`, `span_start`, `span_end`, `grade`, `state`, `body_json`. FK to `golden_queries` | `source_id` |
 | `eval_records` | `record_id` INTEGER | Spec 14 section 7.2 | `kind` (named by spec 14, for example a signal validation), `subject`, `created_at`, `stale`, `body_json` | (`kind`, `subject`, `created_at`) |
@@ -181,6 +183,7 @@ Five columns give spec 04 per-field weights through `bm25(chunk_fts, w1, ..., w5
 | STO-093 | **Rows in the ingestion transaction.** A chunk that becomes `indexed` gets one row with `rowid = chunk_seq`. A chunk that stops being `indexed` is removed with `DELETE FROM chunk_fts WHERE rowid = ?`. A changed prefix replaces the row (delete, insert) in the transaction that makes the artifact valid. A keyword row exists if and only if the chunk is `indexed` and `index.lexical` is on. |
 | STO-094 | The optional trigram table `chunk_trgm` (`data.keyword.trigram`, default false; one column `body`, `detail = none`) serves substring and `LIKE '%JSONDecodeError%'` lookups and is written and deleted like `chunk_fts`. Measured `[LIT]`: 146 MB and 13.3 s, 70 MB with `detail = none`; `LIKE` 0.20 ms, `decoder` 2.6 ms. |
 | STO-095 | Keyword search returns `chunk_seq` and `bm25` rank; storage maps `chunk_seq` to `chunk_id` and applies SQL filters (source, `as_of`, corpus settings) through `chunks` and `chunk_placements`. Only `chunk_fts` is recreated by `rebuild_keyword_index` (STO-283); a schema change to it is a migration that rebuilds. |
+| STO-096 | **Derived artifacts in the keyword index.** An artifact of a kind spec 04 names as indexable (TIR-029, TIR-220, 9.5) has one `chunk_fts` row while its status is `valid`, under its index id (STO-108): `heading` and `body` as spec 04 builds them, the other columns empty. The row is written in the transaction that makes the artifact `valid` and deleted in the one that makes it `stale` or `tombstoned` (spec 01, section 9, steps 5 to 7). |
 
 ## 7. Embeddings in SQLite
 
@@ -192,7 +195,10 @@ Five columns give spec 04 per-field weights through `bm25(chunk_fts, w1, ..., w5
 | STO-103 | **Orphaning.** When a chunk stops being `indexed`, the same transaction sets `orphaned_at` on its `embeddings` rows (all spaces) rather than deleting them, and the file row is tombstoned afterwards (STO-115). `collect_orphans` deletes an orphan older than `data.vectors.reuse_grace_hours` (24 `[CAL]`; 0 deletes at once and disables reuse). An orphan is no index entry for DAT-170: no search reads it and the audit ignores rows with `orphaned_at` set. |
 | STO-104 | All writes to `embeddings` and `embedding_spaces` come from the lease holder. The embed job writes one transaction per embedded batch (batch size: spec 04), which raises the epoch (MST-123). Rebuilds read in batches of `data.vectors.rebuild_batch_rows` (50,000 `[CAL]`). |
 | STO-105 | `truncated` is set on a row embedded from the first `max_input_tokens` tokens only (MOD-154). `coverage(fingerprint)` returns: indexed chunks; chunks with a non-orphan row; rows and live rows in the file; delta rows (STO-120); truncated rows; share embedded. `corpus_info` and `status` show it (ING-253). Chunks wanting a vector are those `indexed` with no non-orphan row for the fingerprint, found by index with no read of `vector`. |
+| STO-106 | `get_vectors(fingerprint, index_ids)` returns the stored non-orphan vectors of the named space as float32, read from `embeddings` by index. Spec 08 uses it for the cosine test between evidence pairs (CFL section 4.2). A missing vector is reported as missing, never computed. |
 | STO-107 | Deleting an `embedding_spaces` row (a retired space removed on request, spec 13) deletes its `embeddings` rows in batches, its file generations, and its `ann_indexes` rows and files. The `active` space cannot be deleted. |
+| STO-108 | **Index ids.** Keyword rows, `embeddings` rows, vector-file ids, `allowed` sets and search results are keyed by an index id, a signed 64-bit integer. A chunk's index id is its `chunk_seq`. An indexable artifact's index id is `2^62 + artifact_seq`. Wherever sections 6 to 9 say `chunk_seq` for one of these, an artifact's index id is equally valid; -1 stays the tombstone. `CorpusStore` resolves an index id to a `chunk_id` or an `artifact_id`. An artifact's vector follows the rules of a chunk's: embedded by the embed job, orphaned when the artifact stops being `valid`, reusable by index-text hash. The STO-105 coverage counts chunks and indexable artifacts separately. |
+| STO-109 | `add` for an index id that already has a non-orphan row in the space replaces it: the old row is deleted in the same transaction and its file row tombstoned afterwards (STO-115). Until that transaction the old vector keeps serving, so a chunk whose index text changed stays findable (TIR-063). |
 
 ## 8. Vector files
 
@@ -278,7 +284,8 @@ An accelerator for corpora where exact search is too slow or the matrix will not
 | STO-150 | The epoch is `index_epoch.epoch`, 1 at creation, and only increases. Restore and import set it above any value the corpus held on this machine (spec 13 passes the old value). |
 | STO-151 | **Raising.** `bump_epoch(reason)` runs `UPDATE index_epoch SET epoch = epoch + 1, changed_at = ?, last_reason = ?` inside the same write transaction as the change it reports, so neither can commit without the other. It is raised by: a committed document (ING-297), propagation, an embedding batch (STO-104), a generation swap or space activation, an index built or dropped, and a `corpus_settings` write the caller flags as affecting queries (specs 07 and 12 classify keys). |
 | STO-152 | A reader reads the epoch inside its query's read transaction (STO-052). The epoch in the evidence package (MST-088) is that of the snapshot the results came from. |
-| STO-153 | **Noticing.** A process keeps the epoch of its last query per corpus. At the next query, if the epoch differs, it drops what it derived from the old state: result-cache entries, the cached graph projection (spec 04), a mapped vector generation if the generation changed, and prepared plans. The check is one primary-key lookup; no process polls. |
+| STO-153 | **Noticing.** A process keeps the epoch of its last query per corpus. At the next query, if the epoch differs, it drops what it derived from the old state: result-cache entries, a mapped vector generation if the generation changed, prepared plans, and what spec 04 lists (TIR-275). Anything derived from the graph is dropped only when the graph generation also changed (STO-154). The check is one primary-key lookup; no process polls. |
+| STO-154 | **Graph generation.** `index_epoch.graph_generation` increases by one in every transaction that changes `graph_nodes` or `graph_edges`, together with the epoch. It lets a process keep its graph projection across epoch changes that did not touch the graph, such as each batch of an embedding backfill. It is read in the same lookup as the epoch. |
 
 ## 12. Jobs and the worker lease
 
@@ -387,7 +394,7 @@ The defaults are embedded. A server-class backend implements the same `Protocol`
 | `Registry` | `list_corpora`, `get_corpus`, `register`, `unregister`, `set_state`, repositories for profiles, groups, rulings, conflict observations, pending approvals, audit, ledger and budgets, snapshots; `rediscover_corpora`; `resolve_data_home`, `check_path`, `corpus_dir`, `cache_dir` | `registry.db` | none |
 | `CorpusStore` | `open(corpus, mode)`, `read()` and `write()` transaction contexts, `settings`, `meta`, `epoch`, `bump_epoch`, repositories per entity group (sources, versions, texts, chunks, placements, tables, figures, artifacts, graph, conflicts, rulings, verdicts), `copy_consistent`, `disk_usage`, `corpus_counts` | `corpus.db` | A server database |
 | `KeywordIndex` | `add(chunk_seq, fields)`, `remove(chunk_seqs)`, `search(query, filters, weights, limit)`, `trigram_search`, `count`, `rebuild` | `chunk_fts` | tantivy, server full text |
-| `VectorIndex` | `ensure_space`, `add(rows)`, `find_vector`, `copy_vector`, `orphan`, `tombstone`, `search_dense(fingerprint, vector, k, allowed)`, `coverage`, `build_beside`, `activate_space`, `abort_build`, `delete_space`, `rebuild`, `compact` | `embeddings` plus mapped file | LanceDB, pgvector, Qdrant |
+| `VectorIndex` | `ensure_space`, `add(rows)`, `find_vector`, `copy_vector`, `get_vectors`, `orphan`, `tombstone`, `search_dense(fingerprint, vector, k, allowed)`, `coverage`, `build_beside`, `activate_space`, `abort_build`, `delete_space`, `rebuild`, `compact` | `embeddings` plus mapped file | LanceDB, pgvector, Qdrant |
 | `ApproxIndex` | `offer`, `build`, `check_recall`, `search`, `drop` | usearch (optional) | LanceDB |
 | `OriginalsStore` | `put(stream)`, `open(hash)`, `exists`, `purge(hashes)`, `list(exclude_secret)`, `usage` | Directory | Object storage |
 | `JobQueue` | `enqueue`, `claim_next`, `checkpoint`, `set_control`, `finish`, `requeue_orphaned`, `list`, `get`, `dead_letters`, `purge_finished`; work items: `add_items`, `lease_batch`, `sweep_expired`, `accept`, `reject`, `counts` | Corpus tables | Server queue |
@@ -466,7 +473,7 @@ All under `data` or `hardware` (spec 12 compiles them).
 | M0 | Data home and path checks (STO-010 to STO-019); registry (except tables of later specs); corpus database connections, base tables through `derived_artifacts` and `derivation_links`, `index_epoch`; migrations (section 14); jobs, checkpoints, run reports, dead letters, worker lease and the standalone worker (section 12); consistency checks; `copy_consistent`; originals store; query-log file rules |
 | M1 | `chunk_fts` and identifier splitting; `tables`, `table_cells`; `golden_queries`, `golden_entries`, `eval_records` and the `evals/` directory (spec 14); `embedding_spaces`, `embeddings`, vector files, search, coverage, rebuild, compaction, reuse (sections 6 to 8); orphan collection; `disk_usage`; the `[CAL]` benchmarks (STO-340) |
 | M2, M3 | `conflict_observations`, `rulings`, `ruling_members`, `pair_verdicts` in both databases (M2); `build_beside`, `activate_space`, retire and rollback (STO-124, M3) |
-| M4 | `work_items` and the lease and accept transactions (STO-169) |
+| M4 | `work_items` and the lease and accept transactions (STO-169); `llm_cache` and `llm_cache_inputs` |
 | M5, M6 | `graph_nodes`, `graph_edges` and their migrations (M5); additions for entity merging, communities and reports (M6) |
 | M7 | `figures` and crops; the approximate index (section 9); hardened registration of external paths |
 
@@ -490,6 +497,10 @@ All under `data` or `hardware` (spec 12 compiles them).
 | LLM-written summaries apart from graph nodes and edges | MST-142 | `derived_artifacts`; `graph_*` hold no summary text |
 | Pending approvals | MST-133 | `pending_approvals`, STO-032 |
 | Snapshot and export primitive; disk usage by category | Spec 13 | STO-300, STO-301 |
+| Keyword rows and vectors for indexable derived artifacts | Spec 04, TIR-029, TIR-220 | STO-096, STO-108 |
+| Replacing a vector when index text changes; reading stored vectors | Spec 04, TIR-063; spec 08, section 4.2 | STO-109; STO-106 |
+| A graph generation counter apart from the index epoch | Spec 04, TIR-142, TIR-275 | STO-154 |
+| A table for the query-time LLM cache | Spec 04, TIR-276 | `llm_cache`, `llm_cache_inputs` (section 5) |
 | Golden queries in the corpus database, so snapshot, export and deletion carry them | Spec 14, EVL-073 | `golden_queries`, `golden_entries` (section 5) |
 | Signal-validation records per corpus; run reports as files in the corpus directory | Spec 14, section 7.2 and EVL-155 | `eval_records` (section 5); `evals/` (section 2) |
 | The query log refers to a corpus by `corpus_uid` and to evidence by `chunk_id` | Spec 14, section 2.1 | STO-270 |
@@ -502,6 +513,6 @@ All under `data` or `hardware` (spec 12 compiles them).
 4. **Corpus configuration layer.** Master section 10 names a corpus layer but no file. Storage places it in `corpus_settings` so it travels with export and snapshots. Specs 07 and 12 must confirm and say which keys affect queries (STO-151).
 5. **Vector normalization.** Settled: spec 09's catalog `normalize` field describes the provider's output only; storage always normalizes (STO-100). A model whose publisher intends un-normalized dot-product ranking is therefore ranked by cosine.
 6. **Unmeasured platform behaviour.** The atomicity of the 32-byte counter write as seen by a mapped reader (STO-111), the lock library's handling of lock files on release and across threads (STO-193), and unlinking a mapped generation on each system come from documentation and general platform knowledge, not from the research. M0 and M1 carry tests for them.
-7. **Cache tables.** Storage reserves none. Spec 01 propagation step 8 sets the rule: LLM output is held as derived artifacts, and any cache a spec adds (the result cache of spec 05, any cache of spec 04) is keyed on the index epoch or on the content hashes of its inputs. Such a cache follows the pair-verdict rule (deletable at any time, no dependents) and its owner lists it among the `empty_tables` choices (STO-300).
+7. **Cache tables.** Settled for spec 04: its query-time LLM cache is `llm_cache` with `llm_cache_inputs`, and propagation deletes entries whose inputs include a lost chunk (spec 01, section 9, step 8). Still owed: spec 05 defines its result cache, keyed on the index epoch. Every cache follows the pair-verdict rule (deletable at any time, no dependents) and is among the `empty_tables` choices (STO-300).
 8. **Unmeasured figures and builds.** The `dbstat` virtual table (STO-301) depends on the SQLite build and was not checked on the uv-managed interpreter. Vector file rebuild time, `VACUUM INTO` time and space on a multi-gigabyte corpus, total `corpus.db` size at 1M chunks and keyword query time at 1M chunks are estimates. The research measured exact search, multi-process SQLite and the keyword experiment on synthetic or code data only, on a shared machine.
 9. **Plugin data directory.** How the host exposes the plugin's own data directory (STO-019) is for spec 11. STO-019 states the caches-only rule and the fallback.

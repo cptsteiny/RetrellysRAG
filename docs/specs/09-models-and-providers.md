@@ -66,7 +66,7 @@ candidates for this role: they cannot tell a contradiction from an unrelated pai
 
 | Role | Default (provider `anthropic`) | Cheaper | Stronger |
 |---|---|---|---|
-| `prefix`, `extract`, `classify` (LLM option), `vision` | Claude Haiku 5.5 (`claude-haiku-5-5`) | gpt-5-nano ($0.05 / $0.40 per million tokens) or a free tier | None given by research; a bake-off decides |
+| `prefix`, `extract`, `classify` (LLM option), `query_assist`, `vision` | Claude Haiku 5.5 (`claude-haiku-5-5`) | gpt-5-nano ($0.05 / $0.40 per million tokens) or a free tier | None given by research; a bake-off decides |
 | `summarize`, `synthesize`, `judge`, `eval_judge` | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | Claude Haiku 5.5 (not for `eval_judge`) | Claude Opus 5.5 (research names it for adjudication only) `[LIT: research 03, 1.2]` |
 
 Local LLM option, query-time roles first (research 03, 1.2, 6.4): `cpu` Gemma 4 E4B or
@@ -92,7 +92,7 @@ protocols and the dataclasses they return (MST-041).
 | `EmbeddingProvider` | `embed(texts, kind)` with `kind` in `query`, `document`; returns float32 matrix and token counts. `info()` returns dimensions, input limit, fingerprint. | `embed` |
 | `RerankProvider` | `rerank(query, passages)` returns one score per passage. | `rerank` |
 | `ClassifyProvider` | `classify(items, task)`: `task` is `nli` (pairs to label and score), `ner` (text to entity spans), or `shape` (query to shape). | `nli`, `ner`, `classify` |
-| `TextProvider` | `generate(request)`: system, messages, output schema or none, max tokens, cache hints; returns text, parsed object, usage (input, output, cached tokens), cost. `submit_batch(requests)` and `poll_batch(id)` where supported. | `prefix`, `extract`, `summarize`, `judge`, `synthesize`, `eval_judge`, `classify` |
+| `TextProvider` | `generate(request)`: system, messages, output schema or none, max tokens, cache hints; returns text, parsed object, usage (input, output, cached tokens), cost. `submit_batch(requests)` and `poll_batch(id)` where supported. | `prefix`, `extract`, `summarize`, `judge`, `synthesize`, `eval_judge`, `classify`, `query_assist` |
 | `VisionProvider` | `describe(images, prompt, schema)`: as `generate` with image inputs. | `vision` |
 
 | Provider kind | Protocols it can back | Notes |

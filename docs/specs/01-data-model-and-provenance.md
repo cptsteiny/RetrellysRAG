@@ -296,7 +296,7 @@ version and parser version are unchanged.
 | Entity | Field | Type | Meaning |
 |---|---|---|---|
 | derived artifact | `artifact_id`, `corpus_uid` | ids | |
-| | `kind` | enum | `context_prefix`, `table_summary`, `figure_description`, `entity`, `relation`, `community`, `community_report`, `corpus_card`. |
+| | `kind` | enum | `context_prefix`, `table_summary`, `figure_description`, `entity`, `relation`, `community_report`, `corpus_card`. `entity` and `relation` artifacts hold LLM-written descriptions (T5). Entity nodes and communities themselves are graph rows, not artifacts (spec 04, section 8.1). |
 | | `text`, `text_sha256` | text, hex | `text` is null after tombstoning. |
 | | `generator` | record | Below. |
 | | `input_fingerprint` | hex | SHA-256 over the sorted (`input_id`, `input_hash`) of all links, plus the generator fingerprint. |
@@ -308,7 +308,7 @@ version and parser version are unchanged.
 | | `parameters`, `code_version` | map, text | For example temperature, maximum tokens, resolution; plugin version. |
 | derivation link | `artifact_id`, `input_kind`, `input_id` | | `input_kind` is `chunk` or `artifact`. |
 | | `input_hash` | hex | `text_sha256` of the input at derivation time. |
-| | `role` | enum | `support` (grounds the artifact), `context` (shown to the generator but not what the artifact states), `member` (community member). |
+| | `role` | enum | `support` (grounds the artifact), `context` (shown to the generator but not what the artifact states), `member` (links a community report to the `entity` artifacts of its community's members). |
 | | `support_start`, `support_end` | integer, null | Offsets inside the input chunk's `text`, 0-based. |
 
 A `table_summary` is grounded in the row-group chunks of its table through
@@ -350,11 +350,12 @@ trigger invalidation.
    A lost `context` input sets `stale` when support remains.
 7. Repeat 5 and 6 for artifacts whose inputs include an artifact just changed, until no
    artifact is added. The closure uses a recursive query over links.
-8. Invalidate caches holding old content by raising the index epoch (MST-123), on
-   which every result-cache entry is keyed. LLM output is held only as derived
-   artifacts (context prefixes, summaries, reports), which steps 5 to 7 have already
-   handled. Any other cache a spec adds is keyed on the index epoch or on the content
-   hashes of its inputs, so it never needs purging here.
+8. Invalidate caches holding old content. Raise the index epoch (MST-123), on which
+   every result-cache entry is keyed. Delete the entries of the query-time LLM cache
+   (spec 04, TIR-276) whose inputs include a lost chunk. LLM-written text that can be
+   returned as evidence is held only as derived artifacts (context prefixes,
+   descriptions, reports), which steps 5 to 7 have already handled. Any other cache a
+   spec adds is keyed on the index epoch or on the content hashes of its inputs.
 9. Delete chunk rows with no placement left in a retained version (DAT-011).
 10. Write the ledger event with the counts of artifacts staled and tombstoned. Commit.
 11. Enqueue regeneration for stale artifacts per the corpus's lazy or eager mode. Paid
