@@ -18,7 +18,7 @@ file.
    same thing), fix stale cross-references, and commit.
 5. When all files exist, run the review pass at the end of this file.
 
-## State (keep this table current; last updated 2026-11-14, after the spec 03 draft)
+## State (keep this table current; last updated 2026-11-15, after the spec 09 revision landed)
 
 Update this table every time a sub-agent finishes, then commit.
 
@@ -28,8 +28,8 @@ Update this table every time a sub-agent finishes, then commit.
 | `01-data-model-and-provenance.md` | Drafted and revised (552 lines). Fields added for spec 03: `processing_fingerprint`, `parse_status`, `doc_properties`, `scope_hints`, ledger event `reprocessed`, artifact kind `figure_description`. | Reviewer pass |
 | `08-conflict-resolution.md` | Drafted and revised (490 lines). | Reviewer pass |
 | `03-ingestion.md` | Drafted and revised (528 lines, 141 requirements). | Reviewer pass |
-| `02-storage.md` | Being drafted. | When it lands, send it the needs of spec 03 (its section 22): tables for the table cell grid, figure crops, the dead-letter list, and the `processing_fingerprint` and `parse_status` columns |
-| `09-models-and-providers.md` | Drafted (556 lines, 118 requirements); revision in progress to settle its open points. | Confirm the revision landed; name the `nli` default after the research task below; reviewer pass |
+| `02-storage.md` | Dispatched 2026-11-15 with the brief below. An earlier run on 2026-11-14 left no file. | When it lands, check it against the needs table in its brief; then trim open point 2 of spec 01 |
+| `09-models-and-providers.md` | Drafted and revised (521 lines, 120 requirements). Open points left: the `nli` default, two calibration notes, and signing-key custody (an owner question below). | Name the `nli` default after the research task below; reviewer pass |
 | 04, 05, 06, 07, 10, 11, 12, 13, 14, 15, 16 | Not started. | Waves 3 to 8 below |
 
 Things later files must pick up (already in the master spec unless noted):
@@ -60,15 +60,19 @@ Things later files must pick up (already in the master spec unless noted):
   machine by the user's choice of agent, and that a `local_only` corpus is never
   sent by the plugin to any model it does not run locally, host-delegated work
   included (spec 09, MOD-030).
+- Spec 07's `corpus_configure` must add and remove a `source` authority rule
+  (CFL-111), which is how one source is tagged by hand. No separate tagging tool
+  is added (spec 08 open point 5).
 
 ## Research still owed
 
-- **Default model for the `nli` role.** No research report covers
-  contradiction-detection models in depth. Dispatch the `researcher` agent
-  (web only) to compare small, CPU-usable natural-language-inference models:
-  licence of the weights, training data and its licence, size, published
-  accuracy, reported CPU latency. Output: `docs/research/08-nli-models.md`.
-  Then name the default in specs 08 and 09.
+- **Default model for the `nli` role.** Dispatched 2026-11-15 to the
+  `researcher` agent (web only): compare small, CPU-usable
+  natural-language-inference models by licence of the weights, training data
+  and its licence, size, published accuracy and reported CPU latency. Output:
+  `docs/research/08-nli-models.md`. If that file is missing, dispatch again.
+  When it exists, name the default in specs 08 (CFL-211) and 09 (section 2.1,
+  open point 1, milestone M2).
 
 ## Questions for the project owner
 
@@ -100,6 +104,45 @@ Each brief lists the decisions implemented, the extra inputs, and the scope. Add
 to every dispatch: "Follow docs/prompts/agent-spec-writer.md exactly. Read the
 spec files already written that this file depends on. Aim for 500 lines or
 fewer."
+
+### 02 - storage (`STO`)
+
+Decisions: D-005, D-025, D-029, D-031, the data-home layout in D-038, and the
+storage side of D-016 and D-017.
+Inputs: research 04 (sections 6, 7, 8.1, 8.5, 9, 10.3, 11, 12.1, 12.4, 12.5, 13,
+14); specs 01, 03 (sections 9, 13, 14, 15, 22), 08 (section 12), 09 (sections 4,
+10.3, 12, 15).
+
+Scope: the data home (tree, default location per platform, a corpus registered
+at another path); the registry database; the corpus database (connection
+settings, transaction discipline, the table catalogue with keys and indexes,
+citing spec 01 for logical fields); the keyword index (FTS5 settings, field
+columns, code identifiers); embeddings in SQLite and the memory-mapped vector
+file (layout, rebuild, append, deletion and compaction, replacement while
+mapped on Windows, exact search with measured latency, a second file beside the
+current one and the `retired` state, the `truncated` flag); the optional
+approximate index; the originals store, figure crops and extracted text; the
+index epoch; the job queue and worker lease (heartbeat, lapse, takeover steps,
+file-lock library); multi-process rules; migrations; storage rules for the
+query-log database; integrity checks and rebuilds; the point-in-time copy and
+disk-usage primitives spec 13 uses; the storage `Protocol`s; size and speed
+expectations; configuration keys under `data`; milestones (M0 foundation, M1
+keyword and vector, M5 and M6 graph tables, M7 approximate index).
+
+Needs already placed on this file, each to be met by a requirement:
+
+| From | Need |
+|---|---|
+| Spec 01, open point 2 | Store the index epoch; remove chunks from all indexes atomically inside the change-propagation transaction; compact the vector file; give meaning to `storage_ref`. |
+| Spec 03, section 22 | The table cell grid, figure crops, the dead-letter list across runs, the `processing_fingerprint` and `parse_status` columns. |
+| Spec 04 | The index-text hash beside each vector, with a lookup by embedding-model fingerprint and index-text hash. |
+| Spec 08, section 12 | Conflict observations (one corpus: its database; several: the registry), rulings (user scope: registry; corpus scope: corpus database), the pair-verdict cache. |
+| Spec 09 | Work items leasable by any server process (MOD-020); a vector file built beside the old one and the `retired` state (MOD-152, MOD-156); the `truncated` flag (MOD-154); the weight cache and catalog files. |
+| Master spec | MST-142 (summaries apart from graph nodes and edges); MST-133 (pending approvals). |
+
+Boundary: where a table's content belongs to a spec not yet written (04, 07,
+13, 14, 15), spec 02 says which database holds it and the storage rules, and
+does not invent that spec's fields. Spec 02 owns no tool.
 
 ### 04 - retrieval tiers (`TIR`)
 
