@@ -229,6 +229,10 @@ retrellysrag/
 | `query_id` | `q_` + UUIDv7 | Assigned per query. |
 | `conflict_id` | `cf_` + 20 hex | SHA-256 of the sorted member chunk hashes. |
 | `ruling_id` | `rl_` + UUIDv7 | Assigned at creation. |
+| `golden_id` | `gq_` + 20 hex | SHA-256 of `corpus_uid` and the normalized query text (spec 14). |
+| `run_id` | `ev_` + UUIDv7 | Assigned to each evaluation run (spec 14). |
+| `bakeoff_id` | `bk_` + UUIDv7 | Assigned to each bake-off (spec 09). |
+| `session_id` | `ses_` + UUIDv7 | Assigned when a server or CLI process starts. Identifies one agent session in the query log (spec 14). |
 | `approval_id` | `ap_` + UUIDv7 | Assigned when a pending approval is recorded (MST-133). |
 | `holder_id` | `wk_` + UUIDv7 | Assigned to a process each time it starts, to identify it as a worker-lease holder (spec 02). |
 | Evidence label | `E1`, `E2`, ... | Per evidence package. |
@@ -321,7 +325,7 @@ A role is a job a model does. Each role is assigned a model in configuration (sp
 | `extract` | Entity and relation extraction (T5) | LLM, high volume |
 | `summarize` | Community reports, map and reduce steps | LLM, low volume |
 | `judge` | Conflict classification and adjudication | LLM, low volume |
-| `synthesize` | Answer mode | LLM, low volume |
+| `synthesize` | Answer mode; drafting golden queries (spec 14) | LLM, low volume |
 | `vision` | Figure description | Vision model |
 | `eval_judge` | Grading in evaluations | LLM, kept distinct from the model under test |
 

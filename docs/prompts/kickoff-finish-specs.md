@@ -18,7 +18,7 @@ file.
    same thing), fix stale cross-references, and commit.
 5. When all files exist, run the review pass at the end of this file.
 
-## State (keep this table current; last updated 2026-11-15, after the spec 02 draft)
+## State (keep this table current; last updated 2026-11-15, after the spec 14 draft)
 
 Update this table every time a sub-agent finishes, then commit.
 
@@ -31,8 +31,9 @@ Update this table every time a sub-agent finishes, then commit.
 | `02-storage.md` | Drafted (500 lines, 107 requirements). Meets every need in its brief (its section 21 lists them). Open points 2, 3 and 5 settled in specs 01 and 09. Those left need a test at M0 or M1 (1, 6, 8) or a later spec (4, 7, 9; see the pick-up list). | Reviewer pass |
 | `04-retrieval-tiers.md` | Dispatched 2026-11-15 on Opus with the brief below plus the needs specs 02, 03, 08 and 09 place on it. | When it lands, settle its open points; check its graph node and edge kinds against spec 02 section 5 |
 | `09-models-and-providers.md` | Drafted and revised (120 requirements). The `nli` default is named in section 2.1 from research 08. Open points left are things only measurement or the owner can settle: `nli` CPU latency, host-delegated throughput, estimated GPU speeds, signing-key custody. | Reviewer pass |
-| `14-evaluation-and-telemetry.md` | Dispatched 2026-11-15 with the brief below plus the needs spec 09 places on it (MOD-133, MOD-142, MOD-144, MOD-145, MOD-152, MOD-158: test sets per role, quality with an interval, and exact meanings of "significantly better" and "not significantly worse"). It started before spec 02 existed. | When it lands, settle its open points and check its query log against STO-270 to STO-272 |
-| 05, 06, 07, 10, 11, 12, 13, 15, 16 | Not started. | Waves 4 to 8 below |
+| `14-evaluation-and-telemetry.md` | Drafted (514 lines, 98 requirements). Defines "significantly better" and "not significantly worse" once (section 6.4), which specs 09 and 06 cite. Reconciled with spec 02 (golden-query tables, `eval_records`, `evals/`, history keyed on `corpus_uid`) and the master spec (four identifiers, drafting under `synthesize`). Open points left: two owner questions below, and five that need real data or M1 work. | Reviewer pass |
+| `07-corpora-and-subscriptions.md` | Dispatched 2026-11-15 with the brief below plus the needs specs 02, 03, 08, 09 and 14 place on it. | When it lands, settle its open points; check that corpus deletion purges that corpus's query-log rows (EVL-013) |
+| 05, 06, 10, 11, 12, 13, 15, 16 | Not started. | Waves 4 to 8 below |
 
 Things later files must pick up (already in the master spec unless noted):
 
@@ -83,6 +84,24 @@ Things later files must pick up (already in the master spec unless noted):
   the plugin's own data directory, which holds caches only (STO-019).
 - Spec 10 uses `approval_id` (`ap_` + UUIDv7, master section 5) for pending
   approvals.
+- Spec 05 must give spec 14 what its section 1.1 lists: per returned item
+  `found_by` (every tier and stage whose own list held it) and
+  `contributing_tier`; `ranked_by_tier` where a lower tier's list was already
+  computed; each weak-result signal as name, raw value before fusion,
+  orientation and fired flag (EVL-111); `run_query(corpus, query, overrides,
+  origin)` and `retrieve(corpus, query, tier, local_only)`; and the stop-word
+  list used to normalize query text (spec 14, section 3.2).
+- Spec 06 names the tier and comparator pair per corpus, reads
+  `tier_contribution` (spec 14, 4.4) and `SignalValidation` (section 7), and
+  uses the labels of EVL-096 without restating them. It must say what happens
+  when the query log is off and there is no history (EVL-007).
+- Spec 13: `export_corpus` leaves the query log out unless asked (EVL-014),
+  carries golden queries by default (EVL-015), writes an audit entry for a log
+  purge (EVL-011), and applies budgets and consent to paid evaluation runs.
+- Spec 15: masking of free text an agent supplies before it is logged
+  (EVL-018), the file permission of `logs/queries.db`, and the cloud
+  permission for LLM-drafted golden queries and LLM judges (spec 14, section
+  13).
 
 ## Research still owed
 
@@ -104,6 +123,16 @@ Collect these and raise them when the specification is presented for review.
   before the online catalog ships in M3.
 - The copyright line in `NOTICE` reads "The RetrellysRAG authors". Confirm or
   replace.
+- **Noise margin for "not significantly worse"** (spec 14, EVL-095 and open
+  point 5). The draft uses 0.02. Showing that within 0.02 needs about 860 test
+  queries at the assumed spread, so on an ordinary golden set the embedder
+  swap check (MOD-158) will usually come back inconclusive and never swap. A
+  margin of 0.05 needs about 140. Recommendation: 0.05 as the default.
+- **Interleaving** (spec 14, section 4.3 and open point 1). It is the most
+  sample-efficient way to compare two tiers, but it changes the list the
+  caller receives on the sampled queries. No decision asks for it. The draft
+  specifies it as an option that is off by default. Keep it that way, or
+  remove it?
 - The default `nli` model was trained on share-alike data (SNLI, CC BY-SA 4.0).
   Whether share-alike terms reach trained weights is a legal question the
   research could not settle (research 08, section 3). The catalog discloses it,

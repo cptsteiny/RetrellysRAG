@@ -36,6 +36,7 @@ Storage decides where every byte lives and how several processes share it safely
     ├── vectors/                 <fingerprint>.<generation>.vec ; ann/<fingerprint>.<generation>.usearch
     ├── originals/<aa>/<sha256>  content-addressed objects (section 10)
     ├── figures/<aa>/<sha256>    figure crops (section 10)
+    ├── evals/                   evaluation run reports, <run_id>.json and .md (spec 14, EVL-155)
     ├── migrations-backup/       pre-migration copies of corpus.db (STO-253)
     └── tmp/                     partial writes
 ```
@@ -138,6 +139,9 @@ Conventions. `chunk_seq` is an `INTEGER PRIMARY KEY AUTOINCREMENT` on `chunks`, 
 | `conflict_observations` | `conflict_id` | CFL 12.2 | `state`, `first_seen`, `last_seen`, `seen_count`, `body_json` | `state`; `last_seen` |
 | `rulings`, `ruling_members` | `ruling_id`; (`ruling_id`, `text_sha256`), without rowid | CFL 12.4 | `conflict_id`, `state`, `created_at`, `body_json` (all 12.4 fields); members for lookup by hash | `conflict_id`; `state`; `text_sha256` |
 | `pair_verdicts` | (`hash_a`, `hash_b`, `detector`, `model_fingerprint`, `level`), without rowid | CFL 12.5 | `hash_a` < `hash_b`; `label`, `probabilities_json`, `rule_hits_json`, `judge_type`, `scored_at` | `scored_at` |
+| `golden_queries` | `golden_id` | Spec 14 5.1 | `status`, `answerable`, `review`, `created_at`, `body_json` (the other 5.1 fields) | `status` |
+| `golden_entries` | (`golden_id`, `entry_no`), without rowid | Spec 14 5.1 (`gold`), 5.4 | `source_id`, `content_sha256`, `span_start`, `span_end`, `grade`, `state`, `body_json`. FK to `golden_queries` | `source_id` |
+| `eval_records` | `record_id` INTEGER | Spec 14 section 7.2 | `kind` (named by spec 14, for example a signal validation), `subject`, `created_at`, `stale`, `body_json` | (`kind`, `subject`, `created_at`) |
 | `schema_migrations` | `version` | Section 14 | `name`, `script_sha256`, `applied_at`, `app_version` | none |
 
 | ID | Requirement |
@@ -371,7 +375,7 @@ Spec 13's `doctor` calls these. Each returns a structured report and takes `dry_
 | ID | Requirement |
 |---|---|
 | STO-300 | `copy_consistent(corpus, dest, options)` writes a transactionally consistent point-in-time copy with `VACUUM INTO` (the target must not exist; research 04, sections 10.1, 11.3) without stopping any process. Options: `empty_tables` (for example `pair_verdicts`, `conflict_observations`, caches) and `reset_runtime_state` (`running` jobs to `queued`, delete `job_checkpoints`, clear work-item leases). It holds one read snapshot, so a WAL checkpoint cannot finish meanwhile, which is acceptable for one copy. It returns the copy's `index_epoch` (read from the copy), size and time. Vector files are not copied; they are rebuilt (STO-284). The caller copies originals and crops from `list_originals` and the copy's `figures` rows and reports any file gone by then. |
-| STO-301 | `disk_usage(corpus)` returns bytes by category: `database` split into text (`chunks`, `extracted_texts`), keyword index, embeddings, graph, provenance, tables and figures, artifacts, jobs and reports, other; `wal`; `vector_files` per fingerprint with state and generation; `ann_indexes`; `originals` (bytes stored once, bytes counting every version using an object, purged versions, versions never stored: DAT-057); `figure_crops`; `tmp`; `migrations_backups`; and `reclaimable` (free pages, tombstoned vector rows, orphan embeddings, old generations, retired spaces). Per-table sizes use the `dbstat` virtual table when the SQLite build has it, else are estimated from row counts and marked `estimated` (open point 8). |
+| STO-301 | `disk_usage(corpus)` returns bytes by category: `database` split into text (`chunks`, `extracted_texts`), keyword index, embeddings, graph, provenance, tables and figures, artifacts, jobs and reports, other; `wal`; `vector_files` per fingerprint with state and generation; `ann_indexes`; `originals` (bytes stored once, bytes counting every version using an object, purged versions, versions never stored: DAT-057); `figure_crops`; `evals`; `tmp`; `migrations_backups`; and `reclaimable` (free pages, tombstoned vector rows, orphan embeddings, old generations, retired spaces). Per-table sizes use the `dbstat` virtual table when the SQLite build has it, else are estimated from row counts and marked `estimated` (open point 8). |
 | STO-302 | `corpus_counts(corpus)` returns sources, versions by status, chunks, indexed chunks and the STO-105 coverage in one read transaction, for `corpus_info` and `status`. `purge_finished_jobs`, `purge_originals` (STO-143), `delete_space` (STO-107), `delete_corpus` (STO-017) and `set_corpus_path` are the housekeeping primitives; each is one named operation, logs at info with counts and returns what it freed. |
 
 ## 18. Storage interfaces (MST-040, D-005)
@@ -460,7 +464,7 @@ All under `data` or `hardware` (spec 12 compiles them).
 | Milestone | Delivers |
 |---|---|
 | M0 | Data home and path checks (STO-010 to STO-019); registry (except tables of later specs); corpus database connections, base tables through `derived_artifacts` and `derivation_links`, `index_epoch`; migrations (section 14); jobs, checkpoints, run reports, dead letters, worker lease and the standalone worker (section 12); consistency checks; `copy_consistent`; originals store; query-log file rules |
-| M1 | `chunk_fts` and identifier splitting; `tables`, `table_cells`; `embedding_spaces`, `embeddings`, vector files, search, coverage, rebuild, compaction, reuse (sections 6 to 8); orphan collection; `disk_usage`; the `[CAL]` benchmarks (STO-340) |
+| M1 | `chunk_fts` and identifier splitting; `tables`, `table_cells`; `golden_queries`, `golden_entries`, `eval_records` and the `evals/` directory (spec 14); `embedding_spaces`, `embeddings`, vector files, search, coverage, rebuild, compaction, reuse (sections 6 to 8); orphan collection; `disk_usage`; the `[CAL]` benchmarks (STO-340) |
 | M2, M3 | `conflict_observations`, `rulings`, `ruling_members`, `pair_verdicts` in both databases (M2); `build_beside`, `activate_space`, retire and rollback (STO-124, M3) |
 | M4 | `work_items` and the lease and accept transactions (STO-169) |
 | M5, M6 | `graph_nodes`, `graph_edges` and their migrations (M5); additions for entity merging, communities and reports (M6) |
@@ -486,6 +490,9 @@ All under `data` or `hardware` (spec 12 compiles them).
 | LLM-written summaries apart from graph nodes and edges | MST-142 | `derived_artifacts`; `graph_*` hold no summary text |
 | Pending approvals | MST-133 | `pending_approvals`, STO-032 |
 | Snapshot and export primitive; disk usage by category | Spec 13 | STO-300, STO-301 |
+| Golden queries in the corpus database, so snapshot, export and deletion carry them | Spec 14, EVL-073 | `golden_queries`, `golden_entries` (section 5) |
+| Signal-validation records per corpus; run reports as files in the corpus directory | Spec 14, section 7.2 and EVL-155 | `eval_records` (section 5); `evals/` (section 2) |
+| The query log refers to a corpus by `corpus_uid` and to evidence by `chunk_id` | Spec 14, section 2.1 | STO-270 |
 
 ## Open points
 
