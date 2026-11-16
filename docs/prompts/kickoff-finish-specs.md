@@ -18,7 +18,11 @@ file.
    same thing), fix stale cross-references, and commit.
 5. When all files exist, run the review pass at the end of this file.
 
-## State (keep this table current; last updated 2026-11-15, after the spec 04 and 07 drafts)
+## State (keep this table current; last updated 2026-11-15 21:00, after the spec 05 and 13 drafts)
+
+Two usage limits interrupted this work. After a limit: an agent that was
+stopped is resumed with a message (it keeps its context); in a new session,
+dispatch again any file below that is marked dispatched and does not exist.
 
 Update this table every time a sub-agent finishes, then commit.
 
@@ -33,9 +37,11 @@ Update this table every time a sub-agent finishes, then commit.
 | `09-models-and-providers.md` | Drafted and revised (120 requirements). The `nli` default is named in section 2.1 from research 08. Open points left are things only measurement or the owner can settle: `nli` CPU latency, host-delegated throughput, estimated GPU speeds, signing-key custody. | Reviewer pass |
 | `14-evaluation-and-telemetry.md` | Drafted (514 lines, 98 requirements). Defines "significantly better" and "not significantly worse" once (section 6.4), which specs 09 and 06 cite. Reconciled with spec 02 (golden-query tables, `eval_records`, `evals/`, history keyed on `corpus_uid`) and the master spec (four identifiers, drafting under `synthesize`). Open points left: two owner questions below, and five that need real data or M1 work. | Reviewer pass |
 | `07-corpora-and-subscriptions.md` | Drafted (561 lines, 97 requirements). Six open points settled across specs 00, 01, 02, 03 and 09 (settings writes by any process, `link_suggestions`, the embedder pick at first ingestion with the sizing tokenizer fixed at creation, `history_searchable` turned off). Left: an owner question on the trust cap (below) and unmeasured host behaviour. | Reviewer pass |
-| `05-query-pipeline.md` | Dispatched 2026-11-15 on Opus with the brief below plus the needs specs 01, 02, 04, 07, 08 and 14 place on it. | When it lands, settle its open points; check `found_by`, `ranked_by_tier` and the signal fields against spec 14 section 1.1 |
-| `13-operations.md` | Dispatched 2026-11-15 with the brief below plus the needs specs 01, 02, 04, 08, 09 and 14 place on it. It started before spec 07 was reconciled. | When it lands, settle its open points; check corpus deletion against COR-042 |
-| 06, 10, 11, 12, 15, 16 | Not started. Next: 15 when a slot frees, 06 (Opus) when 05 lands, then 10 and 12, then 11 and 16. | Waves 5 to 8 below |
+| `05-query-pipeline.md` | Drafted on Opus (490 lines, 90 requirements). **Its open points are not settled yet.** | Settle these, then commit: (1) the master spec's evidence package has no `answer` object and no compact list of steps run; (2) spec 02 needs a `result_cache` table that copies leave empty (STO-300) and that any process may write without waiting (STO-053); (3) spec 04 must offer `entities_for(corpus, chunk_ids)` for linked-group seeds; (4) spec 05 names `authorize_query_spend` for paid steps in a query, and spec 13 has the per-query check in OPS-061, so make the two agree; (5) spec 14 needs a `tool` field on the query record and `state` and `suppressed` on `query_signal`; (6) check `found_by`, `ranked_by_tier` and the signal fields against spec 14 section 1.1; (7) the licence of the stop-word list is unverified. Two more are owner questions below. Then reviewer pass |
+| `13-operations.md` | Drafted (476 lines, 117 requirements). Eight of eleven open points settled across specs 00, 01, 02, 03, 07, 09 and 14: relocation signalled through the epoch (STO-155), the `budget` pause reason, budget keys on rename and delete, folder sources identified by root name and relative path (ING-011, ING-014), a missing sizing tokenizer refuses ingestion, imported log rows marked `imported`, a sync never re-stores a purged original, an unusable embedder after import (MOD-159), `cancel_batch`. Left: the policy for exporting originals flagged as holding a secret (waits for spec 15), an owner question below, unmeasured figures. | When spec 15 lands, settle open point 1; reviewer pass |
+| `06-escalation-and-diagnostics.md` | Dispatched 2026-11-15 on Opus with the brief below plus the needs specs 04, 05, 07, 13 and 14 place on it (see the pick-up list). Stopped by a usage limit before writing; resumed at 20:50. | If the file is missing in a new session, dispatch again on Opus. When it lands, settle its open points |
+| `15-security-and-privacy.md` | Dispatched 2026-11-15 with the brief below plus the needs specs 03, 04, 05, 07, 09, 13 and 14 place on it (see the pick-up list). Interrupted by the same limit; told to continue at 20:50. | If the file is missing in a new session, dispatch again. When it lands, settle its open points and spec 13 open point 1 |
+| 10, 11, 12, 16 | Not started. Next: 10 (Opus) and 12 once 06 and 15 exist, then 11 and 16, then the review pass. | Waves 7 and 8 below |
 
 Things later files must pick up (already in the master spec unless noted):
 
@@ -136,6 +142,25 @@ Collect these and raise them when the specification is presented for review.
   before the online catalog ships in M3.
 - The copyright line in `NOTICE` reads "The RetrellysRAG authors". Confirm or
   replace.
+- **How folder and file sources are identified** (spec 03, ING-011, ING-014;
+  spec 13 open point 4). The draft identified a file by its absolute path, so
+  a corpus imported on another machine, or a folder that moved, would get new
+  identifiers for every document and lose its derived artifacts. It now
+  identifies a source by its root's name and its path relative to the root,
+  and a root's path can change without changing identifiers. The cost: every
+  folder and file root has a name, and a file under two roots belongs to the
+  root declared first. Confirm.
+- **Operations with no MCP tool** (spec 13 open point 9). The near-duplicate
+  report, the audit trail, the spend report, cache clean-up, restoring an
+  original and removing all data are CLI commands only, because the tool
+  catalog has no tool for them. Should agents be able to run any of them?
+- **What `deep` means** (spec 05 open point 5). At `deep` a deeper step still
+  needs a weak-result signal to fire, so a deep query with strong results runs
+  nothing extra unless the caller names steps. Confirm, or make `deep` always
+  run the step the shape calls for.
+- **Weak-result signals at T1** (spec 05 open point 6). The switch that turns
+  signals on starts at T2, so a T1 corpus never goes deeper on its own; its
+  raw values are still logged so the 100-query warm-up starts early. Confirm.
 - **A new model role, `query_assist`** (master section 7; spec 04 open point
   1). The tier design needs short LLM calls inside a query: phrasings, hop
   queries, sub-queries, relevance tests, report ratings, follow-up questions.
@@ -192,7 +217,12 @@ and 06, which hold the core design, and for 10, which needs exactness.
 Each brief lists the decisions implemented, the extra inputs, and the scope. Add
 to every dispatch: "Follow docs/prompts/agent-spec-writer.md exactly. Read the
 spec files already written that this file depends on. Aim for 500 lines or
-fewer."
+fewer." Also add three things that have worked well: today's date; a table of
+"needs other specs have already placed on this file", built from the pick-up
+list above and from a search of the drafted specs for "spec NN"; and a
+"Boundaries" section naming which specs are not written yet and what this file
+must leave to them. Ask the agent to close its file with a "need, from, met
+by" table, and to write the file to disk as soon as a full draft exists.
 
 ### 02 - storage (`STO`)
 

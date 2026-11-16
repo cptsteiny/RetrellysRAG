@@ -45,7 +45,7 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | Entity | Field | Type | Meaning |
 |---|---|---|---|
 | source | `source_id`, `corpus_uid` | ids | |
-| | `canonical_uri` | text | Identity of the source: normalized `file:` URI, `https:` URL, or repository-relative git path (spec 03 normalizes). |
+| | `canonical_uri` | text | Identity of the source: a root-relative `folder:` or `file:` URI, a normalized `https:` URL, or a repository-relative git path (spec 03 normalizes, ING-011). It holds no absolute path, so a corpus keeps its source identifiers when its folders move or it is imported elsewhere. |
 | | `uri_kind` | enum | `file`, `url`, `git_file`. |
 | | `title`, `mimetype` | text | Of the current version. |
 | | `authority_class`, `tags` | text, list | Set by spec 08 rules or manually. |
@@ -187,7 +187,7 @@ its current version. Every field except the identity group is best-effort and nu
 | DAT-050 | When `store_originals` is true (default), acquisition copies the raw bytes into the corpus's original store keyed by `content_sha256`, before the version becomes `current`, and sets `original_state` to `stored`. |
 | DAT-051 | Versions in one corpus with identical bytes share one stored object, removed when `ref_count` reaches zero. Originals are not shared across corpora. |
 | DAT-052 | When `store_originals` is false, acquisition still records `content_sha256` and the origin record, and sets `original_state` to `not_stored`. Changing the setting purges or backfills nothing by itself. |
-| DAT-053 | Turning the setting on stores originals for versions acquired afterwards, and for an unchanged current version whose file a sync reads and whose hash equals `content_sha256` (spec 03). |
+| DAT-053 | Turning the setting on stores originals for versions acquired afterwards, and for an unchanged current version whose file a sync reads and whose hash equals `content_sha256` (spec 03). A sync never stores again the original of a version whose `original_state` is `purged`; only the restore action of spec 13 does. |
 | DAT-054 | A failed copy (for example disk full) sets `original_state` to `not_stored`, warns in the run report and does not fail the document. |
 | DAT-055 | An originals purge (tool `originals_purge`, spec 13) deletes the chosen stored objects, sets `original_state` to `purged` and writes `original_purged` with `bytes_freed`. It keeps `content_sha256`, the origin record, the extracted text and the chunks. |
 | DAT-056 | A purge changes no verification outcome except the recovery options offered for a missing source. |

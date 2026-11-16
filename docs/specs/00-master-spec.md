@@ -235,6 +235,7 @@ retrellysrag/
 | `bakeoff_id` | `bk_` + UUIDv7 | Assigned to each bake-off (spec 09). |
 | `session_id` | `ses_` + UUIDv7 | Assigned when a server or CLI process starts. Identifies one agent session in the query log (spec 14). |
 | `approval_id` | `ap_` + UUIDv7 | Assigned when a pending approval is recorded (MST-133). |
+| `snapshot_id` | `sn_` + UUIDv7 | Assigned to each corpus snapshot (spec 13). |
 | `holder_id` | `wk_` + UUIDv7 | Assigned to a process each time it starts, to identify it as a worker-lease holder (spec 02). |
 | Evidence label | `E1`, `E2`, ... | Per evidence package. |
 | Conflict label | `K1`, `K2`, ... | Per evidence package. |
@@ -429,6 +430,7 @@ These values are used across tools, configuration and logs. Specs use them exact
 | MST-090 | A job has: `job_id`, kind, corpus, parameters, cost class, state, progress, estimate, result summary, dead-letter count. |
 | MST-091 | States: `queued`, `running`, `paused`, `succeeded`, `failed`, `cancelled`. |
 | MST-092 | A job checkpoints after each unit of work (document, chunk batch, community). Cancelling or killing a job loses at most the unit in progress. |
+| MST-094 | A **transient job** has the fields of MST-090 but no durable row: it lives in the memory of one process because there is no corpus database to hold it yet or any longer (a dry run, an import, a restore, the near-duplicate report). It is reported with `durable = false`. If its process exits it is lost and is run again (spec 13). |
 | MST-093 | Every job writes a run report: counts per stage, timings, tokens and cost, peak memory where available, and the dead-letter list. |
 
 ### 9.2 Errors
@@ -472,7 +474,7 @@ config, project file, per-call parameters.
 
 | Root | Covers |
 |---|---|
-| `data` | Data home, corpus locations, storage settings (SQLite, keyword index, vector files, worker lease, job retention) |
+| `data` | Data home, corpus locations, storage settings (SQLite, keyword index, vector files, worker lease, job retention), and housekeeping (approvals, audit trail, snapshots, disk reporting) |
 | `hardware` | Detected profile, timing results, thread limits |
 | `providers` | Provider definitions and credentials references |
 | `models` | Role-to-model assignment, catalog options, provenance policy |
@@ -483,7 +485,7 @@ config, project file, per-call parameters.
 | `conflicts` | Detection level, policy per type, authority classes, date precedence |
 | `subscriptions` | Subscribed corpora, weights, trust tiers, linked groups, corpus cards, the link advisor |
 | `evaluation` | Query log retention, golden sets, shadow sampling |
-| `budgets` | Spend caps |
+| `budgets` | Spend caps, per-query ceilings, standing budgets, consent settings |
 | `privacy` | Cloud LLM permission per corpus, network policy |
 | `access` | Per-corpus access rules |
 
@@ -532,7 +534,7 @@ spec that owns each tool's behaviour.
 | `golden_add` | admin | 14 | no |
 | `config` | admin | 12 | no (writes: yes) |
 | `export_corpus` | admin | 13 | no |
-| `import_corpus` | admin | 13 | no |
+| `import_corpus` | admin | 13 | no (replacing an existing corpus: yes) |
 | `snapshot` | admin | 13 | no (restore: yes) |
 | `query_log` | admin | 14 | no (purge: yes) |
 | `originals_purge` | admin | 13 | yes |

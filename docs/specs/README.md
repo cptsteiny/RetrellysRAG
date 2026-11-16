@@ -14,7 +14,7 @@ Subsystem specs refer to those definitions and do not redefine them.
 | `02-storage.md` | Corpus database, vector files, registry, jobs, migrations | `STO` | draft |
 | `03-ingestion.md` | Sources, parsing, special objects, chunking, sync | `ING` | draft |
 | `04-retrieval-tiers.md` | T0–T5 algorithms, lazy and eager variants | `TIR` | draft |
-| `05-query-pipeline.md` | Per-query routing, cross-corpus fusion, evidence package, answer mode | `QRY` | not started |
+| `05-query-pipeline.md` | Per-query routing, cross-corpus fusion, evidence package, answer mode | `QRY` | draft |
 | `06-escalation-and-diagnostics.md` | Signals, probes, tier promotion and demotion, consent | `ESC` | not started |
 | `07-corpora-and-subscriptions.md` | Corpus lifecycle, subscriptions, weights, linked groups, access rules | `COR` | draft |
 | `08-conflict-resolution.md` | Detection, classification, policy cascade, rulings | `CFL` | draft |
@@ -22,7 +22,7 @@ Subsystem specs refer to those definitions and do not redefine them.
 | `10-mcp-api.md` | Tools, resources, toolsets, server instructions | `API` | not started |
 | `11-plugin-and-cli.md` | Claude Code plugin wrapper and the command-line interface | `PLG` | not started |
 | `12-configuration.md` | Layers, keys, defaults, explain | `CFG` | not started |
-| `13-operations.md` | Jobs, export and import, snapshots, audit trail, budgets, housekeeping | `OPS` | not started |
+| `13-operations.md` | Jobs, export and import, snapshots, audit trail, budgets, housekeeping | `OPS` | draft |
 | `14-evaluation-and-telemetry.md` | Query log, quality signals, golden-query harness, bake-off tests | `EVL` | draft |
 | `15-security-and-privacy.md` | Threats, untrusted content, secrets, model safety, cloud privacy | `SEC` | not started |
 | `16-roadmap.md` | Milestones M0–M7 and what each delivers | `RDM` | not started |

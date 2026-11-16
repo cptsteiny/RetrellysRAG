@@ -33,16 +33,17 @@ Roots are declared in `ingest.sources` or by the `ingest` tool, which declares a
 
 | Kind | Declaration | Meaning |
 |---|---|---|
-| `folder` | `path`, `include`, `exclude`, `recursive` (true), `follow_symlinks` (false), `tags` | Every supported file under the folder that passes the filters. |
-| `file` | `path`, `tags` | One file. Explicit: bypasses ignore rules, never the size limit or format check. |
+| `folder` | `path`, `name` (slug; defaults to the folder's base name, made unique within the corpus), `include`, `exclude`, `recursive` (true), `follow_symlinks` (false), `tags` | Every supported file under the folder that passes the filters. |
+| `file` | `path`, `name` (slug; defaults to the file name), `tags` | One file. Explicit: bypasses ignore rules, never the size limit or format check. |
 | `url` | `url`, `tags` | One fetched page or file (6.1). Links are never followed. |
 | `git` | `path` (working tree), `name` (slug, required), `include`, `exclude`, `include_untracked` (false), `tags` | Tracked files of a git working tree (6.2). |
 
 | ID | Requirement |
 |---|---|
 | ING-010 | `include` and `exclude` are gitignore-style patterns relative to the root. `include` defaults to everything; `exclude` is applied after it. Excluded directories are not descended into. |
-| ING-011 | Canonical URI (spec 01): for `file` and `folder`, the resolved absolute path as a `file:` URI with forward slashes, case-folded on Windows; for `url`, the requested URL normalized (lowercase scheme and host, default port, fragment and user-info removed, query kept) so a redirect does not change identity; for `git`, `git:<name>:<posix relative path>` so moving the working tree does not change identity. |
-| ING-012 | A file reachable through two roots is one source; tags from both roots merge. |
+| ING-011 | Canonical URI (spec 01): for `folder`, `folder:<name>:<posix relative path>`, case-folded on Windows, and for `file`, `file:<name>`, so that moving the folder or file, or importing the corpus on a machine where it sits at another path, does not change identity. The live file is found by joining the root's current `path` with the relative path; the absolute path seen at ingestion is kept in the origin record (spec 01, section 4), never in the identity. For `url`, the requested URL normalized (lowercase scheme and host, default port, fragment and user-info removed, query kept) so a redirect does not change identity; for `git`, `git:<name>:<posix relative path>` so moving the working tree does not change identity. |
+| ING-012 | A file reachable through two roots is one source, owned by the root declared first; tags from both roots merge. The overlap is found by comparing resolved absolute paths at discovery. |
+| ING-014 | **Rebasing a root.** Changing a root's `path` (the folder moved, or the corpus was imported on another machine, spec 13) keeps its `name`, so every source keeps its identifier and the next sync classifies files by hash against the same sources. A root's `name` cannot change once it has sources (`ING_ROOT_NAME_FIXED`). |
 | ING-013 | A root that cannot be read (missing, unmounted, permission denied) is reported `unavailable`. Its sources are neither changed nor removed by that run. Symbolic links and Windows junctions are not followed unless `follow_symlinks` is true; skipped links are counted. |
 
 ### 3.2 Ignore rules, limits, binary and unsupported files
@@ -318,7 +319,7 @@ Evidence: recall is flat across sizes while precision rises as chunks shrink; ov
 
 Algorithm (input: the ordered, masked blocks of one version).
 
-1. **Count.** Count tokens with the corpus's sizing tokenizer (`tokenizers` file shipped with the model; nothing downloaded). Without it, characters divided by 4 are used and the chunker version records `chars4`.
+1. **Count.** Count tokens with the corpus's sizing tokenizer (`tokenizers` file shipped with the model; nothing downloaded). A corpus created when no tokenizer file was on disk has the `chars4` counter (characters divided by 4) as its sizing tokenizer for life (MST-127, MOD-075). If a corpus's recorded tokenizer file is absent on this machine (an imported corpus, OPS-136), ingestion into it refuses with `ING_TOKENIZER_MISSING` and names the download; it never substitutes another counter.
 2. **Sections.** A heading block starts a section that ends at the next heading of equal or higher level. Section 0 holds blocks before the first heading.
 3. **Units.** Within a section: each `table` block is a table unit, each `code` block a code unit, each `figure` block a figure unit, each `formula` block an indivisible unit; the rest are text atoms (a paragraph; a whole list when it fits the target, otherwise one list item).
 4. **Heading line.** A section's heading block joins its first text atom. If the section's first unit is a table, code, figure or formula, or the section has no text, the heading is its own chunk (block type `heading`).
