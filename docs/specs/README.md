@@ -21,7 +21,7 @@ Subsystem specs refer to those definitions and do not redefine them.
 | `09-models-and-providers.md` | Roles, providers, catalog, discovery, scout, switching | `MOD` | draft |
 | `10-mcp-api.md` | Tools, resources, toolsets, server instructions | `API` | draft |
 | `11-plugin-and-cli.md` | Claude Code plugin wrapper and the command-line interface | `PLG` | draft |
-| `12-configuration.md` | Layers, keys, defaults, explain | `CFG` | not started |
+| `12-configuration.md` | Layers, keys, defaults, explain | `CFG` | draft |
 | `13-operations.md` | Jobs, export and import, snapshots, audit trail, budgets, housekeeping | `OPS` | draft |
 | `14-evaluation-and-telemetry.md` | Query log, quality signals, golden-query harness, bake-off tests | `EVL` | draft |
 | `15-security-and-privacy.md` | Threats, untrusted content, secrets, model safety, cloud privacy | `SEC` | draft |
