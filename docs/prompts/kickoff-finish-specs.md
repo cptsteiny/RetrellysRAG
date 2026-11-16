@@ -11,9 +11,10 @@ two agents below returned; no further agent was started.
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` and the end of
    `docs/decisions/decision-log.md`. Run `git status` and `git log --oneline -10`.
-2. Look at the rows for specs 10 and 15 in the state table. If a file exists
-   but is uncommitted, commit it as it is, together with an update of this
-   table. If a file is missing, dispatch it again with its brief below.
+2. Spec 10 is drafted and committed. Look at the row for spec 15 in the state
+   table. If its file exists but is uncommitted, commit it as it is, together
+   with an update of this table. If it is missing, dispatch it again with its
+   brief below.
 3. Settle the open points of specs 10 and 15. A new session does not have the
    agent's final message, so read the file's "Open points" section. Settle
    spec 13 open point 1 with spec 15's policy. Check that spec 10 covers all 44
@@ -73,7 +74,7 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 | `07-corpora-and-subscriptions.md` | Drafted (about 560 lines). Six open points settled. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewer pass |
 | `08-conflict-resolution.md` | Drafted and revised. Names the `nli` default by reference to spec 09. | Reviewer pass |
 | `09-models-and-providers.md` | Drafted and revised. `nli` default from research 08; sizing tokenizer fixed at creation (MOD-075); unusable embedder after import (MOD-159); `cancel_batch`. Left: things only measurement or the owner can settle. | Reviewer pass |
-| `10-mcp-api.md` | **Running at the pause** (dispatched 21:01 on Opus with the brief below). | See "Resume here", steps 2 and 3 |
+| `10-mcp-api.md` | Drafted on Opus (786 lines, 79 requirements); specifies all 44 catalog tools. **Open points not settled** (its file lists 17). The agent reported these disagreements between inputs: (a) MST-134 against OPS-034 and OPS-039 on pre-approval, so `config` refuses `data.approvals.preapproved_tools`; (b) D-038 says deleting tools need approval each call, but the catalog gives none to `snapshot` delete or `export_corpus` overwrite (the draft follows the catalog); (c) spec 01 lets `open_source` return the original's path, spec 07 says no tool returns a corpus path; (d) spec 07 is inconsistent on whether `config` writes profiles; (e) `verification` is a string in the compact package and an object in the expanded one (the draft adds `verification_detail`); (f) "corpus not found" error codes differ between specs. Also: the approval flag is per tool, so conditional cases use elicitation or a pending approval; `work_next` and `work_submit` are `admin`, so host-delegated work needs `admin` enabled; `search` cursors expire during embedding backfill; MCP protocol facts not in research 06 are unchecked; the master spec lacks `batch_id` and `wi_` work-item identifiers and a root for server settings. Loosely described tools it read literally: `subscription_list`, `corpus_configure`, `link_groups`, `tier_analyze`, `ruling_save`, `snapshot`, `golden_add`, `model_assign`, `eval_run`, `ingest`, `related`. | Settle its open points ("Resume here", step 3) |
 | `11-plugin-and-cli.md` | Not started. Needs spec 10. | Brief below |
 | `12-configuration.md` | Not started. Needs spec 15. | Brief below |
 | `13-operations.md` | Drafted (about 480 lines). Eight of eleven open points settled. Left: open point 1, the export of originals flagged as holding a secret, waits on spec 15; an owner question below; unmeasured figures. | Settle open point 1 from spec 15; reviewer pass |

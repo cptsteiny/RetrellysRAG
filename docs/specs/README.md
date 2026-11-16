@@ -19,7 +19,7 @@ Subsystem specs refer to those definitions and do not redefine them.
 | `07-corpora-and-subscriptions.md` | Corpus lifecycle, subscriptions, weights, linked groups, access rules | `COR` | draft |
 | `08-conflict-resolution.md` | Detection, classification, policy cascade, rulings | `CFL` | draft |
 | `09-models-and-providers.md` | Roles, providers, catalog, discovery, scout, switching | `MOD` | draft |
-| `10-mcp-api.md` | Tools, resources, toolsets, server instructions | `API` | not started |
+| `10-mcp-api.md` | Tools, resources, toolsets, server instructions | `API` | draft |
 | `11-plugin-and-cli.md` | Claude Code plugin wrapper and the command-line interface | `PLG` | not started |
 | `12-configuration.md` | Layers, keys, defaults, explain | `CFG` | not started |
 | `13-operations.md` | Jobs, export and import, snapshots, audit trail, budgets, housekeeping | `OPS` | draft |
