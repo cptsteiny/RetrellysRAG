@@ -195,6 +195,7 @@ retrellysrag/
 | **Weak-result signal** | A cheap indication that base retrieval did not find good evidence. |
 | **Probe** | A cheap measurement of a corpus property that bears on whether a tier could help. |
 | **Shadow comparison** | Running the tier below on a sample of live queries to measure what the higher tier adds. |
+| **Trial** | Running a cheap tier live for a limited time while its contribution is measured, before it is kept or dropped (spec 06). |
 | **Pilot** | Building a costly tier only for the documents queries keep hitting, to measure benefit before a full build. |
 | **Authority class** | A per-corpus ranking of document kinds used in conflict resolution. |
 | **Ruling** | A stored human decision on a specific conflict. |
@@ -236,6 +237,7 @@ retrellysrag/
 | `session_id` | `ses_` + UUIDv7 | Assigned when a server or CLI process starts. Identifies one agent session in the query log (spec 14). |
 | `approval_id` | `ap_` + UUIDv7 | Assigned when a pending approval is recorded (MST-133). |
 | `snapshot_id` | `sn_` + UUIDv7 | Assigned to each corpus snapshot (spec 13). |
+| `recommendation_id` | `rec_` + UUIDv7 | Assigned to each tier recommendation (spec 06). |
 | `holder_id` | `wk_` + UUIDv7 | Assigned to a process each time it starts, to identify it as a worker-lease holder (spec 02). |
 | Evidence label | `E1`, `E2`, ... | Per evidence package. |
 | Conflict label | `K1`, `K2`, ... | Per evidence package. |
