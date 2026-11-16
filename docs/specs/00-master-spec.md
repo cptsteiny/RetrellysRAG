@@ -397,6 +397,7 @@ trace, rulings applied. Adds a `trace` block when explain mode is on.
 | MST-086 | All text taken from documents is returned inside the untrusted-content envelope defined in spec 15. |
 | MST-087 | `where` carries whichever of `page`, `lines` and `heading_path` the source format provides. When a format provides neither page nor lines, `where` carries a `native` entry naming the format's own coordinate, for example a slide number, a sheet and cell range, or a notebook cell (spec 01). |
 | MST-088 | The package records the index epoch of each corpus searched, in the expanded form. |
+| MST-089 | In answer mode the package also carries an `answer` object: the answer text, its sentences with the evidence labels each cites, what was dropped as unsupported, and a status (spec 05). The expanded form lists, per corpus, the retrieval steps that ran. |
 
 ### 8.4 Shared vocabularies
 

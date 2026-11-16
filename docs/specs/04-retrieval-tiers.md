@@ -326,6 +326,7 @@ Up to `tiers.t3.hop_budget` (2 `[CAL]`) hops after the first retrieval.
 | TIR-162 | `graph_walk` returns the top `tiers.t4.walk_k` (30 `[CAL]`) passages in the allowed set with score `ppr`, and in explain mode the seeds and the top bridging entities. |
 | TIR-163 | Latency: at 1M nodes and 10M edges one walk took 840 ms (1.49 s at 30M edges) and building the CSR from arrays 1.0 s (3.6 s) `[LIT]` (research 04, section 8.4); reading the edges from SQLite is extra and unmeasured. The projection costs about 300 MB at peak and 100 MB steady at 10M edges `[LIT]` (research 04, section 8.5). |
 | TIR-164 | The projection, the entity-name map and community membership are kept in process memory per corpus and rebuilt when the graph generation changes (TIR-275). |
+| TIR-165 | Two read operations serve other specs from that in-memory view. `entity_names(corpus, limit)` returns the canonical entities of a corpus with name, type and mention count, most mentioned first; the link advisor uses it (spec 07). `entities_for(corpus, chunk_ids)` returns the canonical entities mentioned in the given chunks; spec 05 uses it to pass a linked group's entities as seeds to the other members (QRY-111). Both return nothing, with a reason, when the corpus has no graph. |
 
 ### 8.4 Communities (`graph.communities`)
 
