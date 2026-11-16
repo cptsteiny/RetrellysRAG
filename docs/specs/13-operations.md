@@ -270,7 +270,7 @@ Decision D-016. Spec 01 (DAT-055) defines the effect; spec 02 provides `purge_or
 |---|---|
 | `scope = not_current` (default) | Originals of versions whose status is `superseded` or `removed` |
 | `scope = all` | The above and originals of `current` versions. Needs `include_current = true` |
-| `source_ids`, `uri_prefix`, `path_glob`, `tag`, `format` | Versions of the named sources (as `document_remove`, ING-350) |
+| `source_ids`, `uri_prefix`, `path_glob`, `tag`, `format` | Versions of the named sources (as `document_remove`, ING section 18) |
 | Filters `older_than` (date of `ingested_at`), `larger_than` (bytes), `has_secret` (flagged originals only), `require_recoverable` | Narrow any of the above |
 | `target_bytes` | Select until at least that many bytes would be freed, in this order: non-current before current, then recoverable before not, then largest first |
 

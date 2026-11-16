@@ -6,21 +6,31 @@ each file still to write.
 
 ## Resume here
 
-Last updated 2026-11-16, after the open points of specs 11 and 12 were settled.
-Sixteen of seventeen files exist; spec 16 remains. The review pass has started
-early on the files that no longer change.
+Last updated 2026-11-16. Sixteen of seventeen files exist and their open points
+are settled. Spec 16 (roadmap) was dispatched on 2026-11-16 and had not landed
+when this was written. The review pass is under way: specs 01, 03 and 08 have
+been reviewed.
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` and the end of
    `docs/decisions/decision-log.md`. Run `git status` and `git log --oneline -10`.
-2. Check the state table below, and `docs/prompts/review-pass-findings.md`, for
-   an agent that was running when the last session ended. A writer whose file
-   exists has landed; a reviewer whose findings are not in that file must be
-   dispatched again.
-3. Dispatch spec 16 if `16-roadmap.md` does not exist; it maps every
-   requirement to a milestone. Commit the draft, then settle its open points.
-4. Continue the review pass at the end of this file. Findings and what was done
-   about each are in `docs/prompts/review-pass-findings.md`.
-5. Present the owner questions below with the specification.
+2. Spec 16. If `docs/specs/16-roadmap.md` exists and is not committed, commit it
+   as a draft with its open points recorded in the state table, set its status to
+   `draft` in `docs/specs/README.md`, run the check script it contains, and settle
+   its open points. If it does not exist and no agent is running, dispatch it
+   again with the brief below.
+3. Review pass. `docs/prompts/review-pass-findings.md` holds every report and
+   what was done about each finding. Open work, in this order:
+   - Spec 08: nine must-fix findings are recorded and not yet fixed.
+   - Spec 03: ten should-fix findings are still open.
+   - Not yet reviewed: specs 00, 02, 04, 05, 06, 07, 09, 10, 11, 12, 13, 14, 15
+     and 16. Dispatch `spec-reviewer` on each, two at a time, with
+     `docs/prompts/agent-spec-reviewer.md`. Copy each report into the findings
+     file as soon as it arrives, then fix.
+   - A fix that adds a requirement must fall inside a range of spec 16's map;
+     run spec 16's check after each round.
+4. Run the mechanical check below after every round of edits and commit.
+5. When every file is reviewed and fixed, set each status to `in review` in
+   `docs/specs/README.md` and present the specification with the owner questions.
 
 ## How to work
 
@@ -55,22 +65,22 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 "Defined: $($defs.Count); duplicates: $($dupes -join ', '); undefined: $(@($missing).Count)"; $missing
 ```
 
-  On 2026-11-16, with 16 specs drafted and the open points of specs 11 and 12
-  settled, it reported 1,732 IDs, no duplicates and no undefined references.
+  On 2026-11-16, after the review fixes for specs 01 and 03, it reported
+  1,734 IDs, no duplicates and no undefined references.
 
 ## State
 
 | File | State | Still owed |
 |---|---|---|
 | `00-master-spec.md` | Written; extended by each draft: identifiers (`approval_id`, `holder_id`, `golden_id`, `run_id`, `bakeoff_id`, `session_id`, `snapshot_id`, `recommendation_id`, `item_id`, `batch_id`), the `query_assist` role, the terms graph generation and trial, MST-089 (`answer` object), MST-094 (transient job), MST-203 (`content_notice`), `verification_detail`, the security rule sets in the processing fingerprint (MST-126), root descriptions. Approval rules reworded: a conditional tool carries no host flag and the server confirms every gated action itself (MST-131); pending approvals depend on elicitation alone (MST-133); pre-approval is never set by a tool and never covers the cloud permission or flagged exports (MST-134). | Reviewer pass |
-| `01-data-model-and-provenance.md` | Drafted and revised. `parse_status` gains `no_text`; DAT-147 allows a short-lived orphaned vector; propagation step 8 states the cache rule; no `community` artifact kind; effect of turning `history_searchable` off; a sync never re-stores a purged original; per-version secret findings and scan facts (DAT-060); a stored URL may differ in an export (DAT-061). | Reviewer pass |
+| `01-data-model-and-provenance.md` | Drafted and revised. `parse_status` gains `no_text`; DAT-147 allows a short-lived orphaned vector; propagation step 8 states the cache rule; no `community` artifact kind; effect of turning `history_searchable` off; a sync never re-stores a purged original; per-version secret findings and scan facts (DAT-060); a stored URL may differ in an export (DAT-061). | Reviewed 2026-11-16; all findings fixed |
 | `02-storage.md` | Drafted and revised (about 530 lines). Index ids for indexable artifacts (STO-108), `get_vectors`, graph generation (STO-154), relocation (STO-155), tables for `llm_cache`, `result_cache`, golden queries, `eval_records`, `link_suggestions`, `secret_findings`; `secure_delete`; `kind` on pending approvals. Left: open points 1, 6 and 8 need tests at M0 or M1; 4 waits on spec 12; 9 on spec 11. | Reviewer pass |
-| `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion; secret findings are stored per version (ING-094). | Reviewer pass |
+| `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion; secret findings are stored per version (ING-094). | Reviewed 2026-11-16; must-fix findings fixed, ten should-fix findings open (findings file) |
 | `04-retrieval-tiers.md` | Drafted on Opus (about 575 lines). Seven of nine open points settled. Left: the switch key form (spec 12), unmeasured defaults. | Reviewer pass |
 | `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the Snowball stop-word list (the site's licence is 3-clause BSD; read the list file itself before bundling), untested thresholds. `found_by`, `ranked_by_tier` and the signal fields were compared with spec 14 sections 1.1, 2.1 and 4 on 2026-11-16 and agree. | Reviewer pass |
 | `06-escalation-and-diagnostics.md` | Drafted on Opus (about 475 lines). Eight open points settled. Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewer pass |
 | `07-corpora-and-subscriptions.md` | Drafted (about 565 lines). Six open points settled. Since specs 10 and 15: an access action for every tool (section 13), `set_cloud_permission`, security keys written by `config` only, profiles written by the CLI only. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewer pass |
-| `08-conflict-resolution.md` | Drafted and revised. Names the `nli` default by reference to spec 09. | Reviewer pass |
+| `08-conflict-resolution.md` | Drafted and revised. Names the `nli` default by reference to spec 09. | Reviewed 2026-11-16; nine must-fix findings open (findings file) |
 | `09-models-and-providers.md` | Drafted and revised. `nli` default from research 08; sizing tokenizer fixed at creation (MOD-075); unusable embedder after import (MOD-159); `cancel_batch`. Left: things only measurement or the owner can settle. | Reviewer pass |
 | `10-mcp-api.md` | Drafted on Opus (about 800 lines, 81 requirements); specifies all 44 catalog tools. Open points settled except: 4 and 6 (owner questions 15 and 16 below), the third-toolset half of 10 (owner question 17), 11 and 17 (measure at M1), the milestone half of 15 (spec 16), and the `clientInfo.name` Claude Code sends (unchecked; attribution only). MCP protocol facts were checked against the MCP specification, revision 2025-06-18. The server instructions carry spec 15's standing instruction (2,577 characters). The `config` block follows spec 12; `work_submit` takes `reported_model`. | Reviewer pass |
 | `11-plugin-and-cli.md` | Drafted on Sonnet (about 500 lines, 124 requirements). Open points settled except: 3, 6 and 8 (owner questions 17, 16 and 22 below); whether an empty plugin option reaches the server as an empty variable, the first-start build time and other hosts' configuration files (M1); `[CAL]` values. Claude Code plugin facts (manifest fields, `userConfig`, variable substitution, the `SessionStart` hook, skill and agent frontmatter) were checked against the Claude Code documentation on 2026-11-16. The hook's output reaches the agent's context, not the user's screen, so the digest asks the agent to pass on what needs a decision. | Reviewer pass |
@@ -190,6 +200,22 @@ the stated reading until the owner decides.
     name, how the plugin is listed in a marketplace, and whether the launcher
     may assume `uv` is installed. Needed before M1 ships.
 
+23. **Three readings of D-037 in spec 03** (its open point 3). (a) D-037 lists
+    scan before parse; the scan needs text, so it runs after parsing. (b) D-037
+    calls the table summary a chunk; D-020 says generated text is never source
+    text, so the summary is a derived artifact that is indexed like a chunk
+    (MST-066). (c) D-037 turns `tables` on when a layout parser is installed;
+    spec 03 turns it on for every format that carries table structure and needs
+    layout analysis only for PDF. Confirm, or amend D-037.
+24. **An MPL-2.0 dependency** (spec 03 open point 1). `httpx` (BSD-3-Clause)
+    requires `certifi`, which is MPL-2.0; both were checked on 2026-11-16. The
+    Anthropic and OpenAI SDKs depend on `httpx`, so `certifi` cannot be avoided
+    while those SDKs are used (D-035). D-009 allows MIT, Apache and BSD for
+    bundled dependencies, and ING-122 keeps MPL-2.0 packages out. Recommendation:
+    allow MPL-2.0 for a named, unmodified dependency that is installed and not
+    vendored, since its copyleft covers only changed MPL files; record it as a
+    decision.
+
 ## Briefs for the remaining files
 
 Add to every dispatch: today's date; "Follow docs/prompts/agent-spec-writer.md
@@ -288,8 +314,12 @@ check that every ID falls in exactly one range.
    in spec 12; no placeholder words (`TBD`, `TODO`, `to be defined`, `etc.`).
    On 2026-11-16 the tool check passed for all 44 tools except `config`, whose
    owner spec 12 was not yet written, and no placeholder word was found.
-2. Dispatch the `spec-reviewer` agent on each file, two at a time. Fix the
-   must-fix findings.
+2. Dispatch the `spec-reviewer` agent on each file, two at a time, with the
+   standing brief `docs/prompts/agent-spec-reviewer.md` (Sonnet, high effort).
+   Copy each report into `docs/prompts/review-pass-findings.md` when it arrives.
+   Fix the must-fix findings, and the should-fix findings whose fix is small
+   and certain. A finding that departs from a decision goes to the owner
+   questions, and the draft keeps its reading.
 3. Set each file's status to `in review` in `docs/specs/README.md`. Commit.
 4. Present the specification and the owner questions above. On approval, set
    status to `approved`, and log any decision the owner makes with the

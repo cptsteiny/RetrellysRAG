@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-006, D-030, D-037; ingestion parts of D-016, D-017, D-020, D-032 |
 | Requirement prefix | `ING` |
-| Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 08, 15 (section 22) |
+| Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
 
 ## 1. Purpose
 
@@ -18,12 +18,12 @@ Nine steps (D-037) run per document as background jobs (MST-035): 1 discover (se
 
 | ID | Requirement |
 |---|---|
-| ING-001 | **Design:** the scan needs text, so steps 3 and 4 run as one unit in the order parse, then scan, before anything is stored or indexed. They keep separate timings and telemetry events. |
-| ING-002 | Each document has a recorded state `discovered`, `acquired`, `processed` (steps 3 to 7 committed), `indexed`, `recorded` or `failed`. After a crash the job resumes each document at the first state it has not reached (MST-092). |
+| ING-001 | The scan needs text, so it runs after parsing: in every document's telemetry events `parse` ends before `scan` starts, and nothing is stored or indexed before `scan` ends. The step numbers keep D-037's order (open point 3). The two steps keep separate timings and events. |
+| ING-002 | Each document has a recorded state: `discovered`, `acquired` (step 2 done), `indexed` (steps 3 to 7 and the keyword rows of step 8 committed in the one transaction of ING-003), `recorded` (step 9 done) or `failed`. After a crash the job resumes each document at the first state it has not reached (MST-092). |
 | ING-003 | Steps 3 to 7 commit in one transaction per document together with the keyword rows of step 8 (DAT-160). A reader never sees chunks without keyword rows, or a `current` version without chunks. |
 | ING-004 | Outputs that cost model calls (figure descriptions, OCR text) are cached keyed by input hash and processing fingerprint, so a resumed or repeated document does not pay twice. |
 | ING-005 | Ingestion reads and writes only its own corpus (D-032). The same file in two corpora is ingested twice, independently, with its own `source_id` and its own originals (DAT-051). |
-| ING-006 | Chunk size is counted with the corpus's fixed sizing tokenizer (MST-127, `ingest.chunk.tokenizer`), set when the corpus is created (MOD-075). The embedder is picked once the first ingestion has sized the corpus, after the discover step (MOD-070). A later embedding switch does not change chunk boundaries; a notice is raised when the new model's input limit is below `ingest.chunk.max_tokens`. |
+| ING-006 | Chunk size is counted with the corpus's fixed sizing tokenizer (MST-127, `ingest.chunk.tokenizer`), set when the corpus is created (MOD-075). The embedder is picked by spec 09's `pick_embedder` once the first ingestion has sized the corpus, after the discover step (MOD-070). A later embedding switch does not change chunk boundaries; the notice `MOD_EMBED_TRUNCATION` is raised when the new model's input limit is below `ingest.chunk.max_tokens` (MOD-154). |
 
 ## 3. Sources
 
@@ -86,11 +86,11 @@ What each class triggers: `added`, a new source and version through steps 2 to 9
 | ING-033 | For a touched file (hash equal) a real sync updates the recorded `source_mtime_ns` and nothing else, except that it stores the original if `store_originals` was switched on since (DAT-053). |
 | ING-035 | Classifying an unchanged 10,000-file corpus on the reference laptop takes under 10 s `[CAL]`. |
 | ING-040 | **Moves.** A removed source and an added file with identical hash form a move. Identity depends on the URI (master section 5), so a move is a removal of the old source plus an addition of a new one, recorded with `moved_to` and `moved_from` in ledger details. Pairs are one to one; ties prefer the same file name, then parent folder name, then path order. A move reuses the old version's stored extracted text and date candidates when the processing fingerprint is unchanged: no parse and no LLM call. The new source has new chunk identifiers, so its chunks are indexed and embedded afresh. |
-| ING-041 | **Mass-removal guard.** If a sync would remove more than `ingest.sync.max_removed_fraction` (0.5 `[CAL]`) of a root's active sources, and at least 20 `[CAL]`, it removes none of that root's sources, reports `ING_MASS_REMOVAL_BLOCKED` and continues with the rest. `allow_mass_removal` overrides it. |
+| ING-041 | **Mass-removal guard.** If a sync would remove more than `ingest.sync.max_removed_fraction` (0.5 `[CAL]`) of a root's active sources, and at least 20 `[CAL]` sources, it removes none of that root's sources, reports `ING_MASS_REMOVAL_BLOCKED` and continues with the rest. `allow_mass_removal` overrides it. |
 | ING-042 | With `ingest.sync.on_removed = report`, removed files are listed and nothing is removed. Default `remove`. |
 | ING-043 | URL sources are never classified `removed` by sync. A 404 or 410 is reported `unreachable`; the user removes the source with `document_remove`. |
 | ING-044 | A source removed by `document_remove` is not re-added by later syncs while its file stays in a root, even if the file changes (`excluded_by_user`). `ingest` of that file or URL by name re-adds it. |
-| ING-045 | **Reprocessing** uses the processing fingerprint of MST-126. A difference between a version's recorded fingerprint and the current one is `stale_processing` and is acted on only when `reprocess` is set. Reprocessing re-runs steps 3 to 8 from the stored original, or from the live file when its hash equals the version's; with neither, the document is reported `reprocess_unavailable` and keeps its chunks. The content hash and identifiers do not change. Installing the OCR or layout extra, or enabling a toggle, therefore flags the documents it would improve, such as PDFs with no text layer. |
+| ING-045 | **Reprocessing** uses the processing fingerprint of MST-126. A difference between a version's recorded fingerprint and the current one is `stale_processing` and is acted on only when `reprocess` is set. Reprocessing re-runs steps 3 to 8 from the stored original, or from the live file when its hash equals the version's; with neither, the document is reported `reprocess_unavailable` and keeps its chunks. The content hash and the source and version identifiers do not change; chunk identifiers change when the chunker version does (ING-208). Installing the OCR or layout extra, or enabling a toggle, therefore flags the documents it would improve, such as PDFs with no text layer. |
 | ING-046 | A file that failed earlier is skipped `previously_failed` when its hash and processing fingerprint are unchanged, unless `retry_failed` is set. |
 
 ## 5. Acquisition
@@ -140,11 +140,11 @@ Detection rules, the mask and the injection check belong to spec 15. This spec c
 
 | ID | Requirement |
 |---|---|
-| ING-090 | The scan covers every stored text derived from the document: block text, table cells, figure captions, date `raw_text` and the title. It runs in memory before anything is persisted, so no unmasked text reaches the database. |
+| ING-090 | The scan runs on the version's assembled extracted text, in memory, after parsing and special-object handling have produced it and before anything is persisted. Every other string taken from the document and stored (table cells, figure captions, the title, the author and other document properties, date `raw_text`, tags read from the document) passes through the same scan and mask when it is produced, before any write (SEC-071). In `mask` mode no unmasked text reaches the database. |
 | ING-091 | Masking keeps `\n` characters in place, so length, offsets and line numbers are unchanged (MST-124, DAT-100). |
-| ING-092 | In `report`, `mask` and `skip` the version's `original_has_secret` is set when any finding exists; the original is stored byte for byte (MST-125, DAT-059). |
-| ING-093 | In `skip` mode, if the file was a current source, the previous version stays current and the document is reported `skipped_secret`. |
-| ING-094 | Each finding is stored with its version as a secret-finding row, and the version records the scan mode and the rule-set version (DAT-060); no value is stored. The run report counts findings per rule and per document. A scan failure sends that document to the dead-letter list rather than storing unscanned text. |
+| ING-092 | In `report` and `mask` the version's `original_has_secret` is set when any finding exists; the original is stored byte for byte (MST-125, DAT-059). |
+| ING-093 | In `skip` mode, if the file was a current source, the previous version stays current and the document is reported `skipped_secret`. The skip is recorded with the file's content hash and the rule-set version, so later syncs skip the file again without parsing it until either changes (as ING-046). |
+| ING-094 | Each finding is stored with its version as a secret-finding row, and the version records the scan mode and the rule-set version (DAT-060); no value is stored. In `skip` mode no version exists, so findings appear in the run report only. The run report counts findings per rule and per document. A scan failure sends that document to the dead-letter list rather than storing unscanned text. |
 | ING-095 | Hidden content is dropped at parse and counted: HTML `script`, `style`, comments, and elements with `hidden` or inline `display:none` or `visibility:hidden`; Word runs marked hidden. Affected chunks carry `native.flags = ["hidden_text_dropped"]`. Where spec 15's injection check returns a finding, the chunk gets `injection_suspected` in `native.flags` and the matching rule identifiers in `native.injection_rules` (SEC-040). Plain-text formats are never altered (DAT-126). |
 
 ## 8. Parsing
@@ -209,7 +209,7 @@ Bundled, permissively licensed, no model downloads (research 04, sections 2.2, 1
 
 | ID | Requirement |
 |---|---|
-| ING-114 | **PDF text layer.** (1) Pages are read in order; lines join into paragraphs when the vertical gap is under 1.5 times line height `[CAL]`. (2) A line ending in a hyphen before a lowercase letter joins without the hyphen. (3) Text repeated in the top or bottom 8 % `[CAL]` of at least 60 % `[CAL]` of pages (minimum 5 pages) is dropped as a running header or footer (`ingest.pdf.strip_running_headers`). (4) Heading path comes from the outline: each text block takes the last outline entry at or before its page, and its position when the destination gives one. (5) With no outline, a line whose largest font size is at least `ingest.pdf.heading_size_ratio` (1.15 `[CAL]`) times the body size (the size carrying most characters), of at most 120 characters and not ending in a full stop, is a heading; levels follow distinct sizes, at most four `[CAL]`. (6) Heuristic paths are marked `heading_path_source = heuristic` (DAT-123). (7) Multi-column pages are read in content order and may interleave (ING-330). |
+| ING-114 | **PDF text layer.** (1) Pages are read in order; lines join into paragraphs when the vertical gap is under 1.5 times line height `[CAL]`. (2) A line ending in a hyphen before a lowercase letter joins without the hyphen. (3) Text repeated in the top or bottom 8 % `[CAL]` of at least 60 % `[CAL]` of pages (minimum 5 pages `[CAL]`) is dropped as a running header or footer (`ingest.pdf.strip_running_headers`). (4) Heading path comes from the outline: each text block takes the last outline entry at or before its page, and its position when the destination gives one. (5) With no outline, a line whose largest font size is at least `ingest.pdf.heading_size_ratio` (1.15 `[CAL]`) times the body size (the size carrying most characters), of at most 120 characters `[CAL]` and not ending in a full stop, is a heading; levels follow distinct sizes, at most four `[CAL]`. (6) Heuristic paths are marked `heading_path_source = heuristic` (DAT-123). (7) Multi-column pages are read in content order and may interleave (ING-330). |
 | ING-115 | A PDF page with fewer than `ingest.ocr.min_chars_per_page` (20 `[CAL]`) characters and at least one image object has no text layer (9.3). |
 | ING-116 | Legacy binary Office files, encrypted files and archives are not parsed (ING-022). |
 
@@ -227,7 +227,7 @@ An extra is installed by the user and enabled per corpus. A missing or unconfigu
 
 | ID | Requirement |
 |---|---|
-| ING-121 | Every bundled or extra dependency is MIT, BSD, Apache-2.0 or CC0 (MST-022). The base install downloads nothing when parsing. A continuous-integration license scan enforces an allowlist and the deny list in ING-122. |
+| ING-121 | Every bundled or extra dependency is MIT, BSD, Apache-2.0, ISC, PSF or CC0 (MST-022, SEC-301). The base install downloads nothing when parsing. A continuous-integration license scan enforces an allowlist and the deny list in ING-122. |
 | ING-122 | **Never bundled:** PyMuPDF, pymupdf4llm, pymupdf-layout (AGPL or commercial); `ebooklib` (AGPL); `extract-msg` (GPL); `pandoc` (GPL); `pygit2` (GPLv2 with exception); `pathspec`, `ocrmypdf`, `pikepdf` (MPL-2.0); Marker and Surya weights (RAIL-M use limits); MinerU (custom terms); fastText `lid.176` weights (CC BY-SA); `leidenalg`, `python-igraph` (GPL). The base install must not import them (research 04, sections 12.2, 12.5). |
 | ING-123 | The layout extra pins a tested Docling version range and converts its output into neutral blocks. Docling's `charspan` is relative to each item's own text (research 04, section 2.3), so the adapter computes extracted-text offsets itself. |
 | ING-124 | `ingest.layout.max_pages_per_file` (300 `[CAL]`) bounds layout analysis: a longer PDF uses the base parser and the report says so. `ingest.layout.formats` (default `["pdf"]`) selects the formats routed to the layout parser. |
@@ -295,22 +295,22 @@ Every date found is stored (DAT-090); spec 08 chooses. Confidence is set here on
 | ID | Requirement |
 |---|---|
 | ING-160 | Each candidate stores `kind`, `value`, `precision`, `found_in`, `raw_text`, offsets (body mentions), `confidence`, and `extractor` with version (spec 01, section 3). At most `ingest.dates.body_max_candidates` (10 `[CAL]`) body mentions are kept per version, highest confidence first. Date-only values carry no time zone; date-times are UTC. |
-| ING-161 | A date before 1980 or later than one day after ingestion, and known defaults (1970-01-01, 1601-01-01, 1980-01-01), are stored with confidence 0.1. Re-extraction under a new parser version adds candidates and never edits old ones (DAT-092). |
+| ING-161 | A date before 1980 `[CAL]` or later than one day after ingestion, and known defaults (1970-01-01, 1601-01-01, 1980-01-01), are stored with confidence 0.1 `[CAL]`. Re-extraction under a new parser version adds candidates and never edits old ones (DAT-092). |
 
 ### 10.2 Title, author, language
 
 | ID | Requirement |
 |---|---|
-| ING-170 | Title is the first usable of: PDF Info title, Office core title, front-matter `title`, HTML `<title>` or `og:title`, email Subject, first level-1 heading, first non-empty line of up to 120 characters, file name without extension. A value that looks like a file name or tool string (such as "Microsoft Word - ...") is not usable. Author is the first of: Info author, core creator, front-matter `author`, email From; else null. |
-| ING-172 | Language is detected with `py3langid` (BSD-3) on the first 5,000 characters of prose and stored as ISO 639-1 when normalized probability is at least 0.5 `[CAL]` and the text has at least 200 characters; else null. Code and structured data have null language (a code file's programming language is `native.language`). The language selects the sentence splitter rules. `ingest.language.detect` switches it off. |
+| ING-170 | Title is the first usable of: PDF Info title, Office core title, front-matter `title`, HTML `<title>` or `og:title`, email Subject, first level-1 heading, first non-empty line of up to 120 characters `[CAL]`, file name without extension. A value that looks like a file name or tool string (such as "Microsoft Word - ...") is not usable. Author is the first of: Info author, core creator, front-matter `author`, email From; else null. |
+| ING-172 | Language is detected with `py3langid` (BSD-3) on the first 5,000 characters `[CAL]` of prose and stored as ISO 639-1 when normalized probability is at least 0.5 `[CAL]` and the text has at least 200 characters `[CAL]`; else null. Code and structured data have null language (a code file's programming language is `native.language`). The language selects the sentence splitter rules. `ingest.language.detect` switches it off. |
 
 ### 10.3 Authority, scope, tags
 
 | ID | Requirement |
 |---|---|
 | ING-180 | The metadata step calls spec 08's authority-rule evaluator (CFL-111) with source address, relative path, file type and document metadata (front matter, Office and PDF properties) and stores the class on the source. Reclassification is spec 08's (CFL-113) and needs no re-parse. |
-| ING-181 | **Scope hints** (MST-202) are stored on the source version as key to value and origin; keys are `conflicts.scope_keys` plus user labels. Sources, strongest first: (1) document metadata keys named in `ingest.scope.metadata_keys` or equal to a scope key (origin `metadata`); (2) `ingest.scope.path_rules`, each a glob or regular expression over the relative path with a key and a value that may use captures, such as `docs/v(?P<version>[0-9.]+)/` giving `version` (origin `path`); (3) the exact git tag at `HEAD` as `version` when `ingest.scope.use_git_tag` (origin `vcs`); (4) `ingest.scope.defaults`, facts true of the whole corpus (origin `corpus`). A stronger source wins per key. Extraction is a pure function of its inputs with no model call (CFL-019). |
-| ING-183 | **Tags** come from the `ingest` call, the root's `tags`, `ingest.tags.path_rules` (glob to tags) and front-matter `tags` or `keywords`. Tags are lowercased, trimmed, at most 64 characters, at most 50 per source. Manual tags (call and root) persist across versions; rule and metadata tags are recomputed per version. |
+| ING-181 | **Scope hints** (MST-202) are stored on the source version as key to value and origin; keys are `conflicts.scope_keys` plus user labels. Sources, strongest first: (1) document metadata keys named in `ingest.scope.metadata_keys` or equal to a scope key (origin `metadata`); (2) `ingest.scope.path_rules`, each a glob or regular expression over the relative path with a key and a value that may use captures, such as `docs/v(?P<version>[0-9.]+)/` giving `version` (origin `path`); (3) the exact git tag at `HEAD` as `version` when `ingest.scope.use_git_tag` (origin `vcs`). A stronger source wins per key. Facts true of the whole corpus are not stored on versions: they are spec 08's `conflicts.scope_defaults`, applied at query time (CFL-015). Extraction is a pure function of its inputs with no model call (CFL-019). |
+| ING-183 | **Tags** come from the `ingest` call, the root's `tags`, `ingest.tags.path_rules` (glob to tags) and front-matter `tags` or `keywords`. Tags are lowercased, trimmed, at most 64 characters `[CAL]`, at most 50 per source `[CAL]`. Manual tags (call and root) persist across versions; rule and metadata tags are recomputed per version. |
 | ING-184 | Author, title, language and the document-property map are stored on the source version (interface dependency, section 22). |
 
 ## 11. Chunking
@@ -320,20 +320,20 @@ Evidence: recall is flat across sizes while precision rises as chunks shrink; ov
 Algorithm (input: the ordered, masked blocks of one version).
 
 1. **Count.** Count tokens with the corpus's sizing tokenizer (`tokenizers` file shipped with the model; nothing downloaded). A corpus created when no tokenizer file was on disk has the `chars4` counter (characters divided by 4) as its sizing tokenizer for life (MST-127, MOD-075). If a corpus's recorded tokenizer file is absent on this machine (an imported corpus, OPS-136), ingestion into it refuses with `ING_TOKENIZER_MISSING` and names the download; it never substitutes another counter.
-2. **Sections.** A heading block starts a section that ends at the next heading of equal or higher level. Section 0 holds blocks before the first heading.
+2. **Sections.** A chunking section is the run of blocks from one heading block up to the next heading block of any level. Section 0 holds the blocks before the first heading. Nesting is carried by `heading_path`, not by sections.
 3. **Units.** Within a section: each `table` block is a table unit, each `code` block a code unit, each `figure` block a figure unit, each `formula` block an indivisible unit; the rest are text atoms (a paragraph; a whole list when it fits the target, otherwise one list item).
 4. **Heading line.** A section's heading block joins its first text atom. If the section's first unit is a table, code, figure or formula, or the section has no text, the heading is its own chunk (block type `heading`).
 5. **Pack text.** Add atoms in order to the open chunk while the total stays at or below the target; otherwise close it and open a new one. A chunk never spans two sections and never contains a special unit. Packing restarts at each section.
-6. **Oversize atoms.** An atom above the hard maximum is split at sentence boundaries (built-in rule-based splitter with an abbreviation list, `pysbd` when installed, `。！？` for CJK), then whitespace, then characters; pieces are packed to the target. With `overlap_tokens` above 0, whole sentences up to that many tokens repeat at the start of the next piece, inside oversize splits only. Sentence splitting is used nowhere else.
+6. **Oversize atoms.** An atom above the hard maximum is split at sentence boundaries (the splitter named by `ingest.chunk.sentence_splitter`: by default the built-in rule-based splitter with an abbreviation list, or `pysbd` when that extra is installed and chosen; `。！？` for CJK), then whitespace, then characters; pieces are packed to the target. With `overlap_tokens` above 0, whole sentences up to that many tokens repeat at the start of the next piece, inside oversize splits only. Sentence splitting is used nowhere else.
 7. **Small tails.** A final chunk below the minimum merges into the previous chunk of its section if the result stays within the hard maximum.
 8. **Special units.** Tables become row-group chunks (ING-142) and a summary (ING-144); code units follow section 12; figure units become one chunk (ING-150); formula units one chunk each.
-9. **Whole units.** A table, code or figure unit that fits the hard maximum is one chunk, even above the target.
-10. **Emit.** Set `text` as the exact extracted-text span from the first block's start to the last block's end (DAT-010), `heading_path`, `block_type`, placement fields (offsets, lines, pages, regions, `table_id`, `figure_id`, `cell_range`, `symbol_path`, byte range, `native`), `occurrence` (earlier chunks in the source with the same text and heading path) and the index header (ING-142, ING-241). Link `prev` and `next` in document order; `parent_chunk_id` is the first chunk of the chunk's innermost section (null on that chunk itself) and, for a row-group chunk, the table's first row-group chunk.
+9. **Whole units.** A code or figure unit that fits the hard maximum is one chunk, even above the target. A table is the exception: its rows pack to the target, as ING-142 says.
+10. **Emit.** Set `text` as the exact extracted-text span from the first block's start to the last block's end (DAT-010), `heading_path`, `block_type` (the unit's kind for a special unit: `table`, `code`, `figure`, `formula` or `heading`; `list` for a text chunk made only of list items; `paragraph` for any other text chunk), placement fields (offsets, lines, pages, regions, `table_id`, `figure_id`, `cell_range`, `symbol_path`, byte range, `native`), `occurrence` (earlier chunks in the source with the same text and heading path) and the index header (ING-142, ING-241). Link `prev` and `next` in document order; `parent_chunk_id` is the first chunk of the chunk's section (null on that chunk itself) and, for a row-group chunk, the table's first row-group chunk.
 11. **Identity.** Compute `chunk_id` (master section 5). A chunk whose id already exists keeps its row and gets a new placement (MST-062).
 
 | ID | Requirement |
 |---|---|
-| ING-200 | Chunking follows these 11 steps, is deterministic (ING-105), and runs for every tier, T0 included (MST-011). |
+| ING-200 | Chunking follows these 11 steps: fixture documents produce the expected chunk boundaries. It is deterministic (ING-105) and runs for every tier, T0 included (MST-011). |
 | ING-201 | Boundaries depend only on a section's content, not its position in the document. Editing one section changes chunk identifiers in that section only. |
 | ING-202 | No chunk exceeds `ingest.chunk.max_tokens` as counted by the sizing tokenizer, except an indivisible unit, flagged `native.flags = ["oversize"]`. |
 | ING-203 | The heading path is not part of `text`; spec 04 prepends it to index text (MST-064). A heading line inside a section's first chunk stays in `text` (step 4). Chunk size is measured on `text` only. |
@@ -424,11 +424,11 @@ Algorithm per code file.
 
 Spec 10 turns these into exact schemas. All four are in the `admin` toolset (MST-130) and return job IDs where work can exceed a few seconds.
 
-**`ingest`** declares source roots and syncs them. Inputs: `corpus`; `sources` (roots as in 3.1); `remember` (default true: keep the roots in `ingest.sources`; false ingests once and later syncs do not see them); `dry_run`; `defer`. Output: `job_id`, or for a dry run the report of ING-032. Errors: `ING_SOURCE_NOT_FOUND`, `ING_SOURCE_INVALID` (bad pattern, URL scheme or git name), `ING_UNSUPPORTED_FORMAT`, `ING_FILE_TOO_LARGE`, `ING_NETWORK_DENIED`, `ING_GIT_UNAVAILABLE`, and spec 07's access errors for a read-only corpus.
+**`ingest`** declares source roots and syncs them. Inputs: `corpus`; `sources` (roots as in 3.1); `remember` (default true: keep the roots in `ingest.sources`; false ingests once and later syncs do not see them); `dry_run`; `defer`. Output: `job_id`, or for a dry run the report of ING-032. Errors: `ING_SOURCE_NOT_FOUND`, `ING_SOURCE_INVALID` (bad pattern, URL scheme or git name), `ING_UNSUPPORTED_FORMAT`, `ING_FILE_TOO_LARGE`, `ING_NETWORK_DENIED`, `ING_GIT_UNAVAILABLE`, `ING_TOKENIZER_MISSING`, `ING_ROOT_NAME_FIXED`, and spec 07's access errors for a read-only corpus.
 
-**`sync`** compares declared roots with the ledger and processes the difference. Inputs: `corpus`; `roots` (subset by name or path; default all); `dry_run`; `reprocess`; `retry_failed`; `allow_mass_removal`; `force_refetch` (URLs); `defer`. Output: `job_id` or the dry-run report. Errors: `ING_NO_SOURCES`; `ING_MASS_REMOVAL_BLOCKED` is reported per root and is not fatal.
+**`sync`** compares declared roots with the ledger and processes the difference. Inputs: `corpus`; `roots` (subset by name or path; default all); `dry_run`; `reprocess`; `retry_failed`; `allow_mass_removal`; `force_refetch` (URLs); `defer`. Output: `job_id` or the dry-run report. Errors: `ING_NO_SOURCES`, `ING_TOKENIZER_MISSING`; `ING_MASS_REMOVAL_BLOCKED` is reported per root and is not fatal.
 
-**`document_list`** returns the manifest of a corpus. It is read-only and returns no document text. Filters: `status` (`active` default, `removed`, `failed` for current dead-letter entries, `all`); `path_glob`, `uri_prefix`, `title_contains`; `format`, `mimetype`, `language`, `tag`, `authority_class`; size, `ingested_*` and `modified_*` ranges; `has_secret`, `original_state`, `parse_status` (`ok`, `no_text`, `partial`, `failed`), `has_warnings`. `sort` is `uri` (default), `ingested_at`, `size`, `title` or `modified_at`, either direction. `limit` defaults to 100 (at most 1,000 `[CAL]`) with an opaque `cursor`. Each row: `source_id`, `address` (with version pin), `uri`, `uri_kind`, `title`, `mimetype`, `size_bytes`, first 16 hex of the content hash, `status`, version count, `ingested_at`, `source_modified_at`, `page_count`, chunk count, `tags`, `authority_class`, `language`, `original_state`, `original_has_secret`, `parse_status`, `warnings`, `scope_hints`; a `failed` row carries dead-letter fields instead. The result adds `total_matching`, counts by status and `next_cursor`. Error: `ING_FILTER_INVALID`.
+**`document_list`** returns the manifest of a corpus. It is read-only and returns no document text. Filters: `status` (`active` default, `removed`, `failed` for current dead-letter entries, `all`); `path_glob`, `uri_prefix`, `title_contains`; `format`, `mimetype`, `language`, `tag`, `authority_class`; size, `ingested_*` and `modified_*` ranges; `has_secret`, `original_state`, `parse_status` (`ok`, `no_text`, `partial`, `failed`), `has_warnings`. `sort` is `uri` (default), `ingested_at`, `size`, `title` or `modified_at`, either direction. `limit` defaults to 100 `[CAL]` (at most 1,000 `[CAL]`) with an opaque `cursor`. Each row: `source_id`, `address` (with version pin), `uri`, `uri_kind`, `title`, `mimetype`, `size_bytes`, first 16 hex of the content hash, `status`, version count, `ingested_at`, `source_modified_at`, `page_count`, chunk count, `tags`, `authority_class`, `language`, `original_state`, `original_has_secret`, `parse_status`, `warnings`, `scope_hints`; a `failed` row carries dead-letter fields instead. The result adds `total_matching`, counts by status and `next_cursor`. Error: `ING_FILTER_INVALID`.
 
 **`document_remove`** removes sources from search; it needs approval each call (MST-131). Inputs: `corpus`; one selector form: `source_ids`, `uri_prefix`, `path_glob` or `tag`; `dry_run`. Output: count and paged list of affected sources and, unless a dry run, a `job_id` for propagation. Behavior: DAT-081, marking the sources removed by the user (ING-044). It does not purge originals (use `originals_purge`). Errors: `ING_NO_MATCH`, `ING_SELECTOR_INVALID`.
 
@@ -436,7 +436,7 @@ Spec 10 turns these into exact schemas. All four are in the `admin` toolset (MST
 |---|---|
 | ING-350 | `document_list` pages with a keyset cursor over (sort key, `source_id`), so changes between calls neither repeat nor skip a row that exists throughout. |
 | ING-351 | An unfiltered `document_list` on a 100,000-document corpus returns its first page in under 1 s `[CAL]`. |
-| ING-352 | Error codes: `ING_SOURCE_NOT_FOUND`, `ING_SOURCE_INVALID`, `ING_NO_SOURCES`, `ING_UNSUPPORTED_FORMAT`, `ING_FILE_TOO_LARGE`, `ING_FILE_UNSTABLE` (retryable), `ING_PARSE_FAILED`, `ING_PARSE_TIMEOUT`, `ING_URL_CONTENT_TYPE`, `ING_URL_FETCH_FAILED` (retryable), `ING_NETWORK_DENIED`, `ING_GIT_UNAVAILABLE`, `ING_MASS_REMOVAL_BLOCKED`, `ING_NO_MATCH`, `ING_SELECTOR_INVALID`, `ING_FILTER_INVALID`. Others are not retryable. Each carries `message`, `retryable` and `hint` (MST-100). |
+| ING-352 | Error codes: `ING_SOURCE_NOT_FOUND`, `ING_SOURCE_INVALID`, `ING_NO_SOURCES`, `ING_UNSUPPORTED_FORMAT`, `ING_FILE_TOO_LARGE`, `ING_FILE_UNSTABLE` (retryable), `ING_PARSE_FAILED`, `ING_PARSE_TIMEOUT`, `ING_URL_CONTENT_TYPE`, `ING_URL_FETCH_FAILED` (retryable), `ING_NETWORK_DENIED`, `ING_GIT_UNAVAILABLE`, `ING_MASS_REMOVAL_BLOCKED`, `ING_NO_MATCH`, `ING_SELECTOR_INVALID`, `ING_FILTER_INVALID`, `ING_TOKENIZER_MISSING`, `ING_ROOT_NAME_FIXED`. Others are not retryable. Each carries `message`, `retryable` and `hint` (MST-100). |
 
 ## 19. Performance expectations
 
@@ -484,16 +484,15 @@ Keys of spec 01 (`ingest.originals.*`, `ingest.origin.*`, `ingest.history.*`, `i
 | `ingest.dates.body_scan_chars` | int | 20000 `[CAL]` | Characters scanned for body dates. |
 | `ingest.dates.body_max_candidates` | int | 10 `[CAL]` | Body mentions kept. |
 | `ingest.language.detect` | bool | true | Detect the language. |
-| `ingest.scope.defaults` | table | empty | Corpus-wide scope hints. |
 | `ingest.scope.path_rules` | list | empty | Path to scope hint rules. |
 | `ingest.scope.metadata_keys` | list | empty | Extra metadata keys read as hints. |
 | `ingest.scope.use_git_tag` | bool | true | Exact tag at `HEAD` gives `version`. |
 | `ingest.tags.path_rules` | list | empty | Glob to tags rules. |
 | `ingest.chunk.tokenizer` | text | embedder's at creation | Sizing tokenizer, fixed per corpus (MST-127). |
-| `ingest.chunk.target_tokens` | int | 350 `[LIT]` research 04, section 4.1 (300 to 400) | Target chunk size. |
+| `ingest.chunk.target_tokens` | int | 350 `[CAL]` (a starting value from research 04, section 4.1: 300 to 400) | Target chunk size. |
 | `ingest.chunk.max_tokens` | int | 512 `[CAL]` | Hard maximum. |
 | `ingest.chunk.min_tokens` | int | 60 `[CAL]` | Minimum before a tail merges. |
-| `ingest.chunk.overlap_tokens` | int | 0 `[LIT]` research 04, section 4.1 | Overlap inside oversize splits; at most 10 % of target. |
+| `ingest.chunk.overlap_tokens` | int | 0 `[CAL]` (a starting value from research 04, section 4.1) | Overlap inside oversize splits; at most 10 % `[CAL]` of target. |
 | `ingest.chunk.sentence_splitter` | `builtin`, `pysbd` | `builtin` | Sentence splitter. |
 | `ingest.code.max_error_fraction` | float | 0.3 `[CAL]` | Syntax-error share that triggers the fallback. |
 | `ingest.refresh.startup_check_budget_ms` | int | 1500 `[CAL]` | Time limit of the session-start check. |
@@ -525,5 +524,6 @@ What this spec needs from other specs. These are agreed requirements on those sp
 
 To be verified when M1 is implemented:
 
-1. The license and wheel availability of the HTTP client for URL fetching (`httpx`, BSD-3 assumed; not in the research) and of the Ruby, PHP and Kotlin grammar packages (research verified only Python, TypeScript, Rust, Go, Java, C++, C#, SQL and Bash).
+1. The HTTP client for URL fetching. `httpx` is BSD-3-Clause and requires `certifi`, which is MPL-2.0 (both checked on their package index entries on 2026-11-16). ING-122 keeps MPL-2.0 packages out of the bundle, and the Anthropic and OpenAI SDKs of spec 09 also depend on `httpx`. The owner decides whether an unmodified, unvendored MPL-2.0 dependency is acceptable (kickoff question 24). Still to verify at M1: wheels for the Ruby, PHP and Kotlin grammar packages (research verified only Python, TypeScript, Rust, Go, Java, C++, C#, SQL and Bash).
 2. How completely `python-docx`, `python-pptx` and `openpyxl` expose footnotes, text boxes and comments (ING-333).
+3. **Readings of D-037**, for the owner to confirm (kickoff question 23). (a) D-037 lists scan before parse; the scan needs text, so it runs after parsing and the step numbers stay (ING-001). (b) D-037 calls the table summary a chunk; D-020 says generated text is never source text, so the summary is a derived artifact that is indexed like a chunk (MST-066, ING-144). (c) D-037 turns `tables` on when a layout parser is installed; this file turns it on for every format whose files carry table structure (Word, PowerPoint, Excel, HTML, Markdown, EPUB, CSV) and needs layout analysis only for PDF (section 9.1).

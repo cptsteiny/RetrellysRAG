@@ -15,8 +15,8 @@ small and certain; otherwise leave it `open` here and say why.
 | Spec | Reviewed | Must fix | Should fix | State |
 |---|---|---|---|---|
 | 01 | 2026-11-16 | 8 | 13 | All 8 must-fix and all 13 should-fix findings fixed on 2026-11-16 |
-| 03 | 2026-11-16 | 8 | 22 | Findings recorded; fixes not yet made |
-| 08 | reviewer dispatched 2026-11-16 | | | Dispatch again if no findings section exists below |
+| 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 12 should-fix fixed or part fixed, 10 still open |
+| 08 | 2026-11-16 | 9 | 17 | Findings recorded; one part fixed, the rest open |
 
 ## Spec 01 - data model and provenance
 
@@ -72,27 +72,27 @@ and owners, the milestone split, and the `[LIT]` figures spot-checked in researc
 
 | # | Finding | State |
 |---|---|---|
-| 1 | ING-142 packs table rows to `ingest.chunk.target_tokens`; section 11 step 9 says a table that "fits the hard maximum is one chunk, even above the target". Exempt tables from step 9, or say step 8 wins. | open |
-| 2 | ING-092 and ING-094 apply to `skip` mode, but section 7, ING-093, spec 01 section 2.1 and SEC-074 say `skip` leaves no version. Limit both to `report` and `mask`; in `skip`, findings go in the run report only. | open |
-| 3 | ING-144 and step 8 make the table summary a derived artifact (MST-066). D-037 says "one summary chunk plus row-group chunks". The file does not say it differs from D-037 and "Open points" does not list it. | open |
-| 4 | ING-002 and ING-003: `processed` means steps 3 to 7 committed and `indexed` means step 8 done, but ING-003 commits steps 3 to 7 and the step 8 keyword rows in one transaction, so after a crash the two states cannot be told apart. | open |
-| 5 | ING-090 cannot be met in the stated order: it scans titles, date `raw_text`, table cells and captions and says no unmasked text is persisted, but those values come from steps 5 and 6, after scan step 3. Say the mask is applied to each value when it is produced, before any write, and name what is scanned. | open |
-| 6 | ING-352 claims a full error list but omits `ING_TOKENIZER_MISSING` (section 11 step 1; OPS-136) and `ING_ROOT_NAME_FIXED` (ING-014). The `ingest` error list in section 18 omits both, and spec 10 copies the omission. | open |
-| 7 | ING-181 source (4) `ingest.scope.defaults` duplicates `conflicts.scope_defaults` (CFL-015 source 4; spec 12). Two keys hold one concept. | open |
-| 8 | Chunk `block_type` is undefined for formula chunks (step 8; not in spec 01's enum) and for a text chunk that mixes paragraphs and lists (step 10). | open |
+| 1 | ING-142 packs table rows to `ingest.chunk.target_tokens`; section 11 step 9 says a table that "fits the hard maximum is one chunk, even above the target". Exempt tables from step 9, or say step 8 wins. | Fixed: step 9 exempts tables; rows pack to the target (ING-142) |
+| 2 | ING-092 and ING-094 apply to `skip` mode, but section 7, ING-093, spec 01 section 2.1 and SEC-074 say `skip` leaves no version. Limit both to `report` and `mask`; in `skip`, findings go in the run report only. | Fixed: ING-092 covers `report` and `mask` only; ING-094 says `skip` findings go to the run report |
+| 3 | ING-144 and step 8 make the table summary a derived artifact (MST-066). D-037 says "one summary chunk plus row-group chunks". The file does not say it differs from D-037 and "Open points" does not list it. | Recorded: spec 03 open point 3 and owner question 23 (the summary stays a derived artifact, MST-066, D-020) |
+| 4 | ING-002 and ING-003: `processed` means steps 3 to 7 committed and `indexed` means step 8 done, but ING-003 commits steps 3 to 7 and the step 8 keyword rows in one transaction, so after a crash the two states cannot be told apart. | Fixed: the `processed` state is gone; `indexed` is the one transaction of ING-003 (spec 02 too) |
+| 5 | ING-090 cannot be met in the stated order: it scans titles, date `raw_text`, table cells and captions and says no unmasked text is persisted, but those values come from steps 5 and 6, after scan step 3. Say the mask is applied to each value when it is produced, before any write, and name what is scanned. | Fixed: ING-090 and ING-001 say what is scanned and when |
+| 6 | ING-352 claims a full error list but omits `ING_TOKENIZER_MISSING` (section 11 step 1; OPS-136) and `ING_ROOT_NAME_FIXED` (ING-014). The `ingest` error list in section 18 omits both, and spec 10 copies the omission. | Fixed: both codes added to ING-352, section 18 and spec 10 |
+| 7 | ING-181 source (4) `ingest.scope.defaults` duplicates `conflicts.scope_defaults` (CFL-015 source 4; spec 12). Two keys hold one concept. | Fixed: `ingest.scope.defaults` removed; `conflicts.scope_defaults` is the one key (specs 03 and 12) |
+| 8 | Chunk `block_type` is undefined for formula chunks (step 8; not in spec 01's enum) and for a text chunk that mixes paragraphs and lists (step 10). | Fixed: step 10 states the rule; spec 01's enum has `formula` |
 
 ### Should fix
 
 | # | Finding | State |
 |---|---|---|
-| 1 | ING-001 reverses scan and parse for execution but D-037 lists scan before parse; not in "Open points". | open |
-| 2 | Section 9.1: `tables` is on everywhere; D-037 says "on when a layout parser is installed". Record the wider reading in "Open points". | open |
-| 3 | ING-045: "identifiers do not change" is wrong for chunk ids (the chunker version is part of `chunk_id`, ING-207, ING-208). Say "source and version identifiers". | open |
-| 4 | Section 11 steps 2 and 5 do not say whether sections nest; define chunking sections as the text between consecutive headings. | open |
-| 5 | ING-006 gives no notice code though MOD-075 cites "the notice of ING-006" (MOD-154 raises `MOD_EMBED_TRUNCATION`); ING-006 names no call to spec 09 (`pick_embedder`, MOD-070). | open |
+| 1 | ING-001 reverses scan and parse for execution but D-037 lists scan before parse; not in "Open points". | Recorded: open point 3 and owner question 23 |
+| 2 | Section 9.1: `tables` is on everywhere; D-037 says "on when a layout parser is installed". Record the wider reading in "Open points". | Recorded: open point 3 and owner question 23 |
+| 3 | ING-045: "identifiers do not change" is wrong for chunk ids (the chunker version is part of `chunk_id`, ING-207, ING-208). Say "source and version identifiers". | Fixed: ING-045 |
+| 4 | Section 11 steps 2 and 5 do not say whether sections nest; define chunking sections as the text between consecutive headings. | Fixed: step 2 defines a chunking section as the run between consecutive headings |
+| 5 | ING-006 gives no notice code though MOD-075 cites "the notice of ING-006" (MOD-154 raises `MOD_EMBED_TRUNCATION`); ING-006 names no call to spec 09 (`pick_embedder`, MOD-070). | Fixed: ING-006 names `MOD_EMBED_TRUNCATION` and `pick_embedder` |
 | 6 | ING-153 against the layout extra row ("OCR of scanned pages"): say which applies when layout is on and OCR is not installed; define a PDF with some scanned pages and when `parse_status = partial` is set. | open |
-| 7 | ING-121 allows MIT, BSD, Apache-2.0, CC0; SEC-301 also allows ISC and PSF. Open point 1 plans `httpx`, which pulls in `certifi` (MPL-2.0, from the reviewer's own knowledge), against ING-122's MPL stance. | open |
-| 8 | ING-041: "at least 20" does not say what is counted and has no key. | open |
+| 7 | ING-121 allows MIT, BSD, Apache-2.0, CC0; SEC-301 also allows ISC and PSF. Open point 1 plans `httpx`, which pulls in `certifi` (MPL-2.0, from the reviewer's own knowledge), against ING-122's MPL stance. | Part fixed: ING-121 now matches SEC-301. `certifi` is MPL-2.0 and `httpx` requires it (checked): owner question 24 |
+| 8 | ING-041: "at least 20" does not say what is counted and has no key. | Fixed: ING-041 says 20 sources; it still has no key |
 | 9 | ING-013 and section 4 step 5: a deleted single `file` root is "missing", so `unavailable` and never `removed`. Define it. | open |
 | 10 | ING-012: ownership is "the root declared first"; nothing says what happens when that root is removed or reordered. | open |
 | 11 | ING-032: a dry run for a URL without validators needs a full fetch, but the text allows only conditional requests. | open |
@@ -101,17 +101,65 @@ and owners, the milestone split, and the `[LIT]` figures spot-checked in researc
 | 14 | Section 8.3: no extension-to-`format_id` table and no `code:<language>` list; spec 05 relies on "source-code extensions of spec 03". | open |
 | 15 | ING-141: no escaping for `|` or newline inside cells; ING-144 gives no summary template, so output is not deterministic. | open |
 | 16 | ING-095: "affected chunks" is undefined; the step where the injection check runs is not named. | open |
-| 17 | Step 6 says "`pysbd` when installed" but `ingest.chunk.sentence_splitter` defaults to `builtin`. | open |
-| 18 | `[CAL]` values with no key: ING-071 timeouts, the ING-041 minimum, ING-114 numbers, ING-172, ING-245, ING-251, ING-350. Numbers with no marker: ING-114 "minimum 5 pages" and "120 characters", ING-161 (1980, 0.1), ING-170 "120", ING-172 "200 / 5,000", ING-183 "64 / 50", ING-350 "100", "at most 10 %" in the key table. | open |
-| 19 | `ingest.chunk.target_tokens` 350 is marked `[LIT]`, but research 04 section 4.1 calls its values starting points. Mark it `[CAL]`. | open |
-| 20 | Header and section 22 omit specs 09, 07 and 13 as dependencies. | open |
-| 21 | ING-001, ING-200 and ING-333 are untestable as written. Suggested for ING-001: "In every document's events, `parse` starts before `scan`." For ING-200: "Fixture documents produce the expected chunk boundaries." | open |
-| 22 | ING-093: a `skipped_secret` file is a changed file on every sync, so it is parsed again each time. Record it as ING-046 does. | open |
+| 17 | Step 6 says "`pysbd` when installed" but `ingest.chunk.sentence_splitter` defaults to `builtin`. | Fixed: step 6 names the key |
+| 18 | `[CAL]` values with no key: ING-071 timeouts, the ING-041 minimum, ING-114 numbers, ING-172, ING-245, ING-251, ING-350. Numbers with no marker: ING-114 "minimum 5 pages" and "120 characters", ING-161 (1980, 0.1), ING-170 "120", ING-172 "200 / 5,000", ING-183 "64 / 50", ING-350 "100", "at most 10 %" in the key table. | Part fixed: the unmarked numbers now carry `[CAL]`. Keys for the `[CAL]` values that have none are still open |
+| 19 | `ingest.chunk.target_tokens` 350 is marked `[LIT]`, but research 04 section 4.1 calls its values starting points. Mark it `[CAL]`. | Fixed: 350 and 0 are `[CAL]` in specs 03 and 12 |
+| 20 | Header and section 22 omit specs 09, 07 and 13 as dependencies. | Fixed: header lists 07, 09, 13 |
+| 21 | ING-001, ING-200 and ING-333 are untestable as written. Suggested for ING-001: "In every document's events, `parse` starts before `scan`." For ING-200: "Fixture documents produce the expected chunk boundaries." | Part fixed: ING-001 and ING-200 reworded; ING-333 still open |
+| 22 | ING-093: a `skipped_secret` file is a changed file on every sync, so it is parsed again each time. Record it as ING-046 does. | Fixed: ING-093 records the skip |
 
 ### Notes
 
-- Spec 13 cites ING-350 for `document_remove` selectors; ING-350 is about `document_list` paging.
+- Spec 13 now cites ING section 18 for the `document_remove` selectors. Fixed.
 - `sync` can remove sources without approval while `document_remove` needs it; ING-041 is the only guard (owner question 15).
-- ING-011 folds case on Windows; a corpus imported to Linux then joins a case-folded path to a case-sensitive file system.
-- SEC-092 sets `ingest.limits.max_archive_*`, which this file's key table does not mention.
+- ING-011 folds case on Windows; a corpus imported to Linux then joins a case-folded path to a case-sensitive file system. Open.
+- SEC-092 sets `ingest.limits.max_archive_*`; spec 15 owns those keys and spec 12 lists them. No change needed.
 - The file is 530 lines against the 250 to 450 guide.
+
+## Spec 08 - conflict resolution
+
+Reviewer: `spec-reviewer` on Sonnet, 2026-11-16. About 55 references checked.
+Clean: D-013, D-014 and D-021 otherwise agree (cascade order, pair cap of 20, date
+precedence, detection levels); the licensing section matches research 08; all 35
+keys are in spec 12 section 5.6; the milestones agree with D-041 and with specs
+09, 10 and 13; no placeholder words.
+
+### Must fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | Section 12 intro says "Spec 01 reserves a `claim` derived-artifact kind for spec 08". Spec 01's kind list has no `claim`, nor has the master glossary. Delete the sentence, or add the kind to spec 01. | open |
+| 2 | CFL-138 and lifecycle step 5: a ruling survives a source change when the member passage hash is unchanged. D-021 says rulings "expire when a source changes". A departure not listed in "Open points". | open |
+| 3 | CFL-140: "Where user configuration has switched approval off ... the call acts at once". D-021 says rulings are "saved only with explicit user approval" and D-038 requires approval on every call; MST-134 does not exempt rulings. Exempt `ruling_save` and `ruling_revoke` from the MST-134 switch, or list the departure. | open |
+| 4 | CFL-117, section 10.1 `strict` and CFL-003: `strict` withholds losing claims from the ranked list, including those that lost on trust. D-015 says trust "never removes the lower-trust claim"; D-013 says "every losing claim stays in the results" and rejected "resolve and hide losers". The claim stays in `withheld` but not in the results. Put `strict` under "Open points", or exclude `lower_trust` losses from withholding. | open |
+| 5 | CFL-110 and CFL-114 against section 6.2 policy 3 and CFL-122, CFL-123. With the default empty `authority_classes` every source is unclassified and under the default `abstain` the authority policy "must not fire", so trust-tier-only resolution is unreachable by default; rule 3 of 5.1 types `authority_gap` only when classes are comparable and differ. State whether a trust tier alone triggers `authority_gap` and the policy. D-015 requires trust to act in resolution. | open |
+| 6 | CFL-165 ("`as_of` affects recency and nothing else") contradicts CFL-105, which also excludes claims from corroboration, bars them from being preferred and sets the role `postdates_as_of`; DAT-078 adds version selection. Reword CFL-165. | open |
+| 7 | CFL-003 says the pipeline "never removes an evidence item", but CFL-011, CFL-012 and QRY-123 make duplicate copies non-items listed only in `copies`. Name the duplicate-collapse exception. | open |
+| 8 | CFL-015 (4) `conflicts.scope_defaults` duplicated `ingest.scope.defaults` (ING-181) with different confidences (0.5 against 0.9). CFL-016's origins (`metadata`, `path`, `heading`, `text`, `default`, `query`) omit ING-181's `vcs`. CFL-019 says spec 03 and the pipeline give "the same answer", but ING-181 does no heading or text extraction. | Part fixed: spec 03 no longer has `ingest.scope.defaults`, so `conflicts.scope_defaults` is the one key. Still open: align the origin list of CFL-016 and rewrite CFL-019 |
+| 9 | D-038 says every switch and threshold is exposed. CFL-021 calls the antonym list "configurable" but gives no key; the NLI entailment 0.80 of section 4.2, the scope-confidence floor 0.6 (CFL-018), the R1 and R2 constants and the judge cap 0.9 (CFL-061) have no keys in section 14 (so none in spec 12 section 5.6). | open |
+
+### Should fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | Section 12.3 lists `members_detail`, but spec 14's `query_conflict` record omits it. | open |
+| 2 | CFL-034 says a 0.2B model "would take tens of seconds for 40 sentence pairs"; research 08 section 4 says 8 to 14 s. | open |
+| 3 | Section 11 says the compact fields are "exactly" five, then lists `withheld` as compact; master 8.1 has five. State it as an extension. | open |
+| 4 | Stage 4 step 1 says for `show_all` "skip to step 4"; it should be step 5. | open |
+| 5 | Outcome `split` (policy 2, CFL-131) is not among the three outcomes of CFL-071; nothing says whether `split` ends the cascade, and policy 7 gives roles `contender` or `contested`, not `scoped`. | open |
+| 6 | Stage 2 step 5 builds conflicts from "contradicting pairs", leaving out `supersession` pairs from R3; how a multi-member conflict gets its type and scope is undefined. | open |
+| 7 | Section 5.1, the policy table of 6.2, 6.3, the scoring steps of 4.2 and the `resolution` table hold testable behaviour with no `CFL-` IDs. | open |
+| 8 | Policy confidence is never defined, so CFL-074 cannot be tested. | open |
+| 9 | CFL-081 weights use `authority_rank`, but CFL-116 says the trust tier feeds the tie-breaker. | open |
+| 10 | Unmarked numbers: R1 "3 identical tokens", the CFL-015 confidences 0.9, 0.8, 0.6, 0.5, 5-shingle, "top five rare terms", "fewer than 3 independent sources" in policy 5, and the `[CAL]` "300 characters" of CFL-132, which has no key. | open |
+| 11 | CFL-016 lists origin `query`, but CFL-017 says query qualifiers are never attached to claims. | open |
+| 12 | CFL-143 says the "first query after" a lapse gets `CFL_RULING_LAPSED`; step 6 and CFL-184 show it only when the conflict recurs, once per session. | open |
+| 13 | CFL-043 covers consent for `llm` detection only. Adjudication consent has no rule though COR-063 cites CFL-043 for it; the `delegated` cost class is not covered. | open |
+| 14 | Spec 05 assumes depth `fast` forces level `free` and cites CFL-166, which does not say that. `analyze` (1.1) does not list the duplicate groups spec 05 step 4 consumes. QRY-054 calls `choose_document_date`, which spec 08 never defines. | open |
+| 15 | `ms_per_pair` (CFL-032, CFL-033) means per sentence pair, but "pair" elsewhere means chunk pair. | open |
+| 16 | CFL-172 ends with "and so on": list the reason codes. | open |
+| 17 | The header omits D-010, D-017, D-018, D-039 and D-040, which the body uses. CFL-041 omits the standing instruction that SEC-017 says every document-bearing prompt carries. | open |
+
+### Notes
+
+- Findings 2, 3 and 4 are departures from decisions. If the spec keeps its reading, each goes to "Open points" and to the owner questions in the kickoff.

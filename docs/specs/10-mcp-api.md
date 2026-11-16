@@ -398,7 +398,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 
 ### 12.4 Ingestion
 
-**`ingest`** (`admin`; no approval; `free`, or `cpu-heavy` with estimate, ING-290). Declares source roots and syncs them (ING section 18). Result: `job_id` and `job`, or the dry-run report (ING-032, API-081). Errors: `ING_SOURCE_NOT_FOUND`, `ING_SOURCE_INVALID`, `ING_UNSUPPORTED_FORMAT`, `ING_FILE_TOO_LARGE`, `ING_NETWORK_DENIED`, `ING_GIT_UNAVAILABLE`, `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`.
+**`ingest`** (`admin`; no approval; `free`, or `cpu-heavy` with estimate, ING-290). Declares source roots and syncs them (ING section 18). Result: `job_id` and `job`, or the dry-run report (ING-032, API-081). Errors: `ING_SOURCE_NOT_FOUND`, `ING_SOURCE_INVALID`, `ING_UNSUPPORTED_FORMAT`, `ING_FILE_TOO_LARGE`, `ING_NETWORK_DENIED`, `ING_GIT_UNAVAILABLE`, `ING_TOKENIZER_MISSING`, `ING_ROOT_NAME_FIXED`, `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`.
 | Parameter | Type | Req | Default | Meaning or constraint |
 |---|---|---|---|---|
 | `corpus` | `CorpusRef` | yes | - | |
@@ -406,7 +406,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 | `remember` | bool | no | true | Keep the roots in `ingest.sources` |
 | `dry_run`, `defer` | bool, bool | no | false, false | ING-032; start the job `paused` (`deferred`) |
 
-**`sync`** (`admin`; no approval; as `ingest`). Processes the difference between roots and ledger (ING section 4). Result: `job_id` and `job`, or the dry-run report; a root held by the mass-removal guard adds notice `ING_MASS_REMOVAL_BLOCKED` and is not an error. Errors: `ING_NO_SOURCES`, `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`.
+**`sync`** (`admin`; no approval; as `ingest`). Processes the difference between roots and ledger (ING section 4). Result: `job_id` and `job`, or the dry-run report; a root held by the mass-removal guard adds notice `ING_MASS_REMOVAL_BLOCKED` and is not an error. Errors: `ING_NO_SOURCES`, `ING_TOKENIZER_MISSING`, `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`.
 | Parameter | Type | Req | Default | Meaning or constraint |
 |---|---|---|---|---|
 | `corpus` | `CorpusRef` | yes | - | |

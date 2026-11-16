@@ -49,7 +49,7 @@ list of process settings and rank above the user file for those.
 |---|---|
 | CFG-010 | **Scalars** (bool, integer, number, text, enumeration, date): the more specific layer's value replaces the less specific one. |
 | CFG-011 | **Lists** (including lists of tables such as `ingest.sources` and `conflicts.authority_rules`) are replaced whole. Lists from two layers are never concatenated, so an `unset` at the specific layer returns the whole list of the layer below. |
-| CFG-012 | **Tables** (such as `tiers.t1.field_weights`, `ingest.scope.defaults`) merge per leaf key: a leaf set in a more specific layer replaces that leaf only. The same applies to each `<name>` of a key family (`providers.<name>.*`, `models.assign.<role>.*`). |
+| CFG-012 | **Tables** (such as `tiers.t1.field_weights`, `conflicts.scope_defaults`) merge per leaf key: a leaf set in a more specific layer replaces that leaf only. The same applies to each `<name>` of a key family (`providers.<name>.*`, `models.assign.<role>.*`). |
 | CFG-013 | `unset` removes a value from one layer. It never writes the default into that layer, and it returns the key to the layer below. |
 | CFG-014 | A **derived default** is computed when no layer holds a value, and the registry says so: `tiers.switches."<switch>"` from the preset of the corpus's `tiers.tier`; `conflicts.detection` (`free` at T0 and T1, `local` from T2, master 6.2); `hardware.search_threads` and `hardware.threads` (automatic, from the hardware); `ingest.chunk.tokenizer` (the embedder's at creation, fixed); `models.assign.<role>` (spec 09 section 2, by hardware profile). |
 | CFG-015 | The config layer offers `settings_fingerprint(context)`: the first 16 hex of SHA-256 over the canonical JSON of the effective values of every key marked `Aq = y` in section 5, taken from the default, user and project layers. Corpus-layer values are covered by each corpus's index epoch (STO-151). Spec 05 includes the fingerprint in its result-cache key beside the epochs and the subscription fingerprint (COR-114), so a change to a user-level query setting cannot return a cached package (D-040). A key whose effect on results is in doubt is marked `y`: a wrong `y` costs one cache miss, a wrong `n` can return a stale package. |
@@ -265,10 +265,10 @@ SQLite settings with no key are not configurable: `journal_mode` (`WAL`), `forei
 | `ingest.pdf.strip_running_headers`, `.heading_size_ratio` | bool, number | true, 1.15 | U C | B | n |
 | `ingest.notebook.include_outputs` | bool | false | U C | B | n |
 | `ingest.dates.body_scan_chars`, `.body_max_candidates` | int | 20000, 10 | U C | B | n |
-| `ingest.scope.defaults`, `.path_rules`, `.metadata_keys`, `ingest.tags.path_rules` | table, list, list, list | empty | U C | B | n |
+| `ingest.scope.path_rules`, `.metadata_keys`, `ingest.tags.path_rules` | list | empty | U C | B | n |
 | `ingest.scope.use_git_tag` | bool | true | U C | B | n |
 | `ingest.chunk.tokenizer` | text | embedder's at creation | C (fixed) | F | n |
-| `ingest.chunk.target_tokens`, `.overlap_tokens` | int | 350 `[LIT]`, 0 `[LIT]` (research 04, section 4.1) | U C | B | n |
+| `ingest.chunk.target_tokens`, `.overlap_tokens` | int | 350, 0 | U C | B | n |
 | `ingest.chunk.max_tokens`, `.min_tokens` | int | 512, 60 | U C | B | n |
 | `ingest.chunk.sentence_splitter` | enum `builtin`, `pysbd` | `builtin` | U C | B | n |
 | `ingest.code.max_error_fraction` | number | 0.3 | U C | B | n |
