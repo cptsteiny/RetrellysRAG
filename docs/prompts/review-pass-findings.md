@@ -16,6 +16,7 @@ small and certain; otherwise leave it `open` here and say why.
 |---|---|---|---|---|
 | 01 | 2026-11-16 | 8 | 13 | Findings recorded; fixes not yet made |
 | 03 | 2026-11-16 | 8 | 22 | Findings recorded; fixes not yet made |
+| 08 | reviewer dispatched 2026-11-16 | | | Dispatch again if no findings section exists below |
 
 ## Spec 01 - data model and provenance
 

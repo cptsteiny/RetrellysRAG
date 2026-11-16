@@ -78,7 +78,7 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 | `13-operations.md` | Drafted (about 480 lines). Open point 1 settled by SEC-102. Since specs 10 and 15: the `cloud_permission` request kind (OPS-088), the export gate (OPS-107), a security row for `doctor`, pre-approval reworded (OPS-034, OPS-039). Left: an owner question below; unmeasured figures. | Reviewer pass |
 | `14-evaluation-and-telemetry.md` | Drafted (about 520 lines). Defines "significantly better" and "not significantly worse" once (section 6.4). Left: two owner questions below, five points that need real data. | Reviewer pass |
 | `15-security-and-privacy.md` | Drafted (500 lines, 112 requirements). Open points settled except: 1, 2, 6 and 10 (owner questions 18, 19, 1 and 20 below); the Windows access-list check and the endpoint lists (when M1 and M3 are planned); `[CAL]` thresholds. `status` stays read-only: a pending cloud-permission question is asked again when the call is repeated or the job resumed, or is answered at a terminal (section 9.2, step 8). Still owed by specs 11 and 12: see their briefs. | Reviewer pass |
-| `16-roadmap.md` | Not started. Needs every other spec. | Brief below |
+| `16-roadmap.md` | Dispatched 2026-11-16 (`spec-writer`, Sonnet, high effort; limit 650 lines). The dispatch added to the brief below: a requirement map table with the columns `Prefix`, `From`, `To`, `Milestone`, `What`, and a check script. If the file does not exist, dispatch again. | Commit the draft; run its check script; settle its open points |
 
 `docs/specs/README.md` shows the status of each file and must be kept in step.
 
