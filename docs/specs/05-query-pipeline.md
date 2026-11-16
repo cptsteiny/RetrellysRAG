@@ -192,6 +192,7 @@ All values come from `RetrievalStats` (TIR-105) and candidate scores, per corpus
 |---|---|
 | QRY-070 | Each signal yields `SignalValue {corpus, name, raw, basis, higher_is_worse, percentile, threshold, state, fired, suppressed}`. `signal_definitions()` returns the table above, so spec 14 reads the orientation (EVL section 7.2, step 2). |
 | QRY-071 | Raw values are computed and logged for every query on every corpus, whatever the depth or switch (spec 14 needs history before a corpus reaches T2). With `query.weak_result_signals` off for a corpus, its signals have `state = off`, never fire and do not affect confidence. |
+| QRY-073 | The firing rule is a pure function of a signal's raw value, the corpus's logged history and the thresholds. `would_fire(corpus, signal, raw, at)` exposes it, so spec 06 can apply it to the logged `query_signal` rows of a corpus whose signals are off, such as a T1 corpus (ESC section 5.1). |
 | QRY-072 | The session keeps in process memory its last `query.session.recent_queries` (20 `[CAL]`) queries (normalized text, parameters, time, corpora, item ids) for `requery` and `deeper_request`. Nothing of it is written to disk by this file. |
 
 ### 7.2 Firing

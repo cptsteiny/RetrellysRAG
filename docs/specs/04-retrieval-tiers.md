@@ -179,7 +179,7 @@ Evidence: RRF is the robust zero-configuration default; convex combination outpe
 |---|---|
 | TIR-070 | `rrf`: score = sum over lists of `w / (k + rank)`, ranks from 1, `k` = `tiers.t1.rrf_k` (60 `[LIT]`, research 01, section 2.2: the conventional value, fixed in 2009 and never tuned), list weights `tiers.t1.rrf_weights` (1.0 each `[CAL]`). A candidate absent from a list gets nothing from it. |
 | TIR-071 | `convex`: each list's scores are min-max normalized over that list; score = `alpha * dense + (1 - alpha) * lexical`, a missing score counting as 0. `alpha` is the calibrated value of TIR-072. |
-| TIR-072 | `fusion_calibrate` (`free`) runs when the corpus has at least `tiers.t1.convex_min_labels` (20 `[CAL]`) labelled queries (golden queries and feedback, spec 14). It grid-searches `alpha` from 0 to 1 in steps of 0.05, keeps the value with the best nDCG@10, and records it with the calibration set hash, embedding fingerprint, the RRF score on the same set and the date. |
+| TIR-072 | `fusion_calibrate` (`free`) runs when the corpus has at least `tiers.t1.convex_min_labels` (20 `[CAL]`) labelled queries (golden queries and feedback, spec 14). It grid-searches `alpha` from 0 to 1 in steps of 0.05, keeps the value with the best nDCG@10, and records it with the calibration set hash, embedding fingerprint, the RRF score on the same set and the date. It calibrates on half the labelled queries, chosen by a hash of each query's identifier, and also records nDCG@10 for `convex` and `rrf` on the other half, which is the figure spec 06 compares (ESC-075). |
 | TIR-073 | With `retrieve.fusion = convex` and no valid calibration (none yet, or the embedding fingerprint changed), `hybrid` uses `rrf` and adds notice `TIR_FUSION_UNCALIBRATED`. Which value the switch holds is set by the user or spec 06. |
 | TIR-074 | `hybrid` returns the top `tiers.t1.fused_k` (50 `[CAL]`) with `bm25`, `dense` and `fused` scores and each list's rank. With only one list available it returns that list. |
 
@@ -403,6 +403,7 @@ For corpus-wide questions (as in LazyGraphRAG; research 01, section 2.8). Rated 
 | ID | Requirement |
 |---|---|
 | TIR-220 | With T5 data the projection adds entity-entity edges weighted by the sum of relation strengths times `tiers.t5.relation_weight` (1.0 `[CAL]`). Seeds add the entities whose `entity` artifacts best match the query (keyword and dense over artifact index text, STO-108). The walk returns passages and, for the top relations between seed and reached entities, `relation` artifacts as `derived` candidates grounded in their chunk. |
+| TIR-221 | When a query runs with `graph.llm_extraction` off on a corpus that holds T5 data (the T4 comparator of a T5 corpus, spec 06), the projection leaves out relation edges and entities whose only source is `llm`, so the walk is the one a T4 corpus would give. |
 
 ### 9.4 Community reports (`summaries.community_reports`, `summarize` role)
 
@@ -458,7 +459,7 @@ Spec 09 owns the protocol; this table owns content. Inputs carry `chunk_id` or `
 | ID | Requirement |
 |---|---|
 | TIR-270 | `build_progress(corpus)` returns per asset (keyword, dense per space, prefixes, graph, communities, extraction, reports): units built, units wanted, share, running and queued jobs with estimates, counts by generator (TIR-020), and the last diagnostics (TIR-190). |
-| TIR-271 | `build_subset(corpus, switch, source_ids, budget)` builds one asset for named sources only (a pilot) as the switch's normal job restricted to those sources, with its estimate first; retrievers then use the built part and report coverage. |
+| TIR-271 | `build_subset(corpus, switch, source_ids, budget)` builds one asset for named sources only (a pilot) as the switch's normal job restricted to those sources, with its estimate first; retrievers then use the built part and report coverage. While the switch is off, what a pilot built is not used by live queries (MST-074). It is used by evaluation runs that turn the switch on for the run through `run_query` overrides (spec 05) and by spec 14's test-collection comparisons, and it is kept when the switch is later turned on, so the full build skips it. `lazy_promotion` runs only for a switch in `lazy` mode, so it never extends a pilot. |
 | TIR-272 | `source_hits(corpus, since)` reads, through spec 14 (EVL-046), the distinct queries per source in which the source was hit (7.2). With the query log off there are no hit counts and lazy promotion does not run. |
 | TIR-273 | `contribution_counts(corpus, since)` aggregates from the query log (spec 14) the evidence items each retriever and tier contributed, using the labels of TIR-002. |
 | TIR-274 | `drop_asset(corpus, switch)` removes an asset only on request (D-036): keyword rows, a space (STO-107), prefixes from index text, graph rows, communities, or report caches; artifacts are tombstoned, not edited. |

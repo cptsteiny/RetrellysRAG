@@ -313,6 +313,7 @@ An original is **recoverable** when its origin record gives a way back: the file
 | OPS-221 | When `evaluation.log.enabled` is false, `status` carries `OPS_QUERY_LOG_OFF`: queries are not logged, so escalation has no history and `feedback` is unavailable (EVL-007). |
 | OPS-222 | `status` lists only corpora the caller may see and counts only those (COR-300). Budget and spend figures are machine totals and do not name a hidden corpus. |
 | OPS-223 | The session-start hook (spec 11) calls `status` brief and shows the notices and the pending approvals to the user and agent. |
+| OPS-224 | `status` also lists pending tier recommendations per corpus (spec 06, ESC-111): the recommendation's identifier, target tier, kind and age. The hook shows them with the pending approvals. |
 
 **`doctor`** (CLI) checks the installation and, with `--apply`, repairs what it can. The default is a dry run (MST-014 spirit; STO-280 to STO-284 take `dry_run`). A finding has `severity` (`ok`, `info`, `warn`, `error`), `code`, a message, and `repair` (an action id, or none) with its cost class. The exit status reflects the worst severity. `doctor` runs no `paid` or `delegated` action.
 

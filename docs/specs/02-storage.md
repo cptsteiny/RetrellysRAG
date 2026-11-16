@@ -145,7 +145,7 @@ Conventions. `chunk_seq` is an `INTEGER PRIMARY KEY AUTOINCREMENT` on `chunks`, 
 | `llm_cache_inputs` | (`cache_key`, `text_sha256`), without rowid | Spec 04, TIR-276 | The text hash of each chunk an entry was computed from. FK to `llm_cache`, deleting with it | `text_sha256` |
 | `golden_queries` | `golden_id` | Spec 14 5.1 | `status`, `answerable`, `review`, `created_at`, `body_json` (the other 5.1 fields) | `status` |
 | `golden_entries` | (`golden_id`, `entry_no`), without rowid | Spec 14 5.1 (`gold`), 5.4 | `source_id`, `content_sha256`, `span_start`, `span_end`, `grade`, `state`, `body_json`. FK to `golden_queries` | `source_id` |
-| `eval_records` | `record_id` INTEGER | Spec 14 section 7.2 | `kind` (named by spec 14, for example a signal validation), `subject`, `created_at`, `stale`, `body_json` | (`kind`, `subject`, `created_at`) |
+| `eval_records` | `record_id` INTEGER | Spec 14 section 7.2; spec 06 | `kind` (named by the spec that writes the record: spec 14's signal validations, spec 06's `esc_*` state, probe, decision, recommendation, pilot and analysis records), `subject`, `created_at`, `stale`, `body_json` | (`kind`, `subject`, `created_at`) |
 | `schema_migrations` | `version` | Section 14 | `name`, `script_sha256`, `applied_at`, `app_version` | none |
 
 | ID | Requirement |
@@ -505,6 +505,7 @@ All under `data` or `hardware` (spec 12 compiles them).
 | A graph generation counter apart from the index epoch | Spec 04, TIR-142, TIR-275 | STO-154 |
 | A table for the query-time LLM cache | Spec 04, TIR-276 | `llm_cache`, `llm_cache_inputs` (section 5) |
 | A result cache table that copies leave empty and any process may write | Spec 05, QRY-180, QRY-184 | `result_cache` (section 5), STO-300 |
+| A place for escalation state, probes, decisions, recommendations and pilots | Spec 06, open point 1 | `eval_records` with `esc_*` kinds (section 5) |
 | Golden queries in the corpus database, so snapshot, export and deletion carry them | Spec 14, EVL-073 | `golden_queries`, `golden_entries` (section 5) |
 | Signal-validation records per corpus; run reports as files in the corpus directory | Spec 14, section 7.2 and EVL-155 | `eval_records` (section 5); `evals/` (section 2) |
 | The query log refers to a corpus by `corpus_uid` and to evidence by `chunk_id` | Spec 14, section 2.1 | STO-270 |

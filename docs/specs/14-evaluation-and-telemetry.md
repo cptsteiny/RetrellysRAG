@@ -133,6 +133,7 @@ An item's `found_by` says which tiers retrieved it. The shadow outcome of one sa
 | EVL-044 | The outcome is a function of the stored `shadow_run` and the log's feedback and engagement rows, and is recomputed when a late feedback arrives within its window. Every shadow result is shown with the note that it counts agent behaviour and not correctness: an item used is not proven right. |
 | EVL-045 | **Marginal contribution** of tier T over a window is: used or engaged items every one of whose `found_by` stages was introduced at tier T (none at a lower tier), divided by all used or engaged items, over queries where T's stages ran. **Firing rate** is queries where T's stages ran divided by live queries on the corpus. Both come from the `query_result` and `query_stage` rows, not from shadow runs. |
 | EVL-046 | `source_hits(corpus, since)` returns, per `source_id`, the number of distinct live queries in which an item of that source was returned for the corpus, and how many of those had an item of the source used or engaged. It is computed from `query_result` rows. With the log disabled it returns `unavailable`, and lazy promotion (spec 04, TIR-120) does not run. |
+| EVL-047 | `live_query_count(corpus, since)` returns the number of `origin = live` queries logged for the corpus. `signal_history(corpus, signal, size)` returns the raw values of that signal for the corpus's most recent live queries, newest first. Spec 05 uses both for the cold start and the percentile rule (QRY section 6), and spec 06 for demand. Both return `unavailable` with the log disabled. |
 
 ### 4.3 Interleaving
 
@@ -152,7 +153,7 @@ Research 05 (3.2) finds team-draft interleaving the most sample-efficient online
 |---|---|
 | `corpus_id`, `tier`, `comparator`, `window` (from, to, index epochs covered) | Scope. |
 | `fired_n`, `fired_rate`, `marginal_contribution` (value, interval, numerator, denominator) | EVL-045. |
-| `shadow`: `n_runs`, `n_informative`, `help_rate` (= `higher_helped` / (`higher_helped` + `no_gain`)), its Wilson interval at `level`, `changed_top5_rate`, `n_interleaved` and its win rate with interval | Section 4.1 to 4.3. |
+| `shadow`: `n_runs`, `n_informative`, the counts `n_higher_helped` and `n_no_gain`, `help_rate` (= `higher_helped` / (`higher_helped` + `no_gain`)), its Wilson interval at `level`, `changed_top5_rate`, `n_interleaved` and its win rate with interval | Section 4.1 to 4.3. |
 | `golden`: `run_id`, `metric`, `n`, `delta` (tier minus comparator), interval at `level`, `label` (6.4), `mde`, `origin_mix`, `judge_status` | Latest golden comparison for this pair on the current index epoch, or null. |
 | `cost`: added latency p50 and p95, added CPU time, added USD per query | From stage events. |
 | `sufficient`: `shadow` (n_informative at least `evaluation.shadow.min_informative`, 30 `[CAL]`; research 05, 3.3 gives 30 to 50), `golden` (n at least `evaluation.stats.min_queries`) | Flags only. |
@@ -373,6 +374,7 @@ About 50 items per role follows research 05, 4.4 and 6.4. `scifact-subset` is th
 |---|---|
 | EVL-124 | A role test runs the same items for every candidate and for the current model, in the same order, with one seed. A candidate's failure on an item (parse failure, timeout, refusal) scores zero, is counted and reported, and is never dropped from the denominator. |
 | EVL-126 | The role test returns the data spec 09 needs for MOD-144: per-candidate primary metric with interval, the paired label against the current model (6.4), secondary metrics, `n`, and the `generic` or `corpus` tag (EVL-122). |
+| EVL-128 | **Pilot comparison** (spec 06, ESC-092). `eval_run` accepts a `sources` filter that restricts the test queries to those whose gold lies in the named sources and the test collection to those sources. For the `prefix` test it reuses prefixes already built for those sources instead of generating them, so a pilot is measured on what it built. |
 | EVL-127 | **Index check** (MOD-152 step 4). `eval_run` with `kind = check_indexes` runs the corpus's test queries on two vector indexes of the same corpus. The test queries are the active golden queries, `confirmed` first; with none, drafted ones (5.3), by the template method when an LLM is not allowed. It reports `ndcg@10`, `recall@10`, `hit@10`, query latency and disk for each, the paired label of the new index against the old, and the counts by query origin. |
 
 ### 8.3 A reduced bake-off (MOD-133)
