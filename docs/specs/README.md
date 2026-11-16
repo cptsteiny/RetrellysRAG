@@ -24,7 +24,7 @@ Subsystem specs refer to those definitions and do not redefine them.
 | `12-configuration.md` | Layers, keys, defaults, explain | `CFG` | not started |
 | `13-operations.md` | Jobs, export and import, snapshots, audit trail, budgets, housekeeping | `OPS` | draft |
 | `14-evaluation-and-telemetry.md` | Query log, quality signals, golden-query harness, bake-off tests | `EVL` | draft |
-| `15-security-and-privacy.md` | Threats, untrusted content, secrets, model safety, cloud privacy | `SEC` | not started |
+| `15-security-and-privacy.md` | Threats, untrusted content, secrets, model safety, cloud privacy | `SEC` | draft |
 | `16-roadmap.md` | Milestones M0–M7 and what each delivers | `RDM` | not started |
 
 Status values: `not started`, `draft`, `in review`, `approved`.

@@ -6,19 +6,18 @@ each file still to write.
 
 ## Resume here
 
-Last updated 2026-11-15 21:20. Work paused on the owner's instruction once the
-two agents below returned; no further agent was started.
+Last updated 2026-11-15, after specs 10 and 15 landed. Work paused there on the
+owner's instruction; no further agent was started and none is running. Fifteen
+of seventeen files exist; specs 11, 12 and 16 remain.
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` and the end of
    `docs/decisions/decision-log.md`. Run `git status` and `git log --oneline -10`.
-2. Spec 10 is drafted and committed. Look at the row for spec 15 in the state
-   table. If its file exists but is uncommitted, commit it as it is, together
-   with an update of this table. If it is missing, dispatch it again with its
-   brief below.
-3. Settle the open points of specs 10 and 15. A new session does not have the
-   agent's final message, so read the file's "Open points" section. Settle
-   spec 13 open point 1 with spec 15's policy. Check that spec 10 covers all 44
-   catalog tools. Commit.
+2. Specs 10 and 15 are drafted and committed; no agent is running.
+3. Settle the open points of specs 10 and 15. Their rows in the state table
+   summarise what each agent reported; the files' "Open points" sections have
+   the detail. Mark spec 13 open point 1 settled by SEC-102. Add the owner
+   questions they raise (spec 15 open points 1 and 2; spec 10's departures from
+   D-038 on approval for deleting tools) to the list below. Commit.
 4. Dispatch spec 12 (needs 15) and spec 11 (needs 10), two at a time at most.
 5. Dispatch spec 16 last; it maps every requirement to a milestone.
 6. Run the review pass at the end of this file, then present the owner
@@ -57,8 +56,9 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 "Defined: $($defs.Count); duplicates: $($dupes -join ', '); undefined: $(@($missing).Count)"; $missing
 ```
 
-  On 2026-11-15 at 21:00, with 13 specs drafted, it reported 1,301 IDs, no
-  duplicates and no undefined references.
+  On 2026-11-15, with 15 specs drafted, it reported 1,492 IDs, no duplicates
+  and one undefined reference: spec 15 line 36 cites `SEC-037`, which spec 15
+  does not define. Fix it in step 3.
 
 ## State
 
@@ -79,7 +79,7 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 | `12-configuration.md` | Not started. Needs spec 15. | Brief below |
 | `13-operations.md` | Drafted (about 480 lines). Eight of eleven open points settled. Left: open point 1, the export of originals flagged as holding a secret, waits on spec 15; an owner question below; unmeasured figures. | Settle open point 1 from spec 15; reviewer pass |
 | `14-evaluation-and-telemetry.md` | Drafted (about 520 lines). Defines "significantly better" and "not significantly worse" once (section 6.4). Left: two owner questions below, five points that need real data. | Reviewer pass |
-| `15-security-and-privacy.md` | **Running at the pause** (dispatched again at 21:15 with the brief below; the first agent hung through a usage limit and was stopped). | See "Resume here", steps 2 and 3 |
+| `15-security-and-privacy.md` | Drafted (498 lines, 112 requirements). **Open points not settled.** It decides spec 13's open point 1 in SEC-102: exporting flagged originals needs `include_flagged_originals`, the user setting `ask` (not `deny`), and a person's confirmation that no pre-approval or budget can stand in for; snapshots keep flagged originals; `open_source` never returns a flagged original's path. Its open points: (1) the cloud permission covers all corpus content, figure images included, and query-only cloud calls are refused for `local_only` corpora without prompting for `unset` ones; (2) `retrellys approve --deny` records `local_only`, and a new `privacy.cloud_policy = never` setting; both go beyond D-039, so they are owner questions; (3) specs 01 or 02 must store per-version secret findings and the scan mode, and say which rule-set versions join the processing fingerprint; (4) release signing and catalog key custody; (5) a locale-independent Windows access-list check; (6) SQLite `secure_delete`; (7) all thresholds `[CAL]`; (8) the poisoning anomaly flag from research 05 is specified nowhere; (9) a pending-approval kind `cloud_permission`, answered at the session-start `status` call, needs specs 11 and 13; (10) default hub and catalog hosts in `security/endpoints.toml`. It asks for: a `content_notice` field in the evidence package (master spec), `x-untrusted` marks on spec 10 result fields, `set_cloud_permission` in spec 07, `retrellys privacy set` and `retrellys secrets test` in spec 11, and an enrichment subagent that holds only `work_next` and `work_submit` (spec 11). | Settle its open points and record spec 13 open point 1 as settled ("Resume here", step 3) |
 | `16-roadmap.md` | Not started. Needs every other spec. | Brief below |
 
 `docs/specs/README.md` shows the status of each file and must be kept in step.
