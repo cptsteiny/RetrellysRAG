@@ -23,6 +23,9 @@ file.
 Two usage limits interrupted this work. After a limit: an agent that was
 stopped is resumed with a message (it keeps its context); in a new session,
 dispatch again any file below that is marked dispatched and does not exist.
+An agent can hang through a limit without a failure notice and still show as
+running. If one has written no file 30 minutes after the limit reset and has
+not answered a message, stop it and dispatch again.
 
 Update this table every time a sub-agent finishes, then commit.
 
@@ -41,7 +44,7 @@ Update this table every time a sub-agent finishes, then commit.
 | `13-operations.md` | Drafted (476 lines, 117 requirements). Eight of eleven open points settled across specs 00, 01, 02, 03, 07, 09 and 14: relocation signalled through the epoch (STO-155), the `budget` pause reason, budget keys on rename and delete, folder sources identified by root name and relative path (ING-011, ING-014), a missing sizing tokenizer refuses ingestion, imported log rows marked `imported`, a sync never re-stores a purged original, an unusable embedder after import (MOD-159), `cancel_batch`. Left: the policy for exporting originals flagged as holding a secret (waits for spec 15), an owner question below, unmeasured figures. | When spec 15 lands, settle open point 1; reviewer pass |
 | `06-escalation-and-diagnostics.md` | Drafted on Opus (473 lines, 94 requirements). Eight open points settled across specs 00, 02, 04, 05, 13 and 14: the `rec_` identifier and the term "trial", `esc_*` records in `eval_records`, pilot assets kept out of live queries (TIR-271), the T4 comparator on a T5 corpus (TIR-221), held-out fusion comparison (TIR-072), `would_fire` (QRY-073), `live_query_count` and `signal_history` (EVL-047), the `sources` filter for pilot runs (EVL-128), recommendations in `status` (OPS-224). Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewer pass |
 | `10-mcp-api.md` | Dispatched 2026-11-15 on Opus with the brief below, a table of owner specs and their tools, and a line limit of 800. Spec 15 and spec 12 did not exist when it started. | If the file is missing in a new session, dispatch again on Opus. When it lands, commit, then settle its open points and check it covers all 44 catalog tools |
-| `15-security-and-privacy.md` | Dispatched 2026-11-15 with the brief below plus the needs specs 03, 04, 05, 07, 09, 13 and 14 place on it (see the pick-up list). Interrupted by the same limit; told to continue at 20:50. | If the file is missing in a new session, dispatch again. When it lands, settle its open points and spec 13 open point 1 |
+| `15-security-and-privacy.md` | Dispatched again at 21:15 with the brief below plus the needs specs 03, 04, 05, 07, 09, 13 and 14 place on it (see the pick-up list). The first agent hung after the usage limit (no file, no response in 2.5 hours after the reset) and was stopped. | If the file is missing in a new session, dispatch again. When it lands, commit, then settle its open points and spec 13 open point 1 |
 | 11, 12, 16 | Not started. Next: 12 once 15 exists, 11 once 10 exists, 16 last, then the review pass. | Waves 7 and 8 below |
 
 Things later files must pick up (already in the master spec unless noted):
