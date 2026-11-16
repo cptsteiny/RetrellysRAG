@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-011, D-012, D-022, D-042; tier parts of D-033 (adaptive embedder, backfill) |
 | Requirement prefix | `TIR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `09-models-and-providers.md`; interfaces to 05, 06, 07, 08, 13, 14, 15 (section 15) |
@@ -482,7 +482,7 @@ Spec 09 owns the protocol; this table owns content. Inputs carry `chunk_id` or `
 
 ## 14. Configuration keys
 
-Switch values live under `tiers.switches` by canonical name; the tier preset is `tiers.tier` (default `T1`). Spec 12 compiles these.
+Switch values live under `tiers.switches` by canonical name; the tier preset is `tiers.tier` (default `T1`). The one switch held elsewhere is `conflicts.detection`, a `conflicts` key (spec 08; CFG-041). The tuning keys below are user-level defaults and may also be set for one corpus through `corpus_configure` (spec 07, section 5), because `[CAL]` values are calibrated per corpus (MST-026). Spec 12 compiles these.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -567,5 +567,5 @@ Switch values live under `tiers.switches` by canonical name; the tier preset is 
 5. **Reading stored vectors.** Settled: `get_vectors` (STO-106).
 6. **Query-time LLM cache table.** Settled: `llm_cache` and `llm_cache_inputs` (spec 02, section 5).
 7. **Source hits.** Settled: spec 14 provides `source_hits` (EVL-046).
-8. **Switch keys in configuration.** Switch names contain dots, so `tiers.switches."index.dense"` needs quoted keys. Spec 12 may choose another form.
+8. **Switch keys in configuration.** Settled: CFG-041 keeps the quoted form `tiers.switches."<switch>"`, for example `tiers.switches."index.dense"`.
 9. **Unmeasured values.** The defaults for the community pass (test budget, chunks per community, zero streak) have no published value in the research. The research describes the method only from Microsoft's blog. Also unmeasured: GLiNER speed, the time to read graph edges from SQLite, NER time at 1M chunks (derived only), extraction token counts, and whether reranking on index text rather than `text` changes quality. Each is `[CAL]` until measured.

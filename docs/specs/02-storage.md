@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-005, D-016 (storage side), D-017 (storage side), D-025, D-029, D-031, D-038 (data-home layout), D-041 |
 | Requirement prefix | `STO` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 03, 04, 07, 08, 09, 13, 14 (section 21) |
@@ -44,7 +44,7 @@ Storage decides where every byte lives and how several processes share it safely
 | ID | Requirement |
 |---|---|
 | STO-010 | Default data home: Windows `%LOCALAPPDATA%\retrellysrag`; macOS `~/Library/Application Support/retrellysrag`; Linux `$XDG_DATA_HOME/retrellysrag`, else `~/.local/share/retrellysrag`. Local, not roaming, so it is not synchronized. Nothing is written outside it except the plugin cache (STO-019) and registered corpus directories (STO-015). |
-| STO-011 | Resolution order, first match wins: the `--data-home` argument; the environment variable `RETRELLYSRAG_HOME`; the `data.home` key in the `config.toml` at the default location (a redirect: the default directory then holds only that file); the default. The setup prompt (D-038) writes the redirect. |
+| STO-011 | Resolution order, first match wins: the `--data-home` argument; the environment variable `RETRELLYSRAG_HOME`; the `data.home` key in the `config.toml` at the default location (a redirect: the default directory then holds only that file); the default. The setup prompt (D-038) writes the redirect through `retrellys setup --data-home` (PLG-051). No tool call writes `data.home` (CFG-203). |
 | STO-013 | **Path check** on the data home and every corpus directory at creation, registration and open. A network filesystem (UNC path or remote drive on Windows; `nfs`, `cifs`, `smbfs`, `afpfs`, `sshfs`, `fuse.*`, `9p` per `psutil.disk_partitions`) is refused with `STO_PATH_NETWORK`: WAL needs one host (research 04, section 9.1). A path under a cloud-sync folder (a component named `OneDrive`, `Dropbox`, `Google Drive`, `iCloudDrive`, `Mobile Documents`, `Box`) is refused with `STO_PATH_SYNCED` unless `data.allow_unsafe_paths` is true, because sync clients and scanners hold files open (research 04, section 9.1, unverified). Both are heuristics and the hint says so. |
 | STO-014 | On Windows an absolute path is passed with the extended-length prefix (`\\?\`), so a long external corpus path plus `originals/ab/<64 hex>` stays under the limit. Names the plugin creates are lowercase ASCII. |
 | STO-015 | A corpus may live at any local path. **Registering** a directory checks it holds a `corpus.db` with our `application_id`, reads `corpus_uid` and `corpus_id` from `corpus_meta`, refuses a `corpus_uid` already registered (`STO_CORPUS_DUPLICATE_UID`) or a `corpus_id` already taken, and adds a registry row with `location_kind = external`. It writes nothing into the directory. Nothing in a corpus directory holds an absolute path, so moving it and registering it again relocates it. |
@@ -468,7 +468,7 @@ All under `data` or `hardware` (spec 12 compiles them).
 | `data.migrations.keep_backups` | int | 2 `[CAL]` | Pre-migration copies kept per database |
 | `data.check.sample_pct` | int | 5 `[CAL]` | Share of placements sampled by a non-full check |
 | `data.querylog.busy_timeout_ms` | int | 250 `[CAL]` | Query-log write wait |
-| `hardware.search_threads` | int | 0 (automatic: physical cores, at most 4) `[CAL]` | BLAS threads for search |
+| `hardware.search_threads` | int | 0 (automatic: physical cores, at most 4) `[CAL]` | BLAS threads for vector search. Model inference uses `hardware.threads` and `hardware.background_threads` (MOD-054) |
 | `hardware.max_open_vector_files` | int | 16 `[CAL]` | Mapped vector files per process |
 
 ## 21. Milestones (D-041) and needs from other specs
@@ -518,9 +518,9 @@ All under `data` or `hardware` (spec 12 compiles them).
 1. **Contentless FTS5 on the bundled SQLite.** `contentless_delete` and renaming a contentless table (STO-283) come from the SQLite documentation (research 04, section 7.1) and were not run on the uv-managed interpreter. M1 tests must confirm both, or STO-093 falls back to an external-content table.
 2. **Orphaned vectors (STO-103).** Settled: spec 01 (DAT-147) now allows a removed chunk's vector to be kept for the grace period and excludes it from the DAT-170 audit.
 3. **`parse_status` value `no_text`.** Settled: spec 01 section 2.1 now lists it.
-4. **Corpus configuration layer.** Master section 10 names a corpus layer but no file. Storage places it in `corpus_settings` so it travels with export and snapshots. Specs 07 and 12 must confirm and say which keys affect queries (STO-151).
+4. **Corpus configuration layer.** Settled: spec 07 section 5 and CFG-035 confirm `corpus_settings`, and spec 12 section 5 marks the keys that affect queries.
 5. **Vector normalization.** Settled: spec 09's catalog `normalize` field describes the provider's output only; storage always normalizes (STO-100). A model whose publisher intends un-normalized dot-product ranking is therefore ranked by cosine.
 6. **Unmeasured platform behaviour.** The atomicity of the 32-byte counter write as seen by a mapped reader (STO-111), the lock library's handling of lock files on release and across threads (STO-193), and unlinking a mapped generation on each system come from documentation and general platform knowledge, not from the research. M0 and M1 carry tests for them.
 7. **Cache tables.** Settled for spec 04: its query-time LLM cache is `llm_cache` with `llm_cache_inputs`, and propagation deletes entries whose inputs include a lost chunk (spec 01, section 9, step 8). Settled for spec 05: its result cache is `result_cache`, keyed on the index epochs of the corpora searched (QRY-180). Every cache follows the pair-verdict rule (deletable at any time, no dependents) and is among the `empty_tables` choices (STO-300).
 8. **Unmeasured figures and builds.** The `dbstat` virtual table (STO-301) depends on the SQLite build and was not checked on the uv-managed interpreter. Vector file rebuild time, `VACUUM INTO` time and space on a multi-gigabyte corpus, total `corpus.db` size at 1M chunks and keyword query time at 1M chunks are estimates. The research measured exact search, multi-process SQLite and the keyword experiment on synthetic or code data only, on a shared machine.
-9. **Plugin data directory.** How the host exposes the plugin's own data directory (STO-019) is for spec 11. STO-019 states the caches-only rule and the fallback.
+9. **Plugin data directory.** Settled: Claude Code gives it as `${CLAUDE_PLUGIN_DATA}`, which the launcher passes to the server as `RETRELLYSRAG_PLUGIN_DATA` (PLG-033). STO-019 states the caches-only rule and the fallback.

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041 |
 | Requirement prefix | `API` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `05-query-pipeline.md`, `06-escalation-and-diagnostics.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 11, 12, 15, 16 |
@@ -284,7 +284,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 | `as_of`, `resolution`, `detection` | `Date`; Resolution; `free`, `local` or `llm` | no | -; `conflicts.resolution`; corpus value | MST-200; CFL section 10.1; CFL-166 |
 | `token_budget`, `result_size` | `TokenBudget`; integer 1 to 50 `[CAL]` | no | `query.token_budget` (4,000 `[CAL]`); `query.result_size` (8 `[CAL]`) | QRY-120 |
 | `form`, `explain` | `compact` or `expanded`; bool | no | `compact`; false | QRY-124; QRY-190 |
-| `budget_usd` | `Usd` | no | by depth | Clamped to `query.budget.max_usd` (QRY-040) |
+| `budget_usd` | `Usd` | no | by depth | Clamped to `budgets.query.max_usd` (QRY-040, OPS-061) |
 | `steps` | `[string]` | no | `[]` | Step names of QRY section 8.2 (QRY-097) |
 | `cursor`, `task` | `Cursor`; string, at most 100 `[CAL]` | no | - | API-071; task label for the log (EVL-002) |
 
@@ -573,13 +573,14 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 | `job_id`, `action` | `JobId`; `cancel`, `pause`, `resume` | yes | - | |
 | `reason` | string, at most 200 `[CAL]` | no | - | |
 
-**`config`** (`admin`; writes gated). Reads, explains and writes configuration from the master's layers, never the project file; details depend on spec 12. Result: `get` `{key, value, layer}`; `explain` `{key, effective, layers: [{layer, value}]}` with layer names and no file paths; `set` and `unset` `{key, scope, old, new}` and `approval`. A credential value never appears (MOD-043). Errors: `CFG_KEY_UNKNOWN`, `CFG_VALUE_INVALID`, `CFG_KEY_NOT_WRITABLE` (`data.approvals.preapproved_tools`, MST-134), `OPS_CONSENT_DECLINED`, `COR_CORPUS_NOT_FOUND`.
+**`config`** (`admin`; writes gated). Reads, explains and writes configuration (spec 12, section 9). It reads the default, user and corpus layers, never the project file. Result: `get` `{key, value, layer}`; `explain` the fields of CFG-150 (`key`, `effective`, `source`, `layers: [{layer, present, value}]`, `type`, `default`, `allowed_layers`, `writers`, `affects_queries`, `read_only`, `process_setting`), with layer names and no file paths; a read of a prefix returns `entries`, `truncated` and `next_cursor` (CFG-153); `set` and `unset` `{key, scope, old, new, changed, epoch_raised}` and `approval` (CFG-257). A credential value never appears (MOD-043). Errors: `CFG_KEY_UNKNOWN`, `CFG_VALUE_INVALID`, `CFG_KEY_NOT_WRITABLE` (`data.approvals.preapproved_tools`, `data.home` and every key another writer owns; CFG-203, CFG-251), `CFG_FILE_INVALID`, `CFG_WRITE_BUSY` (retryable), `CFG_WRITE_FAILED`, `COR_KEY_FIXED`, `OPS_CONSENT_DECLINED`, `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`. Notices: `CFG_KEY_IGNORED`, `CFG_ENV_INVALID`, `CFG_FILE_INVALID`.
 | Parameter | Type | Req | Default | Meaning or constraint |
 |---|---|---|---|---|
 | `action` | `get`, `explain`, `set`, `unset` | yes | - | |
 | `key` | string | yes | - | A key under a root of master section 10, or a prefix ending in `.` (`get`, `explain`) |
 | `value` | JSON value | `set` | - | |
 | `scope`, `corpus` | `user` or `corpus`; `CorpusRef` | no; `corpus` with `scope = corpus` | `user` | Layer read or written |
+| `cursor` | `Cursor` | no | - | Continues a prefix read by `get` or `explain` (CFG-153) |
 
 **`export_corpus`** (`admin`; flagged originals and secrets found in text confirm). Writes a bundle (OPS section 8). Result: `job_id` and `job`, or the dry-run preview (OPS-100); the OPS-106 result through `job_status`; `approval` when a confirmation was needed. Errors: `COR_CORPUS_NOT_FOUND`, `OPS_DEST_EXISTS`, `OPS_NO_SPACE`, `OPS_FLAGGED_NOT_CONFIRMED`, `OPS_CONSENT_DECLINED`, `SEC_EXPORT_FLAGGED_DENIED`, `SEC_EXPORT_SECRETS_FOUND` (counts per rule and document identifiers in `detail`, never values).
 | Parameter | Type | Req | Default | Meaning or constraint |
@@ -626,6 +627,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 |---|---|---|---|---|
 | `batch_id`, `lease_token` | `BatchId`; string | yes | - | `item_id` values are `WorkItemId` |
 | `results` | `[{item_id, output: object}]`, 1 to `models.work.max_batch_items` | yes | - | |
+| `reported_model` | string, at most 100 `[CAL]` | no | - | The model the subagent says it ran as; stored as self-reported (MOD-024) |
 
 ## 13. Resources
 
@@ -756,6 +758,9 @@ These are CLI only (OPS section 1, spec 13 open point 9). No tool is added for t
 | Set a corpus's cloud permission to `allow` | `privacy set` | SEC-175 |
 | Run the secret scan on one file without ingesting | `secrets test` | SEC-066 |
 | Edit `data.approvals.preapproved_tools` | `config set` | MST-134, OPS-039 |
+| First-time setup: the data-home redirect, a key typed at the terminal | `setup` | PLG-271 |
+| Fetch the community catalog once | `models update` | MOD-105, PLG-272 |
+| Print the plugin and API version | `version` | API-160 |
 
 ## 22. Needs placed on this file
 
@@ -784,11 +789,11 @@ These are CLI only (OPS section 1, spec 13 open point 9). No tool is added for t
 7. **`original_path`.** Settled: spec 07 section 14 names `open_source` with `want = original_path` as the one path a tool returns from inside a corpus directory, and SEC-100 withholds it for a flagged original.
 8. **Resources serve text only.** Settled: DAT-270 stands, and API-131 points to `open_source` for the file.
 9. **`verification` in two forms.** Settled: master section 8.2 and spec 01 section 10 name the expanded object `verification_detail`.
-10. **Host-delegated work and toolsets.** Open. `work_next` and `work_submit` are `admin` tools, so a session must enable `admin` for its enrichment subagent. Spec 11 says how the plugin configures this; whether a third, two-tool toolset should exist instead is a question for the owner, because D-038 fixes two toolsets.
+10. **Host-delegated work and toolsets.** Part settled: PLG-054 follows D-038 (`query` by default, a setup prompt offers `admin`, and a skill that needs the work tools says so), and the enrichment subagent holds only `work_next` and `work_submit` (PLG-100). Still open, for the owner: whether a third, two-tool toolset should exist instead, because D-038 fixes two toolsets.
 11. **Search cursors.** Accepted behaviour, to measure at M1. An embedding batch raises the epoch (STO-151), so during a backfill a `search` cursor usually expires and the caller searches again; explain and time-limited queries are not cached (QRY-182), so they have no further pages.
 12. **Not-found codes.** Settled: specs 08 and 14 now return `COR_CORPUS_NOT_FOUND` for an unknown or hidden corpus, like every other tool.
 13. **Access actions.** Settled: spec 07 section 13 lists the action of every tool. `snapshot` `delete` now needs `write_content`, as `restore` does.
 14. **MCP details.** Settled against the MCP specification, revision 2025-06-18: the tool annotations and their defaults (API-093), code `-32602` for an unknown tool (API-035), code `-32002` for a missing resource (API-132), the elicitation schema limits and the three answers (API-094, API-096), and that elicitation first appears in that revision. Still unchecked: the `clientInfo.name` Claude Code sends, which is used for attribution only (API-004).
-15. **Spec 12 and spec 16.** Part settled: the `config` tool does not write profiles; spec 07 section 10 gives them to the CLI. The `config` tool's keys, layers and error codes (`CFG_KEY_UNKNOWN`, `CFG_VALUE_INVALID`, `CFG_KEY_NOT_WRITABLE`) and the keys of section 20 await spec 12. Spec 01 names no milestone for its tools (M1 assumed) and the `config` milestone depends on spec 12; spec 16 confirms section 19.
+15. **Spec 12 and spec 16.** Settled for `config`: spec 12 section 9 gives its behaviour, the block above lists its results and codes, and the tool does not write profiles (spec 07 section 10). Left for spec 16: spec 01 names no milestone for its tools (M1 assumed), so spec 16 confirms section 19.
 16. **Structured output.** Settled as drafted (API-030).
 17. **Unmeasured limits.** Description lengths, the definition budget, the 2 s return target, the result caps and the elicitation timeout are starting values to measure at M1.

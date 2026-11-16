@@ -6,18 +6,21 @@ each file still to write.
 
 ## Resume here
 
-Last updated 2026-11-16, after specs 11 and 12 landed. Sixteen of seventeen
-files exist; spec 16 remains. No agent is running.
+Last updated 2026-11-16, after the open points of specs 11 and 12 were settled.
+Sixteen of seventeen files exist; spec 16 remains. The review pass has started
+early on the files that no longer change.
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` and the end of
    `docs/decisions/decision-log.md`. Run `git status` and `git log --oneline -10`.
-2. Check the state table below for an agent that was running when the last
-   session ended. If its file exists, treat it as landed; if not, dispatch again.
-3. Dispatch spec 12 (needs 15) and spec 11 (needs 10), two at a time at most.
-   Commit each draft as it lands, then settle its open points.
-4. Dispatch spec 16 last; it maps every requirement to a milestone.
-5. Run the review pass at the end of this file, then present the owner
-   questions below with the specification.
+2. Check the state table below, and `docs/prompts/review-pass-findings.md`, for
+   an agent that was running when the last session ended. A writer whose file
+   exists has landed; a reviewer whose findings are not in that file must be
+   dispatched again.
+3. Dispatch spec 16 if `16-roadmap.md` does not exist; it maps every
+   requirement to a milestone. Commit the draft, then settle its open points.
+4. Continue the review pass at the end of this file. Findings and what was done
+   about each are in `docs/prompts/review-pass-findings.md`.
+5. Present the owner questions below with the specification.
 
 ## How to work
 
@@ -52,8 +55,8 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 "Defined: $($defs.Count); duplicates: $($dupes -join ', '); undefined: $(@($missing).Count)"; $missing
 ```
 
-  On 2026-11-15, with 15 specs drafted and the open points of specs 10 and 15
-  settled, it reported 1,499 IDs, no duplicates and no undefined references.
+  On 2026-11-16, with 16 specs drafted and the open points of specs 11 and 12
+  settled, it reported 1,732 IDs, no duplicates and no undefined references.
 
 ## State
 
@@ -69,9 +72,9 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 | `07-corpora-and-subscriptions.md` | Drafted (about 565 lines). Six open points settled. Since specs 10 and 15: an access action for every tool (section 13), `set_cloud_permission`, security keys written by `config` only, profiles written by the CLI only. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewer pass |
 | `08-conflict-resolution.md` | Drafted and revised. Names the `nli` default by reference to spec 09. | Reviewer pass |
 | `09-models-and-providers.md` | Drafted and revised. `nli` default from research 08; sizing tokenizer fixed at creation (MOD-075); unusable embedder after import (MOD-159); `cancel_batch`. Left: things only measurement or the owner can settle. | Reviewer pass |
-| `10-mcp-api.md` | Drafted on Opus (794 lines, 81 requirements); specifies all 44 catalog tools. Open points settled except: 4 and 6 (owner questions 15 and 16 below), 10 (spec 11 and owner question 17), 11 and 17 (measure at M1), 15 (`config` details await spec 12; milestones await spec 16), and the `clientInfo.name` Claude Code sends (unchecked; attribution only). MCP protocol facts were checked against the MCP specification, revision 2025-06-18. The server instructions now carry spec 15's standing instruction (2,577 characters). | After spec 12 lands, settle the `config` block. Reviewer pass |
-| `11-plugin-and-cli.md` | Drafted on Sonnet (502 lines, 123 requirements), landed 2026-11-16. **Open points not settled** (its file lists 17). The agent reported these disagreements between inputs: (a) MOD-024 records a model name the subagent reports, but `work_submit` in spec 10 has no parameter for it; (b) spec 09 section 4.1 lists no `eval_judge` work-item role, yet EVL-170 has a host-delegated judge; (c) spec 10 section 21 omits `models update` (MOD-105), and the draft adds `setup`, `hook` and `version` commands no spec lists; (d) SEC-197 says a gated CLI command refuses without a terminal while OPS-080 lets `cli` request a pending approval (the draft refuses, records a pending approval and exits 3). Its open points: unverified Claude Code plugin facts (manifest, skill and agent fields, `userConfig`, variable expansion in `.mcp.json`, the hook event and output); how `admin` is enabled (owner question 17); the envelope on piped CLI output; first-start build time and the `uv` assumption; the scout asking approval for every draft (owner question 16); the distribution channel; the names of the extras; other hosts' configuration formats; hosts that refuse `bin/`; the unnamed no-preview flag of COR-235; a pseudo-terminal passing the terminal check; `[CAL]` values. It asks the master spec for plugin option names, CLI exit codes and `PLG_USAGE`, adds five `data.status.*` and `data.cli.*` keys for spec 12, and names the server key `rag`. The mechanical check finds one undefined reference: line 299 cites `PLG-236`. | Settle its open points; fix `PLG-236` |
-| `12-configuration.md` | Drafted on Sonnet (667 lines, 92 requirements and 16 conformance tests numbered `CFG-T01` to `CFG-T16`, which is not the ID form and must be renumbered), landed 2026-11-16. **Open points not settled** (its file lists 14). The agent reported these disagreements between inputs: (a) spec 04 reads as if every switch lives under `tiers.switches`, while specs 07 and 08 hold `conflicts.detection` as a `conflicts` key (the draft follows 07 and 08); (b) spec 07 gives `models.embed.*` to `model_assign`, which has no parameter that writes them; (c) `hardware.search_threads` (spec 02) overlaps `hardware.threads` and `hardware.background_threads` (spec 09); (d) spec 05's `query.budget.max_usd` (0.50) and `max_llm_calls` (60) sit above spec 13's `budgets.query.*` ceilings (0.10, 50), so they are never reached; (e) `tiers.t1.convex_alpha` has no row in spec 07's inventory. Its other open points: the TOML writer dependency is not licence-checked; no generic `RETRELLYSRAG_<KEY>` override; its classification of which user-level keys affect queries needs each owner's confirmation; tier tuning keys and some spec 01 keys are user-level only; owners give no per-key ranges; `data.home` is CLI-only (added by the draft); a `config` entry in `preapproved_tools` is refused (an exception to MST-134); terminal confirmation for CLI `config` writes. It asks the master spec for the layer names (`default`, `user`, `corpus`, `project`, `call`), process settings as a class apart from the layers, and `settings_fingerprint`; spec 10 for the codes `CFG_FILE_INVALID`, `CFG_WRITE_BUSY`, `CFG_WRITE_FAILED` and the notices `CFG_KEY_IGNORED`, `CFG_ENV_INVALID`; spec 05 to put `settings_fingerprint` in its result-cache key. It was written before spec 11 landed, so spec 11's five keys and its environment variables are not in it yet. | Settle its open points; renumber the conformance tests; add spec 11's keys and variables |
+| `10-mcp-api.md` | Drafted on Opus (about 800 lines, 81 requirements); specifies all 44 catalog tools. Open points settled except: 4 and 6 (owner questions 15 and 16 below), the third-toolset half of 10 (owner question 17), 11 and 17 (measure at M1), the milestone half of 15 (spec 16), and the `clientInfo.name` Claude Code sends (unchecked; attribution only). MCP protocol facts were checked against the MCP specification, revision 2025-06-18. The server instructions carry spec 15's standing instruction (2,577 characters). The `config` block follows spec 12; `work_submit` takes `reported_model`. | Reviewer pass |
+| `11-plugin-and-cli.md` | Drafted on Sonnet (about 500 lines, 124 requirements). Open points settled except: 3, 6 and 8 (owner questions 17, 16 and 22 below); whether an empty plugin option reaches the server as an empty variable, the first-start build time and other hosts' configuration files (M1); `[CAL]` values. Claude Code plugin facts (manifest fields, `userConfig`, variable substitution, the `SessionStart` hook, skill and agent frontmatter) were checked against the Claude Code documentation on 2026-11-16. The hook's output reaches the agent's context, not the user's screen, so the digest asks the agent to pass on what needs a decision. | Reviewer pass |
+| `12-configuration.md` | Drafted on Sonnet (about 670 lines, 108 requirements; the conformance tests are CFG-900 to CFG-915). Open points settled except: 5 (the TOML writer: `tomlkit`, MIT, to confirm in the M0 plan) and 9 (per-key ranges, filled in each milestone's plan). Settled with it: one per-query spend ceiling (`budgets.query.*`; spec 05's duplicate keys are gone); tier tuning keys may be set per corpus; `models.default_provider` (spec 09); the result-cache key uses spec 12's `settings_fingerprint`; a pre-approval never covers a `config` write (MST-134). | Reviewer pass |
 | `13-operations.md` | Drafted (about 480 lines). Open point 1 settled by SEC-102. Since specs 10 and 15: the `cloud_permission` request kind (OPS-088), the export gate (OPS-107), a security row for `doctor`, pre-approval reworded (OPS-034, OPS-039). Left: an owner question below; unmeasured figures. | Reviewer pass |
 | `14-evaluation-and-telemetry.md` | Drafted (about 520 lines). Defines "significantly better" and "not significantly worse" once (section 6.4). Left: two owner questions below, five points that need real data. | Reviewer pass |
 | `15-security-and-privacy.md` | Drafted (500 lines, 112 requirements). Open points settled except: 1, 2, 6 and 10 (owner questions 18, 19, 1 and 20 below); the Windows access-list check and the endpoint lists (when M1 and M3 are planned); `[CAL]` thresholds. `status` stays read-only: a pending cloud-permission question is asked again when the call is repeated or the job resumed, or is answered at a terminal (section 9.2, step 8). Still owed by specs 11 and 12: see their briefs. | Reviewer pass |
@@ -182,6 +185,10 @@ the stated reading until the owner decides.
     and it then acts without a question (audited, and shown by `status`). The
     cloud permission and exports of flagged originals are never covered.
     Alternative: destructive tools can never be pre-approved.
+
+22. **Distribution** (spec 11 open point 8). The package index and package
+    name, how the plugin is listed in a marketplace, and whether the launcher
+    may assume `uv` is installed. Needed before M1 ships.
 
 ## Briefs for the remaining files
 

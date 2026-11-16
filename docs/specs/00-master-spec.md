@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042 |
 | Requirement prefix | `MST` |
 
@@ -464,7 +464,7 @@ These values are used across tools, configuration and logs. Specs use them exact
 | MST-126 | Each source version records a **processing fingerprint**: the parser and its version, the special-object toggles in force, the chunker version, the tokenizer used to size chunks, and the security rule sets applied to its text (the secret rule-set version with the corpus's allow-list and rule overrides, and the injection rule-set version; spec 15). When the fingerprint that would be produced now differs from the one recorded, the version is eligible for reprocessing from its stored original, with no change to its content hash or identifier. Reprocessing is recorded in the ledger. |
 | MST-127 | The tokenizer used to size chunks is fixed per corpus when the corpus is created, so that switching the embedding model does not change chunk boundaries or chunk identifiers. |
 | MST-122 | The plugin follows semantic versioning. A corpus exported by one minor version imports into any later version of the same major version. |
-| MST-123 | Each corpus has an index epoch. Any change visible to queries (content added, changed or removed; an index built or dropped; a tier or switch change) increases it. Result caches are keyed on it. |
+| MST-123 | Each corpus has an index epoch. Any change visible to queries (content added, changed or removed; an index built or dropped; a tier or switch change) increases it. Result caches are keyed on it, together with a fingerprint of the settings outside the corpus layer that change results (spec 12). |
 
 ### 9.5 Secrets in content
 
@@ -477,11 +477,15 @@ These values are used across tools, configuration and logs. Specs use them exact
 
 Spec 12 defines every key. These are the top-level namespaces. All configuration
 is TOML. Layers, most specific last: built-in defaults, user config, corpus
-config, project file, per-call parameters.
+config, project file, per-call parameters. In output the layers are named
+`default`, `user`, `corpus`, `project` and `call`. A closed list of process
+settings (data home, toolsets, profile, project directory, offline switch and the
+like) is given by server argument or environment variable. These are not a layer;
+spec 12 lists them.
 
 | Root | Covers |
 |---|---|
-| `data` | Data home, corpus locations, storage settings (SQLite, keyword index, vector files, worker lease, job retention), file permissions, and housekeeping (approvals, audit trail, snapshots, exports, disk reporting) |
+| `data` | Data home, corpus locations, storage settings (SQLite, keyword index, vector files, worker lease, job retention), file permissions, and housekeeping (approvals, audit trail, snapshots, exports, disk reporting, status and the session-start digest, command-line defaults) |
 | `hardware` | Detected profile, timing results, thread limits |
 | `providers` | Provider definitions and credentials references |
 | `models` | Role-to-model assignment, catalog options, provenance policy, weight checks, host-delegated work |
@@ -553,7 +557,7 @@ spec that owns each tool's behaviour.
 | MST-130 | The `query` toolset is the default. The `admin` toolset is enabled per agent configuration. The CLI always offers every operation. |
 | MST-131 | A **gated action** is a call of a tool marked "yes", or the action named in a parenthesis of the table. Tools marked "yes" set `_meta["anthropic/requiresUserInteraction"]` to `true`. A tool with a parenthesis does not set it: the flag covers the whole tool and would also gate its reads. In both cases the server itself confirms a gated action through MCP elicitation, showing what will happen and any estimate. The flag asks the host to prompt as well; the server cannot see whether the host did, and never counts the flag as approval. |
 | MST-133 | On a host without elicitation, a gated action does not run. The server records the request as a **pending approval** and returns its identifier. The action runs only when a person approves it with `retrellys approve <id>` at a terminal. An agent cannot approve its own request. |
-| MST-134 | A user may switch off approval for named tools in user configuration, for unattended use. This is off by default and cannot be set from a project file or by any tool call, the `config` tool included. It never covers the cloud permission or the export of originals flagged as holding a secret (spec 15). |
+| MST-134 | A user may switch off approval for named tools in user configuration, for unattended use. This is off by default and cannot be set from a project file or by any tool call, the `config` tool included. It never covers the cloud permission, the export of originals flagged as holding a secret (spec 15), or a write by the `config` tool (CFG-204). |
 | MST-132 | `search` sets `_meta["anthropic/alwaysLoad"]` to `true`. No other tool does. |
 
 ## 12. Intellectual-property register

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-039; the security posture of D-038; the guardrails of D-028; the privacy side of D-018 and D-023; observes D-009, D-010, D-025, D-034, D-035, D-040 |
 | Requirement prefix | `SEC` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12 (section 21) |
@@ -87,6 +87,7 @@ Any string whose value derives from document bytes, file names, URLs, remote ser
 | SEC-018 | The plugin builds no link or image reference from document text and fetches no URL found in document text. A URL is fetched only as a declared source during an ingest or sync job (ING-070). |
 | SEC-020 | The envelope does not prevent a model from obeying text inside it. It makes the boundary visible, makes forging the boundary impossible, and supports the standing instruction. The server instructions and the usage skill (spec 11) say this in one sentence. |
 | SEC-021 | The envelope does not govern what the calling agent does with a package after it receives it, or text the agent reads from files, the web or other tools. The guidance in the usage skill is that an agent holding `search` should not hold an outbound-send tool in the same context when a corpus is sensitive (research 05, 5.5). |
+| SEC-022 | The CLI applies the envelope by where its output goes (PLG-312). When standard output is not an interactive terminal (a pipe, or an agent running the command through a shell), every document-derived string is wrapped and `content_notice` is printed, in human and JSON form alike. At an interactive terminal the markers are left out, and terminal control characters and escape sequences are removed from every such string (SEC-194). |
 
 ## 4. Instructions hidden in documents (ING-095)
 
@@ -208,7 +209,7 @@ Nothing else opens a connection. Every row is the complete list for its purpose.
 |---|---|---|---|---|
 | `provider` | The `base_url` of a configured provider (Anthropic or an OpenAI-compatible endpoint) | The prompt the role needs, the credential in its header | Anything about a corpus that has not passed section 9 | A provider is configured; per-corpus permission for corpus content |
 | `model_download` | Hub hosts on `privacy.network.hosts.model_download` | A GET for one commit and the files the entry lists | Corpus, query, hardware or user data | A per-model approval (MOD-180) |
-| `catalog` | The project repository host in `security/endpoints.toml` | A GET of one manifest and one file | Identifiers, corpus, query, system information | `models.catalog.community_enabled` (MOD-105) |
+| `catalog` | The project repository host in `security/endpoints.toml` | A GET of one manifest and one file | Identifiers, corpus, query, system information | `models.catalog.community_enabled`, or one `retrellys models update` that a person confirmed at the terminal (MOD-105) |
 | `discovery` | The `models` endpoint of a configured provider (Ollama `/api/tags`, `/api/ps`) | An authenticated GET | Corpus or query data | The user asked (`model_list refresh`, MOD-100) |
 | `scout` | Hosts on `privacy.network.hosts.scout` | A search with filters only: task, licence, size, sort | Corpus, query, user data; no weights are downloaded | The user asked and permitted the run (MOD-110) |
 | `url_source` | The host of a URL source the user declared, and its redirect targets | A GET, with the user agent of `ingest.url.user_agent`, no cookies, no credentials, no custom headers (ING-075) | Anything else | An `ingest` or `sync` job (ING-070) |
@@ -300,7 +301,7 @@ Spec 13 owns the procedure (consent, pending approvals, `retrellys approve`). Th
 | SEC-192 | **A project file cannot disable approval.** `data.approvals.preapproved_tools` and every key concerning approval, credentials or tokens are read only from user configuration (MST-134, COR-091, COR-092). A test places each in a project file and sees them ignored with notice `COR_PROJECT_KEY_IGNORED`. On POSIX systems, when `config.toml` is writable by group or others, `preapproved_tools` is ignored for that run and `SEC_PERMISSIONS_LOOSE` is raised. |
 | SEC-194 | **What a person sees.** The screen is built by the plugin, not by the agent. It shows: the tool and corpus, a summary computed afresh at approval time (a dry run or a new estimate, OPS-082), the stored parameters, the requester as `agent:<name> (self-reported, unverified)` or `cli`, the estimate and what happens on decline, and for destructive actions what will be lost (OPS-034). Any agent-supplied text (a reason, a note) appears in quotes under "the agent says", cut to 200 characters `[CAL]`. Every string on the screen that came from a document or an agent has terminal control characters and escape sequences removed (C0 and C1 controls other than newline, ANSI sequences) first, so it cannot redraw the screen or hide a line. |
 | SEC-196 | An approval applies to exactly the stored parameters (a compare-and-set on their hash, OPS-083) and is single-use. A test changes one parameter between request and approval and expects the approval to fail. |
-| SEC-197 | The CLI honours the same rule when an agent runs it through a shell: a command that the tool catalog marks "approval each call" confirms at an interactive terminal and refuses without one, unless the user listed the tool in `preapproved_tools`. There is no `--yes` flag for these commands (interface to spec 11). |
+| SEC-197 | The CLI honours the same rule when an agent runs it through a shell: a command that the tool catalog marks "approval each call" confirms at an interactive terminal. Without one it does not act: it records a pending approval and exits with `OPS_APPROVAL_NEEDS_TERMINAL` (PLG-313), unless the user listed the tool in `preapproved_tools`. There is no `--yes` flag for these commands. |
 | SEC-198 | An approval for the cloud permission (9.2 step 7) or for a flagged-original export (SEC-102) is never covered by `preapproved_tools`, a standing budget or a per-query budget. |
 
 ## 11. Access rules
@@ -459,7 +460,7 @@ Error and notice codes (MST-100, MST-201): `SEC_NETWORK_DENIED`, `SEC_CLOUD_NOT_
 
 **Needed from others, and where it is met.** Spec 07: `set_cloud_permission(corpus, value, decided_by)` beside `get_cloud_permission`, writing the audit event (COR-064); the keys of section 20, and `ingest.secrets.mode` of spec 03, in its inventory as written by `config` only (COR section 5). Spec 13: the pending-approval kind `cloud_permission` (OPS-088) and the call to `export_gate` (OPS-107). Spec 10: the `x-untrusted` marks (API-063), the `content_notice` field (API-062, MST-203) and server instructions carrying the standing instruction (API-140). Specs 01 and 02: the per-version secret findings, scan mode and rule-set version (DAT-060, `secret_findings`). Spec 03: `native.injection_rules` (ING-095). Master spec: the security rule sets in the processing fingerprint (MST-126).
 
-**Still to be met.** Spec 11: `retrellys privacy set`, `retrellys secrets test`, the enrichment subagent defined with only `work_next` and `work_submit`, the CLI approval rule (SEC-197), `uninstall-data` removing credential entries (SEC-226), `doctor --report` (SEC-232). Spec 12: the keys of section 20.
+**Met by specs 11 and 12.** Spec 11: `retrellys privacy set` (PLG-268), `retrellys secrets test` (PLG-269), the enrichment subagent defined with only `work_next` and `work_submit` (PLG-100), the CLI approval rule (SEC-197, PLG-313), `uninstall-data` removing credential entries (PLG-266), `doctor --report` (PLG-264), the envelope on CLI output (SEC-022, PLG-312). Spec 12: the keys of section 20 (CFG section 5), written by `config` or the CLI only (CFG-202).
 
 ## 22. Milestones (D-041)
 

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-010 (consent side), D-016 (purge, store size), D-026, D-040 (snapshots, audit trail, spend budgets, near-duplicate report), D-041 |
 | Requirement prefix | `OPS` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 05, 06, 10, 11, 12, 15, 16 |
@@ -119,7 +119,7 @@ Spec 02 holds the table (`pending_approvals`, STO-032); master spec MST-131 to M
 | OPS-084 | A request expires `data.approvals.ttl_hours` (72 `[CAL]`) after `requested_at`. A sweep (server start, `status`, `doctor`) sets `expired`; approving an expired request returns `OPS_APPROVAL_EXPIRED`. An approval held by a job `paused` for consent expires with it and the job stays `paused`. |
 | OPS-085 | An agent sees its requests through `status` (section 14): id, tool, summary, state and, once decided, a short result. A repeat of the original call while `pending` returns the same id. It cannot approve, read parameters it did not send, or change a request. |
 | OPS-086 | Rows in a decided state are deleted after `data.jobs.retention_days`. Every state change writes an audit event (OPS-090). A corpus deletion marks that corpus's pending requests `failed` with `corpus_deleted`. |
-| OPS-087 | `data.approvals.preapproved_tools` (default empty) lists tools that act without approval for unattended use (MST-134). It is read from user configuration only. Each pre-approved call writes an audit event with `approval = preconfigured`, and `status` shows a notice while the list is non-empty. |
+| OPS-087 | `data.approvals.preapproved_tools` (default empty) lists tools that act without approval for unattended use (MST-134). It is read from user configuration only. Each pre-approved call writes an audit event with `approval = preconfigured`, and `status` shows a notice while the list is non-empty. A `config` entry in the list is ignored: a person confirms every `config` write (CFG-204). |
 | OPS-088 | A request has a `kind`: `tool_call` (a gated action; the default), `consent` (a `paid` or `delegated` job waiting `paused`, section 4 step 7) or `cloud_permission` (spec 15 section 9.2, step 7). A `cloud_permission` request stores the corpus, the operation and the provider, and its screen is spec 15's prompt (section 9.3). For it, `retrellys approve <id>` records `allow` and `--deny` records `local_only`, both through spec 07's `set_cloud_permission`; a job paused for it then goes on to the cost question of section 4, or stays paused. It is never satisfied by a pre-approval, a standing budget or a per-query budget (SEC-198). In a session whose host supports elicitation, repeating the original call or resuming the paused job (`job_cancel` with `resume`) asks the question again through spec 15's prompt. `status` lists these requests with the others (OPS-223). |
 
 ## 7. Audit trail
@@ -317,7 +317,7 @@ An original is **recoverable** when its origin record gives a way back: the file
 | OPS-223 | The session-start hook (spec 11) calls `status` brief and shows the notices and the pending approvals to the user and agent. |
 | OPS-224 | `status` also lists pending tier recommendations per corpus (spec 06, ESC-111): the recommendation's identifier, target tier, kind and age. The hook shows them with the pending approvals. |
 
-**`doctor`** (CLI) checks the installation and, with `--apply`, repairs what it can. The default is a dry run (MST-014 spirit; STO-280 to STO-284 take `dry_run`). A finding has `severity` (`ok`, `info`, `warn`, `error`), `code`, a message, and `repair` (an action id, or none) with its cost class. The exit status reflects the worst severity. `doctor` runs no `paid` or `delegated` action.
+**`doctor`** (CLI) checks the installation and, with `--apply`, repairs what it can. `--report` writes the redacted diagnostic report of SEC-232 (PLG-264). The default is a dry run (MST-014 spirit; STO-280 to STO-284 take `dry_run`). A finding has `severity` (`ok`, `info`, `warn`, `error`), `code`, a message, and `repair` (an action id, or none) with its cost class. The exit status reflects the worst severity. `doctor` runs no `paid` or `delegated` action.
 
 | Check | Uses | Repair offered with `--apply` |
 |---|---|---|

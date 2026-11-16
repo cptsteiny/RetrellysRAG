@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-015, D-016 (per-corpus setting), D-024, D-032, D-038 (project file and profiles), D-039 (per-corpus value), D-040 (corpus cards, access rules), D-041 |
 | Requirement prefix | `COR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 04, 05, 06, 10, 12, 13, 15 (section 17) |
@@ -116,6 +116,8 @@ The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_a
 | `tiers.tier` | 04, 06 | `T1` | yes | `tier_set` | Per spec 06 (consent when costly) |
 | `tiers.switches."<name>"` (names of master 6.2; spelling of spec 04, section 14) | 04 | per tier preset | yes | `tier_set` | Per spec 04 index builds |
 | `tiers.pin` | 06 | none | no | `tier_pin` | None |
+| `tiers.t0.*` to `tiers.t5.*`, `tiers.lazy.*`, `tiers.cache.*` (the tuning keys of spec 04, section 14) | 04 | the user-level value | yes, except the build, scheduling and cache keys spec 12 marks `n` | `corpus_configure` | Per spec 04: a key that changes what an index holds marks that asset stale (MST-121) |
+| `tiers.t1.convex_alpha` | 04 | written by calibration | yes | Spec 04's `fusion_calibrate` (TIR-072) | None |
 | `escalation.mode` and other `escalation.*` | 06 | `auto` | no | `corpus_configure` | None |
 | `ingest.sources` | 03 | empty | no | `ingest`, `corpus_configure` | None until a sync (which raises the epoch) |
 | `ingest.*` toggles, limits, ignore, tags, scope, parser, chunk size (not the tokenizer, and not the security keys of the next row) | 03 | spec 03 section 20 | no | `corpus_configure` | Marks versions `stale_processing` (ING-045); reprocessing on request |
@@ -125,7 +127,7 @@ The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_a
 | `ingest.history.searchable` (`history_searchable`) | 01 | false | yes | `corpus_configure` | Effect on stored versions is spec 01's (open point 5) |
 | `ingest.history.retention_*` | 01 | 3, 365 | no | `corpus_configure` | Expiry at next sweep (DAT-076) |
 | `models.embed` assignment (in `corpus_meta`) | 09 | adaptive pick | yes | `model_assign` | New index beside the old (MOD-152) |
-| `models.assign.<role>` overrides, `models.embed.*` | 09 | user level | yes for `rerank`, `nli`, `classify`, `ner`; no for LLM roles (MOD-151) | `model_assign` | Per spec 09 |
+| `models.assign.<role>` overrides (the `models.embed.*` tuning keys are user-level only, spec 12) | 09 | user level | yes for `rerank`, `nli`, `classify`, `ner`; no for LLM roles (MOD-151) | `model_assign` | Per spec 09 |
 | `conflicts.*` (detection, resolution, authority classes and rules, scope, dates, policies) | 08 | spec 08 section 14 | yes | `corpus_configure` | Authority change reclassifies, no re-parse (CFL-113) |
 | `privacy.cloud_permission` (registry column) | 15 | `unset` | no | Spec 15's flow; `corpus_configure` may only set `local_only` or `unset` | None; applies at the next LLM step |
 | `evaluation.shadow.*`, `evaluation.golden.*` | 14 | spec 14 section 14 | no | `corpus_configure` | None |
@@ -403,7 +405,7 @@ Example. `Mercury` has context words {planet, orbit, transit} in one corpus and 
 | COR-232 | Actions that reduce bridging need no approval: `unlink` (remove a member, dissolve a group) and adding names to `excluded_names`. They are audited. |
 | COR-233 | `apply` writes the group, its members and `preview_summary` in one registry transaction, sets the pair's suggestion `applied`, writes an audit event (spec 13) and returns notice `COR_LINK_APPLIED`. It refuses a corpus already in another group (`COR_GROUP_CONFLICT`) and a group of fewer than two members. |
 | COR-234 | `dismiss` sets a suggestion `dismissed` with `dismissed_at`. A dismissed pair is not alerted again (COR-212). |
-| COR-235 | A group may be created with no preview only on the CLI with an explicit flag; approval is still needed. |
+| COR-235 | A group may be created with no preview only on the CLI, with the flag `--no-preview` of `link apply` (PLG-214); approval is still needed. |
 
 ### 12.6 Suggestions table
 
@@ -558,7 +560,7 @@ Interfaces: this file **offers** `resolve_subscriptions`, `trust_of`, `bridge_al
 3. **Configuration root for corpus-level keys.** Settled: cards and the advisor stay under `subscriptions`, and master section 10 now says that root covers them.
 4. **Embedder pick with no size.** Settled: the sizing tokenizer is fixed at creation without waiting for the pick (MOD-075), and the pick runs at creation only when a size hint is given, otherwise at the first ingestion (MOD-070, section 3.2 step 3).
 5. **`history_searchable` turned off.** Settled: spec 01 (DAT-074) says turning it off removes superseded versions from the indexes through a job, and keeps them until they expire.
-6. **Switch key names.** This file follows spec 04's spelling, `tiers.tier` and `tiers.switches."<name>"`. Spec 12 fixes the final form for all files.
+6. **Switch key names.** Settled: CFG-041 keeps `tiers.tier` and `tiers.switches."<switch>"` for all files.
 7. **High-trust cap (COR-122).** D-024 puts the trust tier on every layer's entry. This file lets the session and project layers lower trust but not raise it, because repository content or an injected agent could otherwise steer conflict resolution (research 02, section 6.3, pitfall B5). The owner should confirm this reading of D-015 and D-024.
 8. **Session identifier form.** Settled: `session_id` is `ses_` + UUIDv7 (master section 5).
 9. **Unmeasured behaviour.** That `roots/list` arrives on hosts other than Claude Code, the exact form of the `clientInfo` fields on each host, and `CLAUDE_PROJECT_DIR` on hosts that are not Claude Code come from documentation (research 06, sections 1, 2 and 4), not tests. The fallbacks of section 7 cover the failure cases. Linking thresholds are guesses until real corpora have been scanned.

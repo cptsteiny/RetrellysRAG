@@ -141,7 +141,7 @@ Each rule adds its weight to one shape when it matches. All weights and all coun
 
 | ID | Requirement |
 |---|---|
-| QRY-040 | The **spend allowance** of a query is: `fast`, 0; `auto`, the caller's `budget_usd` or else `query.budget.auto_usd` (0 `[CAL]`); `deep`, the caller's `budget_usd` or else `query.budget.deep_usd` (0.05 `[CAL]`). A caller value is clamped to `query.budget.max_usd` (0.50 `[CAL]`). LLM calls are also capped at `query.budget.max_llm_calls` (60 `[CAL]`) and paid steps at `query.budget.paid_max_ms` (30,000 `[CAL]`). Answer-mode synthesis has its own allowance (QRY-162). |
+| QRY-040 | The **spend allowance** of a query is: `fast`, 0; `auto`, the caller's `budget_usd` or else `query.budget.auto_usd` (0 `[CAL]`); `deep`, the caller's `budget_usd` or else `query.budget.deep_usd` (0.05 `[CAL]`). A caller value is clamped to spec 13's ceiling `budgets.query.max_usd` (0.10 `[CAL]`, OPS-061). LLM calls are also capped at `budgets.query.max_llm_calls` (50 `[CAL]`, OPS-061) and paid steps at `query.budget.paid_max_ms` (30,000 `[CAL]`). Answer-mode synthesis has its own allowance (QRY-162). |
 | QRY-041 | Before each paid step this file computes the step's worst-case cost with spec 09's `estimate` (MOD-222) and calls spec 13's `authorize_query_spend(context, corpora, usd)`. The step runs only when the estimate fits the remaining allowance and spec 13 answers `allowed`. Spec 04's retrievers also refuse on their own `Budget` (TIR-005); this file passes the remaining allowance as `Budget.max_usd` and `max_llm_calls`. |
 | QRY-042 | When the allowance or spec 13's cap is exhausted, the step does not run, a `deeper` entry names it with `needs: budget` and its estimate, and notice `QRY_BUDGET_EXHAUSTED` is added. Spent amounts are reported to spec 13 per corpus and role after each step. |
 | QRY-043 | A paid step never waits for host-delegated work (MOD-029, TIR-181). A role assigned to `host_delegated` counts as unavailable for query-time steps. |
@@ -317,7 +317,7 @@ A deeper step runs on a corpus when all hold: (1) the depth allows it (5.1); (2)
 
 ### 12.1 Exact-match result cache (D-040)
 
-**Key**: SHA-256 of canonical JSON of: cache text; `depth`, `mode`, `shape` hint, `phrasings`, `as_of`, `resolution`, `detection`, `steps`, the spend allowance and synthesis allowance; the resolver `fingerprint` (COR-114); per searched corpus its `corpus_uid`, index epoch and graph generation; the hash of every effective `query.*`, `conflicts.*` and `tiers.*` value not stored in a corpus; the fingerprints of the roles `embed`, `rerank`, `nli`, `classify`, `query_assist`, `synthesize`; the plugin version. Token budget, form, cursor and `task` are not in the key.
+**Key**: SHA-256 of canonical JSON of: cache text; `depth`, `mode`, `shape` hint, `phrasings`, `as_of`, `resolution`, `detection`, `steps`, the spend allowance and synthesis allowance; the resolver `fingerprint` (COR-114); per searched corpus its `corpus_uid`, index epoch and graph generation; spec 12's `settings_fingerprint` (CFG-015), which covers every effective setting outside the corpus layer that changes results; the fingerprints of the roles `embed`, `rerank`, `nli`, `classify`, `query_assist`, `synthesize`; the plugin version. Token budget, form, cursor and `task` are not in the key.
 
 **Value**: the final ranked list with scores, `found_by`, `ranked_by_tier`, signals, shape, confidence, conflict records, `deeper`, the answer object and costs. Not stored: verification (recomputed), notices, labels beyond the cached pages, `query_id`.
 
@@ -414,8 +414,8 @@ All under `query` (master section 10) unless stated. Spec 12 compiles them.
 | `query.normalize.stopwords_extra` | list | empty | QRY-011. |
 | `query.shape.llm_below` | float | 0.5 `[CAL]` | LLM classifier trigger. |
 | `query.shape.rules` | table | 4.3 | Rule weights. |
-| `query.budget.auto_usd`, `.deep_usd`, `.max_usd` | float | 0, 0.05, 0.50 `[CAL]` | QRY-040. |
-| `query.budget.max_llm_calls`, `.paid_max_ms` | int | 60, 30000 `[CAL]` | QRY-040. |
+| `query.budget.auto_usd`, `.deep_usd` | float | 0, 0.05 `[CAL]` | QRY-040. The ceilings are spec 13's `budgets.query.max_usd` and `budgets.query.max_llm_calls`. |
+| `query.budget.paid_max_ms` | int | 30000 `[CAL]` | QRY-040. |
 | `query.fusion.weight_min`, `.weight_max` | float | 0.5, 2.0 `[CAL]` | QRY-053. |
 | `query.fusion.min_per_corpus` | int | 3 `[CAL]` | QRY-055. |
 | `query.relevance.min_rerank_prob`, `.bm25_ratio`, `.dense_ratio` | float | 0.05, 0.3, 0.8 `[CAL]` | QRY-064. |

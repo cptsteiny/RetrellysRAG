@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-004, D-023, D-028, D-033, D-034, D-035 |
 | Requirement prefix | `MOD` |
 | Depends on | 00 (master), 01 (generator record), 02 (job queue, vector files), 03 (sizing tokenizer), 04 (what tiers do with a role), 08 (`nli`, `judge`), 12 (configuration), 13 (budgets, jobs), 14 (bake-off tests), 15 (model-file safety, privacy, network policy) |
@@ -76,7 +76,7 @@ or Qwen3.5-27B; `apple` Gemma 4 26B-A4B or Qwen3.5-27B (MLX builds).
 | ID | Requirement |
 |---|---|
 | MOD-001 | Role assignment is data (MST-023): `models.assign.<role>` names a provider and a model; the catalog (section 8) describes the model. Scope follows MST-076: the user-level assignment is the default, `embed` is also recorded on each corpus, and any role may be overridden for one corpus. Defaults come from 2.1 and 2.2 for the detected profile and are starting values that a bake-off can revise (D-028, D-035). |
-| MOD-002 | The default provider for an LLM role is `anthropic` if a credential resolves (section 5), otherwise `none`. Host-delegated work is never the silent default: at setup the user picks per role between `anthropic`, `openai_compatible`, `host_delegated` and `none` (D-023). |
+| MOD-002 | The default provider for an LLM role is `anthropic` if a credential resolves (section 5), otherwise `none`. Host-delegated work is never the silent default: at setup the user picks per role between `anthropic`, `openai_compatible`, `host_delegated` and `none` (D-023). The key `models.default_provider` (`auto` by default, which is the rule above) names another provider kind for every LLM role that has no explicit assignment; the plugin's setup option sets it for its sessions through `RETRELLYSRAG_DEFAULT_PROVIDER` (PLG-053). When no provider of the named kind is configured, the role has provider `none` and a notice says so (MST-102). |
 | MOD-003 | A role whose assignment is `none`, or whose model is missing, degrades to the LLM-free behaviour of its tier and says so in `notices` (MST-102). It is never an error. |
 | MOD-004 | On the `cpu` profile the plugin states plainly that `prefix` and `extract` have **no workable local option**: a 2B to 4B local model takes 25 to 150 s per 800-token-in, 100-token-out call, which is 2.8 to 6 days per 10k chunks `[LIT: research 03, 6.4, 7.4]`. `summarize`, `judge` and `synthesize` are possible locally only for offline use at minutes per call (1 to 7 generated tokens/s, 10 to 80 prompt tokens/s `[LIT: research 03, 6.4]`). `vision` has no measured local CPU figure and is treated as having no workable option (research 03, section 14 item 7). `classify` through a local LLM works for short prompts. `embed`, `rerank`, `ner` and (subject to the timing run) `nli` are workable locally. |
 | MOD-005 | A bulk run of an LLM role (more than `models.work.volume_warn_items` items) against a local model on the `cpu` profile shows its estimated wall-clock time from the timing run before it starts, and proceeds only on approval (MST-014, MST-025). |
@@ -131,7 +131,7 @@ calls `work_next` and `work_submit`.
 | Field | Meaning |
 |---|---|
 | `item_id` | `wi_` + 20 hex: SHA-256 of `job_id`, role and the sorted input ids. Stable across re-issue. |
-| `job_id`, `corpus`, `role` | The owning job, corpus and role (`prefix`, `extract`, `summarize`, `judge`, `classify`, `vision`). |
+| `job_id`, `corpus`, `role` | The owning job, corpus and role (`prefix`, `extract`, `summarize`, `judge`, `classify`, `vision`, and `eval_judge` for a host-delegated evaluation judge, EVL-170). |
 | `inputs` | The texts to work on, each with its `chunk_id` or `artifact_id` and `text_sha256`, inside the untrusted-content envelope (spec 15). |
 | `instructions` | The prompt for the role, with the prompt template hash. |
 | `output_schema` | The exact shape required, as a JSON schema. |
@@ -146,7 +146,7 @@ calls `work_next` and `work_submit`.
 | MOD-021 | `work_next` returns one batch of up to `models.work.batch_items` items (20 `[CAL]`; hard maximum `models.work.max_batch_items`, 50 `[CAL]`) chosen oldest first, with a `batch_id` (`wb_` + UUIDv7, master section 5), a `lease_token` and `lease_expires_at`. A batch holds one role and one corpus. It returns an empty batch with the pending count when nothing is waiting. |
 | MOD-022 | A lease lasts `models.work.lease_s` (900 s `[CAL]`). While leased, an item is not given to any other caller. When the lease expires, a sweep run on every `work_next` and every `job_status` returns the item to `pending` and adds one to `lease_expiries`. |
 | MOD-023 | An item whose `lease_expiries` reaches `models.work.max_lease_expiries` (3 `[CAL]`) goes to the dead-letter list with reason `lease_expired`. |
-| MOD-024 | `work_submit` takes `batch_id`, `lease_token` and one result per item. It validates each item independently: (1) **shape**: the result parses and matches `output_schema`; (2) **grounding**: every span, quote or entity the result states appears in the supplied input text, and for `extract` every entity and relation carries a supporting span inside one input chunk; a `prefix` must not be empty and must not reproduce more than 50% `[CAL]` of the chunk text; (3) **length**: within `limits`. Accepted items become derived artifacts through the normal path (spec 01) with `generator_kind = llm`, `provider = host_delegated`, and the model name the subagent reports, recorded as self-reported. |
+| MOD-024 | `work_submit` takes `batch_id`, `lease_token` and one result per item. It validates each item independently: (1) **shape**: the result parses and matches `output_schema`; (2) **grounding**: every span, quote or entity the result states appears in the supplied input text, and for `extract` every entity and relation carries a supporting span inside one input chunk; a `prefix` must not be empty and must not reproduce more than 50% `[CAL]` of the chunk text; (3) **length**: within `limits`. Accepted items become derived artifacts through the normal path (spec 01) with `generator_kind = llm`, `provider = host_delegated`, and the model name the subagent reports in `reported_model`, recorded as self-reported. |
 | MOD-025 | A rejected item returns to `pending` with `attempt` + 1 and the rejection reasons attached to its next issue, so the subagent can correct it. After `models.work.max_attempts` rejections (2 `[CAL]`, one retry as MST-042) the item goes to the dead-letter list with its reasons. One bad item never fails the batch or the job. |
 | MOD-026 | Submission is idempotent. Re-submitting an item already `accepted` returns `already_accepted` and changes nothing. Submitting after the lease expired is accepted if the item is still `pending` (not re-issued); if it has been re-issued under a new lease the submission for that item is refused with `lease_superseded`. Items in one submission are processed independently. |
 | MOD-027 | Progress is reported by `work_next`, `work_submit` and `job_status`: counts of `pending`, `leased`, `accepted`, `dead` for the job, the share complete, and a time estimate from the observed accept rate. |
@@ -178,7 +178,7 @@ calls `work_next` and `work_submit`.
 | MOD-051 | Profile mapping follows MST-052: Apple Silicon is `apple`; an NVIDIA GPU with 20 GB or more of VRAM is `gpu-large`; 8 GB up to 20 GB is `gpu-small`; everything else, including an Intel or AMD integrated GPU and a GPU under 8 GB, is `cpu`. `hardware.profile` overrides the detected value. |
 | MOD-052 | Detection results go under `hardware.detected` and the profile under `hardware.profile`. Detection runs at setup and again when the hardware fingerprint (CPU model, core count, RAM, GPU name and VRAM) changes. |
 | MOD-053 | On `cpu`, runtimes are chosen in this order: model2vec for static models, ONNX Runtime for transformers, torch only for a model with no ONNX export, flagged `slow_runtime` in the catalog (research 03, 3.4: torch fp32 Granite-small 3.1 chunks/s against 8 to 18 for ONNX models). On GPU and `apple`, bf16 or fp16 is used. |
-| MOD-054 | Threads: `hardware.threads` (0 means physical cores `[LIT: research 03, 3.4 measured at 4 threads on 4 cores]`). Background jobs use `hardware.background_threads` (0 means physical cores minus one, minimum one `[CAL]`). |
+| MOD-054 | Threads: `hardware.threads` (0 means physical cores `[LIT: research 03, 3.4 measured at 4 threads on 4 cores]`). Background jobs use `hardware.background_threads` (0 means physical cores minus one, minimum one `[CAL]`). Both govern model inference; vector search has its own key, `hardware.search_threads` (spec 02). |
 
 ### 6.2 Timing run
 
@@ -284,7 +284,7 @@ The catalog is data (D-028, MST-023): TOML files, one `[[model]]` table per entr
 
 | ID | Requirement |
 |---|---|
-| MOD-105 | The community catalog is off by default. `models.catalog.community_enabled` turns it on with the user's consent. Updates are fetched only on request (`retrellys models update`) or when `community_enabled` is on and `models.catalog.check_days` (30 `[CAL]`) have passed. A plain GET of one file and one manifest from the project repository. The request carries no corpus, query, identifier or system information beyond what HTTP needs, and a generic client name (spec 15 network policy). |
+| MOD-105 | The community catalog is off by default. `models.catalog.community_enabled` turns it on with the user's consent. Updates are fetched only on request (`retrellys models update`) or when `community_enabled` is on and `models.catalog.check_days` (30 `[CAL]`) have passed. A request made with the setting off asks the person at the terminal, fetches once and leaves the setting off (PLG-272). A plain GET of one file and one manifest from the project repository. The request carries no corpus, query, identifier or system information beyond what HTTP needs, and a generic client name (spec 15 network policy). |
 | MOD-106 | The manifest lists the catalog's SHA-256 and an Ed25519 signature made with the project's release key. The public key ships with the plugin. A catalog whose hash or signature fails is discarded with `MOD_CATALOG_SIGNATURE_INVALID`, and the previous file is kept. |
 | MOD-107 | A community entry never changes `field_status` of a user field, and never assigns a model. It only adds knowledge. Entries whose `license_class` is not `permissive` are still listed, flagged. |
 
@@ -458,7 +458,7 @@ $2 / $10; Opus 5.5 $4 / $20; gpt-5-nano $0.05 / $0.40 `[LIT: research 03, 6.1]`.
 |---|---|
 | MOD-250 | The plugin pins a uv-managed Python 3.12 or 3.13 (MST-051, D-035). Reason: several ML packages lack wheels for 3.14 on Windows. The research found no wheel for llama-cpp-python, hnswlib and paddlepaddle on 3.14, and python-doctr resolves only by pulling a TensorFlow-class dependency tree (research 03, 3.2). Packages the research resolved on 3.14 (onnxruntime, fastembed, torch, sentence-transformers, model2vec, openvino, spaCy, GLiNER, anthropic, openai, psutil, py-cpuinfo) are expected to have at least equal coverage on 3.12 and 3.13; a continuous-integration step verifies this with wheels-only installs on each supported operating system. |
 | MOD-251 | In-process llama.cpp bindings are not used. Local GGUF models are served by Ollama or a `llama-server` binary that the user runs, and reached through the OpenAI-compatible adapter (research 03, 2 item 9). |
-| MOD-252 | Packaging: the base install holds the Anthropic and OpenAI SDKs, model2vec, onnxruntime and the loaders needed for static and ONNX models. Heavier runtimes are extras the user installs: torch with sentence-transformers; spaCy and GLiNER; OpenVINO. A missing extra is a missing capability (MST-102), named in the notice with the install command. |
+| MOD-252 | Packaging: the base install holds the Anthropic and OpenAI SDKs, model2vec, onnxruntime and the loaders needed for static and ONNX models. Heavier runtimes are extras the user installs: `torch` (torch with sentence-transformers), `ner` (spaCy and GLiNER) and `openvino`. A missing extra is a missing capability (MST-102), named in the notice with the install command. |
 | MOD-253 | Every bundled dependency is MIT, Apache-2.0, BSD or similar (MST-022). |
 
 ## 17. The tools
@@ -473,7 +473,7 @@ Spec 10 turns these into schemas. All five are in the `admin` toolset.
 
 **`work_next`.** Inputs: `role` (optional), `corpus` (optional), `max_items` (optional, capped by MOD-021). Output: a batch (`batch_id`, `lease_token`, `lease_expires_at`, items as in 4.1) or an empty batch, plus progress (MOD-027). No approval is needed: the job's estimate was approved when it was created (MOD-028). Errors: `MOD_WORK_DISABLED` (no job uses `host_delegated`).
 
-**`work_submit`.** Inputs: `batch_id`, `lease_token`, `results` (one per item: `item_id`, the output object). Output per item: `accepted`, `already_accepted`, `rejected` with reasons and whether it will be re-issued, or `dead`; plus progress. Errors: `MOD_BATCH_UNKNOWN`, `MOD_LEASE_EXPIRED` (whole batch lapsed and re-issued), `MOD_LEASE_SUPERSEDED` (per item).
+**`work_submit`.** Inputs: `batch_id`, `lease_token`, `results` (one per item: `item_id`, the output object), and optionally `reported_model` (MOD-024). Output per item: `accepted`, `already_accepted`, `rejected` with reasons and whether it will be re-issued, or `dead`; plus progress. Errors: `MOD_BATCH_UNKNOWN`, `MOD_LEASE_EXPIRED` (whole batch lapsed and re-issued), `MOD_LEASE_SUPERSEDED` (per item).
 
 | Error or notice code | Meaning | `retryable` |
 |---|---|---|
@@ -499,6 +499,7 @@ Spec 12 compiles these.
 | `providers.<name>.credential_ref` | text | none | A reference (MOD-040). |
 | `providers.<name>.max_concurrency` | int | per MOD-190 | Concurrent calls. |
 | `models.assign.<role>.provider`, `.model` | text | per section 2 | Role assignment; the corpus layer may override `embed` and other roles. |
+| `models.default_provider` | text | `auto` | Provider kind for LLM roles with no explicit assignment: `auto` (MOD-002), `anthropic`, `openai_compatible`, `host_delegated`, `none`. |
 | `models.provenance` | text | `disclose` | `disclose` or `strict`. |
 | `models.licence_overrides` | list | empty | Catalog keys the user accepted despite a restricted licence. |
 | `models.custom_code_allowlist` | list | empty | Catalog keys allowed to run custom code. User config only. |
