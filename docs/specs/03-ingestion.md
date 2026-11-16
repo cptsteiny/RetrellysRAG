@@ -144,8 +144,8 @@ Detection rules, the mask and the injection check belong to spec 15. This spec c
 | ING-091 | Masking keeps `\n` characters in place, so length, offsets and line numbers are unchanged (MST-124, DAT-100). |
 | ING-092 | In `report`, `mask` and `skip` the version's `original_has_secret` is set when any finding exists; the original is stored byte for byte (MST-125, DAT-059). |
 | ING-093 | In `skip` mode, if the file was a current source, the previous version stays current and the document is reported `skipped_secret`. |
-| ING-094 | The run report counts findings per rule and per document. A scan failure sends that document to the dead-letter list rather than storing unscanned text. |
-| ING-095 | Hidden content is dropped at parse and counted: HTML `script`, `style`, comments, and elements with `hidden` or inline `display:none` or `visibility:hidden`; Word runs marked hidden. Affected chunks carry `native.flags = ["hidden_text_dropped"]`. Where spec 15's injection check returns a finding, the chunk gets `injection_suspected` in `native.flags`. Plain-text formats are never altered (DAT-126). |
+| ING-094 | Each finding is stored with its version as a secret-finding row, and the version records the scan mode and the rule-set version (DAT-060); no value is stored. The run report counts findings per rule and per document. A scan failure sends that document to the dead-letter list rather than storing unscanned text. |
+| ING-095 | Hidden content is dropped at parse and counted: HTML `script`, `style`, comments, and elements with `hidden` or inline `display:none` or `visibility:hidden`; Word runs marked hidden. Affected chunks carry `native.flags = ["hidden_text_dropped"]`. Where spec 15's injection check returns a finding, the chunk gets `injection_suspected` in `native.flags` and the matching rule identifiers in `native.injection_rules` (SEC-040). Plain-text formats are never altered (DAT-126). |
 
 ## 8. Parsing
 

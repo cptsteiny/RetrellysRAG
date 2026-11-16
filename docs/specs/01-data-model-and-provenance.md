@@ -58,13 +58,14 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | | `ingested_at`, `superseded_at`, `removed_at`, `expired_at` | timestamps | Set when the status changes. |
 | | `replaced_by` | id, null | The version that superseded this one. |
 | | `parser_name`, `parser_version`, `extracted_text_sha256` | text, hex | Producer and hash of the extracted text. |
-| | `processing_fingerprint` | text | Parser and version, special-object toggles, chunker version and chunk-sizing tokenizer in force when this version was processed (MST-126). |
+| | `processing_fingerprint` | text | Parser and version, special-object toggles, chunker version, chunk-sizing tokenizer, and the secret and injection rule sets with the corpus's allow-list and rule overrides, in force when this version was processed (MST-126, SEC-045, SEC-064). |
 | | `parse_status` | enum | `ok`, `partial`, `failed`, `no_text`. A failed version is on the dead-letter list and has no chunks. `no_text` is a file that parsed but has no text to extract (a scanned PDF without the OCR extra, ING-153): empty extracted text, no chunks, and not a failure. |
 | | `doc_properties` | json | Author, language and other document properties found at ingestion (spec 03). |
 | | `scope_hints` | json | Scope qualifiers for this version (MST-202), populated by spec 03 and used by spec 08. |
 | | `page_count`, `language` | integer, text, null | |
 | | `original_state` | enum | `stored`, `purged`, `not_stored`. |
 | | `original_has_secret` | bool | True when the secret scan found a secret in this version (MST-125). |
+| | `secret_scan_mode`, `secret_rules_version` | enum, text | The scan mode in force when this version was processed (`off`, `report`, `mask`; a `skip` leaves no version) and the version of the rule set used (SEC-073). |
 | | `searchable` | bool | True for `current`, and for retained `superseded` versions when history is searchable. |
 
 ### 2.2 Extracted text, original, ledger event
@@ -77,6 +78,8 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | original | `content_sha256` | hex | Key. Shared by every version in the corpus with identical bytes. |
 | | `size_bytes`, `stored_at`, `ref_count` | | `ref_count` is the number of versions with `original_state = stored` that use it. |
 | | `storage_ref` | text | Location in the corpus directory (spec 02). |
+| secret finding | `source_version_id`, `rule_id`, `rules_version` | id, text, text | One row per finding of the secret scan in a version: the rule that matched and the rule-set version (SEC-072). |
+| | `char_start`, `char_end`, `line_start`, `line_end` | integers | Where the finding sits in the extracted text. No value, hash or character of the secret is kept. |
 | ledger event | `event_id`, `at` | UUIDv7, timestamp | Append-only; never deleted while the corpus exists. |
 | | `source_id`, `source_version_id` | ids | |
 | | `kind` | enum | `added`, `superseded`, `removed`, `expired`, `reprocessed`, `original_stored`, `original_purged`. |
@@ -176,6 +179,7 @@ its current version. Every field except the identity group is best-effort and nu
 | DAT-034 | For a source the plugin fetched, the record holds the URL, final URL, retrieval time, ETag, Last-Modified, status and content type. Spec 03 uses the ETag and Last-Modified for conditional requests. |
 | DAT-035 | For a file in a git working tree the record holds remote URL, commit, repository-relative path, branch and `vcs_dirty`, read by running `git`. Without git the fields stay null. |
 | DAT-036 | The plugin removes the user-info part (`user:password@`) from every stored URL. It also removes the query string when `ingest.origin.redact_query` is true. |
+| DAT-061 | In an export copy, spec 15 masks credential-bearing values in stored URLs: the `canonical_uri` of URL sources and the origin URL fields (SEC-290, SEC-083). A stored URL can therefore differ between a corpus and its export. Identifiers are not recomputed: `source_id` keeps the value derived from the unmasked URI. On the importing machine such a source is refetched only after its root is declared again with the full URL; the sync then matches it by `source_id` and stores the full URI again. |
 | DAT-037 | Re-acquisition with the same hash writes a new origin record only when some origin field differs from the previous one. |
 | DAT-038 | Origin records are never deleted while the version's ledger entry exists, and an originals purge does not touch them. |
 | DAT-039 | `open_source` and the `missing` branch of `verify_citation` return the non-null origin fields as recovery hints (section 11.2). |
@@ -194,6 +198,7 @@ its current version. Every field except the identity group is best-effort and nu
 | DAT-057 | `corpus_info` (spec 07) and `status` (spec 13) report, per corpus: stored originals, stored bytes after deduplication, logical bytes before it, purged versions, versions not stored. |
 | DAT-058 | When stored bytes exceed `ingest.originals.warn_bytes`, `status` carries a notice naming the size and offering the purge. The plugin never purges on its own. |
 | DAT-059 | The stored original is the raw bytes, unmodified, and the version's `original_has_secret` is set when the secret scan found a secret (MST-125). Handling of flagged originals is spec 15. |
+| DAT-060 | Each finding of the secret scan is stored as a secret-finding row (section 2.2), and the version records `secret_scan_mode` and `secret_rules_version` (SEC-072, SEC-073). The rows are replaced when the version is reprocessed and deleted with the version's extracted text. No query tool returns them; the run report, `document_list` (`has_secret`) and the export gate of spec 15 read them. |
 
 ## 6. Versions and history
 
@@ -399,7 +404,7 @@ package level).
 | `version` | `source_version_id`, full `content_hash`, `ingested_at`, `source_modified_at`, `status`, `date_basis` when `as_of` applies, all `date_candidates`. |
 | `authority_class`, `retrieval` | From the source; rank, per-stage scores, stages run, tier, weight (spec 05). |
 | `origin` | Non-null fields of the origin record of the cited version. |
-| `verification` | `status`, `checked_at`, `reason`, `basis`. |
+| `verification_detail` | `status`, `checked_at`, `reason`, `basis`. The compact `verification` string stays, so the expanded form is a superset (DAT-194). |
 | Derived items | Full `grounding` (source-text records), `generator`, `artifact_status`, `citable_as_source_text` (always false). |
 
 | ID | Requirement |

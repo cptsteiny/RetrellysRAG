@@ -66,7 +66,7 @@ Storage decides where every byte lives and how several processes share it safely
 | `worker_leases` | `corpus_uid` | Election state (section 12) | `holder_id`, `pid`, `host`, `process_started_at`, `holder_kind`, `generation`, `acquired_at`, `heartbeat_at`, `holds_os_lock`, `yield_requested` |
 | `rulings`, `ruling_members` | `ruling_id`; (`ruling_id`, `text_sha256`) | User-scope rulings (CFL-134) | As section 5; index on `text_sha256` |
 | `conflict_observations`, `pair_verdicts` | `conflict_id`; as section 5 | Observations whose `corpora` list has several corpora; verdicts for cross-corpus pairs | As section 5 |
-| `pending_approvals` | `approval_id` (master section 5) | MST-133 | `tool`, `parameters_json`, `summary`, `requested_at`, `requested_by`, `state` (`pending`, `approved`, `denied`, `expired`, `done`, `failed`), `decided_at`, `result_json` |
+| `pending_approvals` | `approval_id` (master section 5) | MST-133 | `kind` (`tool_call`, `consent`, `cloud_permission`; OPS-088), `tool`, `parameters_json`, `summary`, `requested_at`, `requested_by`, `state` (`pending`, `approved`, `denied`, `expired`, `done`, `failed`), `decided_at`, `decided_by`, `result_json` |
 | `audit_events`, `spend_ledger`, `budgets`, `snapshots` | `event_id`, `entry_id`, `budget_id`, `snapshot_id` | Audit trail, cost ledger, caps, snapshot catalogue (D-040) | Key, `at`, `body_json` only; spec 13 defines the rest. They sit here because they span corpora and must outlive a corpus restore |
 
 | ID | Requirement |
@@ -90,6 +90,7 @@ Storage decides where every byte lives and how several processes share it safely
 | `application_id` | `0x52545243` corpus, `0x52545247` registry, `0x5254524C` query log | Refuses a foreign file (STO-250) |
 | `user_version` | Schema version | Section 14 |
 | `query_only` | `ON` on read connections | A reader cannot write by mistake and needs no write lock |
+| `secure_delete` | `FAST` on `corpus.db` and `registry.db`; `ON` on `logs/queries.db` | `FAST` zeroes deleted content in pages that are written anyway, at no extra I/O. `ON` also zeroes freed pages, so a query-log purge leaves no query text in the database file. Neither erases file-system blocks (SEC-225) |
 
 | ID | Requirement |
 |---|---|
@@ -112,9 +113,10 @@ Conventions. `chunk_seq` is an `INTEGER PRIMARY KEY AUTOINCREMENT` on `chunks`, 
 | `index_epoch` | `id` (check `id = 1`) | MST-123 | `epoch` (starts at 1), `changed_at`, `last_reason`, `graph_generation` (starts at 0, STO-154) | none |
 | `corpus_settings` | `key` | Specs 07, 12 | `value_json`, `updated_at`. The corpus configuration layer: tier, switches, `store_originals`, `history_searchable`, source roots | none |
 | `sources` | `source_id` | Spec 01 2.1 | `removed_by_user` (ING-044) | unique `canonical_uri`; `status` |
-| `source_versions` | `source_version_id` | Spec 01 2.1 (incl. `processing_fingerprint`, `parse_status`, `searchable`, `original_state`) | `ingest_state` (ING-002: `acquired`, `processed`, `indexed`, `recorded`, `failed`; `discovered` lives only in checkpoints); `parse_status` also allows `no_text` (ING-153). FK `source_id` | (`source_id`, `status`); `content_sha256`; (`status`, `superseded_at`); `processing_fingerprint` where `status = 'current'` |
+| `source_versions` | `source_version_id` | Spec 01 2.1 (incl. `processing_fingerprint`, `parse_status`, `searchable`, `original_state`, `secret_scan_mode`, `secret_rules_version`) | `ingest_state` (ING-002: `acquired`, `processed`, `indexed`, `recorded`, `failed`; `discovered` lives only in checkpoints); `parse_status` also allows `no_text` (ING-153). FK `source_id` | (`source_id`, `status`); `content_sha256`; (`status`, `superseded_at`); `processing_fingerprint` where `status = 'current'` |
 | `extracted_texts` | `source_version_id` | Spec 01 2.2 | `text_z` (BLOB), `compression` (`zlib`) | none |
 | `originals` | `content_sha256` | Spec 01 2.2 | `has_secret`; `ref_count` is computed, not stored (STO-072) | none |
+| `secret_findings` | (`source_version_id`, `char_start`) | Spec 01 2.2, DAT-060 | none. FK `source_version_id`, deleted with the version's extracted text | `rule_id` |
 | `ledger_events` | `event_id` (UUIDv7) | Spec 01 2.2 | `detail_json`. Triggers abort any `UPDATE` or `DELETE` (STO-071) | (`source_id`, `event_id`); `kind` |
 | `origin_records` | `origin_id` | Spec 01 section 4 | none | `source_version_id`; `source_id` |
 | `date_candidates` | `candidate_id` | Spec 01 section 3 | none | `source_version_id` |
@@ -474,7 +476,7 @@ All under `data` or `hardware` (spec 12 compiles them).
 | Milestone | Delivers |
 |---|---|
 | M0 | Data home and path checks (STO-010 to STO-019); registry (except tables of later specs); corpus database connections, base tables through `derived_artifacts` and `derivation_links`, `index_epoch`; migrations (section 14); jobs, checkpoints, run reports, dead letters, worker lease and the standalone worker (section 12); consistency checks; `copy_consistent`; originals store; query-log file rules |
-| M1 | `chunk_fts` and identifier splitting; `tables`, `table_cells`; `golden_queries`, `golden_entries`, `eval_records` and the `evals/` directory (spec 14); `embedding_spaces`, `embeddings`, vector files, search, coverage, rebuild, compaction, reuse (sections 6 to 8); orphan collection; `disk_usage`; the `[CAL]` benchmarks (STO-340) |
+| M1 | `chunk_fts` and identifier splitting; `tables`, `table_cells`; `secret_findings`; `golden_queries`, `golden_entries`, `eval_records` and the `evals/` directory (spec 14); `embedding_spaces`, `embeddings`, vector files, search, coverage, rebuild, compaction, reuse (sections 6 to 8); orphan collection; `disk_usage`; the `[CAL]` benchmarks (STO-340) |
 | M2, M3 | `conflict_observations`, `rulings`, `ruling_members`, `pair_verdicts` in both databases (M2); `build_beside`, `activate_space`, retire and rollback (STO-124, M3) |
 | M4 | `work_items` and the lease and accept transactions (STO-169); `llm_cache` and `llm_cache_inputs` |
 | M5, M6 | `graph_nodes`, `graph_edges` and their migrations (M5); additions for entity merging, communities and reports (M6) |
@@ -499,6 +501,7 @@ All under `data` or `hardware` (spec 12 compiles them).
 | Weight cache and catalog files under the data home | Spec 09 | Section 2 tree |
 | LLM-written summaries apart from graph nodes and edges | MST-142 | `derived_artifacts`; `graph_*` hold no summary text |
 | Pending approvals | MST-133 | `pending_approvals`, STO-032 |
+| Per-version secret findings, scan mode and rule-set version; `secure_delete` | Spec 15, SEC-072, SEC-073, open point 7 | `secret_findings`, `source_versions` (section 5); section 4 |
 | Snapshot and export primitive; disk usage by category | Spec 13 | STO-300, STO-301 |
 | Keyword rows and vectors for indexable derived artifacts | Spec 04, TIR-029, TIR-220 | STO-096, STO-108 |
 | Replacing a vector when index text changes; reading stored vectors | Spec 04, TIR-063; spec 08, section 4.2 | STO-109; STO-106 |

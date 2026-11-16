@@ -118,7 +118,8 @@ The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_a
 | `tiers.pin` | 06 | none | no | `tier_pin` | None |
 | `escalation.mode` and other `escalation.*` | 06 | `auto` | no | `corpus_configure` | None |
 | `ingest.sources` | 03 | empty | no | `ingest`, `corpus_configure` | None until a sync (which raises the epoch) |
-| `ingest.*` toggles, limits, ignore, tags, scope, parser, chunk size (not the tokenizer) | 03 | spec 03 section 20 | no | `corpus_configure` | Marks versions `stale_processing` (ING-045); reprocessing on request |
+| `ingest.*` toggles, limits, ignore, tags, scope, parser, chunk size (not the tokenizer, and not the security keys of the next row) | 03 | spec 03 section 20 | no | `corpus_configure` | Marks versions `stale_processing` (ING-045); reprocessing on request |
+| `ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*` (security settings; spec 15 section 20, and `ingest.secrets.mode` of spec 03) | 15, 03 | spec 15 section 20; `ingest.secrets.mode` is `mask` | no | `config` tool (approval on each write), CLI; never `corpus_configure` (SEC-002) | Marks versions `stale_processing` (SEC-045, SEC-064); reprocessing on request |
 | `ingest.watch.*`, `ingest.schedule.*`, `ingest.refresh.*` | 03 | off | no | `corpus_configure` | None |
 | `ingest.originals.store` (`store_originals`) | 01 | true | no | `corpus_configure` | None now; DAT-052, DAT-053 say what later syncs do |
 | `ingest.history.searchable` (`history_searchable`) | 01 | false | yes | `corpus_configure` | Effect on stored versions is spec 01's (open point 5) |
@@ -136,7 +137,7 @@ The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_a
 | COR-061 | One `corpus_configure` call validates every key first and then writes all of them in one `corpus.db` transaction. Either all apply or none. If any written key is flagged "affects queries" the same transaction raises the epoch with reason `settings:<first key>`. |
 | COR-062 | `corpus_settings` writes are short single transactions that any server process may make, like job enqueue (STO-053). |
 | COR-063 | Keys that start spend or a standing consent (`conflicts.detection = llm`, `conflicts.adjudication = true`, `evaluation.shadow.allow_paid`) are refused by `corpus_configure` with `COR_CONSENT_REQUIRED` unless the owning spec's consent flow (CFL-043, EVL-170) is completed in the same call through elicitation. On a host without elicitation they are set only through the `config` tool or CLI. |
-| COR-064 | `cloud_permission` is never read from a bundle. Import, snapshot restore and registration of an existing directory leave or set it `unset`; `rediscover_corpora` (STO-033) sets `unset`. Spec 15 owns the prompt and the decision to set `allow`; this file stores and returns the value through `get_cloud_permission(corpus)`. |
+| COR-064 | `cloud_permission` is never read from a bundle. Import, snapshot restore and registration of an existing directory leave or set it `unset`; `rediscover_corpora` (STO-033) sets `unset`. Spec 15 owns the prompt and the decision to set `allow`; this file stores the value, returns it through `get_cloud_permission(corpus)` and writes it through `set_cloud_permission(corpus, value, decided_by)`, which sets `cloud_decided_at` and writes the audit event in the same registry transaction (SEC-174). Only spec 15's flow and the CLI call it with `allow` (SEC-175). |
 | COR-065 | Every `corpus_configure` call that changes a value writes one audit event (spec 13) with the corpus, the keys, and old and new values each cut to 200 characters `[CAL]`. |
 | COR-066 | `corpus_configure` adds or removes an authority rule as `add_authority_rule` and `remove_authority_rule`, each a rule of CFL-111. A `source` rule (an exact source address) is how one source is tagged by hand (CFL-111, CFL-112 `manual`). The call validates the address against the corpus, appends or removes the rule in `conflicts.authority_rules`, and triggers the reclassification pass (CFL-113). No separate tagging tool exists. |
 | COR-067 | `corpus_configure` also takes `description`, `rename_to`, `relocate_to`, `forget_aliases` and `refresh_card`. Settings keys and these actions may be combined in one call; rename is applied last. |
@@ -287,14 +288,14 @@ roots = [{ kind = "folder", path = "docs", include = ["**/*.md"] }]   # relative
 
 ## 10. Named profiles and session overrides
 
-**Profile.** A named, user-defined set of entries for a role (for example a reviewer agent). It is defined in the registry (`profiles`) with the CLI `retrellys profile` commands (spec 11) or the `config` tool (an approval-gated write), never by `subscribe`. A profile is selected by the agent's configuration (section 7): the server argument or environment variable that the agent's MCP configuration sets, or the user's `subscriptions.profile` as a fallback. A project file does not select a profile.
+**Profile.** A named, user-defined set of entries for a role (for example a reviewer agent). It is defined in the registry (`profiles`) with the CLI `retrellys profile` commands (spec 11). No tool writes a profile: `subscribe` is session-only, and the `config` tool shows profiles read-only (section 15). A profile is selected by the agent's configuration (section 7): the server argument or environment variable that the agent's MCP configuration sets, or the user's `subscriptions.profile` as a fallback. A project file does not select a profile.
 
 | ID | Requirement |
 |---|---|
 | COR-140 | A profile name is a slug (`[a-z0-9][a-z0-9-]{0,31}`). Its entries follow the rules of an entry: `corpus` is a `corpus_id`; a missing weight is 1.0 and a missing tier `normal`. A profile may name a corpus that does not yet exist; it is skipped until it does. |
 | COR-141 | Deleting a corpus removes it from every profile (COR-042). Deleting a profile does not touch any corpus. |
 | COR-142 | A **session override** is an ordered list of operations held in server memory: `add` (from `subscribe`), `drop` (from `unsubscribe`), and removal of one (from `unsubscribe` with `revert`). It lasts until the server process exits. It is never written to disk, never shared with another process, and does not survive a restart of the server, including one in the middle of a host session. |
-| COR-143 | `subscribe` never writes a profile, the default set or any file. To keep a change, the user edits the profile or default through the CLI or the `config` tool. The `subscribe` result says the change is for this session only. |
+| COR-143 | `subscribe` never writes a profile, the default set or any file. To keep a change, the user edits the profile with the CLI, or the default set (`subscriptions.default`) with the CLI or the `config` tool. The `subscribe` result says the change is for this session only. |
 | COR-144 | `corpus_create` adds the new corpus to this session's override in addition to the default set (COR-010 step 6), so the creating agent can query it at once. |
 
 ## 11. Retrieval weight and trust tier (D-015)
@@ -424,9 +425,11 @@ One function, `check_access(context, corpus, action)`, decides. Actions: `see`, 
 |---|---|
 | The resolver (so `search`, `expand`, `related` never reach a hidden corpus), `subscribe` | `see` |
 | `corpus_list`, `corpus_info`, `subscription_list`, link advisor output | `see` |
+| `feedback`, `status`, `job_status`, `job_cancel` (`cancel`, `pause`), `tier_status`, `tier_analyze`, `model_list`, `eval_report`, `query_log`, `config` reading a corpus's settings | `see` |
 | `open_source`, `verify_citation`, `kb://` resources (spec 01 returns `DAT_SOURCE_NOT_FOUND`) | `read` |
-| `ingest`, `sync`, `document_remove`, `originals_purge`, `import_corpus` into it, `snapshot` restore | `write_content` |
-| `corpus_configure`, `tier_set`, `tier_pin`, `model_assign`, `golden_add` (for the corpus), `link_groups` apply | `write_settings` |
+| `document_list`, `conflict_list`, `ruling_save`, `ruling_list`, `ruling_revoke`, `model_bakeoff` and `eval_run` on a corpus, `export_corpus`, `snapshot` (`create`, `list`, `pin`, `unpin`), `work_next`, `work_submit` | `read` |
+| `ingest`, `sync`, `document_remove`, `originals_purge`, `import_corpus` into it, `snapshot` `restore` and `delete`, `job_cancel` `resume` of a content job | `write_content` |
+| `corpus_configure`, `tier_set`, `tier_pin`, `model_assign`, `golden_add` (for the corpus), `link_groups` apply, `config` writing a corpus's settings | `write_settings` |
 | `corpus_delete` | `delete` |
 | The job runner at job start, for any queued `write_content` job; the watcher and scheduled refresh | `write_content` |
 
@@ -444,7 +447,7 @@ One function, `check_access(context, corpus, action)`, decides. Actions: `see`, 
 
 ## 14. Tools
 
-All tools return errors with `code`, `message`, `retryable`, `hint` (MST-100). Spec 10 gives schemas. Text taken from documents is returned inside the envelope (MST-086). A tool never returns a corpus path.
+All tools return errors with `code`, `message`, `retryable`, `hint` (MST-100). Spec 10 gives schemas. Text taken from documents is returned inside the envelope (MST-086). No tool of this section returns a corpus path. The only path any tool returns from inside a corpus directory is the stored original's, from `open_source` with `want = original_path` (spec 01), and spec 15 withholds it for a flagged original (SEC-100).
 
 **`corpus_list`** (query, no approval). Lists corpora the context can see. Inputs: `include_states` (default `active`; also `missing`, `deleting`), `subscribed_only` (default false), `brief_card` (default true). Output per corpus: `corpus_id`, `description`, `state`, tier label, `subscribed` with `layer`, weight and trust, `read_only`, sources, chunks, `linked_group`, brief card. Errors: none for a normal call; `STO_REGISTRY_READONLY` does not fail a read.
 
@@ -466,17 +469,17 @@ Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_MISSING` (still returns identity and
 
 **`corpus_create`** (admin, no approval). Section 3.2. Inputs: `corpus_id`, `description`, `path`, `register_path`, `as_id`, `ingest.chunk.tokenizer` (optional), `size_hint_bytes` (optional), `setup_from_project`. Output: `corpus_info` of the new corpus. Errors: `COR_ID_INVALID`, `COR_ID_EXISTS`, `COR_PATH_INVALID`, `STO_PATH_NETWORK`, `STO_PATH_SYNCED`, `STO_CORPUS_DUPLICATE_UID`.
 
-**`corpus_configure`** (admin, no approval). Inputs: `corpus`; `set` (map of key to value); `unset` (keys, which return to the user or built-in value); `add_authority_rule`, `remove_authority_rule`; `description`; `rename_to`; `relocate_to`; `forget_aliases`; `refresh_card`. Output: the keys changed with old and new values, whether the epoch was raised, jobs queued (card refresh, reclassification). Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`, `COR_KEY_UNKNOWN`, `COR_KEY_ELSEWHERE`, `COR_KEY_FIXED`, `COR_VALUE_INVALID`, `COR_CONSENT_REQUIRED`, `COR_ID_EXISTS`, `COR_PATH_INVALID`.
+**`corpus_configure`** (admin, no approval). Inputs: `corpus`; `set` (map of key to value); `unset` (keys, which return to the user or built-in value); `add_authority_rule`, `remove_authority_rule`; `description`; `rename_to`; `relocate_to`; `forget_aliases` (a boolean: release every former id of the corpus); `refresh_card`. Output: the keys changed with old and new values, whether the epoch was raised, jobs queued (card refresh, reclassification). Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`, `COR_KEY_UNKNOWN`, `COR_KEY_ELSEWHERE`, `COR_KEY_FIXED`, `COR_VALUE_INVALID`, `COR_CONSENT_REQUIRED`, `COR_ID_EXISTS`, `COR_PATH_INVALID`.
 
 **`corpus_delete`** (admin, approval on every call). Section 3.4. Inputs: `corpus`; `mode` (`delete`, `unregister`); `dry_run` (returns the summary of COR-040 only). Output: what was removed and freed. Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`, `COR_CORPUS_BUSY` (retryable), `COR_APPROVAL_DECLINED`, `COR_MODE_INVALID`.
 
-**`subscription_list`** (query, no approval). Output: `ResolvedSubscriptions` (COR-117), the available but unsubscribed corpora the context can see, and notices. No inputs besides `verbose`.
+**`subscription_list`** (query, no approval). Output: `ResolvedSubscriptions` (COR-117), the available but unsubscribed corpora the context can see, and notices. The one input, `verbose` (default false), adds each consulted layer's own entries.
 
 **`subscribe`** (query, no approval). Inputs: `corpus`, optional `retrieval_weight`, `trust_tier`. Adds a session `add` operation. Output: the resolved entry, whether it was already subscribed and in which layer, the number of entries now. Errors: `COR_CORPUS_NOT_FOUND` (also for a hidden corpus), `COR_CORPUS_MISSING`, `COR_WEIGHT_INVALID`, `COR_TRUST_NOT_ALLOWED`.
 
 **`unsubscribe`** (query, no approval). Inputs: `corpus` (or `all` with `revert`), `revert` (default false). Without `revert` it adds a session `drop`; with it, it removes the session operation so lower layers apply again. Output: the new set and `was_subscribed`. Dropping a corpus no layer includes is a no-op, not an error. Errors: `COR_CORPUS_NOT_FOUND`.
 
-**`link_groups`** (admin; `apply` needs approval on every call). Inputs: `action` (`list`, `suggestions`, `overlap`, `look_alikes`, `demand`, `preview`, `apply`, `unlink`, `exclude`, `dismiss`), `corpora`, `group`, `names`, `suggestion`. Outputs follow section 12. Errors: `COR_CORPUS_NOT_FOUND`, `COR_GROUP_NOT_FOUND`, `COR_GROUP_CONFLICT`, `COR_NO_QUERY_HISTORY`, `COR_SUGGESTION_NOT_FOUND`, `COR_APPROVAL_DECLINED`, `COR_CORPUS_READ_ONLY` (for `write_settings` on a member).
+**`link_groups`** (admin; `apply` needs approval on every call). Inputs: `action` (`list`, `suggestions`, `overlap`, `look_alikes`, `demand`, `preview`, `apply`, `unlink`, `exclude`, `dismiss`), `corpora`, `group`, `names`, `suggestion`. `names` is the list of names to add for `exclude`, and for `apply` the group's `excluded_names` after the call. Outputs follow section 12. Errors: `COR_CORPUS_NOT_FOUND`, `COR_GROUP_NOT_FOUND`, `COR_GROUP_CONFLICT`, `COR_NO_QUERY_HISTORY`, `COR_SUGGESTION_NOT_FOUND`, `COR_APPROVAL_DECLINED`, `COR_CORPUS_READ_ONLY` (for `write_settings` on a member).
 
 | ID | Requirement |
 |---|---|
@@ -546,7 +549,7 @@ Spec 12 compiles these. Roots follow master section 10; card and advisor keys si
 | Purge of the query log when a corpus is deleted | EVL-013 | COR-042 |
 | Embedder assignment and tokenizer at creation | MOD-070, MST-127, ING-006 | Section 3.2 step 3 |
 
-Interfaces: this file **offers** `resolve_subscriptions`, `trust_of`, `bridge_allowed`, `groups_for`, `shared_terms` (to 04, 05, 08), `get_cloud_permission` (15), `check_access` (every tool handler, spec 10) and `link_suggestion_count` (11, 13). It **calls** `search_with_links(query, resolved, groups_override)` (05), `entity_names(corpus, limit)` (04), `pick_embedder` (09), `before_delete` and the audit writer (13), `choose_document_date` (08), the query-log read API (14), and the secret scan and cloud-permission prompt (15).
+Interfaces: this file **offers** `resolve_subscriptions`, `trust_of`, `bridge_allowed`, `groups_for`, `shared_terms` (to 04, 05, 08), `get_cloud_permission` and `set_cloud_permission` (15, 13), `check_access` (every tool handler, spec 10) and `link_suggestion_count` (11, 13). It **calls** `search_with_links(query, resolved, groups_override)` (05), `entity_names(corpus, limit)` (04), `pick_embedder` (09), `before_delete` and the audit writer (13), `choose_document_date` (08), the query-log read API (14), and the secret scan and cloud-permission prompt (15).
 
 ## Open points
 

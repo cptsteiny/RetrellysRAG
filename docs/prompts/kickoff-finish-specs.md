@@ -6,21 +6,17 @@ each file still to write.
 
 ## Resume here
 
-Last updated 2026-11-15, after specs 10 and 15 landed. Work paused there on the
-owner's instruction; no further agent was started and none is running. Fifteen
-of seventeen files exist; specs 11, 12 and 16 remain.
+Last updated 2026-11-15, after the open points of specs 10 and 15 were settled.
+Fifteen of seventeen files exist; specs 11, 12 and 16 remain.
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` and the end of
    `docs/decisions/decision-log.md`. Run `git status` and `git log --oneline -10`.
-2. Specs 10 and 15 are drafted and committed; no agent is running.
-3. Settle the open points of specs 10 and 15. Their rows in the state table
-   summarise what each agent reported; the files' "Open points" sections have
-   the detail. Mark spec 13 open point 1 settled by SEC-102. Add the owner
-   questions they raise (spec 15 open points 1 and 2; spec 10's departures from
-   D-038 on approval for deleting tools) to the list below. Commit.
-4. Dispatch spec 12 (needs 15) and spec 11 (needs 10), two at a time at most.
-5. Dispatch spec 16 last; it maps every requirement to a milestone.
-6. Run the review pass at the end of this file, then present the owner
+2. Check the state table below for an agent that was running when the last
+   session ended. If its file exists, treat it as landed; if not, dispatch again.
+3. Dispatch spec 12 (needs 15) and spec 11 (needs 10), two at a time at most.
+   Commit each draft as it lands, then settle its open points.
+4. Dispatch spec 16 last; it maps every requirement to a milestone.
+5. Run the review pass at the end of this file, then present the owner
    questions below with the specification.
 
 ## How to work
@@ -56,30 +52,29 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 "Defined: $($defs.Count); duplicates: $($dupes -join ', '); undefined: $(@($missing).Count)"; $missing
 ```
 
-  On 2026-11-15, with 15 specs drafted, it reported 1,492 IDs, no duplicates
-  and one undefined reference: spec 15 line 36 cites `SEC-037`, which spec 15
-  does not define. Fix it in step 3.
+  On 2026-11-15, with 15 specs drafted and the open points of specs 10 and 15
+  settled, it reported 1,499 IDs, no duplicates and no undefined references.
 
 ## State
 
 | File | State | Still owed |
 |---|---|---|
-| `00-master-spec.md` | Written; extended by each draft: identifiers (`approval_id`, `holder_id`, `golden_id`, `run_id`, `bakeoff_id`, `session_id`, `snapshot_id`, `recommendation_id`), the `query_assist` role, the terms graph generation and trial, MST-089 (`answer` object), MST-094 (transient job), root descriptions. | Reviewer pass |
-| `01-data-model-and-provenance.md` | Drafted and revised. `parse_status` gains `no_text`; DAT-147 allows a short-lived orphaned vector; propagation step 8 states the cache rule; no `community` artifact kind; effect of turning `history_searchable` off; a sync never re-stores a purged original. | Reviewer pass |
-| `02-storage.md` | Drafted and revised (about 525 lines). Index ids for indexable artifacts (STO-108), `get_vectors`, graph generation (STO-154), relocation (STO-155), tables for `llm_cache`, `result_cache`, golden queries, `eval_records`, `link_suggestions`. Left: open points 1, 6 and 8 need tests at M0 or M1; 4 waits on spec 12; 9 on spec 11. | Reviewer pass |
-| `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion. | Reviewer pass |
+| `00-master-spec.md` | Written; extended by each draft: identifiers (`approval_id`, `holder_id`, `golden_id`, `run_id`, `bakeoff_id`, `session_id`, `snapshot_id`, `recommendation_id`, `item_id`, `batch_id`), the `query_assist` role, the terms graph generation and trial, MST-089 (`answer` object), MST-094 (transient job), MST-203 (`content_notice`), `verification_detail`, the security rule sets in the processing fingerprint (MST-126), root descriptions. Approval rules reworded: a conditional tool carries no host flag and the server confirms every gated action itself (MST-131); pending approvals depend on elicitation alone (MST-133); pre-approval is never set by a tool and never covers the cloud permission or flagged exports (MST-134). | Reviewer pass |
+| `01-data-model-and-provenance.md` | Drafted and revised. `parse_status` gains `no_text`; DAT-147 allows a short-lived orphaned vector; propagation step 8 states the cache rule; no `community` artifact kind; effect of turning `history_searchable` off; a sync never re-stores a purged original; per-version secret findings and scan facts (DAT-060); a stored URL may differ in an export (DAT-061). | Reviewer pass |
+| `02-storage.md` | Drafted and revised (about 530 lines). Index ids for indexable artifacts (STO-108), `get_vectors`, graph generation (STO-154), relocation (STO-155), tables for `llm_cache`, `result_cache`, golden queries, `eval_records`, `link_suggestions`, `secret_findings`; `secure_delete`; `kind` on pending approvals. Left: open points 1, 6 and 8 need tests at M0 or M1; 4 waits on spec 12; 9 on spec 11. | Reviewer pass |
+| `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion; secret findings are stored per version (ING-094). | Reviewer pass |
 | `04-retrieval-tiers.md` | Drafted on Opus (about 575 lines). Seven of nine open points settled. Left: the switch key form (spec 12), unmeasured defaults. | Reviewer pass |
 | `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the unverified licence of the Snowball stop-word list (check before bundling), untested thresholds. | Reviewer pass; check `found_by`, `ranked_by_tier` and the signal fields against spec 14 section 1.1 |
 | `06-escalation-and-diagnostics.md` | Drafted on Opus (about 475 lines). Eight open points settled. Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewer pass |
-| `07-corpora-and-subscriptions.md` | Drafted (about 560 lines). Six open points settled. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewer pass |
+| `07-corpora-and-subscriptions.md` | Drafted (about 565 lines). Six open points settled. Since specs 10 and 15: an access action for every tool (section 13), `set_cloud_permission`, security keys written by `config` only, profiles written by the CLI only. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewer pass |
 | `08-conflict-resolution.md` | Drafted and revised. Names the `nli` default by reference to spec 09. | Reviewer pass |
 | `09-models-and-providers.md` | Drafted and revised. `nli` default from research 08; sizing tokenizer fixed at creation (MOD-075); unusable embedder after import (MOD-159); `cancel_batch`. Left: things only measurement or the owner can settle. | Reviewer pass |
-| `10-mcp-api.md` | Drafted on Opus (786 lines, 79 requirements); specifies all 44 catalog tools. **Open points not settled** (its file lists 17). The agent reported these disagreements between inputs: (a) MST-134 against OPS-034 and OPS-039 on pre-approval, so `config` refuses `data.approvals.preapproved_tools`; (b) D-038 says deleting tools need approval each call, but the catalog gives none to `snapshot` delete or `export_corpus` overwrite (the draft follows the catalog); (c) spec 01 lets `open_source` return the original's path, spec 07 says no tool returns a corpus path; (d) spec 07 is inconsistent on whether `config` writes profiles; (e) `verification` is a string in the compact package and an object in the expanded one (the draft adds `verification_detail`); (f) "corpus not found" error codes differ between specs. Also: the approval flag is per tool, so conditional cases use elicitation or a pending approval; `work_next` and `work_submit` are `admin`, so host-delegated work needs `admin` enabled; `search` cursors expire during embedding backfill; MCP protocol facts not in research 06 are unchecked; the master spec lacks `batch_id` and `wi_` work-item identifiers and a root for server settings. Loosely described tools it read literally: `subscription_list`, `corpus_configure`, `link_groups`, `tier_analyze`, `ruling_save`, `snapshot`, `golden_add`, `model_assign`, `eval_run`, `ingest`, `related`. | Settle its open points ("Resume here", step 3) |
+| `10-mcp-api.md` | Drafted on Opus (794 lines, 81 requirements); specifies all 44 catalog tools. Open points settled except: 4 and 6 (owner questions 15 and 16 below), 10 (spec 11 and owner question 17), 11 and 17 (measure at M1), 15 (`config` details await spec 12; milestones await spec 16), and the `clientInfo.name` Claude Code sends (unchecked; attribution only). MCP protocol facts were checked against the MCP specification, revision 2025-06-18. The server instructions now carry spec 15's standing instruction (2,577 characters). | After spec 12 lands, settle the `config` block. Reviewer pass |
 | `11-plugin-and-cli.md` | Not started. Needs spec 10. | Brief below |
 | `12-configuration.md` | Not started. Needs spec 15. | Brief below |
-| `13-operations.md` | Drafted (about 480 lines). Eight of eleven open points settled. Left: open point 1, the export of originals flagged as holding a secret, waits on spec 15; an owner question below; unmeasured figures. | Settle open point 1 from spec 15; reviewer pass |
+| `13-operations.md` | Drafted (about 480 lines). Open point 1 settled by SEC-102. Since specs 10 and 15: the `cloud_permission` request kind (OPS-088), the export gate (OPS-107), a security row for `doctor`, pre-approval reworded (OPS-034, OPS-039). Left: an owner question below; unmeasured figures. | Reviewer pass |
 | `14-evaluation-and-telemetry.md` | Drafted (about 520 lines). Defines "significantly better" and "not significantly worse" once (section 6.4). Left: two owner questions below, five points that need real data. | Reviewer pass |
-| `15-security-and-privacy.md` | Drafted (498 lines, 112 requirements). **Open points not settled.** It decides spec 13's open point 1 in SEC-102: exporting flagged originals needs `include_flagged_originals`, the user setting `ask` (not `deny`), and a person's confirmation that no pre-approval or budget can stand in for; snapshots keep flagged originals; `open_source` never returns a flagged original's path. Its open points: (1) the cloud permission covers all corpus content, figure images included, and query-only cloud calls are refused for `local_only` corpora without prompting for `unset` ones; (2) `retrellys approve --deny` records `local_only`, and a new `privacy.cloud_policy = never` setting; both go beyond D-039, so they are owner questions; (3) specs 01 or 02 must store per-version secret findings and the scan mode, and say which rule-set versions join the processing fingerprint; (4) release signing and catalog key custody; (5) a locale-independent Windows access-list check; (6) SQLite `secure_delete`; (7) all thresholds `[CAL]`; (8) the poisoning anomaly flag from research 05 is specified nowhere; (9) a pending-approval kind `cloud_permission`, answered at the session-start `status` call, needs specs 11 and 13; (10) default hub and catalog hosts in `security/endpoints.toml`. It asks for: a `content_notice` field in the evidence package (master spec), `x-untrusted` marks on spec 10 result fields, `set_cloud_permission` in spec 07, `retrellys privacy set` and `retrellys secrets test` in spec 11, and an enrichment subagent that holds only `work_next` and `work_submit` (spec 11). | Settle its open points and record spec 13 open point 1 as settled ("Resume here", step 3) |
+| `15-security-and-privacy.md` | Drafted (500 lines, 112 requirements). Open points settled except: 1, 2, 6 and 10 (owner questions 18, 19, 1 and 20 below); the Windows access-list check and the endpoint lists (when M1 and M3 are planned); `[CAL]` thresholds. `status` stays read-only: a pending cloud-permission question is asked again when the call is repeated or the job resumed, or is answered at a terminal (section 9.2, step 8). Still owed by specs 11 and 12: see their briefs. | Reviewer pass |
 | `16-roadmap.md` | Not started. Needs every other spec. | Brief below |
 
 `docs/specs/README.md` shows the status of each file and must be kept in step.
@@ -98,7 +93,9 @@ Raise these when the specification is presented for review. The drafts follow
 the stated reading until the owner decides.
 
 1. **Signing key** for the community model catalog (spec 09): who holds it and
-   how it rotates. Needed before the online catalog ships in M3.
+   how it rotates. Needed before the online catalog ships in M3. With it:
+   whether releases are signed and published with trusted publishing (spec 15
+   open point 6, SEC-306).
 2. **Copyright line** in `NOTICE` ("The RetrellysRAG authors"): confirm or
    replace.
 3. **A new model role, `query_assist`** (master section 7; spec 04). Short LLM
@@ -133,7 +130,8 @@ the stated reading until the owner decides.
    the 100-query warm-up starts early.
 10. **Operations with no MCP tool** (spec 13 open point 9): the near-duplicate
     report, the audit trail, the spend report, cache clean-up, restoring an
-    original, removing all data. CLI only. Should agents run any of them?
+    original, removing all data, and defining a named profile (spec 07,
+    section 10). CLI only. Should agents run any of them?
 11. **Noise margin** for "not significantly worse" (spec 14, EVL-095). The
     draft uses 0.02, which needs about 860 test queries; on an ordinary golden
     set the embedder swap check (MOD-158) will rarely pass. 0.05 needs about
@@ -148,6 +146,43 @@ the stated reading until the owner decides.
     a legal question. The catalog discloses it (D-034). Raise it with the legal
     review the IP register already recommends.
 
+15. **Approval rules in the tool catalog** (spec 10 open points 1 and 4).
+    MST-131 now says a tool whose rule is conditional carries no host approval
+    flag, because the flag would also gate its reads; the server confirms the
+    gated action itself. D-038 says tools that delete need approval on every
+    call, yet the catalog gives none to `snapshot` `delete`, `export_corpus`
+    `overwrite`, removals by `sync` and `link_groups` `unlink`. The drafts
+    follow the catalog. Recommendation: gate `snapshot` `delete` and
+    `export_corpus` `overwrite`; leave `sync` (it has the mass-removal guard)
+    and `unlink` (it deletes nothing).
+16. **`model_assign` asks on every call** (spec 10 open point 6), so storing a
+    scout draft or running a gate asks too, though neither assigns, downloads
+    or spends. Recommendation: make its rule conditional, with approval for
+    `assign`, the embedder switch, `rollback` and `download` only.
+17. **Host-delegated work needs the `admin` toolset** (spec 10 open point 10).
+    `work_next` and `work_submit` are `admin` tools, so a session must enable
+    all of `admin` for its enrichment subagent. Options: (a) as drafted, the
+    setup prompt offers `admin` and delegated work says it needs it; (b) a
+    third toolset holding only the two work tools, which departs from D-038's
+    two toolsets; (c) the Claude Code plugin enables `admin` by default, since
+    Claude Code defers tool loading. Recommendation: (b).
+18. **What the cloud permission covers** (spec 15 open point 1). D-039 speaks
+    of a corpus's text. The draft applies the permission to all corpus content,
+    figure images included. A call that sends only the query is refused for a
+    `local_only` corpus and is not asked about for an `unset` one.
+19. **Two additions beyond D-039** (spec 15 open point 2). `retrellys approve
+    --deny` on a cloud-permission request records `local_only`, so the
+    question is not asked again each session. A new setting
+    `privacy.cloud_policy = never` treats every corpus as `local_only`.
+20. **Poisoning anomaly flag** (spec 15 open point 10). Research 05 (5.5)
+    proposes flagging a new document that nearly duplicates the top results of
+    a high-traffic query. No spec carries it. Add it, or leave it out?
+21. **Pre-approving destructive tools** (MST-134, OPS-034). A user can name any
+    tool in `data.approvals.preapproved_tools`, a destructive one included,
+    and it then acts without a question (audited, and shown by `status`). The
+    cloud permission and exports of flagged originals are never covered.
+    Alternative: destructive tools can never be pre-approved.
+
 ## Briefs for the remaining files
 
 Add to every dispatch: today's date; "Follow docs/prompts/agent-spec-writer.md
@@ -157,124 +192,6 @@ then refine it."; the needs table of the brief; a "Boundaries" section naming
 the specs not yet written and what to leave to them; and the request to close
 the body with a "need, from, met by" table and finish with the final message
 the standing brief asks for.
-
-### 10 - MCP API (`API`), on Opus
-
-**What it is.** The exact external contract of the MCP server, compiled from
-every other spec. It changes no behaviour. Where specs disagree about a tool, or
-a description is too loose to write parameters, write the most literal reading
-and list the point under "Open points". Length: aim for 600 lines, at most 800;
-define shared types once and give each tool one compact block. Use parameter and
-result tables, not JSON Schema text.
-
-**Decisions:** D-001, D-003, D-026, D-038.
-
-**Inputs:** research 06 (all); the master spec (all; sections 5, 8, 9, 11); the
-tool sections of every owner spec:
-
-| Owner spec | Tools |
-|---|---|
-| 01 (section 13) | `open_source`, `verify_citation` |
-| 03 (section 18) | `ingest`, `sync`, `document_list`, `document_remove` |
-| 05 (tools section; sections 2, 9 to 12) | `search`, `expand`, `related` |
-| 06 (tools section) | `tier_status`, `tier_analyze`, `tier_set`, `tier_pin` |
-| 07 (section 14) | `corpus_list`, `corpus_info`, `corpus_create`, `corpus_configure`, `corpus_delete`, `subscription_list`, `subscribe`, `unsubscribe`, `link_groups` |
-| 08 (section 13) | `conflict_list`, `ruling_save`, `ruling_list`, `ruling_revoke` |
-| 09 (section 17) | `model_list`, `model_bakeoff`, `model_assign`, `work_next`, `work_submit` |
-| 13 (section 17; sections 4, 6) | `status`, `job_status`, `job_cancel`, `export_corpus`, `import_corpus`, `snapshot`, `originals_purge` |
-| 14 (section 12) | `feedback`, `eval_run`, `eval_report`, `golden_add`, `query_log` |
-| 12 | `config` |
-
-**Scope:** (1) conventions for every tool: shared types, defaults, unknown
-parameters, the result envelope (`notices`, `next_cursor`, `job_id`), the error
-shape (MST-100) and how errors travel over MCP; (2) one block per tool, grouped
-as in D-038: purpose, toolset, approval rule, parameter table, result fields,
-error codes from the owner spec, cost class where a job starts; (3) the evidence
-package on the wire, compact and expanded, with the `answer` object (MST-089)
-and where spec 15's envelope wraps text, token budget and output-size limits;
-(4) paging: cursor format, lifetime, an index-epoch change between pages; (5)
-jobs over the API; (6) approval behaviour (MST-131 to MST-134): metadata flags,
-elicitation, the pending-approval result; (7) toolsets (MST-130), enabling
-`admin`, a call outside the enabled toolset, `alwaysLoad` (MST-132); (8) spec
-07's access check in every handler, a hidden corpus indistinguishable from a
-missing one; (9) `kb://` resources: version pin, fragments, what a read returns,
-listing, relation to `open_source`; (10) the server-instructions text within
-4,096 characters, for an agent with only the `query` toolset, with its character
-count; (11) the rule for tool descriptions and a size budget for the `query`
-toolset's definitions; (12) API versioning and breaking changes; (13) host
-differences; (14) conformance tests; (15) milestones.
-
-**Needs:**
-
-| From | Need |
-|---|---|
-| Master section 11 | Every one of the 44 catalog tools specified; a closing count. |
-| MST-131, MST-132 | `requiresUserInteraction` on tools needing approval each call, including the conditional cases (`link_groups` applying a link, `config` writes, `snapshot` restore, `query_log` purge, `import_corpus` replacing a corpus, paid `model_bakeoff` and `eval_run`); `alwaysLoad` on `search` only. |
-| MST-133; spec 13 section 6 | The pending-approval result with `approval_id`; no tool approves. |
-| Spec 07 | `check_access` in every handler. |
-| Spec 05 | Schemas for its request parameters and the evidence package, `answer` and explain mode. |
-| Spec 14, EVL-002 | Agent name and version from the initialize handshake; `session_id` made by the server. |
-| Spec 08 open point 5 | No tool tags one source's authority; `corpus_configure` does it. |
-| Spec 13 open point 9 | List the CLI-only operations; add no tools for them. |
-
-**Boundaries:** the master catalog is fixed: add, rename or remove no tool. Spec
-12 not written: specify `config` from the catalog and D-038 and mark its details
-as depending on spec 12. Spec 15: refer to its envelope and cloud-permission
-prompt by name. Spec 11: CLI syntax is its.
-
-### 15 - security and privacy (`SEC`)
-
-**Decisions:** D-039; the security posture in D-038; the guardrails of D-028;
-the privacy side of D-018 and D-023.
-
-**Inputs:** research 05 (section 5, especially 5.5); research 06; research 03
-(model formats, custom code, supply chain); research 08 section 1; the master
-spec (MST-021, MST-022, MST-086, MST-124, MST-125, MST-131 to MST-134, section
-1.2, the `privacy` root, the cloud-permission vocabulary); spec 05 (how it
-applies the envelope); spec 03 (section 7, ING-095, section 6); spec 09
-(section 5, MOD-030, sections 8, 9, 12); spec 07 (section 13, the cloud
-permission's storage, the project file's limits, COR-122); spec 13 (sections 4,
-6, 7, 8 and open point 1); spec 14 (EVL-008, EVL-017, EVL-018, section 13); spec
-04 (TIR-006); spec 08 (the LLM judge); spec 06 (where tier builds send text);
-spec 02 (STO-013, section 2); spec 01 (section 13).
-
-**Scope:** (1) threat model and what is out of scope; (2) the
-untrusted-content envelope: exact form, escaping, the standing instruction, its
-limits; (3) instructions hidden in documents (ING-095); (4) secret detection and
-masking: rules, entropy rule, allow-list, the mask (`*` repeated to the same
-length), what is recorded, masking of agent-supplied text before logging; (5)
-originals holding a secret: `open_source`, export, snapshots; (6) model-file
-safety: formats, pickle and custom code refused unless allow-listed, hashes,
-catalog signatures; (7) network policy: the complete list of approved uses
-(providers, approved downloads, the opt-in community catalog, provider
-discovery, the scout's hub queries, a user-declared URL source, git remotes only
-if asked), an offline switch, how a blocked call is reported; (8) the per-corpus
-cloud permission (D-039) as numbered steps, what counts as sending text
-(including `query_assist`, the judge, answer mode, evaluation judges, drafted
-golden queries, figure description), `local_only`, a host that cannot ask; state
-that evidence returned to a cloud-hosted agent leaves the machine by the user's
-choice of agent, and that a `local_only` corpus is never sent to a model the
-plugin does not run locally, host-delegated work included; (9) security
-properties of approvals; (10) what access rules do and do not protect; (11)
-credentials; (12) data at rest and file permissions; (13) query-log privacy; (14)
-export hygiene; (15) dependency supply chain; (16) poisoned corpora; (17) strict
-provenance leaves conflict detection rule-only; (18) keys under `privacy`; (19)
-milestones: envelope, scan, network policy and file permissions in M1; model-file
-safety with the first download (M1); the cloud-permission flow with the first
-cloud LLM use (M4).
-
-**Needs:** spec 03 section 22 (scan, mask, injection check, URL fetching as an
-approved network use); MST-125 (flagged originals); MOD-030; spec 09 sections 8,
-9, 12 and MOD-110 (`safe_format`, `requires_custom_code`, catalog signature,
-download hashes, hub hosts on the allow-list); TIR-006 (the check before any
-cloud LLM step; what `unset` does to a job and to a query step); spec 05 (the
-envelope function and the cloud-permission check it calls); spec 07
-(`get_cloud_permission`); spec 13 section 4 step 2 and open point 1; spec 14
-EVL-018 and section 13.
-
-**Boundaries:** owns no tool. Promise only what a test can check: the envelope
-reduces, and does not remove, the risk of injected instructions; a hostile local
-user is out of scope.
 
 ### 12 - configuration (`CFG`)
 
@@ -298,7 +215,12 @@ different defaults or types, list it under "Open points".
 | MST-134; spec 13 OPS-039; spec 07 section 9 | Keys a project file, a per-call parameter or a tool call may not set: approvals, budgets, the custom-code allow-list, access rules, credentials. |
 | Spec 07 section 15 | Profiles and linked groups live in the registry; `config explain` shows them read-only. |
 | Spec 13 OPS-039 | `config` writes need approval on every call. |
-| Spec 10 | The `config` tool's parameters as spec 10 drafted them. |
+| Spec 10, `config` block and section 20 | The `config` tool's parameters as spec 10 drafted them (`get`, `explain`, `set`, `unset`; scope `user` or `corpus`); its error codes `CFG_KEY_UNKNOWN`, `CFG_VALUE_INVALID`, `CFG_KEY_NOT_WRITABLE`; spec 10's own keys. `--toolsets` and `RETRELLYSRAG_TOOLSETS` are server arguments, not keys. |
+| MST-134; OPS-039 | `data.approvals.preapproved_tools` is refused by the `config` tool (`CFG_KEY_NOT_WRITABLE`) and changed only with the CLI at a terminal or in the file. Give one table of who may write each key group: project file, `corpus_configure`, the owning tool, the `config` tool, CLI only. |
+| Spec 15 section 20; spec 07 section 5 | Every key of spec 15. The security keys (`ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*`, `privacy.*`) are written by `config` or the CLI only, never by `corpus_configure` or a project file (SEC-002). SEC-192: a `config.toml` writable by group or others disables `preapproved_tools`. |
+| Spec 07 section 13 | A `config` write of a corpus's settings needs `write_settings`; a read needs `see`. |
+| Specs 02, 10, 15 | Environment variables: `RETRELLYSRAG_HOME`, `RETRELLYSRAG_TOOLSETS`, `RETRELLYSRAG_OFFLINE`. |
+| Spec 02 section 4 | SQLite settings that have no key (`secure_delete`, `journal_mode`) are not configurable; say so. |
 
 ### 11 - plugin and CLI (`PLG`)
 
@@ -326,7 +248,13 @@ other MCP hosts; the full `retrellys` command tree, including `approve`,
 | Spec 09, MOD-110 and section 9.3 | The scout skill (web research by the agent; drafts through `model_assign` with `action = draft`). |
 | Spec 09, section 4 | The enrichment-worker subagent (`work_next`, `work_submit`). |
 | Spec 14, section 9 | The blinded evaluation-judge subagent. |
-| Research 08 | The setup skill says strict provenance leaves conflict detection rule-only. |
+| Research 08; SEC-331 | The setup skill says strict provenance leaves conflict detection rule-only. |
+| Spec 10 open point 10; API-111; MST-130 | How the plugin enables `admin`: follow D-038 literally (`query` by default, a setup prompt offers `admin`, delegated work says it needs it) and list the alternatives under "Open points" (owner question 17). The enrichment subagent's definition holds only `work_next` and `work_submit` (spec 15, section 21). |
+| Spec 10, section 21 | Syntax for every CLI-only operation it lists, including `profile`, `privacy set`, `secrets test`, and `config set` for `data.approvals.preapproved_tools` (interactive terminal only, OPS-039). |
+| Spec 15: SEC-175, SEC-066, SEC-197, SEC-226, SEC-232, SEC-146 | `retrellys privacy set <corpus> <value>`; `retrellys secrets test <file>`; commands for approval-each-call tools confirm at an interactive terminal and have no `--yes`; `uninstall-data` removes credential-store entries after a separate confirmation; `doctor --report`, `--apply`, `--full`; the `--offline` flag. |
+| OPS-088; spec 15 section 9.2 step 8 | The hook shows pending approvals with their kind, `cloud_permission` included, and how to answer. `retrellys approve` on such a request shows spec 15's prompt; `--deny` records `local_only`. |
+| Spec 15: SEC-020, SEC-021, SEC-181, SEC-200, SEC-224, SEC-321 | Sentences the usage, setup and administration skills must carry. |
+| Spec 07 section 10 | Profiles are written only by `retrellys profile`; no tool writes them. |
 
 ### 16 - roadmap (`RDM`)
 

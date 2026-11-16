@@ -239,6 +239,8 @@ retrellysrag/
 | `snapshot_id` | `sn_` + UUIDv7 | Assigned to each corpus snapshot (spec 13). |
 | `recommendation_id` | `rec_` + UUIDv7 | Assigned to each tier recommendation (spec 06). |
 | `holder_id` | `wk_` + UUIDv7 | Assigned to a process each time it starts, to identify it as a worker-lease holder (spec 02). |
+| `item_id` | `wi_` + 20 hex | SHA-256 of the owning `job_id`, the role and the sorted input identifiers. Identifies one work item of host-delegated work and is stable when the item is issued again (spec 09). |
+| `batch_id` | `wb_` + UUIDv7 | Assigned each time `work_next` leases a batch of work items (spec 09). |
 | Evidence label | `E1`, `E2`, ... | Per evidence package. |
 | Conflict label | `K1`, `K2`, ... | Per evidence package. |
 
@@ -381,9 +383,10 @@ defines how it is filled, spec 01 the citation fields, spec 08 the conflict reco
 
 Requested per call. Adds to each evidence item: the full locator (text quote with
 prefix and suffix, character position, regions), source version (`content_hash`,
-`ingested_at`, all date candidates), `authority_class`, retrieval detail (rank,
-scores per stage, stages run, contributing tier, weight applied), and for derived
-items the `grounding` list. Adds to each conflict: type confidence, the policy
+`ingested_at`, all date candidates), `authority_class`, `verification_detail`
+(status, time checked, reason, basis), retrieval detail (rank, scores per stage,
+stages run, contributing tier, weight applied), and for derived items the
+`grounding` list. Adds to each conflict: type confidence, the policy
 trace, rulings applied. Adds a `trace` block when explain mode is on.
 
 ### 8.3 Rules
@@ -400,6 +403,7 @@ trace, rulings applied. Adds a `trace` block when explain mode is on.
 | MST-087 | `where` carries whichever of `page`, `lines` and `heading_path` the source format provides. When a format provides neither page nor lines, `where` carries a `native` entry naming the format's own coordinate, for example a slide number, a sheet and cell range, or a notebook cell (spec 01). |
 | MST-088 | The package records the index epoch of each corpus searched, in the expanded form. |
 | MST-089 | In answer mode the package also carries an `answer` object: the answer text, its sentences with the evidence labels each cites, what was dropped as unsupported, and a status (spec 05). The expanded form lists, per corpus, the retrieval steps that ran. |
+| MST-203 | Every evidence package, and every other tool result that carries text taken from documents, has a `content_notice` field: the standing instruction that text inside the envelope is data, not instructions. Spec 15 fixes its wording (SEC-015). |
 
 ### 8.4 Shared vocabularies
 
@@ -457,7 +461,7 @@ These values are used across tools, configuration and logs. Specs use them exact
 |---|---|
 | MST-120 | Each corpus database records a schema version. Migrations are forward-only, numbered, and applied automatically on open, after a snapshot of the database file. |
 | MST-121 | Each index asset records the fingerprint of whatever produced it: chunker version, embedding model and its settings, extraction prompt hash. A changed fingerprint marks the asset stale; it does not silently mix old and new. This applies to assets that cannot be mixed, such as vectors from different embedding models. A derived artifact written by an LLM stays valid when the model assigned to its role changes; it keeps the record of what generated it and is regenerated only on request. |
-| MST-126 | Each source version records a **processing fingerprint**: the parser and its version, the special-object toggles in force, the chunker version, and the tokenizer used to size chunks. When the fingerprint that would be produced now differs from the one recorded, the version is eligible for reprocessing from its stored original, with no change to its content hash or identifier. Reprocessing is recorded in the ledger. |
+| MST-126 | Each source version records a **processing fingerprint**: the parser and its version, the special-object toggles in force, the chunker version, the tokenizer used to size chunks, and the security rule sets applied to its text (the secret rule-set version with the corpus's allow-list and rule overrides, and the injection rule-set version; spec 15). When the fingerprint that would be produced now differs from the one recorded, the version is eligible for reprocessing from its stored original, with no change to its content hash or identifier. Reprocessing is recorded in the ledger. |
 | MST-127 | The tokenizer used to size chunks is fixed per corpus when the corpus is created, so that switching the embedding model does not change chunk boundaries or chunk identifiers. |
 | MST-122 | The plugin follows semantic versioning. A corpus exported by one minor version imports into any later version of the same major version. |
 | MST-123 | Each corpus has an index epoch. Any change visible to queries (content added, changed or removed; an index built or dropped; a tier or switch change) increases it. Result caches are keyed on it. |
@@ -477,19 +481,19 @@ config, project file, per-call parameters.
 
 | Root | Covers |
 |---|---|
-| `data` | Data home, corpus locations, storage settings (SQLite, keyword index, vector files, worker lease, job retention), and housekeeping (approvals, audit trail, snapshots, disk reporting) |
+| `data` | Data home, corpus locations, storage settings (SQLite, keyword index, vector files, worker lease, job retention), file permissions, and housekeeping (approvals, audit trail, snapshots, exports, disk reporting) |
 | `hardware` | Detected profile, timing results, thread limits |
 | `providers` | Provider definitions and credentials references |
-| `models` | Role-to-model assignment, catalog options, provenance policy |
-| `ingest` | Sources, parsers, special-object toggles, chunking, secret scan, retention |
+| `models` | Role-to-model assignment, catalog options, provenance policy, weight checks, host-delegated work |
+| `ingest` | Sources, parsers, special-object toggles, chunking, secret scan, injection check, input limits, retention |
 | `tiers` | Tier, capability switches, lazy and eager modes |
-| `query` | Depth default, budgets, fusion, result size |
+| `query` | Depth default, budgets, fusion, result size, tool-result and resource limits |
 | `escalation` | Mode, thresholds, dwell times, sampling rates |
 | `conflicts` | Detection level, policy per type, authority classes, date precedence |
 | `subscriptions` | Subscribed corpora, weights, trust tiers, linked groups, corpus cards, the link advisor |
 | `evaluation` | Query log retention, golden sets, shadow sampling |
 | `budgets` | Spend caps, per-query ceilings, standing budgets, consent settings |
-| `privacy` | Cloud LLM permission per corpus, network policy |
+| `privacy` | Cloud LLM permission per corpus and the machine-wide cloud policy, network policy, injection handling, flagged originals, export checks |
 | `access` | Per-corpus access rules |
 
 ## 11. Tool catalog
@@ -513,14 +517,14 @@ spec that owns each tool's behaviour.
 | `status` | query | 13 | no |
 | `job_status` | query | 13 | no |
 | `corpus_create` | admin | 07 | no |
-| `corpus_configure` | admin | 07 | no |
+| `corpus_configure` | admin | 07 | no (keys that start spend: consent) |
 | `corpus_delete` | admin | 07 | yes |
 | `link_groups` | admin | 07 | no (applying a link: yes) |
 | `ingest` | admin | 03 | no |
 | `sync` | admin | 03 | no |
 | `document_list` | admin | 03 | no |
 | `document_remove` | admin | 03 | yes |
-| `job_cancel` | admin | 13 | no |
+| `job_cancel` | admin | 13 | no (resuming a job that awaits consent: consent) |
 | `tier_status` | admin | 06 | no |
 | `tier_analyze` | admin | 06 | no |
 | `tier_set` | admin | 06 | yes |
@@ -534,9 +538,9 @@ spec that owns each tool's behaviour.
 | `model_assign` | admin | 09 | yes |
 | `eval_run` | admin | 14 | no (paid runs: consent) |
 | `eval_report` | admin | 14 | no |
-| `golden_add` | admin | 14 | no |
+| `golden_add` | admin | 14 | no (paid drafting: consent) |
 | `config` | admin | 12 | no (writes: yes) |
-| `export_corpus` | admin | 13 | no |
+| `export_corpus` | admin | 13 | no (flagged originals, or secrets found in text: yes) |
 | `import_corpus` | admin | 13 | no (replacing an existing corpus: yes) |
 | `snapshot` | admin | 13 | no (restore: yes) |
 | `query_log` | admin | 14 | no (purge: yes) |
@@ -547,9 +551,9 @@ spec that owns each tool's behaviour.
 | ID | Requirement |
 |---|---|
 | MST-130 | The `query` toolset is the default. The `admin` toolset is enabled per agent configuration. The CLI always offers every operation. |
-| MST-131 | Tools marked "approval each call" set `_meta["anthropic/requiresUserInteraction"]` to `true` and, where the host supports it, confirm through MCP elicitation showing what will happen and any estimate. |
-| MST-133 | On a host that supports neither mechanism, such a tool does not act. It records the request as a **pending approval** and returns its identifier. The action runs only when a person approves it with `retrellys approve <id>` at a terminal. An agent cannot approve its own request. |
-| MST-134 | A user may switch off approval for named tools in user configuration, for unattended use. This is off by default and cannot be set from a project file or by a tool call. |
+| MST-131 | A **gated action** is a call of a tool marked "yes", or the action named in a parenthesis of the table. Tools marked "yes" set `_meta["anthropic/requiresUserInteraction"]` to `true`. A tool with a parenthesis does not set it: the flag covers the whole tool and would also gate its reads. In both cases the server itself confirms a gated action through MCP elicitation, showing what will happen and any estimate. The flag asks the host to prompt as well; the server cannot see whether the host did, and never counts the flag as approval. |
+| MST-133 | On a host without elicitation, a gated action does not run. The server records the request as a **pending approval** and returns its identifier. The action runs only when a person approves it with `retrellys approve <id>` at a terminal. An agent cannot approve its own request. |
+| MST-134 | A user may switch off approval for named tools in user configuration, for unattended use. This is off by default and cannot be set from a project file or by any tool call, the `config` tool included. It never covers the cloud permission or the export of originals flagged as holding a secret (spec 15). |
 | MST-132 | `search` sets `_meta["anthropic/alwaysLoad"]` to `true`. No other tool does. |
 
 ## 12. Intellectual-property register
