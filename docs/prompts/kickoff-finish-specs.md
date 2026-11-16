@@ -64,7 +64,7 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 | `02-storage.md` | Drafted and revised (about 530 lines). Index ids for indexable artifacts (STO-108), `get_vectors`, graph generation (STO-154), relocation (STO-155), tables for `llm_cache`, `result_cache`, golden queries, `eval_records`, `link_suggestions`, `secret_findings`; `secure_delete`; `kind` on pending approvals. Left: open points 1, 6 and 8 need tests at M0 or M1; 4 waits on spec 12; 9 on spec 11. | Reviewer pass |
 | `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion; secret findings are stored per version (ING-094). | Reviewer pass |
 | `04-retrieval-tiers.md` | Drafted on Opus (about 575 lines). Seven of nine open points settled. Left: the switch key form (spec 12), unmeasured defaults. | Reviewer pass |
-| `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the unverified licence of the Snowball stop-word list (check before bundling), untested thresholds. | Reviewer pass; check `found_by`, `ranked_by_tier` and the signal fields against spec 14 section 1.1 |
+| `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the Snowball stop-word list (the site's licence is 3-clause BSD; read the list file itself before bundling), untested thresholds. `found_by`, `ranked_by_tier` and the signal fields were compared with spec 14 sections 1.1, 2.1 and 4 on 2026-11-16 and agree. | Reviewer pass |
 | `06-escalation-and-diagnostics.md` | Drafted on Opus (about 475 lines). Eight open points settled. Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewer pass |
 | `07-corpora-and-subscriptions.md` | Drafted (about 565 lines). Six open points settled. Since specs 10 and 15: an access action for every tool (section 13), `set_cloud_permission`, security keys written by `config` only, profiles written by the CLI only. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewer pass |
 | `08-conflict-resolution.md` | Drafted and revised. Names the `nli` default by reference to spec 09. | Reviewer pass |
@@ -279,9 +279,10 @@ check that every ID falls in exactly one range.
 1. Mechanical checks: the script above; every tool in the master catalog is
    specified in its owner spec and in spec 10; every configuration key appears
    in spec 12; no placeholder words (`TBD`, `TODO`, `to be defined`, `etc.`).
+   On 2026-11-16 the tool check passed for all 44 tools except `config`, whose
+   owner spec 12 was not yet written, and no placeholder word was found.
 2. Dispatch the `spec-reviewer` agent on each file, two at a time. Fix the
-   must-fix findings. For spec 05, the reviewer checks `found_by`,
-   `ranked_by_tier` and the signal fields against spec 14 section 1.1.
+   must-fix findings.
 3. Set each file's status to `in review` in `docs/specs/README.md`. Commit.
 4. Present the specification and the owner questions above. On approval, set
    status to `approved`, and log any decision the owner makes with the
