@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
-| Implements decisions | D-016, D-017, D-020, D-032 (provenance parts), D-037 (provenance parts) |
+| Last changed | 2026-11-16 |
+| Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-037 (provenance parts) |
 | Requirement prefix | `DAT` |
-| Depends on | `00-master-spec.md` |
+| Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
 
 ## 1. Purpose
 
@@ -33,7 +33,7 @@ corpus 1-n derived_artifact n-n (chunk | derived_artifact) through derivation_li
 |---|---|
 | DAT-001 | Identifiers are those of master spec section 5. This spec adds no identifier form. |
 | DAT-002 | Every row is reachable from exactly one `corpus_uid`. Nothing references another corpus's rows. |
-| DAT-003 | Every nullable field is nullable because the information may be unobtainable. The producer must try to fill it and leaves it null rather than guess. |
+| DAT-003 | A nullable field is null only when its source was read and held no value, or could not be read. A producer never guesses. Each parser fixture that supplies a value asserts the field is not null. |
 | DAT-004 | Timestamps are UTC ISO 8601. Sizes are bytes. Character offsets are Unicode code points (DAT-100). |
 
 ## 2. Entities
@@ -83,7 +83,7 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | ledger event | `event_id`, `at` | UUIDv7, timestamp | Append-only; never deleted while the corpus exists. |
 | | `source_id`, `source_version_id` | ids | |
 | | `kind` | enum | `added`, `superseded`, `removed`, `expired`, `reprocessed`, `original_stored`, `original_purged`. |
-| | `detail` | map | For example `replaced_by`, `content_sha256`, `bytes_freed`, `artifacts_staled`, `artifacts_tombstoned`. |
+| | `detail` | map | For example `replaced_by`, `content_sha256`, `chunk_count`, `bytes_freed`, `artifacts_staled`, `artifacts_tombstoned`, and for `reprocessed` the processing fingerprint before and after. |
 
 A version whose original is purged or never stored has no `original` row; its
 `content_sha256` stays on the version row.
@@ -101,25 +101,26 @@ chunk in every version in which it appears. Where it sits in one version is a
 | | `text_sha256` | hex | |
 | | `heading_path` | list of text | Part of the identity. |
 | | `occurrence` | integer | Distinguishes repeated identical text in one source. |
-| | `block_type` | enum | `paragraph`, `code`, `table`, `figure`, `list`, `heading`. |
+| | `block_type` | enum | `paragraph`, `code`, `table`, `figure`, `list`, `heading`, `formula`. Spec 03 maps its parse blocks to these: a chunk made only of `list_item` blocks is `list`, and a text chunk that mixes kinds is `paragraph` (ING section 11, step 10). |
+| | `index_header` | text, null | A repeated table header, or the signature of the function or class a code fragment belongs to (MST-064). Part of index text; never quoted. |
 | | `chunker_name`, `chunker_version` | text | |
 | chunk placement | `chunk_id`, `source_version_id` | ids | One row per chunk per version. |
 | | `ordinal` | integer | Position among the version's chunks, from 0. |
 | | `char_start`, `char_end` | integer | Offsets into the extracted text, 0-based, end exclusive. |
 | | `line_start`, `line_end` | integer | 1-based, inclusive, lines of the extracted text. |
 | | `page_start`, `page_end`, `page_label` | integer, text, null | Physical pages (1-based) and printed label. |
-| | `table_id`, `figure_id`, `cell_range` | text, null | Section 8.6. |
+| | `table_id`, `figure_id`, `cell_range` | text, null | Section 7.4. |
 | | `symbol_path`, `byte_start`, `byte_end` | text, integer, null | Code only. |
-| | `native` | map, null | Format-specific address (section 8.5). |
+| | `native` | map, null | Format-specific address (section 7.4; what each format provides is section 7.2). |
 | | `parent_chunk_id`, `prev_chunk_id`, `next_chunk_id` | ids, null | Structure links within this version. |
-| chunk region | `chunk_id`, `source_version_id`, `ordinal` | | Zero or more per placement. |
+| chunk region | `chunk_id`, `source_version_id`, `region_no` | | Zero or more per placement, numbered from 0 in reading order. |
 | | `page`, `x0`, `y0`, `x1`, `y1` | | Box corners in `unit` from `coord_origin`. |
 | | `coord_origin`, `unit` | enum | `top-left` or `bottom-left`, always stored; `pt` (1/72 inch) or `px`. |
 | | `page_width`, `page_height` | number | In `unit`, so a viewer can scale the box. |
 | | `char_start`, `char_end` | integer, null | The part of the extracted text this box covers. |
 
 A chunk has two texts (MST-064). `text` is quoted. **Index text** (heading path,
-repeated table header, context prefix, then `text`) is embedded and keyword
+index header, context prefix, then `text`) is embedded and keyword
 indexed, is built by spec 04, and is never quoted.
 
 | ID | Requirement |
@@ -178,7 +179,7 @@ its current version. Every field except the identity group is best-effort and nu
 | DAT-033 | A `HostUrl` or `ReferrerUrl` that is not a URL (for example `about:internet`) is stored as read. |
 | DAT-034 | For a source the plugin fetched, the record holds the URL, final URL, retrieval time, ETag, Last-Modified, status and content type. Spec 03 uses the ETag and Last-Modified for conditional requests. |
 | DAT-035 | For a file in a git working tree the record holds remote URL, commit, repository-relative path, branch and `vcs_dirty`, read by running `git`. Without git the fields stay null. |
-| DAT-036 | The plugin removes the user-info part (`user:password@`) from every stored URL. It also removes the query string when `ingest.origin.redact_query` is true. |
+| DAT-036 | The plugin removes the user-info part (`user:password@`) from every stored URL. When `ingest.origin.redact_query` is true it also removes the query string from the origin URL fields (`os_download_url`, `os_referrer_url`, `fetch_final_url`, `vcs_remote_url`). The `canonical_uri` of a URL source and its `fetch_requested_url` keep the query: it is part of the source's identity, and the next sync needs it to fetch (ING-011, SEC-083). |
 | DAT-061 | In an export copy, spec 15 masks credential-bearing values in stored URLs: the `canonical_uri` of URL sources and the origin URL fields (SEC-290, SEC-083). A stored URL can therefore differ between a corpus and its export. Identifiers are not recomputed: `source_id` keeps the value derived from the unmasked URI. On the importing machine such a source is refetched only after its root is declared again with the full URL; the sync then matches it by `source_id` and stores the full URI again. |
 | DAT-037 | Re-acquisition with the same hash writes a new origin record only when some origin field differs from the previous one. |
 | DAT-038 | Origin records are never deleted while the version's ledger entry exists, and an originals purge does not touch them. |
@@ -207,17 +208,18 @@ Decision D-017.
 | ID | Requirement |
 |---|---|
 | DAT-070 | A new `content_sha256` for an existing `source_id` creates a new version. The previous `current` version becomes `superseded` (with `superseded_at` and `replaced_by`) in the same transaction that makes the new one `current`. |
-| DAT-071 | A version row changes after creation only in `status`, the status timestamps, `replaced_by`, `searchable` and `original_state`. |
+| DAT-071 | A version row changes after creation only in these fields. Always: `status`, the status timestamps, `replaced_by`, `searchable` and `original_state`. For a file touched without a content change: `source_mtime_ns` (ING-033; section 11.1, step 5). When the version is reprocessed from its original (MST-126, DAT-166): `parser_name`, `parser_version`, `extracted_text_sha256`, `processing_fingerprint`, `parse_status`, `doc_properties`, `scope_hints`, `page_count`, `language`, `original_has_secret`, `secret_scan_mode` and `secret_rules_version`. The identifiers, `content_sha256`, `size_bytes` and `ingested_at` never change. |
 | DAT-072 | When a version stops being `current`, every chunk that is no longer indexed leaves all search indexes (keyword, dense, graph) in the same transaction (change propagation, section 9). |
-| DAT-073 | A ledger event is written for every status change. Ledger events and version rows are permanent while the corpus exists. |
+| DAT-073 | A ledger event is written for every status change: `added` when a version becomes `current` (its `detail` carries the chunk count), `superseded`, `removed`, `expired`. `original_stored` is written when an original is stored after its version was created (the backfill of DAT-053, or a restore, OPS-196), `original_purged` by a purge (DAT-055) and `reprocessed` by DAT-166. Ledger events and version rows are permanent while the corpus exists. |
 | DAT-074 | If `ingest.history.searchable` is true, a superseded version stays `searchable` and its chunks stay indexed until it expires. Search excludes non-current versions unless the query carries `as_of` (DAT-078). Turning the setting on affects only versions superseded afterwards. Turning it off enqueues a job that clears `searchable` on every superseded version and runs change propagation for them, so their chunks leave the indexes; the versions stay until they expire. |
 | DAT-075 | Superseded and removed versions keep their extracted text and placements, so a stale citation can still show what it quoted. Expiry removes them. |
 | DAT-076 | A non-current version expires when more than `ingest.history.retention_versions` non-current versions of its source exist (oldest first), or it has been non-current longer than `ingest.history.retention_days`. A value of 0 disables that limit. |
 | DAT-077 | Expiry sets `status` to `expired`, deletes the version's placements, regions and extracted text, deletes its stored original when `ref_count` reaches zero, runs change propagation, and writes a ledger event. The version row, date candidates and origin record remain. |
-| DAT-078 | A query with `as_of = T` selects, per source, the newest retained version whose document date (chosen by spec 08 from the date candidates) is on or before T. When a version has no date its `ingested_at` is used and the expanded item shows `date_basis = ingested_at`. A source with no such version is skipped. |
-| DAT-079 | When `as_of` is given and history is not searchable, `as_of` filters current versions only, and the package carries a notice that older versions are not searchable. |
-| DAT-080 | An item from a non-current version shows `version_status` in the expanded form and a notice naming the `as_of` date or the conflict that surfaced it. Superseded versions otherwise appear only inside a conflict, flagged (spec 08). |
+| DAT-078 | A query with `as_of = T` selects, per source, the newest `searchable` version whose document date (chosen by spec 08 from the date candidates) is on or before T. When a version has no date its `ingested_at` is used and the expanded item shows `date_basis = ingested_at`. A source with no such version is skipped. |
+| DAT-079 | When `as_of` is given and history is not searchable, `as_of` filters current versions only, and the package carries the notice `DAT_HISTORY_NOT_SEARCHABLE`. |
+| DAT-080 | An item from a non-current version shows `version_status` in the expanded form and the notice `DAT_NONCURRENT_VERSION`, naming the `as_of` date or the conflict that surfaced it. Superseded versions otherwise appear only inside a conflict, flagged (spec 08). |
 | DAT-081 | Removing a source (spec 03 `document_remove`) sets its current version to `removed` and the source to `removed`, then follows DAT-072 to DAT-075. Removed versions expire under DAT-076. |
+| DAT-082 | A source that a sync removed, and whose file later reappears, becomes `active` again at the next sync. If the content hash equals that of one of its retained versions, that version row becomes `current` again (a `source_version_id` is derived from the content hash, so no second row can exist); if the version had expired, its text and placements are built again. Otherwise a new version is created. Either way an `added` event is written. A source removed with `document_remove` stays removed (ING-044). |
 
 ## 7. Locators
 
@@ -311,6 +313,7 @@ version and parser version are unchanged.
 | | `provider`, `model`, `model_version` | text, null | Provider per spec 09. |
 | | `prompt_sha256` | hex, null | Hash of the prompt template. |
 | | `parameters`, `code_version` | map, text | For example temperature, maximum tokens, resolution; plugin version. |
+| | `generator_fingerprint` | hex | Hash of the fields of this record that change the output (spec 09, MOD-242). It enters `artifact_id` (master section 5) and `input_fingerprint`. |
 | derivation link | `artifact_id`, `input_kind`, `input_id` | | `input_kind` is `chunk` or `artifact`. |
 | | `input_hash` | hex | `text_sha256` of the input at derivation time. |
 | | `role` | enum | `support` (grounds the artifact), `context` (shown to the generator but not what the artifact states), `member` (links a community report to the `entity` artifacts of its community's members). |
@@ -328,13 +331,13 @@ A `table_summary` is grounded in the row-group chunks of its table through
 | DAT-144 | A derived artifact is never returned as source text. Its evidence item has `kind` `derived` (MST-080). |
 | DAT-145 | `input_fingerprint` is recomputable from the current inputs and the generator record without calling a model. A mismatch means stale. |
 | DAT-146 | `artifact_id` never changes after creation. |
-| DAT-147 | Embedding vectors, keyword rows and graph passage nodes are index assets with fingerprints (MST-121), not artifacts. They are removed with their chunks. Storage may keep a removed chunk's vector for a short grace period, marked orphaned, so that the same index text reappearing under a new chunk identifier (a moved or renamed file) reuses it instead of being embedded again (STO-102, STO-103). An orphaned vector is not an index entry: no search reads it and the audit of DAT-170 ignores it. |
+| DAT-147 | Embedding vectors, keyword rows and graph passage nodes are index assets with fingerprints (MST-121), not artifacts. They are removed with their chunks. Storage may keep a removed chunk's vector for `data.vectors.reuse_grace_hours` (STO-103), marked orphaned, so that the same index text reappearing under a new chunk identifier (a moved or renamed file) reuses it instead of being embedded again (STO-102, STO-103). An orphaned vector is not an index entry: no search reads it and the audit of DAT-170 ignores it. |
 | DAT-148 | A `table_summary` has `support` links to every row-group chunk of its table in that version. Its text is never stored in a chunk's `text`. |
 
 ## 9. Change propagation
 
 Runs inside the job that caused the change, when a source version is superseded,
-removed or expired. Because chunk identity is content-based, a chunk that appears in
+removed, expired or reprocessed (DAT-166). Because chunk identity is content-based, a chunk that appears in
 both the old and the new version keeps its `chunk_id` and so keeps its embeddings,
 index rows and dependents; it only gets a new placement. Only chunks that disappear
 trigger invalidation.
@@ -374,7 +377,8 @@ trigger invalidation.
 | DAT-162 | A new version whose chunks all existed in the old version invalidates no artifact and re-embeds nothing. |
 | DAT-163 | An artifact supported by chunks of two sources survives the removal of one as `stale`, and is tombstoned only when its last supporting chunk is lost. |
 | DAT-164 | Stale artifacts are not returned unless `query.stale_derived` is `flag`, in which case they carry `verification` `stale`. Tombstoned artifacts are never returned. |
-| DAT-165 | Regeneration creates a new artifact (new `artifact_id`) and tombstones the old one. It never edits in place. |
+| DAT-165 | Regeneration with changed inputs or a changed generator creates a new artifact, with the new `artifact_id` that master section 5 derives, and tombstones the old one. Regeneration with the same kind, inputs and generator has the same `artifact_id`: it is skipped while that artifact is `valid`, and otherwise rewrites that row's `text`, `text_sha256`, `generated_at` and `status`. No other field of an artifact is edited in place. |
+| DAT-166 | **Reprocessing** a version (MST-126, ING-045) runs steps 1 to 12 with that version as both the old and the new one. Step 1 replaces its extracted text, placements, regions and secret findings and adds date candidates (DAT-092). Step 2 changes no status. The lost set of step 3 is the chunks that had a placement in the version before and have none in any `current` version after; a changed chunker version changes chunk identifiers, so every old chunk of the version can be lost. Step 10 writes a `reprocessed` event with the processing fingerprint before and after and the chunk counts. |
 | DAT-170 | After propagation, the audit query finds no index entry, cache entry, `valid` artifact, or live reference to a lost chunk. A non-empty result is logged at error level and written to the run report; it does not roll back the change. |
 | DAT-171 | A test supersedes a version, removes a source and expires a version, and checks after each that the audit query is empty. |
 
@@ -401,7 +405,7 @@ package level).
 | Field | Content |
 |---|---|
 | `locator` | The full locator (7.1), each part only when present. |
-| `version` | `source_version_id`, full `content_hash`, `ingested_at`, `source_modified_at`, `status`, `date_basis` when `as_of` applies, all `date_candidates`. |
+| `version` | `source_version_id`, full `content_hash` (the version's `content_sha256`), `ingested_at`, `source_modified_at`, `status`, `date_basis` when `as_of` applies, all `date_candidates`. |
 | `authority_class`, `retrieval` | From the source; rank, per-stage scores, stages run, tier, weight (spec 05). |
 | `origin` | Non-null fields of the origin record of the cited version. |
 | `verification_detail` | `status`, `checked_at`, `reason`, `basis`. The compact `verification` string stays, so the expanded form is a superset (DAT-194). |
@@ -409,7 +413,7 @@ package level).
 
 | ID | Requirement |
 |---|---|
-| DAT-190 | Every evidence item carries the version pin in `source.address` and a `where` with at least one of `page`, `lines`, `native`. |
+| DAT-190 | Every evidence item carries the version pin in `source.address` and a `where` with at least one of `page`, `lines`, `native`. For a `derived` item these, the `title` and the version fields are those of its first grounding entry, `support` links first (DAT-196). A transient derived item with no stored artifact (TIR-180) is described the same way, from the spans it cites. |
 | DAT-191 | Labels are unique within a package. The same chunk cited twice keeps one label. |
 | DAT-193 | The compact form carries no locator part, score or date candidate that master spec section 8 does not list. |
 | DAT-194 | The expanded form of an item is a superset of its compact form. |
@@ -423,6 +427,8 @@ package level).
 Every returned item has `verification` computed during that query; nothing is read
 from a stored status.
 
+### 11.1 Statuses and algorithm
+
 | Status | Meaning | Reasons |
 |---|---|---|
 | `verified` | The cited version is current, the live source matches it, and the quote equals the stored extracted text at its offsets. | `ok_stat` (size and mtime equal), `ok_hash` (hash equal after a stat difference), `url_current` (URL source, version current, not re-fetched) |
@@ -435,17 +441,23 @@ Algorithm, per distinct source version in the result (each checked once per quer
    `missing`, `removed_from_corpus`. No disk access.
 2. `uri_kind` is `url`: `verified`, `url_current`, with `basis` `last_fetch` and the
    `fetch_at` time. No network access.
-3. `stat` the file at the origin record's `fs_path`. Absent: `missing`,
-   `file_not_found`. Unreadable: `missing`, `unreadable`.
+3. `stat` the live file. For a folder or file source its path is the root's current
+   `path` joined with the source's relative path (ING-011, ING-014), and for a git
+   source the working tree's current path joined with the repository-relative path,
+   so a moved root or an imported corpus still verifies. The origin record's
+   `fs_path` is a recovery hint only (11.2). Absent, or the root is not declared on
+   this machine: `missing`, `file_not_found`. Unreadable: `missing`, `unreadable`.
 4. Size equals `size_bytes` and mtime equals `source_mtime_ns`: `verified`, `ok_stat`.
 5. Otherwise, if size exceeds `query.verification.max_hash_bytes`: `stale`,
    `changed_unhashed`. Else hash the file. Equal: `verified`, `ok_hash`, and refresh the
    recorded mtime if the database is writable without waiting. Different: `stale`,
    `changed_on_disk`.
-6. For each item, compare its quote with the extracted text at the offsets of its
-   version's placement. Mismatch: `stale`, `quote_mismatch`.
+6. Whatever steps 1 to 5 returned, compare each `source_text` item's quote with the
+   extracted text at the offsets of its version's placement. Mismatch: `stale`,
+   `quote_mismatch`, unless the item is already `missing`.
 7. A derived item takes the worst of its artifact status and its grounding items, in
-   the order `missing`, `stale`, `verified`.
+   the order `missing`, `stale`, `verified`. Its reason is `artifact_stale`,
+   `grounding_stale` or `grounding_missing`, naming what set the status.
 
 | ID | Requirement |
 |---|---|
@@ -480,7 +492,7 @@ Decision D-020. Each is checkable against any query result.
 
 | ID | Requirement |
 |---|---|
-| DAT-250 | Every evidence item has a `source_version_id`, a `content_hash` and a locator with at least one of `text_position`, `lines`, `page`, `native`. A violating item is dropped and logged at error level. |
+| DAT-250 | Every evidence item has a `source_version_id`, a `content_hash` and a locator with at least one of `text_position`, `lines`, `page`, `native`. For a derived item they are those of its first grounding entry (DAT-190). A violating item is dropped and logged at error level. |
 | DAT-251 | For every `source_text` item, `text` equals the stored (masked) extracted text of the cited version at `[start:end)` of its `text_position`, character for character, and lies inside a chunk `text` at that version's placement. |
 | DAT-252 | Every `derived` item has a `grounding` list with at least one `source_text` entry and is never labelled or returned as `source_text`. A derived item with empty grounding is dropped and logged. |
 | DAT-253 | Every returned item has a `verification` value computed during the query. |
@@ -499,14 +511,16 @@ approval, and return text inside the untrusted-content envelope (MST-086).
 extracted text. Inputs: `address` (optional pin and fragment; without a pin the current
 version) or `evidence_id`; optional `range` (line, character or page; default the
 fragment, else the whole text up to a limit), `context` (lines or characters around
-it) and `max_chars` (a truncated result gives the next range); `want` is `text`
+it) and `max_chars` (default `query.open_source.max_chars`, spec 10; a truncated result
+gives the next range); `want` is `text`
 (default) or `original_path`. Output: the text slice, its locator, the version record,
 the verification result, the non-null origin fields, the original state and, for
 `original_path`, the stored original's path. Errors: `DAT_SOURCE_NOT_FOUND` (no such source, or not visible
 under spec 07 access rules), `DAT_VERSION_NOT_FOUND` (unknown pin), `DAT_TEXT_EXPIRED`
 (the version expired; the error carries its ledger entry), `DAT_RANGE_INVALID`,
 `DAT_ORIGINAL_UNAVAILABLE` (`original_state` is not `stored`; the error carries the
-origin hints). A flagged original follows spec 15 (MST-125).
+origin hints). For an original flagged as holding a secret, `original_path` returns
+`SEC_ORIGINAL_FLAGGED` and no path (SEC-100, MST-125).
 
 **`verify_citation`** checks a citation the caller holds. Inputs: `evidence_id` (the
 caller's latest package in the session) or `address`, with optional `quote`. Output: `status`, `reason`, `basis`, `checked_at`; `quote_matches_stored` (the supplied
@@ -536,7 +550,7 @@ synced, the tool says so and does not parse it.
 | `ingest.originals.store` | bool | true | Default `store_originals` for a new corpus. |
 | `ingest.originals.warn_bytes` | integer | 10 GiB `[CAL]` | Stored-original size that triggers the `status` notice. |
 | `ingest.origin.read_os_metadata` | bool | true | Read OS download metadata (DAT-032). |
-| `ingest.origin.redact_query` | bool | false | Remove query strings from stored URLs (DAT-036). |
+| `ingest.origin.redact_query` | bool | false | Remove query strings from stored origin URLs (DAT-036). |
 | `ingest.history.searchable` | bool | false | Default `history_searchable` for a new corpus. |
 | `ingest.history.retention_versions` | integer | 3 `[CAL]` | Non-current versions kept per source; 0 is no limit. |
 | `ingest.history.retention_days` | integer | 365 `[CAL]` | Days a non-current version is kept; 0 is no limit. |
@@ -557,4 +571,4 @@ synced, the tool says so and does not parse it.
 ## Open points
 
 1. **OS download metadata.** The research reports do not cover the three operating-system mechanisms in section 4. The attribute names come from general platform knowledge and were not checked against a primary source while drafting.
-2. **Interface still needed from another spec.** Spec 13 must implement the `originals_purge` selection options and the restore action in DAT-222. The other interfaces this spec asked for are met: spec 02 stores the index epoch (STO-150 to STO-153), removes chunks from all indexes inside the propagation transaction (STO-060) and compacts the vector file (STO-114); spec 08 chooses the document date used for `as_of` (CFL-105); spec 03 builds `table_summary` support from row-group chunks (ING-144) and honors DAT-126 (ING-111).
+2. **Interfaces needed from other specs.** Settled: spec 13 implements the `originals_purge` selection options and the restore action of DAT-222 (OPS-190 to OPS-196). The other interfaces this spec asked for are also met: spec 02 stores the index epoch (STO-150 to STO-153), removes chunks from all indexes inside the propagation transaction (STO-060) and compacts the vector file (STO-114); spec 08 chooses the document date used for `as_of` (CFL-102); spec 03 builds `table_summary` support from row-group chunks (ING-144) and honors DAT-126 (ING-111).

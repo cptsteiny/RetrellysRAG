@@ -124,7 +124,7 @@ The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_a
 | `ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*` (security settings; spec 15 section 20, and `ingest.secrets.mode` of spec 03) | 15, 03 | spec 15 section 20; `ingest.secrets.mode` is `mask` | no | `config` tool (approval on each write), CLI; never `corpus_configure` (SEC-002) | Marks versions `stale_processing` (SEC-045, SEC-064); reprocessing on request |
 | `ingest.watch.*`, `ingest.schedule.*`, `ingest.refresh.*` | 03 | off | no | `corpus_configure` | None |
 | `ingest.originals.store` (`store_originals`) | 01 | true | no | `corpus_configure` | None now; DAT-052, DAT-053 say what later syncs do |
-| `ingest.history.searchable` (`history_searchable`) | 01 | false | yes | `corpus_configure` | Effect on stored versions is spec 01's (open point 5) |
+| `ingest.history.searchable` (`history_searchable`) | 01 | false | yes | `corpus_configure` | Effect on stored versions is spec 01's (DAT-074) |
 | `ingest.history.retention_*` | 01 | 3, 365 | no | `corpus_configure` | Expiry at next sweep (DAT-076) |
 | `models.embed` assignment (in `corpus_meta`) | 09 | adaptive pick | yes | `model_assign` | New index beside the old (MOD-152) |
 | `models.assign.<role>` overrides (the `models.embed.*` tuning keys are user-level only, spec 12) | 09 | user level | yes for `rerank`, `nli`, `classify`, `ner`; no for LLM roles (MOD-151) | `model_assign` | Per spec 09 |

@@ -424,7 +424,7 @@ These values are used across tools, configuration and logs. Specs use them exact
 
 | ID | Requirement |
 |---|---|
-| MST-200 | `as_of` is an ISO 8601 date accepted by `search`. Sources dated after it are ignored in conflict resolution, and where a corpus keeps version history the query sees the versions current on that date. |
+| MST-200 | `as_of` is an ISO 8601 date accepted by `search`. Sources dated after it are ignored in conflict resolution, and where a corpus keeps searchable version history the query sees, per source, the newest searchable version dated on or before it (DAT-078). |
 | MST-201 | A notice is an object with `code`, `message` and, where it concerns one corpus, `corpus`. Notice codes are namespaced by subsystem prefix like error codes, for example `ESC_TIER_RECOMMENDED`, `CFL_UNRESOLVED`. |
 | MST-202 | A **scope qualifier** is a label that says what a source is about in a way that can make two apparently conflicting statements both true: project, product, version, jurisdiction, or a user-defined label. Scope qualifiers are stored on the source version as `scope_hints`. Spec 03 populates them from corpus settings, path rules and document metadata; spec 08 uses them. |
 
