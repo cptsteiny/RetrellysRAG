@@ -460,12 +460,41 @@ evaluation judge); the session-start hook; packaging and installation; setup on
 other MCP hosts; the full `retrellys` command tree, including `approve`,
 `worker`, `mcp` and `doctor`.
 
+Needs already placed on spec 11 (put them in the dispatch as a needs table):
+
+| From | Need |
+|---|---|
+| Spec 13, sections 1, 6, 13, 15 | Syntax for the CLI-only operations: `approve` (OPS-081: interactive terminal only, no flag that approves without a person), `doctor`, `clean`, `audit`, `budget`, `duplicates`, `originals restore`, `uninstall-data` (OPS-263). |
+| Spec 13, OPS-223, OPS-224; spec 06, ESC-111; spec 07, section 12.2; spec 03, ING-311 | The session-start hook calls `status` brief and shows notices, pending approvals, pending tier recommendations and the open link-suggestion count; `status` itself runs the cheap staleness check. |
+| Spec 02, STO-191 | `retrellys worker` with `--idle-exit` and `yield`. |
+| Spec 02, STO-019 and open point 9 | How the host exposes the plugin's own data directory (caches only). |
+| Spec 02, STO-011 | The `--data-home` argument and the setup prompt that writes the data-home redirect. |
+| Spec 07, section 7 and 10 | How the agent's MCP configuration selects a profile (server argument or environment variable); `retrellys profile` commands. |
+| Spec 09, MOD-110 and section 9.3 | The scout skill (open web research by the agent; drafts through `model_assign` with `action = draft`). |
+| Spec 09, section 4 | The enrichment-worker subagent that runs `work_next` and `work_submit`. |
+| Spec 14, section 9 | The blinded evaluation-judge subagent. |
+| Research 08 | The setup skill says that under strict provenance no contradiction-detection model qualifies, so conflict detection is rule-only. |
+
 ### 12 - configuration (`CFG`)
 
 Compiled from every other spec: every key with type, default and meaning; the
 layers and how they combine; file locations and formats; environment variables;
 validation; `config explain`; which keys a project file may not set; the
 `config` tool.
+
+Inputs: every spec's configuration-key table (02 section 20, 03 section 20, 04
+section 14, 05, 06, 07 section 15, 08 section 14, 09 section 18, 13, 14 section
+14, 15). Needs already placed on spec 12:
+
+| From | Need |
+|---|---|
+| Specs 04 and 07 | The spelling of switch keys. Switch names contain dots, so the drafts use `tiers.switches."index.dense"` with quoted keys. |
+| Spec 02, STO-011 | The environment variable `RETRELLYSRAG_HOME` and the data-home resolution order. |
+| Spec 02, open point 4; spec 07, section 5 | The corpus layer is the `corpus_settings` table inside `corpus.db`; which keys affect queries and so raise the index epoch when written (STO-151). |
+| Master MST-134; spec 13, OPS-039; spec 07, section 9 | Keys a project file, a per-call parameter or a tool call may not set: approvals, budgets, the custom-code allow-list, access rules, credentials. |
+| Spec 07, section 15 | Profiles and linked groups live in the registry, and `config explain` shows them read-only. |
+| Spec 13, OPS-039 | `config` writes need approval on every call. |
+| Spec 10 | The `config` tool's parameters as spec 10 drafted them from the catalog. |
 
 ### 13 - operations (`OPS`)
 
@@ -514,6 +543,17 @@ Decision: D-041. Compiled from every other spec: for each milestone M0 to M7,
 what it delivers, the requirement IDs it covers, what it depends on, its exit
 criteria, and its risks. Every requirement ID in every spec must appear in
 exactly one milestone.
+
+Inputs: the milestone section of every spec (each has one, mostly at its end).
+Where two specs place related requirements in different milestones, the
+dependency wins and the conflict goes in "Open points". Checks it must make:
+spec 06 puts `tier_set` and a basic `tier_status` in M2, ahead of the engine in
+M3; spec 14 puts a minimal evaluation harness in M1 because D-036 says it ships
+in the first release; spec 13 puts no paid operation before M4 (OPS-281); spec
+13's corpus-wide conflict audit (OPS-280) is in no milestone and must be listed
+as "not planned", not dropped. With about 1,500 requirements the file cannot
+list each ID in prose: use ID ranges per spec per milestone, and give the
+mechanical check that every ID falls in exactly one range.
 
 ## Review pass, after all files exist
 
