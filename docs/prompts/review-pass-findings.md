@@ -19,6 +19,7 @@ small and certain; otherwise leave it `open` here and say why.
 | 02 | 2026-11-16 | 10 | 17 | All 10 must-fix fixed; 16 of 17 should-fix fixed, 1 part fixed (platform claims: open point 10, to test in the M0 plan); the note is open point 11 and owner question 31 |
 | 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 21 of 22 should-fix fixed, 1 part fixed (keys for parser heuristics) |
 | 04 | 2026-11-16 | 10 | 19 | All 10 must-fix and all 19 should-fix fixed (by `spec-writer`); consent for eager hand-offs is owner question 32 |
+| 05 | 2026-11-16 | 17 | 12 | Findings recorded; all open |
 | 07 | 2026-11-16 | 5 | 11 | Findings recorded; all open |
 | 08 | 2026-11-16 | 9 | 17 | 7 of 9 must-fix fixed, 2 recorded for the owner (questions 25 and 26); all 17 should-fix fixed |
 
@@ -350,3 +351,49 @@ section 5 in name, type, default and writer class apart from must-fix 1; the
 | 9 | COR-402: "Each appears once per session" conflicts with COR-113 (once per corpus). `COR_LINK_APPLIED` is a result notice, not a repeating one. | open |
 | 10 | COR-122 cites "pitfalls B2 and B5". Only B5 (security) supports the cap; B2 says a trust prior must never delete the lower-trust claim. | open |
 | 11 | `link_suggestion_count()` is named only here; specs 11 and 13 cite "spec 07 section 12.2" instead. Spec 16 RDM-151 cites COR-231 for "needs a preview and approval"; the preview rule is in COR-230 and COR-235. Reserved ids `all`, `default` and `none` are defined only in this file; the master gives only the slug pattern. | open |
+
+## Spec 05 - query pipeline
+
+Reviewer: `spec-reviewer` on Sonnet, 2026-11-16. About 115 references checked.
+Clean: the RRF formula, the clamp, `ln(w)`, the price arithmetic, the stage names
+against CFL-004, and all section 18 keys against spec 12 section 5.5; the roadmap
+rows for M2 to M6 match section 19.
+
+### Must fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | Section 10.1 step 8 and QRY-124 never fill `content_notice` (MST-203, SEC-015). Add it to every package, `related` included. | open |
+| 2 | QRY-124 says "compact form carries only master 8.1 fields". Step 7 sets `truncated: true` and step 5 sets `derived_kind` and `grounding`; spec 10 section 6.2 puts both in the compact form; spec 08 section 11 adds `withheld` to the compact form under `strict`. Reword QRY-124. | open |
+| 3 | QRY-094, QRY-210, QRY-213 and spec 10 use `chunk_id` lists only. The `Candidate` of spec 04 has no `chunk_id` for `artifact` or `point`, and TIR-053 puts `table_summary` and `figure_description` artifacts in the base lists. State the id used for them, and make spec 14 (EVL-043, `query_result`) agree. | open |
+| 4 | Signals against TIR-105. QRY-070 `lex_dense_overlap` is "top 10"; TIR-105 divides by the shorter list and gives null if either list is empty. `top_bm25` is "0 when empty" here and null there. Section 7.2 never says a null signal cannot fire. The "too short" minimum for `dense_spread` is undefined, and "among candidates" should be "dense list". When `multi_phrasing` also runs, say which `RetrieverResult.stats` is used. Say who computes the rerank fields for the joint pool, since TIR-093 is stateless. | open |
+| 5 | QRY-080 says confidence is `strong` or `none` only when signals are off. QRY-079 still lets `few_results` and `partial_index` make it `weak`. Pick one. | open |
+| 6 | QRY-122 serves later pages from the cache entry. QRY-184 says "Nothing depends on the cache". `query.cache.enabled = false` and QRY-182 (explain, time limit) leave no paging. Say so in QRY-184 or give paging its own state. | open |
+| 7 | QRY-044 skips the step on an `unset` permission; D-039 and spec 15 section 9.2 step 5 say ask first. It also skips on `local_only`, where TIR-006 and SEC-172 use a local model if assigned. It ignores the call class (query-only calls never prompt, spec 15 section 9.1). The 45 s prompt wait against QRY-006's 60 s is not handled. | open |
+| 8 | Spend. QRY-170 says the $0.40 path "needs a caller `budget_usd`", but QRY-040 clamps that to 0.10. QRY-162 gives synthesis its own 0.10, so it is unclear whether `budget_usd` reaches it, and whether `budgets.query.max_usd` (OPS-061) caps steps plus synthesis. Stage 12 and 5.1 let `conflicts.detection = llm` (a judge call, CFL-043) run at `auto` with allowance 0. Say how judge spend meets QRY-041. | open |
+| 9 | Markers. QRY-052 marks `rrf_k` 60 `[LIT]`; TIR-070 marks it `[CAL]`, and research 01 section 2.2 cites only a blog. `cold_start_queries` 100 is `[LIT]` "D-036 and research 05 6.3", which are a decision and a design proposal, not evidence. Use `[CAL]` for both. | open |
+| 10 | Cache key. `result_size` is missing from the key and from the excluded list, but conflict records for `result_size + slack` items are stored. The cloud permission is also missing. QRY-182 does not exclude results that carry `QRY_BUDGET_EXHAUSTED` or `QRY_CLOUD_NOT_PERMITTED`, so a degraded answer can outlive its cause. | open |
+| 11 | QRY-210 and QRY-211 name `log_query(record)` and `maybe_shadow(query_id, ranked_by_tier)`; spec 14 defines neither. `deeper_request` here uses `requery_window_s` (90 s) and "expand at level 2 or 3 ... on one of its items"; spec 14 section 3.2 uses `engagement_window_s` (600 s) and records the event on query A. The "its items" case cannot be known at query time. QRY-072 keeps no vectors, so the cosine arm of `reformulation` is impossible. | open |
+| 12 | Stage 6 cites spec 04 section 2.2, whose last paragraph still says the base pipeline is "`hybrid` followed by `rerank`". QRY-055 defines the pool through `tiers.t2.rerank_n`, so at T1, at `fast` or with no reranker the pool and floor are undefined, and the floor has no effect (M1 lists it). `tiers.t1.rrf_k` is a per-corpus key, so QRY-052 must say whose value applies across corpora. | open |
+| 13 | QRY-042 says `needs: budget`; QRY-095 gives `budget_usd`. QRY-095 also omits `no_communities`, a reason TIR-008 allows retrievers to return. | open |
+| 14 | `strict` and `withheld` get no requirement. Missing: where withheld claims leave the list (before `result_size`?), their effect on `contributed`, the evidence label numbers, the cache value, the answer input (QRY-163) and the log. | open |
+| 15 | Section 10.1 steps 3 and 7. Step 3 takes `result_size + slack` items "at most `conflicts.top_n`", which CFL-001 reads as the first N overall. Step 7 fills to the token budget with no `result_size` cap. Say what the token budget counts (conflicts, notices, `deeper`?). | open |
+| 16 | Section 5.1 `fast` row omits CFL-166's "unless the call names a level". | open |
+| 17 | M1. Spec 08 delivers `analyze`, collapse and `choose_document_date` in M2 (CFL-006, build steps 1 to 3). Spec 16 puts QRY-120 to QRY-161 (so QRY-123 and `doc_date`) in M1. Section 19 is silent on the M1 stand-in. Fix section 19 and the map. | open |
+
+### Should fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | QRY-041: build `Budget` as TIR-009 does, include `max_ms` and "ceiling 0 = none" (OPS-053), and name `OPS_QUERY_BUDGET_CAPPED`. | open |
+| 2 | QRY-064 (g) says "a `derived` candidate". Say `point`, and say which bar the report `artifact` candidates face. | open |
+| 3 | Stage 11 and 10.1 step 2 both run parent expansion. | open |
+| 4 | QRY-051 passes `as_of` through "version set"; spec 04's request has an `as_of` date plus `filters`. Say which. | open |
+| 5 | Configuration keys. `query.answer.check` needs its enum (`citations`, `nli`). The `related` values (k 5, 8 terms, 2 per source), the NLI 0.5, the 8,000 margin, the 4 characters per token and the 0.9 cap have no keys in section 18 or spec 12. | open |
+| 6 | QRY-212 returns bare `not_available`; MST-101 requires a prefixed code. | open |
+| 7 | QRY-079: the final list spans corpora, so say whose thresholds `low_score` and `small_gap` use. QRY-093 lists `rerank` as a stage "whose own candidate list held it", but it makes no list. | open |
+| 8 | QRY-186 and QRY-187: say whether cached conflict records are returned. Skipping analysis drops conflict flags (D-003, D-013). | open |
+| 9 | The closing heading "specs not yet written" is stale. | open |
+| 10 | Spec 14 cites "QRY section 6" twice; the signals are in section 7. | open |
+| 11 | Section 16 does not say a hidden and a missing corpus give the same error (COR-300). | open |
+| 12 | The `multi_phrasing` run in stage 6 is not signal-gated; it rests on caller phrasings. Say so against D-036. | open |
