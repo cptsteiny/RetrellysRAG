@@ -17,7 +17,7 @@ small and certain; otherwise leave it `open` here and say why.
 | 00 | 2026-11-16 | 4 | 9 | 2 of 4 must-fix fixed, 2 recorded for the owner (questions 15 and 27); 7 of 9 should-fix fixed, 1 part fixed, 1 recorded for the owner (question 29) |
 | 01 | 2026-11-16 | 8 | 13 | All 8 must-fix and all 13 should-fix findings fixed on 2026-11-16 |
 | 02 | 2026-11-16 | 10 | 17 | Findings recorded; all open |
-| 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 12 should-fix fixed or part fixed, 10 still open |
+| 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 21 of 22 should-fix fixed, 1 part fixed (keys for parser heuristics) |
 | 04 | 2026-11-16 | 10 | 19 | Findings recorded; all open |
 | 08 | 2026-11-16 | 9 | 17 | 7 of 9 must-fix fixed, 2 recorded for the owner (questions 25 and 26); all 17 should-fix fixed |
 
@@ -93,22 +93,22 @@ and owners, the milestone split, and the `[LIT]` figures spot-checked in researc
 | 3 | ING-045: "identifiers do not change" is wrong for chunk ids (the chunker version is part of `chunk_id`, ING-207, ING-208). Say "source and version identifiers". | Fixed: ING-045 |
 | 4 | Section 11 steps 2 and 5 do not say whether sections nest; define chunking sections as the text between consecutive headings. | Fixed: step 2 defines a chunking section as the run between consecutive headings |
 | 5 | ING-006 gives no notice code though MOD-075 cites "the notice of ING-006" (MOD-154 raises `MOD_EMBED_TRUNCATION`); ING-006 names no call to spec 09 (`pick_embedder`, MOD-070). | Fixed: ING-006 names `MOD_EMBED_TRUNCATION` and `pick_embedder` |
-| 6 | ING-153 against the layout extra row ("OCR of scanned pages"): say which applies when layout is on and OCR is not installed; define a PDF with some scanned pages and when `parse_status = partial` is set. | open |
+| 6 | ING-153 against the layout extra row ("OCR of scanned pages"): say which applies when layout is on and OCR is not installed; define a PDF with some scanned pages and when `parse_status = partial` is set. | Fixed: OCR comes from the `[ocr]` extra alone; a PDF with some scanned pages is `partial` (ING-153) |
 | 7 | ING-121 allows MIT, BSD, Apache-2.0, CC0; SEC-301 also allows ISC and PSF. Open point 1 plans `httpx`, which pulls in `certifi` (MPL-2.0, from the reviewer's own knowledge), against ING-122's MPL stance. | Part fixed: ING-121 now matches SEC-301. `certifi` is MPL-2.0 and `httpx` requires it (checked): owner question 24 |
 | 8 | ING-041: "at least 20" does not say what is counted and has no key. | Fixed: ING-041 says 20 sources; it still has no key |
-| 9 | ING-013 and section 4 step 5: a deleted single `file` root is "missing", so `unavailable` and never `removed`. Define it. | open |
-| 10 | ING-012: ownership is "the root declared first"; nothing says what happens when that root is removed or reordered. | open |
-| 11 | ING-032: a dry run for a URL without validators needs a full fetch, but the text allows only conditional requests. | open |
-| 12 | ING-290: no time estimate exists for a first run (ING-032 needs a previous run report). | open |
-| 13 | ING-274: "once a day" has no trigger when no daemon runs (MST-020). | open |
-| 14 | Section 8.3: no extension-to-`format_id` table and no `code:<language>` list; spec 05 relies on "source-code extensions of spec 03". | open |
-| 15 | ING-141: no escaping for `|` or newline inside cells; ING-144 gives no summary template, so output is not deterministic. | open |
-| 16 | ING-095: "affected chunks" is undefined; the step where the injection check runs is not named. | open |
+| 9 | ING-013 and section 4 step 5: a deleted single `file` root is "missing", so `unavailable` and never `removed`. Define it. | Fixed: a `file` root whose file is gone is `unavailable`; the user removes it with `document_remove` (ING-013) |
+| 10 | ING-012: ownership is "the root declared first"; nothing says what happens when that root is removed or reordered. | Fixed: ownership is evaluated at every sync; a change of owner is a move (ING-012) |
+| 11 | ING-032: a dry run for a URL without validators needs a full fetch, but the text allows only conditional requests. | Fixed: a URL with no stored validator is not fetched in a dry run and is reported `unchecked` (ING-032) |
+| 12 | ING-290: no time estimate exists for a first run (ING-032 needs a previous run report). | Fixed: a first run estimates from the bytes to read and the timing results (ING-290, MOD-064) |
+| 13 | ING-274: "once a day" has no trigger when no daemon runs (MST-020). | Fixed: the full pass runs when the last one is over a day old, at the end of a run, at server start and daily in the lease holder (ING-274) |
+| 14 | Section 8.3: no extension-to-`format_id` table and no `code:<language>` list; spec 05 relies on "source-code extensions of spec 03". | Fixed: ING-117 lists the extensions per `format_id` and per bundled grammar |
+| 15 | ING-141: no escaping for `|` or newline inside cells; ING-144 gives no summary template, so output is not deterministic. | Fixed: cell escaping (ING-141) and a fixed summary text (ING-144) |
+| 16 | ING-095: "affected chunks" is undefined; the step where the injection check runs is not named. | Fixed: ING-095 defines an affected chunk and names step 10 for the injection check |
 | 17 | Step 6 says "`pysbd` when installed" but `ingest.chunk.sentence_splitter` defaults to `builtin`. | Fixed: step 6 names the key |
-| 18 | `[CAL]` values with no key: ING-071 timeouts, the ING-041 minimum, ING-114 numbers, ING-172, ING-245, ING-251, ING-350. Numbers with no marker: ING-114 "minimum 5 pages" and "120 characters", ING-161 (1980, 0.1), ING-170 "120", ING-172 "200 / 5,000", ING-183 "64 / 50", ING-350 "100", "at most 10 %" in the key table. | Part fixed: the unmarked numbers now carry `[CAL]`. Keys for the `[CAL]` values that have none are still open |
+| 18 | `[CAL]` values with no key: ING-071 timeouts, the ING-041 minimum, ING-114 numbers, ING-172, ING-245, ING-251, ING-350. Numbers with no marker: ING-114 "minimum 5 pages" and "120 characters", ING-161 (1980, 0.1), ING-170 "120", ING-172 "200 / 5,000", ING-183 "64 / 50", ING-350 "100", "at most 10 %" in the key table. | Part fixed: the unmarked numbers carry `[CAL]`; the mass-removal minimum has a key (`ingest.sync.min_removed_for_guard`). Left: keys for the parser heuristics (ING-071, ING-114, ING-172, ING-245, ING-251, ING-350), to add when they are calibrated in the M1 plan |
 | 19 | `ingest.chunk.target_tokens` 350 is marked `[LIT]`, but research 04 section 4.1 calls its values starting points. Mark it `[CAL]`. | Fixed: 350 and 0 are `[CAL]` in specs 03 and 12 |
 | 20 | Header and section 22 omit specs 09, 07 and 13 as dependencies. | Fixed: header lists 07, 09, 13 |
-| 21 | ING-001, ING-200 and ING-333 are untestable as written. Suggested for ING-001: "In every document's events, `parse` starts before `scan`." For ING-200: "Fixture documents produce the expected chunk boundaries." | Part fixed: ING-001 and ING-200 reworded; ING-333 still open |
+| 21 | ING-001, ING-200 and ING-333 are untestable as written. Suggested for ING-001: "In every document's events, `parse` starts before `scan`." For ING-200: "Fixture documents produce the expected chunk boundaries." | Fixed: ING-001, ING-200 and ING-333 reworded |
 | 22 | ING-093: a `skipped_secret` file is a changed file on every sync, so it is parsed again each time. Record it as ING-046 does. | Fixed: ING-093 records the skip |
 
 ### Notes

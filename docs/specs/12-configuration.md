@@ -253,6 +253,7 @@ SQLite settings with no key are not configurable: `journal_mode` (`WAL`), `forei
 | `ingest.limits.max_file_bytes`, `.parse_timeout_s` | int | 104857600, 300 | U C | B | n |
 | `ingest.parse_workers`, `ingest.retries` | int | 0 (auto), 2 | U C | B | n |
 | `ingest.sync.on_removed`, `.max_removed_fraction` | enum `remove`, `report`; number | `remove`, 0.5 | U C | B | n |
+| `ingest.sync.min_removed_for_guard` | int | 20 | U C | B | n |
 | `ingest.url.max_bytes`, `.max_redirects`, `.min_refetch_minutes` | int | 52428800, 5, 60 | U C | B | n |
 | `ingest.url.allow_private`, `ingest.url.user_agent` | bool, text | false, `RetrellysRAG/<version>` | U C | B | n |
 | `ingest.git.max_history_commits` | int | 20000 | U C | B | n |
