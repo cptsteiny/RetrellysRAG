@@ -17,6 +17,7 @@ small and certain; otherwise leave it `open` here and say why.
 | 00 | 2026-11-16 | 4 | 9 | 2 of 4 must-fix fixed, 2 recorded for the owner (questions 15 and 27); 7 of 9 should-fix fixed, 1 part fixed, 1 recorded for the owner (question 29) |
 | 01 | 2026-11-16 | 8 | 13 | All 8 must-fix and all 13 should-fix findings fixed on 2026-11-16 |
 | 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 12 should-fix fixed or part fixed, 10 still open |
+| 04 | 2026-11-16 | 10 | 19 | Findings recorded; all open |
 | 08 | 2026-11-16 | 9 | 17 | 7 of 9 must-fix fixed, 2 recorded for the owner (questions 25 and 26); all 17 should-fix fixed |
 
 ## Spec 01 - data model and provenance
@@ -204,3 +205,56 @@ table of the specs README and the file list of master section 13 agree.
 - T4 against D-010: recorded as master open point 2 and owner question 28.
 - `model/` and `models/` in section 3.3 are easy to confuse. Open.
 
+## Spec 04 - retrieval tiers
+
+Reviewer: `spec-reviewer` on Sonnet, 2026-11-16. About 55 references checked.
+Clean: switch names, tiers, cost classes and roles match master 6.1, 6.2, 6.3 and
+7; D-011, D-012, D-022, D-042 and the lazy defaults agree; no placeholder words;
+licences are fine (spaCy `en_core_web_lg` MIT, `graspologic-native` MIT, NetworkX
+BSD-3, GPL Leiden tools excluded); configuration defaults and types match spec 12
+section 5.
+
+### Must fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | Section 2.1 `Candidate`: `unit` has no value for the transient `derived` points of TIR-180 and TIR-240, and the structure has no `text`, `derived_kind` or `grounding` (MST-080, QRY-064 g). The points cannot be returned as written. Add a `point` unit with those fields. | open |
+| 2 | TIR-201: several `entity` or `relation` artifacts from one chunk and one generator get the same `artifact_id` (master section 5: kind, inputs, generator), which DAT-146 and DAT-165 forbid. Add the entity or relation key to the derivation, or store one artifact per chunk. | open |
+| 3 | TIR-001, TIR-021, TIR-233: "only artifacts with status `valid`" and "stale artifacts are not returned" contradict DAT-164, which returns stale ones when `query.stale_derived = flag`. | open |
+| 4 | TIR-003 "never returns more than `k`" contradicts TIR-040 "returns every document" for a corpus that fits the budget. Add an exception. | open |
+| 5 | Section 14: `tiers.t5.merge.*` and `tiers.t4.diagnostics.*` have no sub-key names, here or in spec 12. Values with no key: the 0.5 rerank gate (TIR-186), follow-up weight 0.5 (TIR-245), 8,000-token map batches (8.5 step 6, 9.5 step 2), the 0.05 alpha step (TIR-072), the 5-word predicate limit (9.1), the 4-token n-gram (8.3). "Entity rules version" in `graph_fp` (2.4, TIR-153) is undefined. Spec 07 says "a key that changes what an index holds marks that asset stale (spec 04)", but this file never says which keys. | open |
+| 6 | Consent: TIR-120 to TIR-123, TIR-203 and TIR-232 never name `request_consent`, `origin` (`lazy_promotion`, `regeneration`, `ingestion_handoff`) or `mode` (`lazy`, `eager`). OPS-037 covers a request only with those values, and OPS-030 needs a `consent_ref`. TIR-006's cloud check duplicates step 2 of spec 13's consent procedure. | open |
+| 7 | TIR-005: `Budget` "zero LLM values forbid LLM calls", but OPS-053 says a cap of 0 means no cap, and OPS-061 takes the smaller of the caller's budget and the ceilings. Define the conversion. `max_ms` has no behaviour except in TIR-092 and TIR-174. | open |
+| 8 | Interfaces others expect are missing. Spec 06 (table in its section 4) has T3 `cpu-heavy` for a local `prefix` model, but TIR-114 gives only `paid` or `delegated`. The spec 06 probe runs "spec 04's community routine on the sample graph" with different seeds, and no such callable exists. `deeper` entries (TIR-005, `RetrieverResult`) need the QRY-095 fields and reason codes. | open |
+| 9 | Milestones: TIR-231 (community key) is M6 in the spec 16 map, but TIR-173 and the `community` node use it in M5. TIR-062 (embedder backfill) is M3 in section 15 and M1 in the map. TIR-101 (LLM phrasings) is M4 in section 15 and M2 in the map. Section 5.3 step 1 uses TIR-272, which is M3 in the map. | open |
+| 10 | `[LIT]` claims the research does not support. TIR-090: "MiniLM-class ... about 1.1 s for 20 pairs"; research 03 section 5.2 gives about 1.1 s for jina-reranker-v1-tiny-en, extrapolated, and about 0.75 s for MiniLM-L6. TIR-056: static query embedding "well under a second `[LIT]`" is marked as an estimate in research 03 section 3.4. | open |
+
+### Should fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | TIR-160: damping 0.85 and tolerance 1e-6 are the benchmark's settings (research 04 section 8.4), not evidence. TIR-070 `rrf_k` rests on a blog source. Batch sizes 32 and 16 (5.3 step 4) are benchmark setup. TIR-163's 300 MB and 100 MB are measured or unverified figures. Relabel `[CAL]` or say "measured setting". | open |
+| 2 | TIR-171 cites 15 s at resolution 0.01, but TIR-172 uses graph density, which is far lower. | open |
+| 3 | TIR-056, TIR-163, TIR-151, TIR-112 and TIR-052 state measurements, not requirements: write "median at most X `[CAL]` on the reference CPU (measured Y `[LIT]`)". TIR-192, TIR-280, TIR-282 and TIR-241 are untestable: give each a checkable form. | open |
+| 4 | TIR-105: no field names, "overlap" has no denominator, and `dense_spread` (spec 05 section 7.1) is missing. Say it is always computed whatever `query.weak_result_signals` is (QRY-071). | open |
+| 5 | Notice codes are missing for TIR-006, 014, 015, 016 and 092. Abstain and reason-code vocabularies (`error`, `no_match`, `no_seed`, `none_relevant`, `no_communities`) have no list. | open |
+| 6 | TIR-014 returns reports "as `derived` candidates", but TIR-240 says `artifact`. | open |
+| 7 | Index text is undefined for `entity`, `relation` and `community_report` artifacts (TIR-220, 9.5, STO-096). Who writes their keyword rows and vectors on acceptance is not stated. | open |
+| 8 | No job builds keyword rows when `index.lexical` turns on (T0 to T1, ESC-021). Reference `rebuild_keyword_index` (STO-283) in TIR-028. TIR-028 also lacks a table of unit, cost class and priority per job. | open |
+| 9 | TIR-052 and TIR-055 say "chunks", but artifact rows share the index (STO-096). Say whether artifacts count toward `lexical_k` and `dense_k`. | open |
+| 10 | TIR-152: "worker runs `graph_update` at idle" has no trigger, because TIR-026 says lazy switches name nothing. TIR-174 "after a full build" is undefined for a partial lazy graph. | open |
+| 11 | TIR-027: line 1 repeats the path and symbol that the index header already holds for code (ING-244, ING-241). | open |
+| 12 | Section 8.1: sentence nodes all share `ref = chunk_seq`, so the "upserts" of TIR-150 have no key. Spec 03 step 6 says sentence splitting "is used nowhere else". The splitter is unnamed. | open |
+| 13 | TIR-063: say whether the re-embed list also applies to a `building` space. | open |
+| 14 | TIR-100 reranks inside `multi_phrasing`, which overlaps QRY-056's joint rerank (D-032). | open |
+| 15 | TIR-110 says "as MOD-024 requires for all providers", but MOD-024 covers `work_submit` only. The 50% figure is stated twice. | open |
+| 16 | TIR-030 lacks `outcome` (MST-110). The MST-065 rule (a figure chunk with no caption is never returned) is not stated for retrievers. | open |
+| 17 | The row of 2.4 ("old one tombstoned") disagrees with TIR-234's 7-day grace. | open |
+| 18 | The header omits D-006, D-010, D-020, D-032, D-036 and D-039. | open |
+| 19 | Jaro-Winkler has no named library or licence. | open |
+
+### Notes
+
+- The master 6.2 switch `query.weak_result_signals` is absent from section 2.2. Spec 05 owns it.
+- TIR-186's 0.5 rerank bar differs from QRY-064's 0.05. Probably intended.
+- TIR-240's 19% against 96% figure is the 8B result in Han et al. Add that qualifier.
