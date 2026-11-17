@@ -352,7 +352,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | QRY | 041 | 049 | M4 | paid steps |
 | QRY | 050 | 053 | M1 | embed once; fusion; weight clamp |
 | QRY | 054 | 054 | M2 | `as_of` selection |
-| QRY | 055 | 055 | M1 | pool and floor |
+| QRY | 055 | 055 | M2 | pool and floor (exist only with a rerank) |
 | QRY | 056 | 058 | M2 | joint rerank |
 | QRY | 059 | 072 | M1 | relevance bar; raw signals |
 | QRY | 073 | 074 | M2 | firing rule |
@@ -365,7 +365,11 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | QRY | 093 | 096 | M1 | `found_by`; `ranked_by_tier`; `deeper` |
 | QRY | 097 | 109 | M2 | named steps |
 | QRY | 110 | 119 | M5 | linked groups |
-| QRY | 120 | 161 | M1 | packaging; paging; envelope; session; caller answer path |
+| QRY | 120 | 122 | M1 | packaging; paging |
+| QRY | 123 | 123 | M2 | near-duplicate collapse |
+| QRY | 124 | 127 | M1 | forms; envelope; content notice |
+| QRY | 128 | 128 | M2 | `strict` and `withheld` |
+| QRY | 129 | 161 | M1 | session; caller answer path |
 | QRY | 162 | 179 | M4 | synthesis |
 | QRY | 180 | 185 | M1 | exact-match cache |
 | QRY | 186 | 189 | M3 | semantic cache |

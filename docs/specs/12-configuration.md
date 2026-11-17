@@ -345,7 +345,7 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `query.fusion.min_per_corpus` | int | 3 | U | A | y |
 | `query.relevance.min_rerank_prob`, `.bm25_ratio`, `.dense_ratio` | number | 0.05, 0.3, 0.8 | U | A | y |
 | `query.relevance.walk_top` | int | 10 | U | A | y |
-| `query.signals.cold_start_queries` | int | 100 `[LIT]` | U | A | y |
+| `query.signals.cold_start_queries` | int | 100 | U | A | y |
 | `query.signals.cold_top_rerank`, `.fire_percentile` | number | 0.10, 0.10 | U | A | y |
 | `query.signals.history_size` | int | 1000 | U | A | y |
 | `query.confidence.min_items`, `.min_coverage` | int, number | 2, 0.5 | U | A | y |
@@ -356,8 +356,12 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `query.package.slack`, `.min_item_tokens` | int | 4, 80 | U | A | y |
 | `query.answer.max_usd` | number | 0.10 | U | A | y |
 | `query.answer.max_items`, `.max_input_tokens`, `.check_ms` | int | 12, 12000, 2000 | U | A | y |
-| `query.answer.check` | enum `citations`, other values per QRY-167 | `citations` | U | A | y |
-| `query.answer.unsupported` | enum per QRY-168 | `drop` | U | A | y |
+| `query.answer.check` | enum `citations`, `nli` | `citations` | U | A | y |
+| `query.answer.unsupported` | enum `drop`, `flag` | `drop` | U | A | y |
+| `query.answer.nli_min_entailment` | number | 0.5 | U | A | y |
+| `query.answer.context_margin_tokens`, `query.package.chars_per_token` | int | 8000, 4 | U | A | y |
+| `query.related.k`, `.terms`, `.per_source_max` | int | 5, 8, 2 | U | A | y |
+| `query.shape.llm_max_confidence` | number | 0.9 | U | A | y |
 | `query.cache.enabled`, `.semantic` | bool | true, false | U | A | n |
 | `query.cache.memory_entries`, `.ttl_hours`, `.max_rows` | int | 256, 24, 2000 | U | A | n |
 | `query.cache.semantic_min_cosine`, `.semantic_min_overlap` | number | 0.95, 0.8 | U | A | n |

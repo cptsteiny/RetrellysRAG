@@ -33,7 +33,7 @@ with the reviewer.
 4. Run the mechanical check below after every round of edits and commit.
 5. When every file is reviewed and fixed, set each status to `in review` in
    `docs/specs/README.md` and present the specification with the owner questions
-   (33 so far).
+   (34 so far).
 
 ## How to work
 
@@ -81,7 +81,7 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 | `02-storage.md` | Drafted and revised (about 530 lines). Index ids for indexable artifacts (STO-108), `get_vectors`, graph generation (STO-154), relocation (STO-155), tables for `llm_cache`, `result_cache`, golden queries, `eval_records`, `link_suggestions`, `secret_findings`; `secure_delete`; `kind` on pending approvals. Left: open points 1, 6 and 8 need tests at M0 or M1; 4 waits on spec 12; 9 on spec 11. | Reviewed 2026-11-16; all must-fix findings fixed (by `spec-writer`); platform claims to test in the M0 plan (open point 10); owner question 31 |
 | `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion; secret findings are stored per version (ING-094). | Reviewed 2026-11-16; findings fixed except keys for parser heuristics (M1 plan); owner questions 23 and 24 |
 | `04-retrieval-tiers.md` | Drafted on Opus (about 575 lines). Seven of nine open points settled. Left: the switch key form (spec 12), unmeasured defaults. | Reviewed 2026-11-16; all findings fixed (by `spec-writer`); owner question 32 |
-| `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the Snowball stop-word list (the site's licence is 3-clause BSD; read the list file itself before bundling), untested thresholds. `found_by`, `ranked_by_tier` and the signal fields were compared with spec 14 sections 1.1, 2.1 and 4 on 2026-11-16 and agree. | Reviewer pass |
+| `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the Snowball stop-word list (the site's licence is 3-clause BSD; read the list file itself before bundling), untested thresholds. `found_by`, `ranked_by_tier` and the signal fields were compared with spec 14 sections 1.1, 2.1 and 4 on 2026-11-16 and agree. | Reviewed 2026-11-16; all must-fix findings fixed (by `spec-writer`); owner question 34 |
 | `06-escalation-and-diagnostics.md` | Drafted on Opus (about 475 lines). Eight open points settled. Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewer pass |
 | `07-corpora-and-subscriptions.md` | Drafted (about 565 lines). Six open points settled. Since specs 10 and 15: an access action for every tool (section 13), `set_cloud_permission`, security keys written by `config` only, profiles written by the CLI only. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewed 2026-11-16; all findings fixed (by `spec-writer`); owner question 33 |
 | `08-conflict-resolution.md` | Drafted and revised. Names the `nli` default by reference to spec 09. | Reviewed 2026-11-16; findings fixed or sent to the owner (questions 25, 26, 27) |
@@ -295,6 +295,18 @@ the stated reading until the owner decides.
     (c) An import that replaces a corpus keeps its cloud permission; an
     import that creates one starts at `unset`. Recommendation: confirm all
     three.
+
+34. **Confirmations from spec 05** (its open points 10 and 12, and QRY-080).
+    (a) The minimum share per corpus (D-015) is applied in the rerank pool,
+    so at T0, T1 and depth `fast`, where nothing is reranked, there is no
+    pool and no floor; the alternative reorders a fused list against D-032.
+    (b) The conflict judge spends from the per-query ceiling under its own
+    consent (CFL-043), not from the step allowance, so a corpus's standing
+    consent works at depth `auto`. (c) With weak-result signals off,
+    confidence is `strong` or `none` only. (d) `conflicts.top_n` is 10 while
+    a first page considers up to 12 candidates (8 plus slack 4), so two may
+    go unanalysed; raising the default to 12 fixes it. Recommendation:
+    confirm (a) to (c) and make the change in (d).
 
 ## Briefs for the remaining files
 

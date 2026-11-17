@@ -20,7 +20,7 @@ Each retriever implements the `Retriever` `Protocol` (MST-040): `name`, `tier`, 
 
 | Structure | Fields |
 |---|---|
-| `RetrievalRequest` | `corpus_uid`; `query` (text); `phrasings` (list, may be empty); `query_vectors` (model fingerprint to vector; spec 05 embeds once per model, D-032); `seeds` (list of `Seed`); `k` (candidates wanted); `budget` (`Budget`); `filters` (resolved by storage into an allowed `chunk_seq` set, STO-095); `as_of` (MST-200); `explain` (bool) |
+| `RetrievalRequest` | `corpus_uid`; `query` (text); `phrasings` (list, may be empty); `query_vectors` (model fingerprint to vector; spec 05 embeds once per model, D-032); `seeds` (list of `Seed`); `k` (candidates wanted); `budget` (`Budget`); `filters` (resolved by storage into an allowed `chunk_seq` set, STO-095; the entry `source_versions` holds the allowed `source_version_id` set that spec 05 passes with `as_of`, QRY-051); `as_of` (MST-200); `explain` (bool) |
 | `Seed` | `name`, `type` (optional), `weight`, `origin_corpus` (null for this corpus; another corpus only inside a linked group, spec 07) |
 | `Budget` | `max_llm_calls`, `max_usd`, `max_ms` (TIR-094), `token_budget` (output size for spans); finite values only; 0 forbids that spend (TIR-009) |
 | `Candidate` | `unit` (`chunk`, `section`, `document`, `artifact`, `point`); `chunk_id` or `artifact_id` (neither for a `point`); for spans, `source_version_id`, `chunk_ids` in order and `tokens`; for `artifact` and `point`: `derived_kind` (the artifact kind, or `community_point` or `global_point`), `text` (the statement of a `point`), `grounding` (cited `chunk_id`s with character ranges, MST-080) and `verification` (`valid` or `stale`, DAT-164); `scores` (stage name to value); `rank`; `tier`; `switch`; `retriever` |
@@ -86,7 +86,7 @@ Each retriever implements the `Retriever` `Protocol` (MST-040): `name`, `tier`, 
 | `global_search` | `query.global_search` | T5 | 9.5 | `paid` |
 | `follow_ups` | `query.follow_ups` | T5 | 9.6 | `paid` |
 
-The base pipeline that always runs (D-036) is `scan` for a T0 corpus and `hybrid` followed by `rerank` when `rerank.enabled` is on for any other corpus. Every other retriever adds candidates that spec 05 fuses with the base results (MST-012). The T2 switch `query.weak_result_signals` is owned by spec 05; this file only supplies the scores it reads (TIR-105).
+The base pipeline that always runs (D-036) is `scan` for a T0 corpus and `hybrid` for any other corpus; the one rerank is spec 05's joint stage (QRY-056). Every other retriever adds candidates that spec 05 fuses with the base results (MST-012). The T2 switch `query.weak_result_signals` is owned by spec 05; this file only supplies the scores it reads (TIR-105).
 
 ### 2.3 Degradation (MOD-003)
 
@@ -257,7 +257,7 @@ T2 builds nothing (no lazy or eager variant).
 
 | ID | Requirement |
 |---|---|
-| TIR-105 | `RetrievalStats` carries, per corpus and query, these fields (null when the list is absent or too short): `bm25_top`, `bm25_second`; `dense_top`, `dense_second` (cosine); `dense_spread` (standard deviation of the 10 highest dense cosines, spec 05 section 7.1); `lex_dense_overlap` (chunks in both top-10 lists divided by the length of the shorter of the two lists, at most 10; null when either list is empty); `fused_top`, `fused_second`; `rerank_top`, `rerank_second` (probabilities) and `rerank_top5_mean`; `lexical_count`, `dense_count`, `fused_count`; `dense_coverage`. The lexical, dense and fused fields are delivered in M1 and the rerank fields in M2. The fields are always computed, whatever `query.weak_result_signals` is (QRY-071). Spec 05 turns them into weak-result signals and confidence; this file sets no thresholds on them. |
+| TIR-105 | `RetrievalStats` carries, per corpus and query, these fields (null when the list is absent or too short): `bm25_top`, `bm25_second`; `dense_top`, `dense_second` (cosine); `dense_spread` (standard deviation of the 10 highest dense cosines, spec 05 section 7.1); `lex_dense_overlap` (chunks in both top-10 lists divided by the length of the shorter of the two lists, at most 10; null when either list is empty); `fused_top`, `fused_second`; `rerank_top`, `rerank_second` (probabilities) and `rerank_top5_mean`; `lexical_count`, `dense_count`, `fused_count`; `dense_coverage`. The lexical, dense and fused fields are delivered in M1 and the rerank fields in M2. The fields are always computed, whatever `query.weak_result_signals` is (QRY-071). Spec 05 turns them into weak-result signals and confidence; this file sets no thresholds on them. No retriever fills the rerank fields: spec 05 computes them from the joint rerank (QRY-077). |
 
 ## 7. T3 Contextual
 

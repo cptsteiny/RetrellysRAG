@@ -97,7 +97,7 @@ This file is the external contract of the MCP server: the exact parameters, resu
 | `content_notice` | string | both | The standing instruction of spec 15 (MST-203, API-062) |
 | `answer` | `Answer` | answer mode | MST-089, section 6.4 |
 | `query` | object | `exp` | `shape` `{value, source, confidence, also}`, `depth`, `mode`, `steps_run` (corpus to list of steps, MST-089), `signals` (list of `SignalValue`, QRY-070), `spend` `{usd, llm_calls}`, `cache_status`, `latency_ms` (QRY-124) |
-| `ranked_by_tier` | object | `exp` | Corpus to tier to list of `ChunkId` (QRY-094) |
+| `ranked_by_tier` | object | `exp` | Corpus to tier to list of item ids: `ChunkId`, or `ArtifactId` for a base-list artifact (QRY-094) |
 | `trace`, `trace_truncated` | object, bool | explain | QRY-190, QRY-191 |
 
 ### 6.2 Evidence item
@@ -155,7 +155,7 @@ This file is the external contract of the MCP server: the exact parameters, resu
 | ID | Requirement |
 |---|---|
 | API-070 | A cursor is opaque to the caller. Internally it is base64url of a version byte, the tool name, a 16-hex hash of the call's other parameters, and the position. A cursor used with another tool or other parameters returns `API_CURSOR_INVALID`. |
-| API-071 | `search` cursors follow QRY-122: they hold `query_id`, offset and cache key, a later page comes from the result cache, and `QRY_CURSOR_EXPIRED` is returned when the entry is gone or any searched corpus's index epoch changed. With a cursor, `token_budget`, `form` and `task` may differ from the first call; every other given parameter must equal it. |
+| API-071 | `search` cursors follow QRY-122: they hold `query_id`, offset and cache key, a later page comes from the session's paging state (QRY-122, QRY-140), which does not depend on the result cache, and `QRY_CURSOR_EXPIRED` is returned when the entry is gone or any searched corpus's index epoch changed. With a cursor, `token_budget`, `form` and `task` may differ from the first call; every other given parameter must equal it. |
 | API-072 | Every other paged tool uses a keyset over (sort key, identifier), as ING-350 does for `document_list`: a row that exists throughout is neither repeated nor skipped, and an epoch change does not invalidate the cursor. A keyset cursor does not expire and survives a server restart. A page holds `limit` rows, fewer under API-051; the last page has `next_cursor` null. |
 
 ## 8. Jobs over the API
@@ -274,7 +274,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 
 ### 12.1 Query
 
-**`search`** (`query`; no approval; `free`, paid steps only within the allowance of QRY-040). Runs one query over the resolved subscriptions (QRY sections 2 to 13). Result: `EvidencePackage` (section 6). Errors: `QRY_NO_SUBSCRIPTIONS` (hint lists skipped entries, `corpus_list`, `subscribe`), `QRY_EMPTY_QUERY`, `QRY_QUERY_TOO_LONG`, `QRY_CORPUS_NOT_SUBSCRIBED` (also a hidden corpus), `QRY_INVALID_PARAMETER`, `QRY_STEP_UNKNOWN`, `QRY_CURSOR_EXPIRED`, `QRY_ALL_CORPORA_FAILED` (retryable).
+**`search`** (`query`; no approval; `free`, paid steps only within the allowance of QRY-040). Runs one query over the resolved subscriptions (QRY sections 2 to 13). Result: `EvidencePackage` (section 6). Errors: `QRY_NO_SUBSCRIPTIONS` (hint lists skipped entries, `corpus_list`, `subscribe`), `QRY_EMPTY_QUERY`, `QRY_QUERY_TOO_LONG`, `QRY_CORPUS_NOT_SUBSCRIBED` (visible, not subscribed), `COR_CORPUS_NOT_FOUND` (missing or hidden), `QRY_INVALID_PARAMETER`, `QRY_STEP_UNKNOWN`, `QRY_CURSOR_EXPIRED`, `QRY_ALL_CORPORA_FAILED` (retryable).
 | Parameter | Type | Req | Default | Meaning or constraint |
 |---|---|---|---|---|
 | `query` | string, at most `query.max_query_chars` (2,000 `[CAL]`) | yes, unless `cursor` | - | QRY-012 |
