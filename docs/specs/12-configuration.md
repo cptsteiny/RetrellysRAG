@@ -297,7 +297,7 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `tiers.t0.max_corpus_tokens`, `.whole_document_max_tokens` | int | 200000 `[LIT]`, 4000 | U C | B | y |
 | `tiers.t1.field_weights` | table | heading 2.0, header 1.0, prefix 1.0, body 1.0, ident 0.5 | U C | B | y |
 | `tiers.t1.max_query_terms`, `.lexical_k`, `.dense_k`, `.fused_k` | int | 32, 50, 50, 50 | U C | B | y |
-| `tiers.t1.rrf_k`, `.rrf_weights` | int, table | 60 `[LIT]` (research 01, section 2.2), 1.0 each | U C | B | y |
+| `tiers.t1.rrf_k`, `.rrf_weights` | int, table | 60, 1.0 each | U C | B | y |
 | `tiers.t1.convex_alpha` | number | written by calibration | C | P (`fusion_calibrate`) | y |
 | `tiers.t1.convex_min_labels`, `.embed_write_batch` | int | 20, 256 | U C | B | y, n |
 | `tiers.t1.embed_priority` | enum `background`, `normal` | `background` | U C | B | n |
@@ -313,15 +313,18 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `tiers.t4.ident_min_len`, `.ident_max_df_share`, `.alias_jw`, `.hub_max_df_share` | int, number, number, number | 3, 0.01, 0.95, 0.05 | U C | B | y |
 | `tiers.t4.build_batch`, `.walk_k`, `.passage_seed_k` | int | 512, 30, 5 | U C | B | y |
 | `tiers.t4.passage_seed_weight` | number | 0.05 | U C | B | y |
-| `tiers.t4.ppr_damping`, `.ppr_tol`, `.ppr_max_iter` | number, number, int | 0.85 `[LIT]`, 1e-6 `[LIT]`, 50 | U C | B | y |
+| `tiers.t4.ppr_damping`, `.ppr_tol`, `.ppr_max_iter` | number, number, int | 0.85, 1e-6, 50 | U C | B | y |
 | `tiers.t4.resolution_factor`, `.recompute_change_share` | number | 1.0, 0.1 | U C | B | y |
 | `tiers.t4.split_min_members`, `.max_levels`, `.community_time_budget_s` | int | 200, 3, 900 | U C | B | y |
 | `tiers.t4.relevance_gate` | enum `llm`, `rerank` | `llm` | U C | B | y |
 | `tiers.t4.pass_chunks`, `.pass_chunks_per_community`, `.pass_zero_streak`, `.pass_test_budget`, `.map_max_chunks` | int | 100, 3, 3, 50, 30 | U C | B | y |
-| `tiers.t4.diagnostics.*` | number | TIR-191 values | U C | B | n |
+| `tiers.t4.diagnostics.min_entities_per_chunk`, `.max_empty_chunk_share`, `.min_largest_component_share`, `.hub_entity_share`, `.hub_mention_share`, `.max_level0_share`, `.max_singleton_share` | number | 0.5, 0.5, 0.2, 0.01, 0.5, 0.5, 0.8 | U C | B | n |
+| `tiers.t1.alpha_step`, `tiers.t4.rerank_gate_prob`, `tiers.t5.follow_up_weight` | number | 0.05, 0.5, 0.5 | U C | B | y |
+| `tiers.t4.seed_ngram_max`, `tiers.t4.map_batch_tokens`, `tiers.t5.map_batch_tokens`, `tiers.t5.predicate_max_words` | int | 4, 8000, 8000, 5 | U C | B | y |
 | `tiers.t5.entity_types` | list | spec 04 section 9.1 | U C | B | y |
 | `tiers.t5.max_entities`, `.max_relations`, `.gleaning_rounds` | int | 20, 30, 0 | U C | B | y |
-| `tiers.t5.merge.*` | number, int | spec 04 section 9.2 values | U C | B | y |
+| `tiers.t5.merge.block_token_df_share`, `.block_min_cosine`, `.accept_jw`, `.reject_jw`, `.reject_cosine` | number | 0.01, 0.85, 0.97, 0.6, 0.7 | U C | B | y |
+| `tiers.t5.merge.block_nearest_k`, `.block_max_pairs`, `.adjudicate_batch` | int | 5, 50, 10 | U C | B | y |
 | `tiers.t5.relation_weight` | number | 1.0 | U C | B | y |
 | `tiers.t5.report_input_max_tokens`, `.report_orphan_grace_days` | int | 8000, 7 | U C | B | y, n |
 | `tiers.t5.select_min_rating`, `.global_max_reports`, `.reduce_max_tokens`, `.follow_ups_max` | int | 5, 30, 8000, 3 | U C | B | y |

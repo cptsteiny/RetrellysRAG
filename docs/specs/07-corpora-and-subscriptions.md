@@ -116,7 +116,7 @@ The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_a
 | `tiers.tier` | 04, 06 | `T1` | yes | `tier_set` | Per spec 06 (consent when costly) |
 | `tiers.switches."<name>"` (names of master 6.2; spelling of spec 04, section 14) | 04 | per tier preset | yes | `tier_set` | Per spec 04 index builds |
 | `tiers.pin` | 06 | none | no | `tier_pin` | None |
-| `tiers.t0.*` to `tiers.t5.*`, `tiers.lazy.*`, `tiers.cache.*` (the tuning keys of spec 04, section 14) | 04 | the user-level value | yes, except the build, scheduling and cache keys spec 12 marks `n` | `corpus_configure` | Per spec 04: a key that changes what an index holds marks that asset stale (MST-121) |
+| `tiers.t0.*` to `tiers.t5.*`, `tiers.lazy.*`, `tiers.cache.*` (the tuning keys of spec 04, section 14) | 04 | the user-level value | yes, except the build, scheduling and cache keys spec 12 marks `n` | `corpus_configure` | A key that changes what an index holds marks that asset stale (MST-121); spec 04 lists the keys (TIR-154) |
 | `tiers.t1.convex_alpha` | 04 | written by calibration | yes | Spec 04's `fusion_calibrate` (TIR-072) | None |
 | `escalation.mode` and other `escalation.*` | 06 | `auto` | no | `corpus_configure` | None |
 | `ingest.sources` | 03 | empty | no | `ingest`, `corpus_configure` | None until a sync (which raises the epoch) |

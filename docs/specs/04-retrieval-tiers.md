@@ -4,7 +4,7 @@
 |---|---|
 | Status | draft |
 | Last changed | 2026-11-16 |
-| Implements decisions | D-011, D-012, D-022, D-042; tier parts of D-033 (adaptive embedder, backfill) |
+| Implements decisions | D-011, D-012, D-022, D-042; tier parts of D-033 (adaptive embedder, backfill); observes D-006, D-010, D-020, D-032, D-036, D-039 |
 | Requirement prefix | `TIR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `09-models-and-providers.md`; interfaces to 05, 06, 07, 08, 13, 14, 15 (section 15) |
 
@@ -22,18 +22,45 @@ Each retriever implements the `Retriever` `Protocol` (MST-040): `name`, `tier`, 
 |---|---|
 | `RetrievalRequest` | `corpus_uid`; `query` (text); `phrasings` (list, may be empty); `query_vectors` (model fingerprint to vector; spec 05 embeds once per model, D-032); `seeds` (list of `Seed`); `k` (candidates wanted); `budget` (`Budget`); `filters` (resolved by storage into an allowed `chunk_seq` set, STO-095); `as_of` (MST-200); `explain` (bool) |
 | `Seed` | `name`, `type` (optional), `weight`, `origin_corpus` (null for this corpus; another corpus only inside a linked group, spec 07) |
-| `Budget` | `max_llm_calls`, `max_usd`, `max_ms`, `token_budget` (output size for spans); zero LLM values forbid LLM calls |
-| `Candidate` | `unit` (`chunk`, `section`, `document`, `artifact`); `chunk_id` or `artifact_id`; for spans, `source_version_id`, `chunk_ids` in order and `tokens`; `scores` (stage name to value); `rank`; `tier`; `switch`; `retriever` |
-| `RetrieverResult` | `candidates`; `abstained` and `abstain_reason`; `stats` (`RetrievalStats`, 6.3); `coverage` (asset name to share built); `cost` (input, output and cached tokens, USD, ms); `notices` (MST-201); `deeper` (steps not run and what each needs, MST-084) |
+| `Budget` | `max_llm_calls`, `max_usd`, `max_ms` (TIR-094), `token_budget` (output size for spans); finite values only; 0 forbids that spend (TIR-009) |
+| `Candidate` | `unit` (`chunk`, `section`, `document`, `artifact`, `point`); `chunk_id` or `artifact_id` (neither for a `point`); for spans, `source_version_id`, `chunk_ids` in order and `tokens`; for `artifact` and `point`: `derived_kind` (the artifact kind, or `community_point` or `global_point`), `text` (the statement of a `point`), `grounding` (cited `chunk_id`s with character ranges, MST-080) and `verification` (`valid` or `stale`, DAT-164); `scores` (stage name to value); `rank`; `tier`; `switch`; `retriever` |
+| `RetrieverResult` | `candidates`; `abstained` and `abstain_reason` (TIR-008); `stats` (`RetrievalStats`, 6.3); `coverage` (asset name to share built); `cost` (input, output and cached tokens, USD, ms); `notices` (MST-201); `deeper` (entries with the QRY-095 fields `step`, `corpus`, `tier`, `reason`, `needs` and an estimate, MST-084) |
 
 | ID | Requirement |
 |---|---|
-| TIR-001 | Every retriever returns candidates referencing only chunks that are indexed (DAT-012) under the request's `as_of` and filters, and only artifacts with status `valid`. |
+| TIR-001 | Every retriever returns candidates referencing only chunks that are indexed (DAT-012) under the request's `as_of` and filters, and only artifacts with status `valid`; a `stale` artifact is returned only when `query.stale_derived = flag`, with `verification = stale` (DAT-164); a tombstoned artifact is never returned. A figure chunk with no caption and no valid `figure_description` artifact is never returned (MST-065). |
 | TIR-002 | Every candidate carries the tier and switch that produced it and the score of every stage it passed, so spec 05 can report the contributing tier (D-036) and explain mode can show stages (MST-024). |
-| TIR-003 | A retriever never returns more than `k` candidates and never fails a query: an error inside it becomes an empty, `abstained` result with reason `error` and a notice (MST-013, MST-102). |
-| TIR-004 | A retriever runs only when the corpus's switches allow it (MST-074). `available` reports `false` with a reason code when its switch is off, its asset is not built, or its model is missing. |
-| TIR-005 | A retriever whose `cost_class` is `paid` or `delegated` makes no LLM call unless `budget` allows it; it computes its worst-case cost first and refuses when that exceeds the budget, adding a `deeper` entry instead (MST-014). |
-| TIR-006 | Before any LLM step sends corpus text to a cloud provider, the retriever or job checks the corpus's cloud permission through spec 15. `local_only` uses a local model if one is assigned, else degrades (TIR-012); `unset` pauses an index job for the D-039 prompt and skips a query-time step with a notice. All document text sent to a model is wrapped in the untrusted-content envelope (MST-086). |
+| TIR-003 | A retriever never returns more than `k` candidates, except `scan` when the whole corpus fits the budget (TIR-040), and never fails a query: an error inside it becomes an empty, `abstained` result with reason `error` and a notice (MST-013, MST-102). |
+| TIR-004 | A retriever runs only when the corpus's switches allow it (MST-074). `available` reports `false` with a reason code of TIR-008 when its switch is off, its asset is not built, or its model is missing. |
+| TIR-005 | A retriever whose `cost_class` is `paid` or `delegated` makes no LLM call unless `budget` allows it; it computes its worst-case cost first and refuses when that exceeds the budget, adding a `deeper` entry with reason `budget` instead (MST-014). Jobs are not governed by `Budget`; they go through `request_consent` (TIR-007). |
+| TIR-006 | Before a query-time step sends corpus text to a cloud provider, the retriever calls spec 15's `check_cloud` for the corpus (text-bearing call). On `refused` or `skipped_unset` the step is skipped with notice `TIR_CLOUD_NOT_PERMITTED` and a `deeper` entry with reason `permission`; a `local_only` corpus uses a local model if the role is assigned to one, else degrades (TIR-012 to TIR-016). For a job, the same check is step 2 of spec 13's consent procedure (TIR-007) and is not repeated. All document text sent to a model is wrapped in the untrusted-content envelope (MST-086). |
+| TIR-007 | A job of TIR-028 whose cost class is `paid`, `delegated` or `cpu-heavy` starts only through spec 13's `request_consent` (section 4, OPS-030) with `operation` = the job name, `corpus`, `cost_class`, the job's estimate and the `origin` and `mode` of the table below; the job carries the returned `consent_ref`. On `pending` the job is enqueued `paused` (STO-160) and lazy work adds notice `TIR_LAZY_WORK_PENDING`; on `refused` nothing is enqueued and the role behaves as "not permitted" (TIR-012, TIR-014 to TIR-016). A standing budget covers only `mode = lazy` (OPS-037, OPS-038). Query-time steps do not use `request_consent`; they are checked by QRY-041 and OPS-061. This file defines no other consent path. |
+| TIR-008 | **Vocabularies.** Abstain reasons: `error`, `no_match`, `no_seed`, `none_relevant`. Availability reasons (TIR-004): `switch_off`, `asset_unbuilt`, `role_missing`, `permission` (the four QRY-095 reasons used here) and `no_communities`. Notice codes are those of the table below (MST-201). |
+| TIR-009 | A `Budget` holds finite numbers. Spec 05 builds it from the query's spend allowance (QRY-040) reduced by spec 13's ceilings (OPS-061); a ceiling of 0 means no ceiling (OPS-053) and is skipped, never taken as the minimum. A `max_usd` or `max_llm_calls` of 0 then forbids LLM calls, and a retriever never reads 0 as "no cap". A test builds a `Budget` from allowance 0.05 and ceiling 0 and expects 0.05, and from 0.05 and ceiling 0.02 and expects 0.02. |
+
+| Trigger | `origin` | `mode` |
+|---|---|---|
+| `lazy_promotion` enqueues `prefix`, `extract`, `community_reports` or `graph_update` (TIR-120, TIR-152, TIR-203, TIR-232) | `lazy_promotion` | `lazy` |
+| Regeneration of a stale or tombstoned artifact (TIR-123, TIR-233) | `regeneration` | the switch's mode, `lazy` or `eager` |
+| A switch set `eager` or a tier change: one job over every unit lacking the asset (TIR-122, TIR-203, TIR-232) | `user_call`, or `escalation` when spec 06 asked | `eager` |
+| Ingestion names a job for added chunks under an `eager` switch (TIR-026) | `ingestion_handoff` | `eager` |
+| `graph_rebuild` after a `ner` switch (TIR-153) | `user_call` | `one_off` |
+| `build_subset` (TIR-271) | `escalation` | `one_off` |
+
+| Notice code | Raised by |
+|---|---|
+| `TIR_DENSE_UNAVAILABLE`, `TIR_RERANK_UNAVAILABLE`, `TIR_PREFIX_UNAVAILABLE`, `TIR_NER_UNAVAILABLE` | TIR-010 to TIR-013 |
+| `TIR_SUMMARIZE_UNAVAILABLE`, `TIR_EXTRACT_UNAVAILABLE`, `TIR_QUERY_ASSIST_UNAVAILABLE` | TIR-014 to TIR-016 |
+| `TIR_CLOUD_NOT_PERMITTED` | TIR-006 |
+| `TIR_TIME_BUDGET` | TIR-094 |
+| `TIR_RERANK_PARTIAL` | TIR-092 |
+| `TIR_DENSE_PARTIAL` | TIR-057 |
+| `TIR_FUSION_UNCALIBRATED` | TIR-073 |
+| `TIR_T0_OVER_LIMIT` | TIR-041 |
+| `TIR_LAZY_WORK_PENDING` | TIR-007, TIR-121 |
+| `TIR_GRAPH_REBUILDING` | TIR-153 |
+| `TIR_COMMUNITIES_TIMEOUT` | TIR-174 |
+| `TIR_GRAPH_DEGENERATE` | TIR-191 |
 
 ### 2.2 Retrievers and switches
 
@@ -46,20 +73,20 @@ Each retriever implements the `Retriever` `Protocol` (MST-040): `name`, `tier`, 
 | `expand` (span primitive) | `retrieve.parent_expansion` | T1 | 5.5 | `free` |
 | `rerank` (stage over any pool) | `rerank.enabled` | T2 | 6.1 | `free` |
 | `multi_phrasing` | `query.multi_phrasing` | T2 | 6.2 | `free`; `paid` when phrasings are LLM-written |
-| context prefixes (index asset) | `enrich.context_prefix` | T3 | 7.1 | `paid` or `delegated` (build) |
+| context prefixes (index asset) | `enrich.context_prefix` | T3 | 7.1 | `paid` or `delegated` (build); `cpu-heavy` with a local `prefix` model |
 | `iterative` | `query.iterative` | T3 | 7.3 | `free`; `paid` with LLM hop queries |
 | entity graph (index asset) | `graph.entities` | T4 | 8.1, 8.2 | `cpu-heavy` (build) |
 | `graph_walk` | `graph.walk` | T4 | 8.3 | `free` |
 | communities (index asset) | `graph.communities` | T4 | 8.4 | `cpu-heavy` (build) |
 | `community_pass` | `query.community_pass` | T4 | 8.5 | `paid`; `free` with the rerank gate |
-| LLM extraction (index asset) | `graph.llm_extraction` | T5 | 9.1 | `paid` or `delegated` (build) |
+| LLM extraction (index asset) | `graph.llm_extraction` | T5 | 9.1 | `paid` or `delegated` (build); `cpu-heavy` with a local `extract` model |
 | entity merging (index asset) | `graph.entity_merging` | T5 | 9.2 | `free`; `paid` for adjudication |
 | `graph_walk` with relations | `graph.walk` with T5 graph | T5 | 9.3 | `free` |
-| community reports (artifacts) | `summaries.community_reports` | T5 | 9.4 | `paid` or `delegated` |
+| community reports (artifacts) | `summaries.community_reports` | T5 | 9.4 | `paid` or `delegated`; `cpu-heavy` with a local `summarize` model |
 | `global_search` | `query.global_search` | T5 | 9.5 | `paid` |
 | `follow_ups` | `query.follow_ups` | T5 | 9.6 | `paid` |
 
-The base pipeline that always runs (D-036) is `scan` for a T0 corpus and `hybrid` followed by `rerank` when `rerank.enabled` is on for any other corpus. Every other retriever adds candidates that spec 05 fuses with the base results (MST-012).
+The base pipeline that always runs (D-036) is `scan` for a T0 corpus and `hybrid` followed by `rerank` when `rerank.enabled` is on for any other corpus. Every other retriever adds candidates that spec 05 fuses with the base results (MST-012). The T2 switch `query.weak_result_signals` is owned by spec 05; this file only supplies the scores it reads (TIR-105).
 
 ### 2.3 Degradation (MOD-003)
 
@@ -69,9 +96,9 @@ The base pipeline that always runs (D-036) is `scan` for a T0 corpus and `hybrid
 | TIR-011 | `rerank` none or missing: the fused order stands, `rerank` scores are absent and the notice `TIR_RERANK_UNAVAILABLE` is added (MOD-173). |
 | TIR-012 | `prefix` none, missing or not permitted: no prefixes are written; index text has no prefix line; T3 queries run as T2 plus LLM-free iterative retrieval, with notice `TIR_PREFIX_UNAVAILABLE`. |
 | TIR-013 | `ner` none or missing: no new graph rows are built (notice `TIR_NER_UNAVAILABLE`). An existing graph keeps serving; query seeds then come from name lookup only (8.3, seed steps 2 to 4). |
-| TIR-014 | `summarize` none, missing or not permitted: the community pass uses the rerank gate (TIR-186); global search returns the best-matching valid reports as `derived` candidates without map-reduce; no report is written. Each case adds a notice. |
-| TIR-015 | `extract` none, missing or not permitted: no LLM extraction; the T5 graph stays at its T4 content and merging adjudication is skipped. |
-| TIR-016 | `query_assist` none, missing or not permitted: no phrasings are written, so `multi_phrasing` uses the caller's phrasings or the original query alone; iterative retrieval uses bridge terms; the community pass takes the query and its phrasings as sub-queries and uses the rerank gate (TIR-186); global search selects reports in match order without ratings; `follow_ups` is unavailable. Each case adds a notice. |
+| TIR-014 | `summarize` none, missing or not permitted: the community pass uses the rerank gate (TIR-186); global search returns the best-matching valid reports as `artifact` candidates without map-reduce; no report is written. Each case adds notice `TIR_SUMMARIZE_UNAVAILABLE`. |
+| TIR-015 | `extract` none, missing or not permitted: no LLM extraction; the T5 graph stays at its T4 content and merging adjudication is skipped. Each case adds notice `TIR_EXTRACT_UNAVAILABLE`. |
+| TIR-016 | `query_assist` none, missing or not permitted: no phrasings are written, so `multi_phrasing` uses the caller's phrasings or the original query alone; iterative retrieval uses bridge terms; the community pass takes the query and its phrasings as sub-queries and uses the rerank gate (TIR-186); global search selects reports in match order without ratings; `follow_ups` is unavailable. Each case adds notice `TIR_QUERY_ASSIST_UNAVAILABLE`. |
 
 ### 2.4 Asset fingerprints and staleness (MST-121)
 
@@ -80,16 +107,16 @@ The base pipeline that always runs (D-036) is `scan` for a T0 corpus and `hybrid
 | Keyword row | Index text fields (STO-093) | Index text changes (prefix written or dropped) | Row replaced in the same transaction |
 | Vector | Model fingerprint (MOD-240) and `index_text_sha256` (STO-102) | Either differs from the current one | Embed job replaces the row (TIR-063) |
 | Context prefix | `input_fingerprint` (spec 01) | A support or context chunk is lost (DAT-141) | Regenerated by lazy or eager rules (TIR-123) |
-| Graph rows of a chunk | `graph_fp`: `ner` model fingerprint, sentence splitter version, entity rules version | `graph_fp` differs | Rebuilt per chunk batch (TIR-153) |
+| Graph rows of a chunk | `graph_fp` (TIR-154) | `graph_fp` differs | Rebuilt per chunk batch (TIR-153) |
 | Communities | Graph generation, resolution rule version, seed | Recomputed by TIR-174 | Replaced as a whole |
 | T5 entity and relation artifacts | `input_fingerprint` | Chunk lost | Re-extracted by lazy or eager rules |
-| Community report | Community key (TIR-231) and `input_fingerprint` | Key no longer exists, or a member artifact changes | New report on next use; old one tombstoned |
+| Community report | Community key (TIR-231) and `input_fingerprint` | Key no longer exists, or a member artifact changes | New report on next use; the old one is tombstoned then when a member changed (TIR-233), and after the grace period when its key vanished (TIR-234) |
 | Fusion weight `alpha` | Calibration set hash, embedding fingerprint | Embedding model changes | Recalibrated; `rrf` used meanwhile |
 
 | ID | Requirement |
 |---|---|
 | TIR-020 | An LLM-written artifact stays valid when the model or prompt template assigned to its role changes (MST-121, MOD-151). `build_progress` (TIR-270) reports counts per generator so the user can request regeneration. |
-| TIR-021 | Stale assets are never mixed into results: a stale prefix is absent from index text, a vector of another model is never scored (MOD-155), and stale artifacts are not returned (DAT-164). |
+| TIR-021 | Stale assets are never mixed into results: a stale prefix is absent from index text, a vector of another model is never scored (MOD-155), and a stale artifact is returned only when `query.stale_derived = flag`, flagged `stale` (DAT-164, TIR-001). |
 
 ### 2.5 Indexing entry point (ING-250 to ING-254)
 
@@ -97,17 +124,31 @@ The base pipeline that always runs (D-036) is `scan` for a T0 corpus and `hybrid
 
 | ID | Requirement |
 |---|---|
-| TIR-025 | `index_changes` makes no model call, reads no file and opens no transaction of its own. Inside `txn` it: builds index text (TIR-027) for added chunks and artifacts; writes keyword rows when `index.lexical` is on (STO-093); orphans vectors of removed chunks (STO-103); removes their graph rows (`GraphStore.remove_for_chunks`, DAT-072). |
+| TIR-025 | `index_changes` makes no model call, reads no file and opens no transaction of its own. Inside `txn` it: builds index text for added chunks (TIR-027) and artifacts (TIR-029, TIR-204, TIR-235); writes keyword rows when `index.lexical` is on (STO-093); orphans vectors of removed chunks (STO-103); removes their graph rows (`GraphStore.remove_for_chunks`, DAT-072). |
 | TIR-026 | `IndexDelta.jobs` names, for each switch in `eager` mode, the job of TIR-028 for the added chunks; it always names `embed` when `index.dense` is on and a chunk wants a vector. Lazy switches name nothing (ING-251). |
-| TIR-027 | **Index text** (MST-064) is these lines, each omitted when empty, joined by `\n`: (1) heading path joined by ` > `; for a code chunk with an empty heading path, the repository-relative path, then ` :: ` and `symbol_path` when present (ING-244); (2) the index header (ING-241, ING-142); (3) the valid context prefix; then an empty line and the chunk's `text`. `index_text_sha256` is the SHA-256 of its UTF-8 bytes. The keyword fields are line 1 (`heading`), line 2 (`header`), line 3 (`prefix`), `text` (`body`) and the split identifiers (`ident`, STO-092). |
-| TIR-028 | Job names: `embed`, `prefix`, `graph_update`, `graph_rebuild`, `graph_communities`, `extract`, `entity_merge`, `community_reports`, `fusion_calibrate`, `lazy_promotion`. Each is a job (MST-090) with a cost class, an estimate before it runs, checkpoints per unit (MST-092) and a run report (MST-093). |
+| TIR-027 | **Index text** (MST-064) is these lines, each omitted when empty, joined by `\n`: (1) heading path joined by ` > ` (empty for a code chunk, ING-244); (2) the index header as spec 03 supplies it, which for code holds the repository-relative path, symbol path and enclosing signature (ING-241, ING-244) and for a table the repeated header rows (ING-142); (3) the valid context prefix; then an empty line and the chunk's `text`. `index_text_sha256` is the SHA-256 of its UTF-8 bytes. The keyword fields are line 1 (`heading`), line 2 (`header`), line 3 (`prefix`), `text` (`body`) and the split identifiers (`ident`, STO-092). |
+| TIR-028 | Each job below is a job (MST-090) with a cost class, an estimate before it runs, checkpoints per unit (MST-092) and a run report (MST-093). Priority is `background` unless the switch is `eager`, which uses `normal`; ingestion outranks all of them (STO-165). When `index.lexical` turns on (a corpus leaving T0, ESC-021), the switch change enqueues spec 02's `rebuild_keyword_index` (STO-283) at `normal` priority to build the keyword rows; when `index.dense` turns on it enqueues `embed` for every chunk wanting a vector. |
+
+| Job | Unit | Cost class |
+|---|---|---|
+| `embed` | A batch of `tiers.t1.embed_write_batch` chunks and indexable artifacts | `free`; `cpu-heavy` (TIR-061) |
+| `rebuild_keyword_index` (spec 02) | A batch of chunks | `free` |
+| `prefix` | One document version | `paid`, `delegated`, or `cpu-heavy` with a local model (TIR-114) |
+| `graph_update` | A batch of `tiers.t4.build_batch` chunks | `cpu-heavy` |
+| `graph_rebuild` | A batch of chunks | `cpu-heavy` |
+| `graph_communities` | The corpus graph | `cpu-heavy` |
+| `extract` | One document version | `paid`, `delegated`, or `cpu-heavy` with a local model (TIR-202) |
+| `entity_merge` | A batch of new entities | `free`; `paid` for adjudication |
+| `community_reports` | One community | `paid`, `delegated`, or `cpu-heavy` with a local model |
+| `fusion_calibrate` | The labelled set | `free` |
+| `lazy_promotion` | One check | `free` |
 | TIR-029 | `table_summary` and `figure_description` artifacts are indexed with index text = heading path of the grounding chunk's placement in the current version, then the artifact text. They are returned only as `artifact` candidates (`derived`, DAT-144). Their keyword rows and vectors are stored under index ids like a chunk's (STO-096, STO-108). |
 
 ### 2.6 Logging
 
 | ID | Requirement |
 |---|---|
-| TIR-030 | Each retriever stage emits one MST-110 event with stage name (the retriever names of 2.2, plus `relevance_test`, `map`, `reduce`, `hop`), tier, switch, model and provider, tokens, cost, latency, candidates in and out, cache status and reason code. |
+| TIR-030 | Each retriever stage emits one MST-110 event with stage name (the retriever names of 2.2, plus `relevance_test`, `map`, `reduce`, `hop`), tier, switch, model and provider, tokens, cost, latency, candidates in and out, cache status, outcome and reason code. |
 | TIR-031 | Each build job records per unit: chunks processed, reused, skipped, failed; model calls and tokens; time; and at the end coverage before and after. |
 
 ## 3. Section spans
@@ -144,32 +185,33 @@ Sections come from placement links (spec 03, section 11, step 10): a chunk with 
 |---|---|
 | TIR-050 | Field weights for `bm25(chunk_fts, heading, header, prefix, body, ident)` are `tiers.t1.field_weights`: heading 2.0 `[CAL]`, header 1.0 `[CAL]`, prefix 1.0 `[CAL]`, body 1.0, ident 0.5 `[LIT]`. The ident weight follows the measured identifier experiment, where original identifiers stay in the main column and the split column is weighted 0.5 against 1.0 (research 04, section 7.2). FTS5's per-column weights approximate field weighting; equivalence to BM25F is unverified (research 01, section 2.1). |
 | TIR-051 | The query becomes an FTS5 expression of OR-joined, double-quoted terms (quotes inside a term doubled); a phrase the caller quoted stays a phrase; each identifier adds its sub-tokens restricted to `ident`. At most `tiers.t1.max_query_terms` (32 `[CAL]`) terms are kept, rarest first. No user-written query syntax is parsed into separate lexical and semantic parts (research 07, item 2). |
-| TIR-052 | `lexical` returns the top `tiers.t1.lexical_k` (50 `[CAL]`) chunks with score `bm25` (sign flipped so higher is better) and its rank. A query on a corpus of 37,000 chunks answers in under 1 ms `[LIT]` (research 04, section 7.2); at 1M chunks in 50 ms or less `[CAL]` (STO section 19). |
+| TIR-052 | `lexical` returns the top `tiers.t1.lexical_k` (50 `[CAL]`) index entries (TIR-053) with score `bm25` (sign flipped so higher is better) and its rank. On a corpus of 37,000 chunks the median query takes at most 5 ms `[CAL]` on the reference CPU (measured under 1 ms `[LIT]`, research 04, section 7.2); at 1M chunks 50 ms or less `[CAL]` (STO section 19). |
+| TIR-053 | The base lists (`lexical`, `dense`) search chunks and the `table_summary` and `figure_description` artifacts (TIR-029), which join them as `artifact` candidates; `lexical_k` and `dense_k` count both together. `entity`, `relation` and `community_report` artifacts are left out of the allowed set and are searched only by TIR-220 and 9.5. |
 
 ### 5.2 Dense search
 
 | ID | Requirement |
 |---|---|
-| TIR-055 | `dense` searches the corpus's `active` space only (STO-101) with `search_dense(fingerprint, vector, tiers.t1.dense_k, allowed)`, `dense_k` 50 `[CAL]`. It uses the query vector from the request, or embeds the query with `kind = query` when none is given (MOD-014). Scores are cosine similarity, because stored vectors are L2-normalized (STO-100). |
-| TIR-056 | Exact dense search over 1M vectors of 384 dimensions takes 81 ms median from a warm mapped file `[LIT]` (research 04, section 6.2); query embedding with a static model is well under a second `[LIT]` (research 03, section 3.4). |
+| TIR-055 | `dense` searches the corpus's `active` space only (STO-101), over the index entries of TIR-053, with `search_dense(fingerprint, vector, tiers.t1.dense_k, allowed)`, `dense_k` 50 `[CAL]`. It uses the query vector from the request, or embeds the query with `kind = query` when none is given (MOD-014). Scores are cosine similarity, because stored vectors are L2-normalized (STO-100). |
+| TIR-056 | Exact dense search over 1M vectors of 384 dimensions takes at most 200 ms median from a warm mapped file on the reference CPU `[CAL]` (measured 81 ms median `[LIT]`, research 04, section 6.2). Embedding one query with a static model takes at most 1 s median `[CAL]`; research 03, section 3.4 gives only an estimate ("well under a second"), not a measurement. |
 | TIR-057 | When fewer than all indexed chunks have a vector, `dense` searches those that do, `coverage.dense` carries the share embedded (STO-105) and the result carries notice `TIR_DENSE_PARTIAL` once per session (MST-083, ING-253). |
 
 ### 5.3 The embed job (lazy backfill)
 
 T1 lazy (default): keyword search is live at commit; the embed job backfills at background priority (D-022). T1 eager: `tiers.t1.embed_priority = normal` runs the job at ingestion priority.
 
-1. Select up to `tiers.t1.embed_write_batch` (256 `[CAL]`) chunks: listed re-embed requests first (TIR-063), then chunks wanting a vector (STO-105), chunks of sources with recent query hits (TIR-272) before others, then by `chunk_seq`.
+1. Select up to `tiers.t1.embed_write_batch` (256 `[CAL]`) chunks and indexable artifacts: listed re-embed requests first (TIR-063), then those wanting a vector (STO-105); from M3, when `source_hits` is available (TIR-272), those of sources with recent query hits before others; then by index id.
 2. Build index text and its hash per chunk. Within the batch, chunks with the same hash share one embedding.
 3. For each hash call `find_vector(fingerprint, hash)` (STO-102); on a hit, `copy_vector` and skip the model.
-4. Embed the rest with `kind = document` in model batches of 32 (16 for torch) `[LIT]` (research 03, section 3.4; MOD-193), truncating as MOD-154 requires.
+4. Embed the rest with `kind = document` in model batches of 32 (16 for torch) `[CAL]`, the settings of the benchmark (research 03, section 3.4; MOD-193), truncating as MOD-154 requires.
 5. In one transaction write the rows (with `index_text_sha256` and `truncated`), the checkpoint and the epoch raise (STO-104). Then append to the vector file (STO-111).
 
 | ID | Requirement |
 |---|---|
 | TIR-060 | Embedding reuse: a chunk whose index-text hash already has a vector for the fingerprint in the corpus, orphans included, gets a copy and no model call (STO-102, STO-103). A test moves a file and checks that no chunk of it is embedded again. |
 | TIR-061 | The job's cost class is `free`, or `cpu-heavy` when its estimate (MOD-064) exceeds 5 minutes `[CAL]` (ING-251). It yields to ingestion (STO-165). |
-| TIR-062 | The job takes a `fingerprint` parameter, so the same job fills a `building` space for an embedder switch or backfill (MOD-152 step 3, D-033) at background priority. Queries use only the `active` space meanwhile. |
-| TIR-063 | When a chunk's index text changes (a prefix written or dropped), the same transaction adds the chunk to a re-embed list of the `embed` job. Its old vector keeps serving until the job replaces the row, so the chunk stays findable. |
+| TIR-062 | The job takes a `fingerprint` parameter, which is the corpus's assigned embedder from M1, so the same job fills a `building` space for an embedder switch or backfill (MOD-152 step 3, D-033) at background priority from M3. Queries use only the `active` space meanwhile. |
+| TIR-063 | When a chunk's index text changes (a prefix written or dropped), the same transaction adds the chunk to a re-embed list of the `embed` job, for the `active` space and for a `building` space alike (a vector whose `index_text_sha256` differs is stale, 2.4). Its old vector keeps serving until the job replaces the row, so the chunk stays findable. |
 
 ### 5.4 Fusion
 
@@ -177,9 +219,9 @@ Evidence: RRF is the robust zero-configuration default; convex combination outpe
 
 | ID | Requirement |
 |---|---|
-| TIR-070 | `rrf`: score = sum over lists of `w / (k + rank)`, ranks from 1, `k` = `tiers.t1.rrf_k` (60 `[LIT]`, research 01, section 2.2: the conventional value, fixed in 2009 and never tuned), list weights `tiers.t1.rrf_weights` (1.0 each `[CAL]`). A candidate absent from a list gets nothing from it. |
+| TIR-070 | `rrf`: score = sum over lists of `w / (k + rank)`, ranks from 1, `k` = `tiers.t1.rrf_k` (60 `[CAL]`: the conventional value, fixed in a 2009 pilot and not tuned, known to research 01, section 2.2 only from a secondary blog source), list weights `tiers.t1.rrf_weights` (1.0 each `[CAL]`). A candidate absent from a list gets nothing from it. |
 | TIR-071 | `convex`: each list's scores are min-max normalized over that list; score = `alpha * dense + (1 - alpha) * lexical`, a missing score counting as 0. `alpha` is the calibrated value of TIR-072. |
-| TIR-072 | `fusion_calibrate` (`free`) runs when the corpus has at least `tiers.t1.convex_min_labels` (20 `[CAL]`) labelled queries (golden queries and feedback, spec 14). It grid-searches `alpha` from 0 to 1 in steps of 0.05, keeps the value with the best nDCG@10, and records it with the calibration set hash, embedding fingerprint, the RRF score on the same set and the date. It calibrates on half the labelled queries, chosen by a hash of each query's identifier, and also records nDCG@10 for `convex` and `rrf` on the other half, which is the figure spec 06 compares (ESC-075). |
+| TIR-072 | `fusion_calibrate` (`free`) runs when the corpus has at least `tiers.t1.convex_min_labels` (20 `[CAL]`) labelled queries (golden queries and feedback, spec 14). It grid-searches `alpha` from 0 to 1 in steps of `tiers.t1.alpha_step` (0.05 `[CAL]`), keeps the value with the best nDCG@10, and records it with the calibration set hash, embedding fingerprint, the RRF score on the same set and the date. It calibrates on half the labelled queries, chosen by a hash of each query's identifier, and also records nDCG@10 for `convex` and `rrf` on the other half, which is the figure spec 06 compares (ESC-075). |
 | TIR-073 | With `retrieve.fusion = convex` and no valid calibration (none yet, or the embedding fingerprint changed), `hybrid` uses `rrf` and adds notice `TIR_FUSION_UNCALIBRATED`. Which value the switch holds is set by the user or spec 06. |
 | TIR-074 | `hybrid` returns the top `tiers.t1.fused_k` (50 `[CAL]`) with `bm25`, `dense` and `fused` scores and each list's rank. With only one list available it returns that list. |
 
@@ -198,23 +240,24 @@ T2 builds nothing (no lazy or eager variant).
 
 | ID | Requirement |
 |---|---|
-| TIR-090 | `rerank(query, candidates, n)` scores the first `n` candidates of any pool with the `rerank` role, passing each candidate's index text (a span's chunks joined), cut to the model's input limit. `n` is `tiers.t2.rerank_n` by hardware profile: `cpu` 20 `[LIT]` (research 03, section 5.3: top 20; a MiniLM-class ONNX model takes about 1.1 s for 20 pairs, section 5.2), `gpu-small` 50, `gpu-large` 100, `apple` 50 `[CAL]`. |
+| TIR-090 | `rerank(query, candidates, n)` scores the first `n` candidates of any pool with the `rerank` role, passing each candidate's index text (a span's chunks joined), cut to the model's input limit. `n` is `tiers.t2.rerank_n` by hardware profile: `cpu` 20 `[LIT]` (research 03, section 5.3: top 20; the CPU default jina-reranker-v1-tiny-en took 2.7 s for 50 pairs, about 1.1 s for 20 by extrapolation, and ms-marco-MiniLM-L-6-v2 about 0.75 s for 20, section 5.2), `gpu-small` 50, `gpu-large` 100, `apple` 50 `[CAL]`. |
 | TIR-091 | Reranked candidates are ordered by rerank score; candidates beyond `n` follow in their prior order with `rerank` absent. Scores are recorded raw and as a sigmoid probability. |
-| TIR-092 | Reranking stops at `tiers.t2.rerank_time_budget_ms` (2,000 `[CAL]`): scored candidates keep their scores, the rest are marked `rerank_skipped`, and a notice says so. |
+| TIR-092 | Reranking stops at `tiers.t2.rerank_time_budget_ms` (2,000 `[CAL]`): scored candidates keep their scores, the rest are marked `rerank_skipped`, and notice `TIR_RERANK_PARTIAL` says so. |
 | TIR-093 | The stage is stateless and applies to any pool, so spec 05 can rerank candidates of several corpora together on one scale (D-032). |
+| TIR-094 | `Budget.max_ms` bounds a retriever's query-time work. When it is spent the retriever starts no further step, returns what it has, and adds notice `TIR_TIME_BUDGET` and a `deeper` entry with reason `time`. The rerank limit of TIR-092 applies as well; the smaller of the two wins. |
 
 ### 6.2 Multi-phrasing
 
 | ID | Requirement |
 |---|---|
-| TIR-100 | `multi_phrasing` runs `hybrid` for the query and each phrasing (at most `tiers.t2.max_phrasings`, 4 `[CAL]`) and fuses the lists by RRF with weight `tiers.t2.original_weight` (2.0 `[CAL]`) for the original and 1.0 for each phrasing, then reranks against the original query when `rerank.enabled` is on. The original is weighted up because generated phrasings can stray off topic (research 01, section 2.5). |
+| TIR-100 | `multi_phrasing` runs `hybrid` for the query and each phrasing (at most `tiers.t2.max_phrasings`, 4 `[CAL]`) and fuses the lists by RRF with weight `tiers.t2.original_weight` (2.0 `[CAL]`) for the original and 1.0 for each phrasing. It does not rerank: the one rerank of the pool is spec 05's joint rerank, scored against the original query (QRY-056, D-032). The original is weighted up because generated phrasings can stray off topic (research 01, section 2.5). |
 | TIR-101 | Phrasings come from the request. When none are given and the budget allows an LLM call, the `query_assist` role writes `tiers.t2.llm_phrasings` (3 `[CAL]`) phrasings in one call; otherwise the retriever runs the original only. |
 
 ### 6.3 Scores for weak-result signals
 
 | ID | Requirement |
 |---|---|
-| TIR-105 | `RetrievalStats` carries, per corpus and query: top and second `bm25`; top and second `dense` cosine; overlap of the lexical and dense top 10 (share of shared chunks); top and second `fused`; top and second rerank probability and the mean of the top 5; candidates per list; dense coverage. Spec 05 turns these into weak-result signals and confidence; this file sets no thresholds on them. |
+| TIR-105 | `RetrievalStats` carries, per corpus and query, these fields (null when the list is absent or too short): `bm25_top`, `bm25_second`; `dense_top`, `dense_second` (cosine); `dense_spread` (standard deviation of the 10 highest dense cosines, spec 05 section 7.1); `lex_dense_overlap` (chunks in both top-10 lists divided by the length of the shorter of the two lists, at most 10; null when either list is empty); `fused_top`, `fused_second`; `rerank_top`, `rerank_second` (probabilities) and `rerank_top5_mean`; `lexical_count`, `dense_count`, `fused_count`; `dense_coverage`. The lexical, dense and fused fields are delivered in M1 and the rerank fields in M2. The fields are always computed, whatever `query.weak_result_signals` is (QRY-071). Spec 05 turns them into weak-result signals and confidence; this file sets no thresholds on them. |
 
 ## 7. T3 Contextual
 
@@ -230,11 +273,11 @@ T2 builds nothing (no lazy or eager variant).
 
 | ID | Requirement |
 |---|---|
-| TIR-110 | Every prefix is validated as MOD-024 requires for all providers: non-empty, within length, no more than 50% `[CAL]` of the chunk text reproduced, no markup. A failure is retried once with the reason, then dead-lettered (MST-042); the chunk keeps an empty prefix. |
+| TIR-110 | Every prefix, whatever the provider, is validated by the checks of MOD-024 (which spec 09 applies to `work_submit`) and by the length and markup rules of 7.1: non-empty, within length, no more of the chunk text reproduced than the MOD-024 limit, no markup. A failure is retried once with the reason, then dead-lettered (MST-042); the chunk keeps an empty prefix. |
 | TIR-111 | A prefix is used in index text only while its artifact is `valid`. |
-| TIR-112 | API path: chunks of one document are sent consecutively with the document as a cached prefix block when at least two chunks share it (MOD-012); eager runs use the Batch API (MOD-194). Cost per 10,000 chunks with a 5,000-token cached document: $2.76 synchronous, $1.38 with Batch on Haiku 5.5 `[LIT]` (research 03, section 7.3). |
+| TIR-112 | API path: chunks of one document are sent consecutively with the document as a cached prefix block when at least two chunks share it (MOD-012); eager runs use the Batch API (MOD-194). For 10,000 chunks with a 5,000-token cached document on Haiku 5.5, the estimate function returns $2.76 synchronous and $1.38 with Batch, each within 5% `[CAL]` (research 03, section 7.3 derives these figures from list prices `[LIT]`). |
 | TIR-113 | Host-delegated path: one work item per chunk (section 10), items of one document issued together. Results are accepted only after validation (MOD-024, TIR-110). |
-| TIR-114 | The `prefix` job's unit is one document version; its estimate (MOD-222, MOD-223) is shown before it runs; it is `paid` or `delegated` (MST-014). |
+| TIR-114 | The `prefix` job's unit is one document version; its estimate (MOD-222, MOD-223) is shown before it runs; its cost class is `paid` or `delegated`, or `cpu-heavy` when the `prefix` role is a local model (MST-014, spec 06 section 4). |
 
 ### 7.2 Lazy and eager
 
@@ -242,10 +285,10 @@ Region-hit rule (shared with T5): a source **is hit** by a query when one of its
 
 | ID | Requirement |
 |---|---|
-| TIR-120 | Lazy (default, D-022): the `lazy_promotion` job (`free`, every `tiers.lazy.check_minutes`, 60 `[CAL]`, while a lazy switch is on and queries were logged) selects sources hit by at least `tiers.lazy.promote_min_queries` (3 `[CAL]`) distinct queries within `tiers.lazy.window_days` (30 `[CAL]`) whose chunks lack a valid prefix, and enqueues a `prefix` job for them, at most `tiers.lazy.max_chunks_per_day` (2,000 `[CAL]`) chunks per day. |
-| TIR-121 | A lazy job runs without asking only within a standing budget for the corpus (spec 13). Otherwise it is enqueued `paused` for consent (STO-160) with its estimate and the notice `TIR_LAZY_WORK_PENDING`. |
-| TIR-122 | Eager: `enrich.context_prefix = eager` enqueues one `prefix` job over every chunk without a valid prefix, after showing its estimate; ingestion then names `prefix` for added chunks (TIR-026). |
-| TIR-123 | Staleness: a prefix is tombstoned when its own chunk is lost and becomes `stale` when a context chunk is lost (spec 01, section 9, step 6), which happens whenever the document changes. A stale or tombstoned prefix leaves index text at once (TIR-111) and is regenerated by the same lazy or eager rule; regeneration creates a new artifact (DAT-165). |
+| TIR-120 | Lazy (default, D-022): the `lazy_promotion` job (`free`, every `tiers.lazy.check_minutes`, 60 `[CAL]`, while a lazy switch is on and queries were logged) selects sources hit by at least `tiers.lazy.promote_min_queries` (3 `[CAL]`) distinct queries within `tiers.lazy.window_days` (30 `[CAL]`) whose chunks lack a valid prefix, and enqueues a `prefix` job for them through `request_consent` with `origin = lazy_promotion`, `mode = lazy` (TIR-007), at most `tiers.lazy.max_chunks_per_day` (2,000 `[CAL]`) chunks per day. |
+| TIR-121 | A lazy job runs without asking only when `request_consent` answers `approved` through a standing budget for the corpus (OPS-037). Otherwise the request answers `pending`: the job is enqueued `paused` for consent (STO-160, OPS-030) with its estimate and the notice `TIR_LAZY_WORK_PENDING`. |
+| TIR-122 | Eager: `enrich.context_prefix = eager` enqueues one `prefix` job over every chunk without a valid prefix through `request_consent` with `mode = eager` (TIR-007), which shows the estimate and asks every time (OPS-038); ingestion then names `prefix` for added chunks (TIR-026) with `origin = ingestion_handoff`. |
+| TIR-123 | Staleness: a prefix is tombstoned when its own chunk is lost and becomes `stale` when a context chunk is lost (spec 01, section 9, step 6), which happens whenever the document changes. A stale or tombstoned prefix leaves index text at once (TIR-111) and is regenerated by the same lazy or eager rule, through `request_consent` with `origin = regeneration` (TIR-007); regeneration creates a new artifact (DAT-165). |
 | TIR-124 | Switching `enrich.context_prefix` off removes prefixes from index text (keyword rows replaced, re-embed queued) and keeps the artifacts; switching it on again restores them without model calls. |
 
 ### 7.3 Iterative retrieval (`query.iterative`)
@@ -269,18 +312,18 @@ Up to `tiers.t3.hop_budget` (2 `[CAL]`) hops after the first retrieval.
 
 | Item | Rule |
 |---|---|
-| Sentences | Split each chunk's `text` with the `ner` model's sentence segmentation, else the built-in splitter (spec 03, section 11, step 6) |
+| Sentences | Split each chunk's `text` with the `ner` model's sentence segmentation, else with the splitter named by `ingest.chunk.sentence_splitter` (spec 03, section 11, step 6); the splitter's name and version are part of `graph_fp` (TIR-154) |
 | Recognition | `ner` role (spec 09: spaCy `en_core_web_lg` by default) on chunk `text` only, never on index text or prefixes. Kept types: `tiers.t4.entity_types` (default `PERSON`, `ORG`, `GPE`, `LOC`, `FAC`, `NORP`, `PRODUCT`, `EVENT`, `WORK_OF_ART`, `LAW`, `LANGUAGE` `[CAL]`); numeric and date types are dropped |
 | Code identifiers | Ordinary entities of type `IDENT` (D-022): in code chunks, the parts of `symbol_path` and identifiers of at least `tiers.t4.ident_min_len` (3) characters; in prose chunks, back-quoted, snake_case and camelCase tokens. Identifiers in more than `tiers.t4.ident_max_df_share` (1% `[CAL]`) of chunks are dropped. No symbol, call or import graph (D-006) |
 | Normalization | NFKC, case-fold, collapse whitespace, strip a leading article, a trailing possessive and surrounding punctuation; `entity_id` per master spec section 5 from the normalized name and type |
-| Alias merging (no LLM) | Same type and either: acronym of a multi-word name within one document (`World Health Organization`, `WHO`); or Jaro-Winkler similarity at least `tiers.t4.alias_jw` (0.95 `[CAL]`) for names of 6 or more characters. Stored as `same_as` edges to the most-mentioned member; the projection collapses each group to one node. Reversible: no node is deleted |
+| Alias merging (no LLM) | Same type and either: acronym of a multi-word name within one document (`World Health Organization`, `WHO`); or Jaro-Winkler similarity (standard definition, prefix scale 0.1 and prefix length at most 4, implemented in this project with no dependency) at least `tiers.t4.alias_jw` (0.95 `[CAL]`) for names of 6 or more characters. Stored as `same_as` edges to the most-mentioned member; the projection collapses each group to one node. Reversible: no node is deleted |
 
 **Graph tables** (spec 02 defines them; this file defines their meaning).
 
 | `node_kind` | `ref` | `body_json` |
 |---|---|---|
 | `passage` | `chunk_seq` | `graph_fp` |
-| `sentence` | `chunk_seq` | `ordinal`, `char_start`, `char_end` within the chunk text |
+| `sentence` | `chunk_seq:ordinal` (text, so each sentence has its own key) | `ordinal`, `char_start`, `char_end` within the chunk text |
 | `entity` | `entity_id` | `name` (most frequent surface form), `type`, `sources` (`ner`, `ident`, `llm`), `merge_round` (T5) |
 | `community` | community key (TIR-231) | `level`, `parent_key`, `size`, `label` (top member names, algorithmic), `resolution`, `detected_at` |
 
@@ -303,10 +346,19 @@ Up to `tiers.t3.hop_budget` (2 `[CAL]`) hops after the first retrieval.
 
 | ID | Requirement |
 |---|---|
-| TIR-150 | `graph_update` processes indexed chunks with no passage node or a different `graph_fp`, in batches of `tiers.t4.build_batch` (512 `[CAL]`) chunks per transaction: sentences, recognition, identifiers, normalization, node and edge upserts, checkpoint. It then runs alias merging for entities added in the run. |
-| TIR-151 | Cost class `cpu-heavy`. Estimate from the timing run's `words_per_s` (MOD-062); `en_core_web_lg` runs at 10,014 words/s `[LIT]` (research 03, section 9), about 38 chunks/s at 350 tokens, so about 44 minutes per 100,000 chunks (derived). GLiNER is unmeasured; its estimate is labelled `unmeasured` (MOD-065). |
-| TIR-152 | Lazy (default, D-022): when `graph.entities` turns `lazy`, one `graph_update` is enqueued at background priority; afterwards ingestion enqueues nothing and the worker runs `graph_update` at idle when unbuilt chunks exist. Eager: ingestion names `graph_update` for added chunks (TIR-026) and the first build runs at normal priority. In both, retrieval uses the built part and reports `coverage.graph`. |
+| TIR-150 | `graph_update` processes indexed chunks with no passage node or a different `graph_fp`, in batches of `tiers.t4.build_batch` (512 `[CAL]`) chunks per transaction: sentences, recognition, identifiers, normalization, node and edge upserts (a passage keyed by `chunk_seq`, a sentence by `chunk_seq:ordinal`, an entity by `entity_id`), checkpoint. It then runs alias merging for entities added in the run. |
+| TIR-151 | Cost class `cpu-heavy`. The estimate comes from the timing run's `words_per_s` (MOD-062). On the reference CPU `en_core_web_lg` processes at least 5,000 words/s `[CAL]` (measured 10,014 words/s `[LIT]`, research 03, section 9), so a 100,000-chunk corpus of 350-token chunks builds in at most 90 minutes `[CAL]` (about 44 minutes derived from the measurement). GLiNER is unmeasured; its estimate is labelled `unmeasured` (MOD-065). |
+| TIR-152 | Lazy (default, D-022): when `graph.entities` turns `lazy`, one `graph_update` is enqueued at background priority. Afterwards ingestion enqueues nothing, and each `lazy_promotion` check (TIR-120; for this job it runs whether or not queries were logged) enqueues one `graph_update` when indexed chunks lack a current passage node and none is queued, through `request_consent` with `origin = lazy_promotion`, `mode = lazy` (TIR-007). Eager: ingestion names `graph_update` for added chunks (TIR-026) and the first build runs at normal priority. In both, retrieval uses the built part and reports `coverage.graph`. |
 | TIR-153 | A `ner` model switch (MOD-157) changes `graph_fp`, so every passage is stale: a `graph_rebuild` job (`cpu-heavy`, estimate first) rebuilds chunk batches in place; the walk keeps serving with notice `TIR_GRAPH_REBUILDING` and its share done; communities are recomputed at the end. |
+| TIR-154 | `graph_fp` is the SHA-256 of: the `ner` model fingerprint; the sentence splitter name and version; the entity rules version (an integer constant in the code, raised in any release that changes normalization, identifier or kept-type code); and the values of `tiers.t4.entity_types`, `tiers.t4.ident_min_len` and `tiers.t4.ident_max_df_share`. The table below lists every `tiers.*` key that changes what an asset holds, and what it marks stale (MST-121); a key not listed changes no stored asset. |
+
+| Key | Marks stale | Then |
+|---|---|---|
+| `tiers.t4.entity_types`, `.ident_min_len`, `.ident_max_df_share` | All passages (`graph_fp`) | `graph_rebuild` (TIR-153) |
+| `tiers.t4.alias_jw` | Alias groups | The next `graph_update` re-runs alias merging over all entities; no recognition |
+| `tiers.t4.resolution_factor`, `.split_min_members`, `.max_levels` | Communities | The next `graph_communities` run (TIR-174) |
+| `tiers.t5.merge.*` | Merge decisions | The next `entity_merge` unsets every `merge_round` and compares again; adjudication results come from the TIR-276 cache |
+| `tiers.t3.*`, `tiers.t5.entity_types`, `.max_entities`, `.max_relations`, `.gleaning_rounds`, `.predicate_max_words` | Nothing | Apply to later queries or later generation only; an LLM-written artifact stays valid (TIR-020) |
 
 ### 8.3 Graph walk (`graph.walk`)
 
@@ -314,17 +366,17 @@ Up to `tiers.t3.hop_budget` (2 `[CAL]`) hops after the first retrieval.
 
 **Seeds.**
 1. Run `ner` and identifier extraction on the query; normalize.
-2. Look up every query n-gram of up to 4 tokens in the in-memory map of normalized entity names (alias groups collapsed).
+2. Look up every query n-gram of up to `tiers.t4.seed_ngram_max` (4 `[CAL]`) tokens in the in-memory map of normalized entity names (alias groups collapsed).
 3. Add `Seed`s from the request, including those from linked corpora (spec 07), matched the same way.
 4. Add the top `tiers.t4.passage_seed_k` (5 `[CAL]`) passages of the base pipeline with weight `tiers.t4.passage_seed_weight` (0.05 `[CAL]`) times their fused score (as in HippoRAG 2, passages join phrase nodes as seeds).
 5. Entity seed weight is its IDF, normalized to sum 1 with the passage seeds. No seed: abstain with reason `no_seed`.
 
 | ID | Requirement |
 |---|---|
-| TIR-160 | Personalized PageRank by power iteration, damping `tiers.t4.ppr_damping` 0.85 `[LIT]`, tolerance `tiers.t4.ppr_tol` 1e-6 `[LIT]`, at most 50 `[CAL]` iterations, dangling mass returned to the seed vector `[LIT]` (research 04, section 8.4). |
+| TIR-160 | Personalized PageRank by power iteration, damping `tiers.t4.ppr_damping` 0.85 `[CAL]`, tolerance `tiers.t4.ppr_tol` 1e-6 `[CAL]`, at most 50 `[CAL]` iterations, dangling mass returned to the seed vector. These are the settings of the research 04, section 8.4 benchmark (17 iterations to tolerance), not evidence that they are the best values. |
 | TIR-161 | Seeds are found without an LLM. Graph queries are never generated by an LLM (research 07, item 8, design-around). |
 | TIR-162 | `graph_walk` returns the top `tiers.t4.walk_k` (30 `[CAL]`) passages in the allowed set with score `ppr`, and in explain mode the seeds and the top bridging entities. |
-| TIR-163 | Latency: at 1M nodes and 10M edges one walk took 840 ms (1.49 s at 30M edges) and building the CSR from arrays 1.0 s (3.6 s) `[LIT]` (research 04, section 8.4); reading the edges from SQLite is extra and unmeasured. The projection costs about 300 MB at peak and 100 MB steady at 10M edges `[LIT]` (research 04, section 8.5). |
+| TIR-163 | At 1M nodes and 10M edges one walk takes at most 1.5 s median on the reference CPU `[CAL]` (measured 840 ms, 1.49 s at 30M edges `[LIT]`, research 04, section 8.4) and building the CSR from arrays at most 2 s `[CAL]` (measured 1.0 s, 3.6 s at 30M edges `[LIT]`); reading the edges from SQLite is extra and unmeasured. The projection peaks at no more than 400 MB `[CAL]` (measured 300 MB peak `[LIT]`; the steady 100 MB figure is an arithmetic estimate, research 04, section 8.5). |
 | TIR-164 | The projection, the entity-name map and community membership are kept in process memory per corpus and rebuilt when the graph generation changes (TIR-275). |
 | TIR-165 | Two read operations serve other specs from that in-memory view. `entity_names(corpus, limit)` returns the canonical entities of a corpus with name, type and mention count, most mentioned first; the link advisor uses it (spec 07). `entities_for(corpus, chunk_ids)` returns the canonical entities mentioned in the given chunks; spec 05 uses it to pass a linked group's entities as seeds to the other members (QRY-111). Both return nothing, with a reason, when the corpus has no graph. |
 
@@ -333,10 +385,11 @@ Up to `tiers.t3.hop_budget` (2 `[CAL]`) hops after the first retrieval.
 | ID | Requirement |
 |---|---|
 | TIR-170 | Detection runs on the entity co-occurrence graph (canonical entities; weight = sentences in which both are mentioned), not on chunks `[LIT]` (research 04, section 8.3: run Leiden on an entity-level graph). |
-| TIR-171 | Algorithm: Leiden with the Constant Potts Model through `graspologic-native` (MIT, `use_modularity = False`, fixed seed, one trial) `[LIT]` (research 04, sections 8.2, 8.3: 100,000 nodes and 996,000 edges in 15 s and 256 MB). Fallback: NetworkX `leiden_communities` (BSD-3, CPM is its default), about ten times slower `[LIT]`, under the same time budget. `leidenalg`, `python-igraph` and `cdlib` (GPL or GPL-wrapping) are never bundled (research 07, item 11). |
+| TIR-171 | Algorithm: Leiden with the Constant Potts Model through `graspologic-native` (MIT, `use_modularity = False`, fixed seed, one trial) `[LIT]` (research 04, sections 8.2, 8.3: 100,000 nodes and 996,000 edges in 15 s and 256 MB, measured on a planted-partition graph at resolution 0.01; the time at the density-based resolution of TIR-172 is unmeasured, so the time budget of TIR-174 governs). Fallback: NetworkX `leiden_communities` (BSD-3, CPM is its default), about ten times slower `[LIT]`, under the same time budget. `leidenalg`, `python-igraph` and `cdlib` (GPL or GPL-wrapping) are never bundled (research 07, item 11). |
 | TIR-172 | Resolution = `tiers.t4.resolution_factor` (1.0 `[CAL]`) times the density of the graph being partitioned, `2E / (N (N - 1))` (D-022; in CPM the resolution is a density threshold, research 04, section 8.3). |
-| TIR-173 | Hierarchy: level 0 partitions the whole graph; a community with more than `tiers.t4.split_min_members` (200 `[CAL]`) members is partitioned again at its own density, up to `tiers.t4.max_levels` (3 `[CAL]`). Community key per TIR-231. |
-| TIR-174 | `graph_communities` (`cpu-heavy`) runs after a full build, and afterwards when entity nodes added or removed since the last run exceed `tiers.t4.recompute_change_share` (10% `[CAL]`). It stops at `tiers.t4.community_time_budget_s` (900 `[CAL]`), keeps the previous communities and adds notice `TIR_COMMUNITIES_TIMEOUT`. New communities replace old ones in one transaction. |
+| TIR-173 | Hierarchy: level 0 partitions the whole graph; a community with more than `tiers.t4.split_min_members` (200 `[CAL]`) members is partitioned again at its own density, up to `tiers.t4.max_levels` (3 `[CAL]`). Community key per TIR-231, which is delivered with this milestone (M5). |
+| TIR-174 | `graph_communities` (`cpu-heavy`) runs after a full build, meaning a `graph_update` run after which no indexed chunk lacks a current passage node; with a partial graph (a lazy build in progress or a pilot) it runs only when started by `build_subset` (TIR-271), on the built part. Afterwards it runs when entity nodes added or removed since the last run exceed `tiers.t4.recompute_change_share` (10% `[CAL]`). It stops at `tiers.t4.community_time_budget_s` (900 `[CAL]`), keeps the previous communities and adds notice `TIR_COMMUNITIES_TIMEOUT`. New communities replace old ones in one transaction. |
+| TIR-175 | The partition step is a pure function `partition_communities(edges, seed, resolution_factor)`: it takes an entity co-occurrence edge list `(entity, entity, weight)`, a seed and a factor, and returns each entity's community per level with the sizes. It reads no database and calls no model. 8.4 uses it on the corpus graph; spec 06's `entity_structure` probe calls it on the sample graph with two seeds and computes `stability` from the two results. |
 
 ### 8.5 Budgeted community pass (`query.community_pass`)
 
@@ -347,16 +400,16 @@ For corpus-wide questions (as in LazyGraphRAG; research 01, section 2.8). Rated 
 3. **Community ranking:** map each chunk to the finest communities of its entities; score a community as the sum of its best 3 `[CAL]` chunk scores.
 4. **Relevance tests, best first:** pop the best community; test its best `tiers.t4.pass_chunks_per_community` (3 `[CAL]`) untested chunks, one `query_assist` call and one budget unit per chunk, each returning `relevant` true or false and a score 0 to 10. A community with a relevant chunk pushes its child communities with its score (deepening); after `tiers.t4.pass_zero_streak` (3 `[CAL]`) communities in a row without one at a level, that level stops expanding.
 5. Stop when `tiers.t4.pass_test_budget` (50 `[CAL]`) tests or the cost budget are spent, or the queue is empty.
-6. **Map:** relevant chunks (at most `tiers.t4.map_max_chunks`, 30 `[CAL]`), in batches of at most 8,000 `[CAL]` tokens, go to the `summarize` role, which returns points, each citing chunk ids and an exact quote.
+6. **Map:** relevant chunks (at most `tiers.t4.map_max_chunks`, 30 `[CAL]`), in batches of at most `tiers.t4.map_batch_tokens` (8,000 `[CAL]`) tokens, go to the `summarize` role, which returns points, each citing chunk ids and an exact quote.
 7. **Reduce:** only in answer mode or on request, `summarize` merges and ranks the points.
 8. **Cite or discard:** a point survives only if each cited chunk was in its input and each quote occurs in that chunk's `text` after whitespace normalization.
 
 | ID | Requirement |
 |---|---|
-| TIR-180 | `community_pass` returns the relevant chunks as candidates (score `relevance`) and the surviving points as transient `derived` items whose grounding is the cited spans. If no chunk is relevant or no point survives, it abstains with reason `none_relevant`. |
+| TIR-180 | `community_pass` returns the relevant chunks as candidates (score `relevance`) and the surviving points as candidates of unit `point` with `derived_kind = community_point`, `text` the point's statement and `grounding` the cited spans (QRY-064 g). If no chunk is relevant or no point survives, it abstains with reason `none_relevant`. |
 | TIR-181 | Before the first test it computes worst-case cost (all tests plus map calls) and refuses when that exceeds the request budget (TIR-005). Query-time steps use API or local providers only; host-delegated work is never awaited by a query (MOD-029). |
 | TIR-182 | Results of relevance tests, map calls and sub-query generation are cached by exact input hash (TIR-276), never by query similarity (research 07, items 12, 16). |
-| TIR-186 | `tiers.t4.relevance_gate`: `llm` (default, D-042) or `rerank`, which replaces step 4's tests with `rerank` probabilities at or above 0.5 `[CAL]` and skips steps 6 and 7. `rerank` is also the degraded path (TIR-014) and the design-around research 07 (item 9) names. |
+| TIR-186 | `tiers.t4.relevance_gate`: `llm` (default, D-042) or `rerank`, which replaces step 4's tests with `rerank` probabilities at or above `tiers.t4.rerank_gate_prob` (0.5 `[CAL]`) and skips steps 6 and 7. This bar belongs to the gate; it is not spec 05's relevance bar (0.05, QRY-064 a), which filters the final list. `rerank` is also the degraded path (TIR-014, TIR-016) and the design-around research 07 (item 9) names. |
 | TIR-187 | The pass runs only when the graph has communities; otherwise it is unavailable with reason `no_communities`. |
 
 ### 8.6 Diagnostics
@@ -364,8 +417,8 @@ For corpus-wide questions (as in LazyGraphRAG; research 01, section 2.8). Rated 
 | ID | Requirement |
 |---|---|
 | TIR-190 | After each `graph_update` and `graph_communities`, `graph_diagnostics(corpus)` records: nodes and edges per kind; mean entities per chunk; share of chunks with no entity; share of entities in two or more sources; largest connected component share; mention share held by the top 1% of entities; community count, size distribution and share of singletons. |
-| TIR-191 | The graph is flagged degenerate, with notice `TIR_GRAPH_DEGENERATE` naming the flags, when: `sparse` (under 0.5 entities per chunk or over 50% of chunks with none); `fragmented` (largest component under 20% of entities); `hub_dominated` (top 1% hold over 50% of mentions); `one_community` (largest level-0 community over 50% of entities); `all_singletons` (over 80% of communities of size 1). All thresholds `[CAL]`. |
-| TIR-192 | Diagnostics are measurements shown to spec 06 and the user, never a prediction that the graph will help (master spec section 1.2). |
+| TIR-191 | The graph is flagged degenerate, with notice `TIR_GRAPH_DEGENERATE` naming the flags, when: `sparse` (under `min_entities_per_chunk`, 0.5, or over `max_empty_chunk_share`, 50%, of chunks with none); `fragmented` (largest component under `min_largest_component_share`, 20%, of entities); `hub_dominated` (the top `hub_entity_share`, 1%, of entities hold over `hub_mention_share`, 50%, of mentions); `one_community` (largest level-0 community over `max_level0_share`, 50%, of entities); `all_singletons` (over `max_singleton_share`, 80%, of communities of size 1). The keys sit under `tiers.t4.diagnostics.`; all thresholds `[CAL]`. |
+| TIR-192 | Diagnostics are measurements, never a prediction (master spec section 1.2). A test checks that the `graph_diagnostics` record holds only counts, shares and the flag list, and that the `TIR_GRAPH_DEGENERATE` message states measured values and contains no forecast wording (such as "will help" or "should improve"). |
 
 ## 9. T5 Knowledge graph
 
@@ -375,22 +428,23 @@ For corpus-wide questions (as in LazyGraphRAG; research 01, section 2.8). Rated 
 |---|---|
 | Inputs | Chunk `text`, heading path, document title, entity type list `tiers.t5.entity_types` (default `person`, `organization`, `location`, `product`, `event`, `concept`, `technology`, `document`, `identifier` `[CAL]`) |
 | Entities | Up to `tiers.t5.max_entities` (20 `[CAL]`): `name`, `type` (from the list), `description` (at most 300 characters `[CAL]`, only what the chunk says), `evidence` (exact quote from the chunk) |
-| Relations | Up to `tiers.t5.max_relations` (30 `[CAL]`): `source`, `target` (names from the entity list), `predicate` (at most 5 words), `description` (at most 300 characters), `strength` (integer 1 to 10), `evidence` (exact quote) |
+| Relations | Up to `tiers.t5.max_relations` (30 `[CAL]`): `source`, `target` (names from the entity list), `predicate` (at most `tiers.t5.predicate_max_words`, 5 `[CAL]`, words), `description` (at most 300 characters), `strength` (integer 1 to 10), `evidence` (exact quote) |
 | Gleaning | Optional, `tiers.t5.gleaning_rounds` (0 `[CAL]`): the model is shown its output and asked for missed items, as in GraphRAG; each round is one more call |
 
 | ID | Requirement |
 |---|---|
 | TIR-200 | Parsing follows MOD-195 (MST-042). Beyond shape, each entity and relation is checked separately: evidence occurs in the chunk text after whitespace normalization; the entity name occurs in the chunk or its evidence, case-insensitively; relation ends name listed entities; lengths within limits. Failing items are dropped and counted; the rest are accepted. |
-| TIR-201 | Each accepted entity becomes or joins an `entity` node (`sources` gains `llm`), a `mentions` edge from the sentence holding its evidence, and an artifact of kind `entity` (text = description; `support` link to the chunk with the evidence span). Each relation becomes a `relation` edge with weight strength / 10 and an artifact of kind `relation` (text = source, predicate, target and description; `support` link with span). |
+| TIR-201 | Each accepted entity becomes or joins an `entity` node (`sources` gains `llm`), a `mentions` edge from the sentence holding its evidence, and an artifact of kind `entity` (text = description; `support` link to the chunk with the evidence span). Each relation becomes a `relation` edge with weight strength / 10 and an artifact of kind `relation` (text = source, predicate, target and description; `support` link with span). Several entities or relations come from one chunk and one generator, so each artifact carries an `item_key` in its `parameters`: the `entity_id` for an entity, and the SHA-256 of source `entity_id`, normalized predicate and target `entity_id` for a relation. `item_key` is part of the derivation of `artifact_id` (open point 10), so two items of one chunk never share an id (DAT-146, DAT-165). |
 | TIR-202 | The `extract` job's unit is one document version. Estimate per MOD-222 with 900 input and 400 output tokens per chunk `[CAL]` until measured; cost class `paid` or `delegated`. |
-| TIR-203 | Lazy (default): `lazy_promotion` applies the region-hit rule of TIR-120 to sources with chunks not yet extracted and enqueues `extract` for them, under TIR-121. Eager: one job over every unextracted chunk after the estimate, using the Batch API (MOD-194); ingestion then names `extract` for added chunks. |
+| TIR-203 | Lazy (default): `lazy_promotion` applies the region-hit rule of TIR-120 to sources with chunks not yet extracted and enqueues `extract` for them through `request_consent` with `origin = lazy_promotion`, `mode = lazy` (TIR-007), under TIR-121. Eager: one job over every unextracted chunk through `request_consent` with `mode = eager` after the estimate, using the Batch API (MOD-194); ingestion then names `extract` for added chunks with `origin = ingestion_handoff`. Regeneration uses `origin = regeneration`. |
+| TIR-204 | Index text of T5 artifacts (STO-096, STO-108): for `entity`, line 1 `name (type)` then the description; for `relation`, line 1 `source predicate target` then the description; the keyword fields are `heading` = line 1 and `body` = the rest, the others empty. When an artifact becomes `valid`, the accepting code calls `index_changes` with `artifacts_added` in the same transaction (TIR-025), which writes the keyword row; its vector is written by the `embed` job, which TIR-026 names (TIR-053 excludes these rows from the base lists). The row is removed when the artifact becomes `stale` or `tombstoned` (STO-096). |
 
 ### 9.2 Entity merging (`graph.entity_merging`)
 
-1. **Blocking:** candidate pairs are new entities against all entities of a compatible type that share a name token present in under 1% `[CAL]` of entity names, or an acronym key, or are among the 5 `[CAL]` nearest by cosine of the `embed` vectors of name plus description (at least 0.85 `[CAL]`). At most 50 `[CAL]` pairs per entity.
-2. **Score:** Jaro-Winkler of normalized names, description cosine, Jaccard of neighbour entities.
-3. **Decide:** merge when Jaro-Winkler is at least 0.97 with equal types; reject when it is under 0.6 and cosine under 0.7 (all `[CAL]`); otherwise adjudicate.
-4. **Adjudicate:** the `extract` role labels batched pairs `same`, `different` or `unsure` from names, types and descriptions; only `same` merges. Without an LLM the middle band is not merged.
+1. **Blocking:** candidate pairs are new entities against all entities of a compatible type that share a name token present in under `block_token_df_share` (1%) of entity names, or an acronym key, or are among the `block_nearest_k` (5) nearest by cosine of the `embed` vectors of name plus description (at least `block_min_cosine`, 0.85). At most `block_max_pairs` (50) pairs per entity.
+2. **Score:** Jaro-Winkler (as in 8.1) of normalized names, description cosine, Jaccard of neighbour entities.
+3. **Decide:** merge when Jaro-Winkler is at least `accept_jw` (0.97) with equal types; reject when it is under `reject_jw` (0.6) and cosine under `reject_cosine` (0.7); otherwise adjudicate. All eight keys sit under `tiers.t5.merge.`, and all values are `[CAL]`.
+4. **Adjudicate:** the `extract` role labels pairs in batches of `adjudicate_batch` (10 `[CAL]`, the eighth key), each `same`, `different` or `unsure`, from names, types and descriptions; only `same` merges. Without an LLM the middle band is not merged.
 5. **Union-find** over merge decisions; the canonical member is the one with most mentions (ties: smallest `entity_id`). Stored as `same_as` edges.
 
 | ID | Requirement |
@@ -416,28 +470,29 @@ For corpus-wide questions (as in LazyGraphRAG; research 01, section 2.8). Rated 
 | ID | Requirement |
 |---|---|
 | TIR-230 | Cite or discard: a finding without a valid citation (cited chunk in the input, quote found) is dropped; a report with no finding left is not stored and its community is marked `unreportable` for that generation. |
-| TIR-231 | A community's **key** is the SHA-256 of its level and its sorted canonical member `entity_id`s. A report is found by key. |
-| TIR-232 | Lazy (default): a report is written on first use by global search, within that query's budget, or else by a background `community_reports` job enqueued under TIR-121, the query listing the missing report under `deeper`. Eager: one job writes reports for every community after the estimate, Batch API used. |
-| TIR-233 | Reports are never edited. When membership changes the key changes and the old report is no longer found. When a member artifact changes, propagation stales the report (spec 01, section 9) and it is not used (DAT-164); the next use writes a new one and tombstones the old (DAT-165). |
+| TIR-231 | A community's **key** is the SHA-256 of its level and its sorted canonical member `entity_id`s. A report is found by key. The key is delivered in M5, with the `community` node (TIR-173); reports that use it are M6. |
+| TIR-232 | Lazy (default): a report is written on first use by global search, within that query's budget (a query-time step, TIR-007), or else by a background `community_reports` job enqueued through `request_consent` with `origin = lazy_promotion`, `mode = lazy`, under TIR-121, the query listing the missing report under `deeper`. Eager: one job writes reports for every community through `request_consent` with `mode = eager` after the estimate, Batch API used. |
+| TIR-233 | Reports are never edited. When membership changes the key changes and the old report is no longer found. When a member artifact changes, propagation stales the report (spec 01, section 9): it is not used as map input, and DAT-164 returns it only flagged `stale` when `query.stale_derived = flag`; the next use writes a new one and tombstones the old (DAT-165). |
 | TIR-234 | Orphan collection: a report whose key is absent from the current communities for `tiers.t5.report_orphan_grace_days` (7 `[CAL]`) is tombstoned. Report artifacts and their links may be deleted at any time by `purge_summary_caches` (TIR-276); nothing depends on them. |
+| TIR-235 | Index text of a `community_report` (STO-096, STO-108): line 1 the `title`, then the `summary` and the finding statements one per line; `heading` = line 1, `body` = the rest. The keyword row and vector follow TIR-204; these rows are searched only by 9.5 (TIR-053). |
 
 ### 9.5 Global search (`query.global_search`)
 
 1. **Select:** candidate reports are those matching the query (keyword and dense over report index text) and those of communities of entities in the base results' top 10. Starting at level 0, the `query_assist` role rates each candidate 0 to 10; children of communities rated at least `tiers.t5.select_min_rating` (5 `[CAL]`) are rated next; at most `tiers.t5.global_max_reports` (30 `[CAL]`) are selected. Missing reports are written on the way within budget (TIR-232).
-2. **Map:** per batch of reports up to 8,000 `[CAL]` tokens, `summarize` returns points with an importance 0 to 100, each citing findings of the reports given.
+2. **Map:** per batch of reports up to `tiers.t5.map_batch_tokens` (8,000 `[CAL]`) tokens, `summarize` returns points with an importance 0 to 100, each citing findings of the reports given.
 3. **Reduce:** points sorted by importance up to `tiers.t5.reduce_max_tokens` (8,000 `[CAL]`); in answer mode `summarize` merges them.
 4. **Cite or discard:** a point survives only when it resolves, through the cited findings, to at least one valid chunk citation.
 
 | ID | Requirement |
 |---|---|
-| TIR-240 | `global_search` returns surviving points as `derived` candidates grounded in chunk spans, and the reports used as `artifact` candidates. With no surviving point it abstains (`none_relevant`): global search over summaries answered unanswerable questions correctly 19% of the time against 96% for plain retrieval `[LIT]` (research 01, section 4.1). |
-| TIR-241 | Report selection is driven by the query and the base results; it is not a three-way router choosing between local, community and global modes (research 07, items 10 and 13). Spec 05 merges its candidates with the base results (MST-012). |
+| TIR-240 | `global_search` returns surviving points as candidates of unit `point` with `derived_kind = global_point`, `text` the point's statement and `grounding` chunk spans (QRY-064 g), and the reports used as `artifact` candidates. With no surviving point it abstains (`none_relevant`): global search over summaries answered unanswerable questions correctly 19% of the time against 96% for plain retrieval, in the 8B-model result of Han et al. `[LIT]` (research 01, section 4.1). |
+| TIR-241 | Report selection is driven by the query and the base results; it is not a three-way router choosing between local, community and global modes (research 07, items 10 and 13). `global_search` takes no mode or route parameter, and a test that fixes the query, phrasings and base results and varies every other request field gets the same selection. Spec 05 merges its candidates with the base results (MST-012). |
 
 ### 9.6 Follow-up sub-questions (`query.follow_ups`)
 
 | ID | Requirement |
 |---|---|
-| TIR-245 | For a query spec 05 marks compound, the `query_assist` role reads the question and the top base results and writes at most `tiers.t5.follow_ups_max` (3 `[CAL]`) follow-up sub-questions (as in DRIFT). Each runs once through the base pipeline and `graph_walk`; results are fused by RRF with weight 0.5 `[CAL]` and labelled `follow_ups`. |
+| TIR-245 | For a query spec 05 marks compound, the `query_assist` role reads the question and the top base results and writes at most `tiers.t5.follow_ups_max` (3 `[CAL]`) follow-up sub-questions (as in DRIFT). Each runs once through the base pipeline and `graph_walk`; results are fused by RRF with weight `tiers.t5.follow_up_weight` (0.5 `[CAL]`) and labelled `follow_ups`. |
 | TIR-246 | No recursion: a follow-up's results never produce further follow-ups. |
 
 ## 10. Host-delegated work items (spec 09, section 4)
@@ -447,12 +502,12 @@ Spec 09 owns the protocol; this table owns content. Inputs carry `chunk_id` or `
 | Role | Item | Instructions | Output shape | Validation beyond MOD-024 |
 |---|---|---|---|---|
 | `prefix` | One chunk with the 7.1 inputs | 7.1 | `prefix` (string) | TIR-110 |
-| `extract` | One chunk with the 9.1 inputs; or up to 10 `[CAL]` merge pairs | 9.1; or 9.2 step 4 | `entities`, `relations` as 9.1; or per pair `label` (`same`, `different`, `unsure`) | TIR-200; labels from the list only |
+| `extract` | One chunk with the 9.1 inputs; or up to `tiers.t5.merge.adjudicate_batch` merge pairs | 9.1; or 9.2 step 4 | `entities`, `relations` as 9.1; or per pair `label` (`same`, `different`, `unsure`) | TIR-200; labels from the list only |
 | `summarize` | One community with the 9.4 inputs | 9.4 | `title`, `summary`, `findings` (`statement`, `citations` of `chunk_id` and `quote`), `rating` | TIR-230 |
 
 | ID | Requirement |
 |---|---|
-| TIR-260 | Work items are created only by the jobs of TIR-114, TIR-203, 9.2 and TIR-232, after consent for `delegated` work (MOD-028); an accepted item goes through the same acceptance path as an API result. |
+| TIR-260 | Work items are created only by the jobs of TIR-114, TIR-203, 9.2 and TIR-232, after `request_consent` has approved the job (TIR-007, MOD-028); an accepted item goes through the same acceptance path as an API result. |
 
 ## 11. Hooks for escalation (spec 06)
 
@@ -475,9 +530,9 @@ Spec 09 owns the protocol; this table owns content. Inputs carry `chunk_id` or `
 
 | ID | Requirement |
 |---|---|
-| TIR-280 | Retriever, job, switch, notice and configuration names are descriptive. Published methods (GraphRAG, LazyGraphRAG, HippoRAG, LinearRAG, Contextual Retrieval, DRIFT, IRCoT, RAG-Fusion) appear only as references in documentation. |
+| TIR-280 | Retriever, job, switch, notice and configuration names are descriptive. Published methods (GraphRAG, LazyGraphRAG, HippoRAG, LinearRAG, Contextual Retrieval, DRIFT, IRCoT, RAG-Fusion) appear only as references in documentation. A test lists every registered retriever, job, switch, notice and configuration name and fails when one contains the name of a published method of this row (case-insensitive). |
 | TIR-281 | LLM-written text (prefixes, descriptions, reports, points) is stored only as derived artifacts or in the TIR-276 cache, never in graph tables, and no LLM answer is written back into the graph (TIR-140; research 07, item 12). |
-| TIR-282 | No word2vec-style model is trained in the project (MST-143). The entity graph is a re-implementation from published papers; no GPL code (LinearRAG, `leidenalg`, `python-igraph`) is copied or bundled. |
+| TIR-282 | No word2vec-style model is trained in the project (MST-143). The entity graph is a re-implementation from published papers; no GPL code (LinearRAG, `leidenalg`, `python-igraph`) is copied or bundled. A licence check over the lock file finds none of `leidenalg`, `python-igraph`, `cdlib`, `graph-tool`, and a source scan finds no import of a word-vector training library and no training call. |
 | TIR-283 | `query.community_pass`, `summaries.community_reports` and `query.global_search` are independent: with any one off, nothing it governs runs or is written, and the others still work where their inputs exist. |
 
 ## 14. Configuration keys
@@ -493,9 +548,9 @@ Switch values live under `tiers.switches` by canonical name; the tier preset is 
 | `tiers.t1.field_weights` | table | heading 2.0, header 1.0, prefix 1.0, body 1.0, ident 0.5 | TIR-050. |
 | `tiers.t1.max_query_terms` | int | 32 `[CAL]` | TIR-051. |
 | `tiers.t1.lexical_k`, `.dense_k`, `.fused_k` | int | 50, 50, 50 `[CAL]` | Candidate counts. |
-| `tiers.t1.rrf_k`, `.rrf_weights` | int, table | 60 `[LIT]`; 1.0 each `[CAL]` | TIR-070. |
+| `tiers.t1.rrf_k`, `.rrf_weights` | int, table | 60, 1.0 each `[CAL]` | TIR-070. |
 | `tiers.t1.convex_alpha` | float | written by calibration | TIR-071. |
-| `tiers.t1.convex_min_labels` | int | 20 `[CAL]` | TIR-072. |
+| `tiers.t1.convex_min_labels`, `.alpha_step` | int, float | 20, 0.05 `[CAL]` | TIR-072. |
 | `tiers.t1.embed_write_batch` | int | 256 `[CAL]` | Embed job batch per transaction (STO-104). |
 | `tiers.t1.embed_priority` | text | `background` | `background` or `normal`. |
 | `tiers.t1.merge_min_siblings`, `.section_max_tokens`, `.neighbour_window` | int | 2, 1500, 1 `[CAL]` | TIR-080. |
@@ -512,32 +567,36 @@ Switch values live under `tiers.switches` by canonical name; the tier preset is 
 | `tiers.t4.build_batch` | int | 512 `[CAL]` | TIR-150. |
 | `tiers.t4.hub_max_df_share` | float | 0.05 `[CAL]` | Hub damping. |
 | `tiers.t4.passage_seed_k`, `.passage_seed_weight` | int, float | 5, 0.05 `[CAL]` | Passage seeds. |
-| `tiers.t4.ppr_damping`, `.ppr_tol`, `.ppr_max_iter` | float, float, int | 0.85, 1e-6 `[LIT]`; 50 `[CAL]` | TIR-160. |
+| `tiers.t4.seed_ngram_max` | int | 4 `[CAL]` | 8.3, seed step 2. |
+| `tiers.t4.ppr_damping`, `.ppr_tol`, `.ppr_max_iter` | float, float, int | 0.85, 1e-6, 50 `[CAL]` | TIR-160. |
 | `tiers.t4.walk_k` | int | 30 `[CAL]` | TIR-162. |
 | `tiers.t4.resolution_factor`, `.split_min_members`, `.max_levels` | float, int, int | 1.0, 200, 3 `[CAL]` | TIR-172, TIR-173. |
 | `tiers.t4.recompute_change_share`, `.community_time_budget_s` | float, int | 0.1, 900 `[CAL]` | TIR-174. |
 | `tiers.t4.relevance_gate` | text | `llm` | `llm` or `rerank` (TIR-186). |
 | `tiers.t4.pass_chunks`, `.pass_chunks_per_community`, `.pass_zero_streak`, `.pass_test_budget`, `.map_max_chunks` | int | 100, 3, 3, 50, 30 `[CAL]` | 8.5. |
-| `tiers.t4.diagnostics.*` | float | TIR-191 values `[CAL]` | Degenerate-graph flags. |
+| `tiers.t4.rerank_gate_prob` | float | 0.5 `[CAL]` | TIR-186. |
+| `tiers.t4.map_batch_tokens` | int | 8000 `[CAL]` | 8.5 step 6. |
+| `tiers.t4.diagnostics.min_entities_per_chunk`, `.max_empty_chunk_share`, `.min_largest_component_share`, `.hub_entity_share`, `.hub_mention_share`, `.max_level0_share`, `.max_singleton_share` | float | 0.5, 0.5, 0.2, 0.01, 0.5, 0.5, 0.8 `[CAL]` | TIR-191. |
 | `tiers.t5.entity_types` | list | 9.1 | Extraction types. |
-| `tiers.t5.max_entities`, `.max_relations`, `.gleaning_rounds` | int | 20, 30, 0 `[CAL]` | 9.1. |
-| `tiers.t5.merge.*` | float, int | 9.2 values `[CAL]` | Blocking and decision bands. |
+| `tiers.t5.max_entities`, `.max_relations`, `.gleaning_rounds`, `.predicate_max_words` | int | 20, 30, 0, 5 `[CAL]` | 9.1. |
+| `tiers.t5.merge.block_token_df_share`, `.block_nearest_k`, `.block_min_cosine`, `.block_max_pairs` | float, int, float, int | 0.01, 5, 0.85, 50 `[CAL]` | 9.2 step 1. |
+| `tiers.t5.merge.accept_jw`, `.reject_jw`, `.reject_cosine`, `.adjudicate_batch` | float, float, float, int | 0.97, 0.6, 0.7, 10 `[CAL]` | 9.2 steps 3 and 4. |
 | `tiers.t5.relation_weight` | float | 1.0 `[CAL]` | TIR-220. |
 | `tiers.t5.report_input_max_tokens`, `.report_orphan_grace_days` | int | 8000, 7 `[CAL]` | 9.4. |
-| `tiers.t5.select_min_rating`, `.global_max_reports`, `.reduce_max_tokens` | int | 5, 30, 8000 `[CAL]` | 9.5. |
-| `tiers.t5.follow_ups_max` | int | 3 `[CAL]` | TIR-245. |
+| `tiers.t5.select_min_rating`, `.global_max_reports`, `.reduce_max_tokens`, `.map_batch_tokens` | int | 5, 30, 8000, 8000 `[CAL]` | 9.5. |
+| `tiers.t5.follow_ups_max`, `.follow_up_weight` | int, float | 3, 0.5 `[CAL]` | TIR-245. |
 | `tiers.cache.ttl_days` | int | 30 `[CAL]` | TIR-276. |
 
 ## 15. Milestones and needs from other specs
 
 | Milestone | Delivers |
 |---|---|
-| M1 | Sections 2 to 5 except calibration: retriever interface, indexing entry point, index text, section spans, T0 `scan`, `lexical`, `dense`, `hybrid` with `rrf`, `expand`, the embed job with reuse and coverage |
-| M2 | T2: `rerank`, `multi_phrasing` with caller phrasings, `RetrievalStats` |
-| M3 | `fusion_calibrate` and `convex` (needs spec 14 labels); backfill of a stronger embedder through the embed job (MOD-152) |
-| M4 | T3: prefixes (API and host-delegated), `lazy_promotion`, LLM phrasings, `iterative`, the query-time LLM cache |
-| M5 | T4: graph build, walk, communities, community pass, diagnostics, `ner` switch rebuild |
-| M6 | T5: extraction, merging, relation-aware walk, reports, global search, follow-ups |
+| M1 | Sections 2 to 5 except calibration: retriever interface, vocabularies (TIR-008), indexing entry point, index text, section spans, T0 `scan`, `lexical`, `dense`, `hybrid` with `rrf`, `expand`, the embed job with reuse and coverage and its `fingerprint` parameter (TIR-062), `RetrievalStats` lexical, dense and fused fields (TIR-105; spec 05 logs raw signals from M1) |
+| M2 | T2: `rerank`, `multi_phrasing` with caller phrasings only, the `RetrievalStats` rerank fields, `max_ms` (TIR-094). M2 has no LLM and no spend, so TIR-101 is not here |
+| M3 | `fusion_calibrate` and `convex` (needs spec 14 labels); backfill of a stronger embedder through the embed job into a `building` space (MOD-152, TIR-062); `source_hits` (TIR-272, delivered with EVL-046) and the embed job's use of it (5.3 step 1) |
+| M4 | T3: consent and budget conversion (TIR-007, TIR-009), prefixes (API and host-delegated), `lazy_promotion`, LLM phrasings (TIR-101), `iterative`, the query-time LLM cache |
+| M5 | T4: graph build, walk, communities with the community key (TIR-231, TIR-173), `partition_communities` (TIR-175), community pass, diagnostics, `ner` switch rebuild, stale-key rules (TIR-154) |
+| M6 | T5: extraction, merging, relation-aware walk, reports (using the M5 key), global search, follow-ups |
 
 | Need | From | Met by |
 |---|---|---|
@@ -568,4 +627,6 @@ Switch values live under `tiers.switches` by canonical name; the tier preset is 
 6. **Query-time LLM cache table.** Settled: `llm_cache` and `llm_cache_inputs` (spec 02, section 5).
 7. **Source hits.** Settled: spec 14 provides `source_hits` (EVL-046).
 8. **Switch keys in configuration.** Settled: CFG-041 keeps the quoted form `tiers.switches."<switch>"`, for example `tiers.switches."index.dense"`.
-9. **Unmeasured values.** The defaults for the community pass (test budget, chunks per community, zero streak) have no published value in the research. The research describes the method only from Microsoft's blog. Also unmeasured: GLiNER speed, the time to read graph edges from SQLite, NER time at 1M chunks (derived only), extraction token counts, and whether reranking on index text rather than `text` changes quality. Each is `[CAL]` until measured.
+9. **Unmeasured values.** The defaults for the community pass (test budget, chunks per community, zero streak) have no published value in the research. The research describes the method only from Microsoft's blog. Also unmeasured: GLiNER speed, the time to read graph edges from SQLite, NER time at 1M chunks (derived only), extraction token counts, the time of community detection at the density-based resolution, and whether reranking on index text rather than `text` changes quality. Each is `[CAL]` until measured.
+10. **`artifact_id` for several items of one chunk.** Settled: master section 5 now includes the item key in the `artifact_id` derivation where several artifacts of one kind come from the same inputs (TIR-201).
+11. **Consent for eager hand-offs.** TIR-122 and TIR-203 give ingestion's hand-off for an `eager` switch `origin = ingestion_handoff`, `mode = eager`. OPS-037 lets a standing budget cover `ingestion_handoff` only in `mode = lazy` and OPS-038 never covers eager runs, so every ingestion batch under an eager paid switch asks for consent. Whether that is intended, or whether an eager switch should carry a standing approval for later added chunks, is a decision for spec 13 and the owner. Kickoff question 32.

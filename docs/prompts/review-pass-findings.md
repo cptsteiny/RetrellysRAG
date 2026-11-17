@@ -18,7 +18,8 @@ small and certain; otherwise leave it `open` here and say why.
 | 01 | 2026-11-16 | 8 | 13 | All 8 must-fix and all 13 should-fix findings fixed on 2026-11-16 |
 | 02 | 2026-11-16 | 10 | 17 | All 10 must-fix fixed; 16 of 17 should-fix fixed, 1 part fixed (platform claims: open point 10, to test in the M0 plan); the note is open point 11 and owner question 31 |
 | 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 21 of 22 should-fix fixed, 1 part fixed (keys for parser heuristics) |
-| 04 | 2026-11-16 | 10 | 19 | Findings recorded; all open |
+| 04 | 2026-11-16 | 10 | 19 | All 10 must-fix and all 19 should-fix fixed (by `spec-writer`); consent for eager hand-offs is owner question 32 |
+| 07 | 2026-11-16 | 5 | 11 | Findings recorded; all open |
 | 08 | 2026-11-16 | 9 | 17 | 7 of 9 must-fix fixed, 2 recorded for the owner (questions 25 and 26); all 17 should-fix fixed |
 
 ## Spec 01 - data model and provenance
@@ -219,46 +220,47 @@ section 5.
 
 | # | Finding | State |
 |---|---|---|
-| 1 | Section 2.1 `Candidate`: `unit` has no value for the transient `derived` points of TIR-180 and TIR-240, and the structure has no `text`, `derived_kind` or `grounding` (MST-080, QRY-064 g). The points cannot be returned as written. Add a `point` unit with those fields. | open |
-| 2 | TIR-201: several `entity` or `relation` artifacts from one chunk and one generator get the same `artifact_id` (master section 5: kind, inputs, generator), which DAT-146 and DAT-165 forbid. Add the entity or relation key to the derivation, or store one artifact per chunk. | open |
-| 3 | TIR-001, TIR-021, TIR-233: "only artifacts with status `valid`" and "stale artifacts are not returned" contradict DAT-164, which returns stale ones when `query.stale_derived = flag`. | open |
-| 4 | TIR-003 "never returns more than `k`" contradicts TIR-040 "returns every document" for a corpus that fits the budget. Add an exception. | open |
-| 5 | Section 14: `tiers.t5.merge.*` and `tiers.t4.diagnostics.*` have no sub-key names, here or in spec 12. Values with no key: the 0.5 rerank gate (TIR-186), follow-up weight 0.5 (TIR-245), 8,000-token map batches (8.5 step 6, 9.5 step 2), the 0.05 alpha step (TIR-072), the 5-word predicate limit (9.1), the 4-token n-gram (8.3). "Entity rules version" in `graph_fp` (2.4, TIR-153) is undefined. Spec 07 says "a key that changes what an index holds marks that asset stale (spec 04)", but this file never says which keys. | open |
-| 6 | Consent: TIR-120 to TIR-123, TIR-203 and TIR-232 never name `request_consent`, `origin` (`lazy_promotion`, `regeneration`, `ingestion_handoff`) or `mode` (`lazy`, `eager`). OPS-037 covers a request only with those values, and OPS-030 needs a `consent_ref`. TIR-006's cloud check duplicates step 2 of spec 13's consent procedure. | open |
-| 7 | TIR-005: `Budget` "zero LLM values forbid LLM calls", but OPS-053 says a cap of 0 means no cap, and OPS-061 takes the smaller of the caller's budget and the ceilings. Define the conversion. `max_ms` has no behaviour except in TIR-092 and TIR-174. | open |
-| 8 | Interfaces others expect are missing. Spec 06 (table in its section 4) has T3 `cpu-heavy` for a local `prefix` model, but TIR-114 gives only `paid` or `delegated`. The spec 06 probe runs "spec 04's community routine on the sample graph" with different seeds, and no such callable exists. `deeper` entries (TIR-005, `RetrieverResult`) need the QRY-095 fields and reason codes. | open |
-| 9 | Milestones: TIR-231 (community key) is M6 in the spec 16 map, but TIR-173 and the `community` node use it in M5. TIR-062 (embedder backfill) is M3 in section 15 and M1 in the map. TIR-101 (LLM phrasings) is M4 in section 15 and M2 in the map. Section 5.3 step 1 uses TIR-272, which is M3 in the map. | open |
-| 10 | `[LIT]` claims the research does not support. TIR-090: "MiniLM-class ... about 1.1 s for 20 pairs"; research 03 section 5.2 gives about 1.1 s for jina-reranker-v1-tiny-en, extrapolated, and about 0.75 s for MiniLM-L6. TIR-056: static query embedding "well under a second `[LIT]`" is marked as an estimate in research 03 section 3.4. | open |
+| 1 | Section 2.1 `Candidate`: `unit` has no value for the transient `derived` points of TIR-180 and TIR-240, and the structure has no `text`, `derived_kind` or `grounding` (MST-080, QRY-064 g). The points cannot be returned as written. Add a `point` unit with those fields. | Fixed: `Candidate` gains unit `point` and the fields `derived_kind`, `text`, `grounding`, `verification` (2.1); TIR-180 and TIR-240 return `point` candidates (`community_point`, `global_point`) |
+| 2 | TIR-201: several `entity` or `relation` artifacts from one chunk and one generator get the same `artifact_id` (master section 5: kind, inputs, generator), which DAT-146 and DAT-165 forbid. Add the entity or relation key to the derivation, or store one artifact per chunk. | Fixed: TIR-201 adds an `item_key`, and master section 5 now includes it in the `artifact_id` derivation |
+| 3 | TIR-001, TIR-021, TIR-233: "only artifacts with status `valid`" and "stale artifacts are not returned" contradict DAT-164, which returns stale ones when `query.stale_derived = flag`. | Fixed: TIR-001, TIR-021 and TIR-233 return stale artifacts only when `query.stale_derived = flag`, flagged `stale`, and never use a stale report as map input (DAT-164) |
+| 4 | TIR-003 "never returns more than `k`" contradicts TIR-040 "returns every document" for a corpus that fits the budget. Add an exception. | Fixed: TIR-003 excepts `scan` when the whole corpus fits the budget (TIR-040) |
+| 5 | Section 14: `tiers.t5.merge.*` and `tiers.t4.diagnostics.*` have no sub-key names, here or in spec 12. Values with no key: the 0.5 rerank gate (TIR-186), follow-up weight 0.5 (TIR-245), 8,000-token map batches (8.5 step 6, 9.5 step 2), the 0.05 alpha step (TIR-072), the 5-word predicate limit (9.1), the 4-token n-gram (8.3). "Entity rules version" in `graph_fp` (2.4, TIR-153) is undefined. Spec 07 says "a key that changes what an index holds marks that asset stale (spec 04)", but this file never says which keys. | Fixed: every value now has a key in section 14 (`tiers.t1.alpha_step`, `tiers.t4.rerank_gate_prob`, `tiers.t5.follow_up_weight`, `tiers.t4.map_batch_tokens`, `tiers.t5.map_batch_tokens`, `tiers.t5.predicate_max_words`, `tiers.t4.seed_ngram_max`); sub-keys named for `tiers.t5.merge.*` (8) and `tiers.t4.diagnostics.*` (7); TIR-154 defines `graph_fp`, the entity rules version and lists which keys mark which asset stale |
+| 6 | Consent: TIR-120 to TIR-123, TIR-203 and TIR-232 never name `request_consent`, `origin` (`lazy_promotion`, `regeneration`, `ingestion_handoff`) or `mode` (`lazy`, `eager`). OPS-037 covers a request only with those values, and OPS-030 needs a `consent_ref`. TIR-006's cloud check duplicates step 2 of spec 13's consent procedure. | Fixed: TIR-007 (new) routes every `paid`, `delegated` or `cpu-heavy` job through `request_consent` with `origin` and `mode` per trigger; TIR-006 now calls `check_cloud` for query-time steps only and leaves the job check to step 2 of the consent procedure; TIR-120 to TIR-123, TIR-152, TIR-203, TIR-232, TIR-260 use it |
+| 7 | TIR-005: `Budget` "zero LLM values forbid LLM calls", but OPS-053 says a cap of 0 means no cap, and OPS-061 takes the smaller of the caller's budget and the ceilings. Define the conversion. `max_ms` has no behaviour except in TIR-092 and TIR-174. | Fixed: TIR-009 (new) defines the `Budget` conversion (a ceiling of 0 is skipped, a `Budget` value of 0 forbids spend); TIR-094 (new) gives `max_ms` its behaviour; TIR-005 says jobs are not governed by `Budget` |
+| 8 | Interfaces others expect are missing. Spec 06 (table in its section 4) has T3 `cpu-heavy` for a local `prefix` model, but TIR-114 gives only `paid` or `delegated`. The spec 06 probe runs "spec 04's community routine on the sample graph" with different seeds, and no such callable exists. `deeper` entries (TIR-005, `RetrieverResult`) need the QRY-095 fields and reason codes. | Fixed: 2.2 and TIR-114 add `cpu-heavy` for a local `prefix` (and `extract`, `summarize`) model; TIR-175 (new) is the callable `partition_communities` for the spec 06 probe; `deeper` entries carry the QRY-095 fields and reasons (2.1, TIR-008) |
+| 9 | Milestones: TIR-231 (community key) is M6 in the spec 16 map, but TIR-173 and the `community` node use it in M5. TIR-062 (embedder backfill) is M3 in section 15 and M1 in the map. TIR-101 (LLM phrasings) is M4 in section 15 and M2 in the map. Section 5.3 step 1 uses TIR-272, which is M3 in the map. | Fixed: decided by dependency in section 15 (see "Needed in other files", spec 16): TIR-062 M1 (parameter) with M3 use; TIR-101 M4; TIR-231 M5; TIR-272 M3, and the embed job's use of it (5.3 step 1) moved to M3. `RetrievalStats` fields split M1 and M2 (TIR-105, section 15) |
+| 10 | `[LIT]` claims the research does not support. TIR-090: "MiniLM-class ... about 1.1 s for 20 pairs"; research 03 section 5.2 gives about 1.1 s for jina-reranker-v1-tiny-en, extrapolated, and about 0.75 s for MiniLM-L6. TIR-056: static query embedding "well under a second `[LIT]`" is marked as an estimate in research 03 section 3.4. | Fixed: TIR-090 now states 2.7 s for 50 pairs, about 1.1 s for 20 (jina tiny, extrapolated) and about 0.75 s (MiniLM-L6); TIR-056 states query embedding as an estimate with a `[CAL]` bound |
 
 ### Should fix
 
 | # | Finding | State |
 |---|---|---|
-| 1 | TIR-160: damping 0.85 and tolerance 1e-6 are the benchmark's settings (research 04 section 8.4), not evidence. TIR-070 `rrf_k` rests on a blog source. Batch sizes 32 and 16 (5.3 step 4) are benchmark setup. TIR-163's 300 MB and 100 MB are measured or unverified figures. Relabel `[CAL]` or say "measured setting". | open |
-| 2 | TIR-171 cites 15 s at resolution 0.01, but TIR-172 uses graph density, which is far lower. | open |
-| 3 | TIR-056, TIR-163, TIR-151, TIR-112 and TIR-052 state measurements, not requirements: write "median at most X `[CAL]` on the reference CPU (measured Y `[LIT]`)". TIR-192, TIR-280, TIR-282 and TIR-241 are untestable: give each a checkable form. | open |
-| 4 | TIR-105: no field names, "overlap" has no denominator, and `dense_spread` (spec 05 section 7.1) is missing. Say it is always computed whatever `query.weak_result_signals` is (QRY-071). | open |
-| 5 | Notice codes are missing for TIR-006, 014, 015, 016 and 092. Abstain and reason-code vocabularies (`error`, `no_match`, `no_seed`, `none_relevant`, `no_communities`) have no list. | open |
-| 6 | TIR-014 returns reports "as `derived` candidates", but TIR-240 says `artifact`. | open |
-| 7 | Index text is undefined for `entity`, `relation` and `community_report` artifacts (TIR-220, 9.5, STO-096). Who writes their keyword rows and vectors on acceptance is not stated. | open |
-| 8 | No job builds keyword rows when `index.lexical` turns on (T0 to T1, ESC-021). Reference `rebuild_keyword_index` (STO-283) in TIR-028. TIR-028 also lacks a table of unit, cost class and priority per job. | open |
-| 9 | TIR-052 and TIR-055 say "chunks", but artifact rows share the index (STO-096). Say whether artifacts count toward `lexical_k` and `dense_k`. | open |
-| 10 | TIR-152: "worker runs `graph_update` at idle" has no trigger, because TIR-026 says lazy switches name nothing. TIR-174 "after a full build" is undefined for a partial lazy graph. | open |
-| 11 | TIR-027: line 1 repeats the path and symbol that the index header already holds for code (ING-244, ING-241). | open |
-| 12 | Section 8.1: sentence nodes all share `ref = chunk_seq`, so the "upserts" of TIR-150 have no key. Spec 03 step 6 says sentence splitting "is used nowhere else". The splitter is unnamed. | open |
-| 13 | TIR-063: say whether the re-embed list also applies to a `building` space. | open |
-| 14 | TIR-100 reranks inside `multi_phrasing`, which overlaps QRY-056's joint rerank (D-032). | open |
-| 15 | TIR-110 says "as MOD-024 requires for all providers", but MOD-024 covers `work_submit` only. The 50% figure is stated twice. | open |
-| 16 | TIR-030 lacks `outcome` (MST-110). The MST-065 rule (a figure chunk with no caption is never returned) is not stated for retrievers. | open |
-| 17 | The row of 2.4 ("old one tombstoned") disagrees with TIR-234's 7-day grace. | open |
-| 18 | The header omits D-006, D-010, D-020, D-032, D-036 and D-039. | open |
-| 19 | Jaro-Winkler has no named library or licence. | open |
+| 1 | TIR-160: damping 0.85 and tolerance 1e-6 are the benchmark's settings (research 04 section 8.4), not evidence. TIR-070 `rrf_k` rests on a blog source. Batch sizes 32 and 16 (5.3 step 4) are benchmark setup. TIR-163's 300 MB and 100 MB are measured or unverified figures. Relabel `[CAL]` or say "measured setting". | Fixed: TIR-160 damping and tolerance, TIR-070 `rrf_k` and the 5.3 batch sizes relabelled `[CAL]` with the benchmark named; TIR-163 figures split into `[CAL]` bound and measured `[LIT]`, the 100 MB steady figure called an estimate. Section 14 matches |
+| 2 | TIR-171 cites 15 s at resolution 0.01, but TIR-172 uses graph density, which is far lower. | Fixed: TIR-171 says the 15 s was measured at resolution 0.01 on a planted graph; time at the density-based resolution is unmeasured (also in open point 9) |
+| 3 | TIR-056, TIR-163, TIR-151, TIR-112 and TIR-052 state measurements, not requirements: write "median at most X `[CAL]` on the reference CPU (measured Y `[LIT]`)". TIR-192, TIR-280, TIR-282 and TIR-241 are untestable: give each a checkable form. | Fixed: TIR-056, 163, 151, 112, 052 are now "at most X `[CAL]` (measured Y `[LIT]`)" or a checkable estimate test; TIR-192, 241, 280, 282 each have a test form |
+| 4 | TIR-105: no field names, "overlap" has no denominator, and `dense_spread` (spec 05 section 7.1) is missing. Say it is always computed whatever `query.weak_result_signals` is (QRY-071). | Fixed: TIR-105 names every field, defines the overlap denominator, adds `dense_spread`, and says it is always computed (QRY-071) |
+| 5 | Notice codes are missing for TIR-006, 014, 015, 016 and 092. Abstain and reason-code vocabularies (`error`, `no_match`, `no_seed`, `none_relevant`, `no_communities`) have no list. | Fixed: TIR-008 (new) lists abstain reasons, availability reasons and every notice code; new codes for TIR-006, 014, 015, 016, 092 (and 094) |
+| 6 | TIR-014 returns reports "as `derived` candidates", but TIR-240 says `artifact`. | Fixed: TIR-014 returns reports as `artifact` candidates |
+| 7 | Index text is undefined for `entity`, `relation` and `community_report` artifacts (TIR-220, 9.5, STO-096). Who writes their keyword rows and vectors on acceptance is not stated. | Fixed: TIR-204 (entity, relation) and TIR-235 (report) define index text and say who writes keyword rows (`index_changes`, TIR-025) and vectors (`embed` job) |
+| 8 | No job builds keyword rows when `index.lexical` turns on (T0 to T1, ESC-021). Reference `rebuild_keyword_index` (STO-283) in TIR-028. TIR-028 also lacks a table of unit, cost class and priority per job. | Fixed: TIR-028 now has a table of unit and cost class per job, priority rule, and the `rebuild_keyword_index` (STO-283) and `embed` enqueues when `index.lexical` or `index.dense` turns on |
+| 9 | TIR-052 and TIR-055 say "chunks", but artifact rows share the index (STO-096). Say whether artifacts count toward `lexical_k` and `dense_k`. | Fixed: TIR-053 (new): base lists include chunks plus `table_summary` and `figure_description`; `lexical_k` and `dense_k` count both; entity, relation and report rows are excluded |
+| 10 | TIR-152: "worker runs `graph_update` at idle" has no trigger, because TIR-026 says lazy switches name nothing. TIR-174 "after a full build" is undefined for a partial lazy graph. | Fixed: TIR-152 gives `lazy_promotion` as the trigger for `graph_update`; TIR-174 defines "full build" and the partial-graph case |
+| 11 | TIR-027: line 1 repeats the path and symbol that the index header already holds for code (ING-244, ING-241). | Fixed: TIR-027 line 1 is the heading path only; code path and symbol come from the index header (ING-244) |
+| 12 | Section 8.1: sentence nodes all share `ref = chunk_seq`, so the "upserts" of TIR-150 have no key. Spec 03 step 6 says sentence splitting "is used nowhere else". The splitter is unnamed. | Fixed: sentence `ref` is `chunk_seq:ordinal` (TIR-150; spec 02 `graph_nodes.ref`), and spec 03 step 6 names spec 04 as a second user of the splitter |
+| 13 | TIR-063: say whether the re-embed list also applies to a `building` space. | Fixed: TIR-063 applies to `active` and `building` spaces |
+| 14 | TIR-100 reranks inside `multi_phrasing`, which overlaps QRY-056's joint rerank (D-032). | Fixed: TIR-100 no longer reranks; spec 05's joint rerank (QRY-056) does |
+| 15 | TIR-110 says "as MOD-024 requires for all providers", but MOD-024 covers `work_submit` only. The 50% figure is stated twice. | Fixed: TIR-110 says the MOD-024 checks apply to every provider by this requirement, and refers to the MOD-024 limit without repeating 50% |
+| 16 | TIR-030 lacks `outcome` (MST-110). The MST-065 rule (a figure chunk with no caption is never returned) is not stated for retrievers. | Fixed: TIR-030 adds `outcome`; TIR-001 states the MST-065 figure rule |
+| 17 | The row of 2.4 ("old one tombstoned") disagrees with TIR-234's 7-day grace. | Fixed: the 2.4 report row now matches TIR-233 and TIR-234 |
+| 18 | The header omits D-006, D-010, D-020, D-032, D-036 and D-039. | Fixed: header lists D-006, D-010, D-020, D-032, D-036, D-039 as "observes" |
+| 19 | Jaro-Winkler has no named library or licence. | Fixed: Jaro-Winkler is implemented in the project, standard definition, no dependency, so no licence question (8.1, 9.2) |
 
 ### Notes
 
-- The master 6.2 switch `query.weak_result_signals` is absent from section 2.2. Spec 05 owns it.
-- TIR-186's 0.5 rerank bar differs from QRY-064's 0.05. Probably intended.
-- TIR-240's 19% against 96% figure is the 8B result in Han et al. Add that qualifier.
+- `query.weak_result_signals`: a sentence after the 2.2 table says spec 05 owns it.
+- 0.5 against 0.05: TIR-186 says its bar is the gate's, with key `tiers.t4.rerank_gate_prob`.
+- TIR-240 names the 8B-model result of Han et al.
+- Spec 10 has no per-spec notice list, so the `TIR_` codes of TIR-008 need no entry there.
 
 ## Spec 02 - storage
 
@@ -313,3 +315,38 @@ other specs exists; licences: filelock (MIT), portalocker (BSD-3), usearch
 - D-029 and MST-020 against one worker per corpus, and no cap on heavy jobs across corpora: recorded as spec 02 open point 11 and owner question 31.
 - Spec 09 checked: MOD-152 builds a replacement space and activates it; the first space is the embed job's, through `ensure_space` (STO-101). No change needed.
 
+## Spec 07 - corpora and subscriptions
+
+Reviewer: `spec-reviewer` on Sonnet, 2026-11-16. 45 references checked.
+Clean: D-015, D-016, D-024, D-032, D-038, D-039, D-040 and D-041 are implemented
+as written; weight and trust are separate; clamp and minimum share are left to
+spec 05 (COR-121, QRY-053); the four layers are in D-024 order; the cloud
+permission is machine-local and not exported (SEC-177); section 5 matches spec 12
+section 5 in name, type, default and writer class apart from must-fix 1; the
+`link_groups` approval rule matches master section 11.
+
+### Must fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | COR-092 says a project file cannot "set a corpus key", and section 5 says "the project file never supplies corpus keys". The COR-091 whitelist allows `[conflicts] resolution`, a class B per-corpus key (spec 12: "U C P Q"). Name `conflicts.resolution` and `query.depth` as the two exceptions in COR-092 and in the section 5 sentence. | open |
+| 2 | Section 8.2 step 3 (COR-110) removes names from the `exclude` list "of a layer that was added by inheritance". Read literally, the top layer's own `exclude` never applies, and the section 9 example (`exclude = ["scratch"]`) would do nothing. Say "a layer's `exclude` removes those corpora from the entries of lower layers it inherits"; COR-110 needs a case for it. | open |
+| 3 | Access actions (section 13) against spec 10 section 10, API-120 and API-123. Spec 07 lists `expand` and `related` as `see`; spec 10 says `read`. `unsubscribe` (spec 10: `see`) and `corpus_create` (`none`) have no action in section 13. The `link_groups` actions `list`, `suggestions`, `overlap`, `look_alikes`, `demand`, `preview`, `unlink`, `exclude` and `dismiss` have none (spec 10: `see`; `apply`: `write_settings`). One row per tool with every action named; say whether `unlink` and `exclude` on a read-only member are blocked. | open |
+| 4 | Milestones against the spec 16 map. COR-084 is M1 in the map but requires a brief card with "first 5 topics, `date_range`", which come from the stored card (COR-080 to COR-083, M2); section 17 says M1 `corpus_list` returns "live counts, formats and the description". COR-063 is M4 in the map and absent from section 17. COR-050 (linked group membership) sits in the map's M1 range 001-062, but groups are M5 in section 17. | open |
+| 5 | Project-file notice code across specs. CFG-201 expects `CFG_KEY_IGNORED` for a forbidden key in a project file; COR-091 and SEC-192 say `COR_PROJECT_KEY_IGNORED`. COR-091 is silent on a whitelisted key with a bad value such as `depth = "deep"`; CFG-114 gives `CFG_KEY_IGNORED`. State one code for unknown keys and one for bad values, and make spec 12 follow. | open |
+
+### Should fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | COR-064: "leave or set `unset`" is untestable. Spec 15 says the value is "reset to `unset` on import, restore of a bundle, or registration". State one outcome per operation. Spec 15 never names `set_cloud_permission(corpus, value, decided_by)`, and the `decided_by` values are undefined. | open |
+| 2 | COR-030 and COR-042: rename and delete touch only the `corpus` field of entries. A profile's `exclude` list also holds corpus ids (section 4), and step 3 compares ids before alias resolution. Rewrite or purge `exclude`, or resolve aliases first. | open |
+| 3 | Weight and tier validation. The section 9 comment says "number above 0", COR-120 says 0.1 to 10. COR-120 says "`COR_WEIGHT_INVALID` or `COR_VALUE_INVALID`" without saying which applies. The `subscribe` error list has no code for an unknown tier. Nothing says what happens to an out-of-range weight or tier read from a project file, profile or default. | open |
+| 4 | CFG-206 and API-123 cite COR-303 for "a `read_only` rule never blocks a write of an `access.corpora.*` key"; COR-303 does not say so. Section 13 puts `config` writes under `write_settings`, and COR-301's hint tells the user to clear the rule through `config`. Add the exception to COR-303. | open |
+| 5 | Section 5, `conflicts.*`: "Affects queries: yes" for the whole group, but spec 12 marks `conflicts.verdict_cache` and `.ruling_quote_chars` as `n`, which changes when COR-061 raises the epoch. | open |
+| 6 | Unmarked numbers: `top_entities` "10"; "fewer than 3 characters" (helper 1); "at least half of their chunks" (topic merge); "five heaviest context words"; "at most 20 flagged names" (COR-240); "at most 20" support links (COR-080); "first 5 topics" (COR-084); "top 10" and "up to 10 shared names" (helpers 3 and 4). | open |
+| 7 | COR-100: `agent.task` is in `ServerContext`, but section 7 gives no source for it. | open |
+| 8 | `subscriptions.project_file.enabled = false` should give status `disabled`, but no requirement says so. | open |
+| 9 | COR-402: "Each appears once per session" conflicts with COR-113 (once per corpus). `COR_LINK_APPLIED` is a result notice, not a repeating one. | open |
+| 10 | COR-122 cites "pitfalls B2 and B5". Only B5 (security) supports the cap; B2 says a trust prior must never delete the lower-trust claim. | open |
+| 11 | `link_suggestion_count()` is named only here; specs 11 and 13 cite "spec 07 section 12.2" instead. Spec 16 RDM-151 cites COR-231 for "needs a preview and approval"; the preview rule is in COR-230 and COR-235. Reserved ids `all`, `default` and `none` are defined only in this file; the master gives only the slug pattern. | open |

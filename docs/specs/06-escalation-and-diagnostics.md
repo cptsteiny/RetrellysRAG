@@ -136,7 +136,7 @@ A probe is a cheap measurement of how much room a tier has to help. Each probe g
 
 1. Sample `escalation.probe.sample_chunks` (200 `[CAL]`; research 05, 2.2 proposes 100 to 200) indexed chunks, stratified by source, at most 5 `[CAL]` per source, with the seed SHA-256 of `corpus_uid`, probe kind and index epoch.
 2. For self-retrieval probes, make one pseudo-query per chunk from its `escalation.probe.pseudo_terms` (5 `[CAL]`) highest-IDF terms, dropping terms that appear in the chunk's heading path or source title (research 05, 2.2 item 2).
-3. Measure through the owning interfaces only: `retrieve(corpus, query, tier, local_only = true)` for ranked lists, spec 04's `rerank` stage for `recovered`, the `ner` role for entities, spec 04's community routine on the sample graph. No LLM call is made.
+3. Measure through the owning interfaces only: `retrieve(corpus, query, tier, local_only = true)` for ranked lists, spec 04's `rerank` stage for `recovered`, the `ner` role for entities, spec 04's `partition_communities` (TIR-175) on the sample graph. No LLM call is made.
 4. Compute each measure with a Wilson interval where it is a proportion.
 5. Store a `ProbeResult` (`eval_records`, kind `esc_probe`): `kind`, `target`, `n`, measures with intervals, bars, `meets_bar`, `ceiling_note`, index epoch, chunk count, model fingerprints used, `computed_at`, duration.
 6. Mark the result stale when the chunk count changes by more than 20 % `[CAL]`, a model fingerprint used changes, or it is older than `escalation.probe.max_age_days` (90 `[CAL]`).

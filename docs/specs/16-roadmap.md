@@ -314,7 +314,9 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | ING | 312 | 329 | M7 | watching; scheduled refresh |
 | ING | 330 | 999 | M1 | limits; tools |
 | TIR | 001 | 005 | M1 | retriever interface |
-| TIR | 006 | 009 | M4 | cloud check |
+| TIR | 006 | 007 | M4 | cloud check; consent route |
+| TIR | 008 | 008 | M1 | vocabularies |
+| TIR | 009 | 009 | M4 | budget conversion |
 | TIR | 010 | 010 | M1 | no `embed` |
 | TIR | 011 | 011 | M2 | no `rerank` |
 | TIR | 012 | 012 | M4 | no `prefix` |
@@ -324,11 +326,15 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | TIR | 021 | 070 | M1 | indexing; T0; keyword; dense; embed job; `rrf` |
 | TIR | 071 | 073 | M3 | `convex`; calibration |
 | TIR | 074 | 089 | M1 | hybrid; parent expansion |
-| TIR | 090 | 104 | M2 | rerank; multi-phrasing (parts) |
+| TIR | 090 | 100 | M2 | rerank; multi-phrasing (parts) |
+| TIR | 101 | 101 | M4 | LLM phrasings |
+| TIR | 102 | 104 | M2 | rerank limits |
 | TIR | 105 | 109 | M1 | `RetrievalStats` (parts) |
 | TIR | 110 | 139 | M4 | prefixes; lazy; iterative |
 | TIR | 140 | 199 | M5 | graph |
-| TIR | 200 | 259 | M6 | extraction; reports; global; follow-ups |
+| TIR | 200 | 230 | M6 | extraction; reports |
+| TIR | 231 | 231 | M5 | community key |
+| TIR | 232 | 259 | M6 | reports; global; follow-ups |
 | TIR | 260 | 269 | M4 | work items |
 | TIR | 270 | 270 | M1 | build progress |
 | TIR | 271 | 271 | M4 | subset build |
@@ -650,7 +656,7 @@ open point 10). Each needs a decision and a requirement before it can be placed.
 2. **Custom-code refusal.** Settled: spec 15 section 22 puts the refusal of a model that needs custom code in M1 (SEC-111 and the refusal of SEC-112) and the allow-list path in M3. SEC-112 is placed in M1 and marked `parts`.
 3. **`tier_set` above the milestone's top tier.** Settled: ESC-184 refuses a tier or switch the installed version does not offer with `ESC_TIER_INVALID`.
 4. **T0 cannot be selected in M1.** Spec 04 delivers the T0 retriever in M1, a new corpus is T1 (COR-010) and only `tier_set` (M2) writes `tiers.tier`. The map keeps this: T0 is tested through the engine in M1 and reachable by users in M2. The alternative, a tier parameter on `corpus_create`, would let the first release offer T0. For the project owner (kickoff question 30).
-5. **`RetrievalStats` milestone.** Spec 04 puts `RetrievalStats` in M2, but spec 05 logs raw signals from it in M1 (`top_bm25`, `top_dense`, overlap). The map follows the dependency: TIR-105 is M1 for the lexical, dense and fused fields, and the rerank fields arrive in M2. Spec 04's table should say so.
-6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part: STO-151, STO-153, STO-320, TIR-090 to TIR-101, TIR-105, TIR-275, QRY-040, QRY-078, ESC-100, ESC-180 to ESC-182, OPS-039, OPS-261, SEC-112, PLG-265. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
+5. **`RetrievalStats` milestone.** Settled: spec 04 section 15 and TIR-105 deliver the lexical, dense and fused fields in M1 and the rerank fields in M2. TIR-101 (LLM phrasings) is M4 and TIR-231 (community key) M5 in the map, as spec 04 now says.
+6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part: STO-151, STO-153, STO-320, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-078, ESC-100, ESC-180 to ESC-182, OPS-039, OPS-261, SEC-112, PLG-265. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
 7. **Estimates in M3.** Settled: ESC-100 is delivered in parts. Its time estimate (units and `time_s`, from spec 09's `estimate`, MOD-064) arrives in M3 with `leave_t0` and the `free` and `cpu-heavy` recommendations; its cost fields and ESC-101 to ESC-104 arrive in M4. Spec 06 section 20 says so.
 8. **Owner questions that change milestone content:** 1 (signing key, M3), 11 (noise margin, M3), 12 (interleaving, M3: if removed, EVL-050 to EVL-053 leave the map), 17 (toolset for delegated work, M4), 20 (poisoning flag, not planned until decided), 22 (distribution, M1), 28 (whether T4 waits for consent, M5), 30 (T0 in the first release, M1). The map follows the drafts until the owner decides.

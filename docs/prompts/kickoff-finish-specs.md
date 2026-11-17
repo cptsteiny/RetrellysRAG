@@ -29,7 +29,7 @@ reviewer when this was written.
 4. Run the mechanical check below after every round of edits and commit.
 5. When every file is reviewed and fixed, set each status to `in review` in
    `docs/specs/README.md` and present the specification with the owner questions
-   (31 so far).
+   (32 so far).
 
 ## How to work
 
@@ -76,7 +76,7 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 | `01-data-model-and-provenance.md` | Drafted and revised. `parse_status` gains `no_text`; DAT-147 allows a short-lived orphaned vector; propagation step 8 states the cache rule; no `community` artifact kind; effect of turning `history_searchable` off; a sync never re-stores a purged original; per-version secret findings and scan facts (DAT-060); a stored URL may differ in an export (DAT-061). | Reviewed 2026-11-16; all findings fixed |
 | `02-storage.md` | Drafted and revised (about 530 lines). Index ids for indexable artifacts (STO-108), `get_vectors`, graph generation (STO-154), relocation (STO-155), tables for `llm_cache`, `result_cache`, golden queries, `eval_records`, `link_suggestions`, `secret_findings`; `secure_delete`; `kind` on pending approvals. Left: open points 1, 6 and 8 need tests at M0 or M1; 4 waits on spec 12; 9 on spec 11. | Reviewed 2026-11-16; all must-fix findings fixed (by `spec-writer`); platform claims to test in the M0 plan (open point 10); owner question 31 |
 | `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion; secret findings are stored per version (ING-094). | Reviewed 2026-11-16; findings fixed except keys for parser heuristics (M1 plan); owner questions 23 and 24 |
-| `04-retrieval-tiers.md` | Drafted on Opus (about 575 lines). Seven of nine open points settled. Left: the switch key form (spec 12), unmeasured defaults. | Reviewer pass |
+| `04-retrieval-tiers.md` | Drafted on Opus (about 575 lines). Seven of nine open points settled. Left: the switch key form (spec 12), unmeasured defaults. | Reviewed 2026-11-16; all findings fixed (by `spec-writer`); owner question 32 |
 | `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the Snowball stop-word list (the site's licence is 3-clause BSD; read the list file itself before bundling), untested thresholds. `found_by`, `ranked_by_tier` and the signal fields were compared with spec 14 sections 1.1, 2.1 and 4 on 2026-11-16 and agree. | Reviewer pass |
 | `06-escalation-and-diagnostics.md` | Drafted on Opus (about 475 lines). Eight open points settled. Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewer pass |
 | `07-corpora-and-subscriptions.md` | Drafted (about 565 lines). Six open points settled. Since specs 10 and 15: an access action for every tool (section 13), `set_cloud_permission`, security keys written by `config` only, profiles written by the CLI only. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewer pass |
@@ -274,6 +274,13 @@ the stated reading until the owner decides.
     home; (b) per-corpus leases plus a machine-wide limit on concurrent
     `cpu-heavy` jobs (a new key, default 1); (c) as drafted, no limit.
     Recommendation: (b), recorded as a decision that refines D-029.
+
+32. **Consent for eager builds at ingestion** (spec 04 open point 11). When a
+    paid switch is set to `eager`, each ingestion batch hands new chunks to a
+    paid job. A standing budget covers lazy work only (OPS-037, OPS-038), so
+    every batch asks for consent. Options: (a) as drafted; (b) approving an
+    eager switch carries a standing approval, within a budget, for chunks
+    added later. Recommendation: (b), with the budget cap of OPS-036.
 
 ## Briefs for the remaining files
 

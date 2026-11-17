@@ -131,7 +131,7 @@ Conventions. `chunk_seq` is an `INTEGER PRIMARY KEY AUTOINCREMENT` on `chunks`, 
 | `figures` | (`source_version_id`, `figure_id`) | ING-150 | `page`, box, `coord_origin`, `unit`, `caption`, `chunk_seq` (the figure chunk), `crop_sha256`, `crop_bytes`, `crop_format` | `crop_sha256` |
 | `derived_artifacts` | `artifact_id` | Spec 01 8.1 | `artifact_seq` (unique integer, never reused; STO-108). Generator record flattened: `generator_kind`, `provider`, `model`, `model_version`, `prompt_sha256`, `parameters_json`, `code_version`, `generator_fingerprint` | (`kind`, `status`); `input_fingerprint` |
 | `derivation_links` | (`artifact_id`, `input_kind`, `input_id`, `role`), without rowid | Spec 01 8.1 | FK to `derived_artifacts` | (`input_kind`, `input_id`) for DAT-143 |
-| `graph_nodes` | `node_id` INTEGER | Spec 04 | `node_kind`, `ref` (an `entity_id`, a `chunk_seq` or a community key; spec 04, section 8.1), `body_json` | (`node_kind`, `ref`) |
+| `graph_nodes` | `node_id` INTEGER | Spec 04 | `node_kind`, `ref` (an `entity_id`, a `chunk_seq`, `<chunk_seq>:<ordinal>` for a sentence, or a community key; spec 04, section 8.1), `body_json` | (`node_kind`, `ref`) |
 | `graph_edges` | `edge_id` INTEGER | Spec 04 | `src`, `dst`, `edge_kind`, `weight`, `chunk_seq` (null), `artifact_id` (null) | (`src`, `edge_kind`); (`dst`, `edge_kind`); `chunk_seq` |
 | `chunk_fts`, `chunk_trgm` | rowid = `chunk_seq` | Section 6 | FTS5 virtual tables (the second optional) | n/a |
 | `embedding_spaces` | `model_fingerprint` | MOD-240, MOD-152 | `state` (`building`, `active`, `retired`), `dim`, `db_dtype`, `fingerprint_json`, `file_name`, `file_generation`, `created_at`, `retired_at` | none |

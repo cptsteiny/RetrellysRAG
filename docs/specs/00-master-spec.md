@@ -225,7 +225,7 @@ retrellysrag/
 | `source_id` | `src_` + 20 hex | SHA-256 of `corpus_uid` and the canonical source URI. Stable across versions. |
 | `source_version_id` | `sv_` + 20 hex | SHA-256 of `source_id` and the content hash. |
 | `chunk_id` | `ch_` + 24 hex | SHA-256 of `source_id`, the hash of the chunk's text, its heading path, the chunker version, and an occurrence number when the same text repeats in the source. |
-| `artifact_id` | `ar_` + 24 hex | SHA-256 of artifact kind, sorted input identifiers, generator fingerprint. |
+| `artifact_id` | `ar_` + 24 hex | SHA-256 of artifact kind, sorted input identifiers, generator fingerprint and, where several artifacts of one kind come from the same inputs, the item key (TIR-201). |
 | `entity_id` | `en_` + 20 hex | SHA-256 of `corpus_uid`, normalized name, entity type. |
 | `job_id` | `job_` + UUIDv7 | Assigned at enqueue. |
 | `query_id` | `q_` + UUIDv7 | Assigned per query. |

@@ -184,7 +184,7 @@ All values come from `RetrievalStats` (TIR-105) and candidate scores, per corpus
 | `dense_gap` | First minus second dense cosine | dense list | false |
 | `dense_spread` | Standard deviation of the 10 highest dense cosines among candidates (research 05, section 1.2, `dense_variance`) | dense list | null (spec 14 fits it) |
 | `top_bm25` | Highest `bm25`, 0 when the keyword list is empty | keyword list or T0 scan | false |
-| `lex_dense_overlap` | Share of shared chunks in the keyword and dense top 10 | both lists | false |
+| `lex_dense_overlap` | Chunks shared by the keyword and dense top 10, divided by the length of the shorter list (TIR-105) | both lists | false |
 | `requery` | 1 when this query is a `reformulation` of an earlier query of the session (spec 14 section 3.2 definition and keys), else 0 | session | true |
 | `deeper_request` | 1 when an earlier query of the session within `evaluation.signals.requery_window_s` has equal normalized text and a lower depth, or the caller names a step from its `deeper` list, or an `expand` at level 2 or 3 was made on one of its items; else 0 | session | true |
 
