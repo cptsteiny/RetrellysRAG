@@ -29,7 +29,7 @@ reviewer when this was written.
 4. Run the mechanical check below after every round of edits and commit.
 5. When every file is reviewed and fixed, set each status to `in review` in
    `docs/specs/README.md` and present the specification with the owner questions
-   (32 so far).
+   (33 so far).
 
 ## How to work
 
@@ -79,7 +79,7 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 | `04-retrieval-tiers.md` | Drafted on Opus (about 575 lines). Seven of nine open points settled. Left: the switch key form (spec 12), unmeasured defaults. | Reviewed 2026-11-16; all findings fixed (by `spec-writer`); owner question 32 |
 | `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the Snowball stop-word list (the site's licence is 3-clause BSD; read the list file itself before bundling), untested thresholds. `found_by`, `ranked_by_tier` and the signal fields were compared with spec 14 sections 1.1, 2.1 and 4 on 2026-11-16 and agree. | Reviewer pass |
 | `06-escalation-and-diagnostics.md` | Drafted on Opus (about 475 lines). Eight open points settled. Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewer pass |
-| `07-corpora-and-subscriptions.md` | Drafted (about 565 lines). Six open points settled. Since specs 10 and 15: an access action for every tool (section 13), `set_cloud_permission`, security keys written by `config` only, profiles written by the CLI only. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewer pass |
+| `07-corpora-and-subscriptions.md` | Drafted (about 565 lines). Six open points settled. Since specs 10 and 15: an access action for every tool (section 13), `set_cloud_permission`, security keys written by `config` only, profiles written by the CLI only. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewed 2026-11-16; all findings fixed (by `spec-writer`); owner question 33 |
 | `08-conflict-resolution.md` | Drafted and revised. Names the `nli` default by reference to spec 09. | Reviewed 2026-11-16; findings fixed or sent to the owner (questions 25, 26, 27) |
 | `09-models-and-providers.md` | Drafted and revised. `nli` default from research 08; sizing tokenizer fixed at creation (MOD-075); unusable embedder after import (MOD-159); `cancel_batch`. Left: things only measurement or the owner can settle. | Reviewer pass |
 | `10-mcp-api.md` | Drafted on Opus (about 800 lines, 81 requirements); specifies all 44 catalog tools. Open points settled except: 4 and 6 (owner questions 15 and 16 below), the third-toolset half of 10 (owner question 17), 11 and 17 (measure at M1), the milestone half of 15 (spec 16), and the `clientInfo.name` Claude Code sends (unchecked; attribution only). MCP protocol facts were checked against the MCP specification, revision 2025-06-18. The server instructions carry spec 15's standing instruction (2,577 characters). The `config` block follows spec 12; `work_submit` takes `reported_model`. | Reviewer pass |
@@ -281,6 +281,16 @@ the stated reading until the owner decides.
     every batch asks for consent. Options: (a) as drafted; (b) approving an
     eager switch carries a standing approval, within a budget, for chunks
     added later. Recommendation: (b), with the budget cap of OPS-036.
+
+33. **Small confirmations from spec 07** (its open points 10 and 11). (a) A
+    bad weight or trust tier stored in a project file, profile or default
+    takes the default value with a notice; the entry is not skipped. (b)
+    `corpus_create` with the id of a corpus hidden by an access rule answers
+    `COR_ID_EXISTS`, which confirms the corpus exists; accepted because
+    access rules are a guard against mistakes, not a security boundary.
+    (c) An import that replaces a corpus keeps its cloud permission; an
+    import that creates one starts at `unset`. Recommendation: confirm all
+    three.
 
 ## Briefs for the remaining files
 

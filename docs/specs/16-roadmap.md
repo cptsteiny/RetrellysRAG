@@ -170,7 +170,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 | ID | Requirement |
 |---|---|
 | RDM-150 | **Merge, never replace.** On a fixture with planted multi-entity questions, walk results are added to and reranked with T1 and T2 results, and no T1 or T2 candidate is dropped by the graph (MST-012). |
-| RDM-151 | **Unlinked means unlinked.** Two corpora sharing entity names return no cross-seeds until a group is applied, and applying one needs a preview and approval (COR-200, COR-231). |
+| RDM-151 | **Unlinked means unlinked.** Two corpora sharing entity names return no cross-seeds until a group is applied, and applying one needs a preview and approval (COR-200, COR-230, COR-235). |
 | RDM-152 | **Rungs.** A corpus can move to `T4 (custom)` without T3 and back, with each change audited (ESC-072, ESC-004). |
 
 | Risk | Reduced by |
@@ -399,8 +399,10 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | ESC | 183 | 183 | M3 | notice codes |
 | ESC | 184 | 184 | M2 | tiers the installed version does not offer |
 | ESC | 185 | 999 | M3 | later additions |
-| COR | 001 | 062 | M1 | lifecycle; registry; settings; cards live part |
-| COR | 063 | 063 | M4 | consent keys |
+| COR | 001 | 049 | M1 | lifecycle; registry; settings; cards live part |
+| COR | 050 | 050 | M5 | linked group membership |
+| COR | 051 | 062 | M1 | registry writes; settings |
+| COR | 063 | 063 | M2 | consent keys (parts: refusal in M2, completion through elicitation in M4) |
 | COR | 064 | 065 | M1 | permission not imported; audit |
 | COR | 066 | 066 | M2 | authority rules |
 | COR | 067 | 079 | M1 | other settings |
@@ -657,6 +659,6 @@ open point 10). Each needs a decision and a requirement before it can be placed.
 3. **`tier_set` above the milestone's top tier.** Settled: ESC-184 refuses a tier or switch the installed version does not offer with `ESC_TIER_INVALID`.
 4. **T0 cannot be selected in M1.** Spec 04 delivers the T0 retriever in M1, a new corpus is T1 (COR-010) and only `tier_set` (M2) writes `tiers.tier`. The map keeps this: T0 is tested through the engine in M1 and reachable by users in M2. The alternative, a tier parameter on `corpus_create`, would let the first release offer T0. For the project owner (kickoff question 30).
 5. **`RetrievalStats` milestone.** Settled: spec 04 section 15 and TIR-105 deliver the lexical, dense and fused fields in M1 and the rerank fields in M2. TIR-101 (LLM phrasings) is M4 and TIR-231 (community key) M5 in the map, as spec 04 now says.
-6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part: STO-151, STO-153, STO-320, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-078, ESC-100, ESC-180 to ESC-182, OPS-039, OPS-261, SEC-112, PLG-265. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
+6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part: STO-151, STO-153, STO-320, COR-063, COR-084, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-078, ESC-100, ESC-180 to ESC-182, OPS-039, OPS-261, SEC-112, PLG-265. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
 7. **Estimates in M3.** Settled: ESC-100 is delivered in parts. Its time estimate (units and `time_s`, from spec 09's `estimate`, MOD-064) arrives in M3 with `leave_t0` and the `free` and `cpu-heavy` recommendations; its cost fields and ESC-101 to ESC-104 arrive in M4. Spec 06 section 20 says so.
 8. **Owner questions that change milestone content:** 1 (signing key, M3), 11 (noise margin, M3), 12 (interleaving, M3: if removed, EVL-050 to EVL-053 leave the map), 17 (toolset for delegated work, M4), 20 (poisoning flag, not planned until decided), 22 (distribution, M1), 28 (whether T4 waits for consent, M5), 30 (T0 in the first release, M1). The map follows the drafts until the owner decides.

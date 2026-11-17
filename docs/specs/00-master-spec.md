@@ -220,7 +220,7 @@ retrellysrag/
 
 | Identifier | Form | Derivation |
 |---|---|---|
-| `corpus_id` | slug, `[a-z0-9][a-z0-9-]{0,47}` | Chosen by the user. May be renamed. |
+| `corpus_id` | slug, `[a-z0-9][a-z0-9-]{0,47}` | Chosen by the user. May be renamed. The words `all`, `default` and `none` are reserved (COR-014). |
 | `corpus_uid` | UUIDv7 | Assigned at creation. Never changes, including across export and import. |
 | `source_id` | `src_` + 20 hex | SHA-256 of `corpus_uid` and the canonical source URI. Stable across versions. |
 | `source_version_id` | `sv_` + 20 hex | SHA-256 of `source_id` and the content hash. |

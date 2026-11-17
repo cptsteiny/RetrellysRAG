@@ -234,7 +234,7 @@ Not used at all: telemetry, analytics, crash reports, update checks, license che
 
 ### 9.1 Value, locality and what counts
 
-The value is `unset` (default), `allow` or `local_only` (master 8.4), stored per corpus in the registry by spec 07 and read with `get_cloud_permission(corpus)`. It is machine-local and is reset to `unset` on import, restore of a bundle, or registration (COR-064).
+The value is `unset` (default), `allow` or `local_only` (master 8.4), stored per corpus in the registry by spec 07 and read with `get_cloud_permission(corpus)`. It is machine-local and is set to `unset` when an import creates a corpus and on registration; a snapshot restore and an import with `on_exists = replace` leave the stored value (COR-064).
 
 A provider is **local** when its kind is `local`, or `openai_compatible` with a loopback host, or the user set `privacy.network.provider_locality.<name> = local`. Otherwise it is **cloud**. `host_delegated` is cloud (MOD-030). `privacy.network.provider_locality.<name> = cloud` forces a loopback endpoint to count as cloud, for a tunnel.
 
@@ -377,7 +377,7 @@ Spec 13 builds the bundle (OPS-101); this section adds checks before one is writ
 | SEC-290 | Before the export is written, `export_gate(corpus, options)` runs and its decision is recorded in the audit event. Steps: (1) rescan the copy's extracted text, titles and origin fields with the current rules when `privacy.export.rescan` is true (default); (2) scan the copy's remaining `corpus_settings` and manifest for credential-like values; (3) apply SEC-102; (4) apply `redact_url` to every stored URL in the copy's `uri` and origin fields; (5) return the facts for SEC-103. |
 | SEC-291 | A finding in step 1 stops the export with `SEC_EXPORT_SECRETS_FOUND`, naming counts per rule and the document identifiers (never values), unless the caller sets `acknowledge_secrets_in_text` and a person confirms as in SEC-102. The usual cause is a corpus ingested in `report` mode or before a rule existed; the hint says to reprocess. A finding in step 2 always stops the export. |
 | SEC-292 | An export never carries: credentials or references; `config.toml`; any registry row; `cloud_permission`; the query log unless asked, and then only with masked text and agent fields removed (EVL-014); the audit trail; model weights; absolute paths unless the user left `redact_origin_paths` false, in which case the result lists that paths were kept and may name a user directory (OPS-106). |
-| SEC-294 | On import, `cloud_permission` is `unset`, machine-local settings are reset, and any `include`d flagged originals keep their flag (STO-142). An imported bundle is treated as untrusted data: its extracted text is wrapped like any document text, and its chunks are scanned by `injection_check` again on first reprocess. |
+| SEC-294 | On import, `cloud_permission` is `unset` for a corpus the import creates (COR-064), machine-local settings are reset, and any `include`d flagged originals keep their flag (STO-142). An imported bundle is treated as untrusted data: its extracted text is wrapped like any document text, and its chunks are scanned by `injection_check` again on first reprocess. |
 
 ## 17. Dependencies and the supply chain
 

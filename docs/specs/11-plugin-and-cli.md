@@ -464,7 +464,7 @@ Each part arrives with the owner spec's milestone. Spec 16 is not written and co
 | Need | From | Met by |
 |---|---|---|
 | Syntax of `approve` (interactive terminal only, no approving flag), `doctor`, `clean`, `audit`, `budget`, `duplicates`, `originals restore`, `uninstall-data` | Spec 13 sections 1, 6, 13, 15; OPS-081, OPS-263 | Section 11.3; PLG-260 to PLG-266 |
-| Hook calls `status` brief; shows notices, pending approvals, recommendations, open link suggestions | OPS-223, OPS-224, ESC-111, spec 07 section 12.2, ING-311 | PLG-141, PLG-142 |
+| Hook calls `status` brief; shows notices, pending approvals, recommendations, open link suggestions | OPS-223, OPS-224, ESC-111, COR-205, ING-311 | PLG-141, PLG-142 |
 | `retrellys worker` with `--idle-exit` and `yield` | STO-191 | PLG-262 |
 | How the host exposes the plugin data directory (caches only) | STO-019, spec 02 open point 9 | PLG-033 |
 | `--data-home` and the setup prompt writing the redirect | STO-011 | Section 5, PLG-051, PLG-271 |
