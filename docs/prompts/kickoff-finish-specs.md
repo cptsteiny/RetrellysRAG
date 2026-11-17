@@ -7,9 +7,8 @@ each file still to write.
 ## Resume here
 
 Last updated 2026-11-16. All seventeen files exist. The review pass is under way:
-specs 00, 01, 02, 03, 04, 07 and 08 are reviewed and fixed. Spec 05 is reviewed
-(17 must-fix findings recorded) and a `spec-writer` was fixing it; spec 06 was
-with the reviewer.
+specs 00 to 08 are reviewed and fixed. Reviewers for specs 09 and 10 were running
+when this was written; their reports are not yet in the findings file.
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` and the end of
    `docs/decisions/decision-log.md`. Run `git status` and `git log --oneline -10`.
@@ -18,16 +17,26 @@ with the reviewer.
    review fixes, and 4 and 8, which are owner questions.
 3. Review pass. `docs/prompts/review-pass-findings.md` holds every report and
    what was done about each finding. Open work, in this order:
-   - Spec 05: if `docs/prompts/review-fix-report-05.md` exists, merge it (set the
-     states in the findings file, apply its "Needed in other files", add its
-     owner points to the questions, delete the report). If it does not exist and
-     the findings are still `open`, dispatch `spec-writer` on Sonnet to fix them:
-     it edits only its spec and writes that report.
-   - Spec 06: if the findings file has no section for it, dispatch the reviewer.
-   - Not yet reviewed: specs 09, 10, 11, 12, 13, 14, 15 and 16. For each:
-     `spec-reviewer` with `docs/prompts/agent-spec-reviewer.md`; copy the report
-     into the findings file and commit; then a `spec-writer` fixes the findings
-     as for spec 05. Two agents at a time.
+   - Specs 09 and 10: if the findings file has no section for one, dispatch its
+     reviewer again.
+   - Not yet reviewed: specs 11, 12, 13, 14, 15 and 16.
+   - The cycle for each spec, two agents in flight at most:
+     (1) `spec-reviewer` (Sonnet, high effort) with
+     `docs/prompts/agent-spec-reviewer.md`, naming the decisions that matter and
+     the checks particular to the file. (2) Copy its report into the findings
+     file as a new section with every finding `open`, add the row to the
+     "Reviewed" table, commit. Keep local user paths out of it. (3) `spec-writer`
+     (Sonnet, high effort) fixes the findings: it edits only its own spec and
+     writes `docs/prompts/review-fix-report-NN.md` with a state per finding, new
+     requirements with their milestone, "Needed in other files" and "For the
+     project owner". (4) Merge the report: set the states in the findings file,
+     apply the changes other files need (spec 16's map rows, spec 12's keys),
+     add the owner points as a numbered question below, update the state table,
+     delete the report. (5) Run both checks and commit.
+   - If a `review-fix-report-NN.md` exists, step 4 is pending for that spec.
+   - Left open on purpose: keys for spec 03's parser heuristics (M1 plan);
+     spec 02's platform claims (M0 plan); raising `conflicts.top_n` to 12
+     (owner question 34).
    - A fix that adds a requirement must fall inside a range of spec 16's map;
      run spec 16's check (its section 11.1) after each round.
 4. Run the mechanical check below after every round of edits and commit.
