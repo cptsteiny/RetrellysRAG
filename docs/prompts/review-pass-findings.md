@@ -14,6 +14,7 @@ small and certain; otherwise leave it `open` here and say why.
 
 | Spec | Reviewed | Must fix | Should fix | State |
 |---|---|---|---|---|
+| 00 | 2026-11-16 | 4 | 9 | Findings recorded; all open |
 | 01 | 2026-11-16 | 8 | 13 | All 8 must-fix and all 13 should-fix findings fixed on 2026-11-16 |
 | 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 12 should-fix fixed or part fixed, 10 still open |
 | 08 | 2026-11-16 | 9 | 17 | Findings recorded; one part fixed, the rest open |
@@ -163,3 +164,42 @@ keys are in spec 12 section 5.6; the milestones agree with D-041 and with specs
 ### Notes
 
 - Findings 2, 3 and 4 are departures from decisions. If the spec keeps its reading, each goes to "Open points" and to the owner questions in the kickoff.
+
+## Spec 00 - master spec
+
+Reviewer: `spec-reviewer` on Sonnet, 2026-11-16. About 45 references checked.
+Clean: all 44 tool names, toolsets and approval markings agree between master
+section 11 and spec 10 (the master has no read-only or destructive column; spec 10
+owns those hints); all 14 roots and the five layer names match spec 12; identifier
+forms match specs 08, 09, 13 and 14 apart from should-fix 6; the vocabularies
+(switches, roles, depth, trust tier, verification, cloud permission, escalation
+mode) are used exactly in specs 04, 05, 06, 08, 09, 10, 12 and 15; the prefix
+table of the specs README and the file list of master section 13 agree.
+
+### Must fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | MST-203 says every evidence package has a `content_notice`. API-062 says "A result with no `UText` omits it". An abstention is an evidence package with no `UText`, so the two disagree. The example JSON in 8.1 also omits `content_notice`. | open |
+| 2 | Section 8.4 lists `intra_document` as an eighth conflict type. D-021 lists seven, and spec 08 says "D-021's seven plus research 02 type C7". No decision records the addition. | open |
+| 3 | Section 11 catalog against D-038 and D-026. D-038: "Tools that delete, spend money or save a ruling require approval on every call". These can spend or delete but carry no "yes": `model_bakeoff`, `eval_run`, `golden_add` (paid runs: consent), `corpus_configure` (spend keys), `sync` (removals), `snapshot` `delete`. Owner question 15 covers only the delete side. | open |
+| 4 | MST-134 lists three cases a pre-approval never covers. OPS-034 adds a fourth, the export confirmed under SEC-291 (secrets found in text). SEC-198 lists only the cloud permission and the flagged-original export. | open |
+
+### Should fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | MST-133 says a gated action becomes a pending approval only "on a host without elicitation". API-096, OPS-073 step 7 and API-100 also create one when elicitation is cancelled, times out or errors; SEC-197 does so for the CLI without a terminal. | open |
+| 2 | MST-020 says "one elected worker". MST-032 and the `worker_leases` table are per corpus; D-029 says one process is elected. State which applies. | open |
+| 3 | The header's "Implements decisions" omits decisions the body implements: D-010 (6.3), D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039, D-040. D-041 is listed, but the body has no milestone definitions. Section 13 and 8.4 refer to subsystem prefixes, but the master has no prefix table (it is only in the specs README); MST-101 and MST-201 say "subsystem prefix" without defining the set. | open |
+| 4 | MST-001 ("within seconds"), MST-010 ("everything they would expect") and MST-024 ("Everything is measurable") are not testable as written. | open |
+| 5 | The T0 row's "about 200k tokens `[LIT]`" cites no source (research 01 carries it). | open |
+| 6 | Identifiers: `conflict_id` is "SHA-256 of the sorted member chunk hashes", where spec 08 hashes the sorted `text_sha256` values. Other specs use ids the table lacks (`event_id`, `entry_id`, `budget_id`, `lease_token`, `consent_ref`): add them, or say table-local keys belong to the spec that uses them. | open |
+| 7 | Row order: MST-094 precedes MST-093; MST-126 and MST-127 precede MST-122; MST-203 precedes MST-200 to MST-202; MST-132 follows MST-134. Reorder rows only; never renumber. | open |
+| 8 | Section 10 says "and the like" in a closed list of process settings. Spec 12 section 4 adds default provider, plugin cache directory and CLI output format. | open |
+| 9 | D-036 says the response reports "which tier contributed each item". The contributing tier is in the expanded form only (8.2). Show it in the compact form or note the departure. | open |
+
+### Notes
+
+- D-010 says tiers needing "heavy indexing" wait for approval. The master calls T4 "Heavy CPU" and "Automatic, with notice", and ESC-081 uses `approved_told`. Defensible, but the owner may want to see it.
+- `model/` and `models/` in section 3.3 are easy to confuse.
