@@ -13,8 +13,8 @@ when this was written; their reports are not yet in the findings file.
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` and the end of
    `docs/decisions/decision-log.md`. Run `git status` and `git log --oneline -10`.
 2. Spec 16 is committed as a draft and its check passes. Its open points are
-   settled except 5 (`RetrievalStats` milestone), which goes in with the spec 04
-   review fixes, and 4 and 8, which are owner questions.
+   settled except 4 and 8, which are owner questions (30, and the list of
+   questions that move milestone content).
 3. Review pass. `docs/prompts/review-pass-findings.md` holds every report and
    what was done about each finding. Open work, in this order:
    - Specs 09 and 10: if the findings file has no section for one, dispatch its
