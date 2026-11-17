@@ -20,6 +20,7 @@ small and certain; otherwise leave it `open` here and say why.
 | 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 21 of 22 should-fix fixed, 1 part fixed (keys for parser heuristics) |
 | 04 | 2026-11-16 | 10 | 19 | All 10 must-fix and all 19 should-fix fixed (by `spec-writer`); consent for eager hand-offs is owner question 32 |
 | 05 | 2026-11-16 | 17 | 12 | Findings recorded; all open |
+| 06 | 2026-11-16 | 11 | 12 | Findings recorded; all open |
 | 07 | 2026-11-16 | 5 | 11 | All 5 must-fix and all 11 should-fix fixed (by `spec-writer`); two small confirmations are spec 07 open points 10 and 11 (owner question 33) |
 | 08 | 2026-11-16 | 9 | 17 | 7 of 9 must-fix fixed, 2 recorded for the owner (questions 25 and 26); all 17 should-fix fixed |
 
@@ -397,3 +398,45 @@ rows for M2 to M6 match section 19.
 | 10 | Spec 14 cites "QRY section 6" twice; the signals are in section 7. | open |
 | 11 | Section 16 does not say a hidden and a missing corpus give the same error (COR-300). | open |
 | 12 | The `multi_phrasing` run in stage 6 is not signal-gated; it rests on caller phrasings. Say so against D-036. | open |
+
+## Spec 06 - escalation and diagnostics
+
+Reviewer: `spec-reviewer` on Sonnet, 2026-11-16. About 45 references checked.
+Clean: the `escalation.*` keys and defaults match spec 12 section 5.6; tool names,
+access and approval match master section 11 and spec 10; audit events match the
+spec 13 table; cross-references to QRY-070, 073, 075, 212 and 213, TIR-041, 175
+and 190 to 192, COR-064, OPS-030, 035, 038 and 081, and EVL-096 and 097 exist and
+say what is claimed.
+
+### Must fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | ESC-003, ESC-180, ESC-134. ESC-003 cites COR-061, which is `corpus_configure`'s transaction, and COR-060 makes that tool refuse `tiers.*`. Spec 07 section 5 lists `tier_set` as the only writer of `tiers.tier`, but automatic trials, demotions and suppression are not `tier_set`. `tier_set` with `repin` also writes `tiers.pin`, yet ESC-180 says "`tier_pin` writes `tiers.pin`. No other tool writes them" and spec 07 names only `tier_pin`. Name the engine's internal write path in both specs, and add `tier_set` as a writer of `tiers.pin`. | open |
+| 2 | Section 5.2 `rerank_headroom`, ESC-040. Headroom is defined over the "fused top 50", but QRY-213 `retrieve` returns the top 20 and spec 09's default reranker is "top 20 only". ESC-040 times "200 pools of 20". A pool of 50 takes about 550 s, which is `cpu-heavy`, not `free`. Make the pool and the interface agree. | open |
+| 3 | ESC-053, ESC-055, ESC-060. Interleaving has no minimum sample: three wins in three non-tied queries give a Beta(4,1) lower bound of about 0.56, above 0.5, so the verdict is `proven`. Spec 14 (EVL-052) uses an exact sign test. Add a minimum non-tied count, or use the sign test. | open |
+| 4 | ESC-082. The coverage filter ("only queries on which asset coverage was at least 0.8") cannot be built from `tier_contribution(corpus, tier, since, level, by_shape)`, which has no coverage input; `build_progress` gives current coverage only. Use a `since` equal to the time coverage first reached 0.8, or ask spec 14 for a filter. | open |
+| 5 | ESC-110, section 3.2 and section 12 against the section 10 kinds. Under advisory, "cheap promotion (trial)" and "suppression" become recommendations, but there is no `suppress` kind, and a cheap `promote` before any trial has no proof, which ESC-110 requires. Add kinds `trial` and `suppress`, and extend ESC-110. | open |
+| 6 | ESC-055 against ESC-094. The verdict words clash: `unproven` and `not_proven`. `inconclusive` has no rule, and `conflicting` is not in the pilot set. Use one vocabulary. | open |
+| 7 | ESC-114, ESC-115, ESC-116. `cancel` sets `deferred`, but "the recommendation stays open". Nothing exits `deferred`. While an approval is pending the state is undefined, and the recommendation can expire under a pending approval. Give each state an entry and an exit. | open |
+| 8 | ESC-061 replay gaps. ESC-031 and ESC-120 give no Wilson level (`tier_contribution` defaults to 0.95; EVL-090 uses alpha 0.05). The `stability` probe gives no seeds and no `resolution_factor` for `partition_communities` (TIR-175). The Beta quantile has no tolerance. The probe bars do not say whether a point value or a bound is compared; T5 needs the walk's contribution "above" 0.02, while ESC-120 uses an upper bound "below" it. ESC-051 sums `by_shape` counts although ESC-031 counts `also` shapes, so a query is counted twice. It is unclear whether `sufficient.shadow` applies after the shape restriction. | open |
+| 9 | ESC-020, ESC-022, ESC-117. A lazy `tier_set` to T3 or T5 enqueues no job, so its cost class is `free`: no consent screen, against ESC-020 and master 6.1. ESC-117 says "full build", but D-022 makes lazy the default. Define the class for a tier change that enqueues nothing, and say which jobs a lazy approval enqueues. | open |
+| 10 | ESC-120. Spec 14 offers marginal contribution per tier (EVL-045, section 4.4), not per switch; TIR-273 counts per retriever and tier. There is no per-switch interface for `graph.walk`, `query.iterative` and the rest. Name the interface, or request one. | open |
+| 11 | Roadmap. The spec 16 map puts ESC-073 to ESC-089 in M3, which includes ESC-081 (T4 trial); section 20 puts T4 trials in M5. Split the range. | open |
+
+### Should fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | ESC-182: "no approval beyond the tool's own" is unclear for a tool that needs approval on each call (API-090). Say `dry_run` raises no consent screen but the per-call approval still applies. | open |
+| 2 | Section 17 `tier_set` inputs omit `force`; spec 10 has it, and `ESC_T0_TOO_LARGE` mentions it. | open |
+| 3 | ESC-051 says counts are "derived as help_rate times n_informative"; spec 14 returns `n_higher_helped` and `n_no_gain`. | open |
+| 4 | Feasibility. EVL-040 samples 5%, so 30 informative shadow runs need 600 or more queries; the 30-day `max_days` of ESC-083 then ends most trials as `unproven`. Say what evidence a trial can realistically get, or raise sampling during a trial. | open |
+| 5 | Missing markers: the "90 days" of ESC-101, the top-50 and top-5 pool cut-offs, `degree3` ("more than 3"), the $0.58 T5 pilot figure. Weak `[LIT]`: "1.1 s per 20 pairs" is a measured, extrapolated figure for one model; cold start 100 is research 05's own proposal; the 0.5 interleaving bar is a mathematical null. Research 05 proposes bars of +3 and +1 points on a win-rate difference, while the spec uses 0.10 and 0.05 on the help rate: note the divergence. | open |
+| 6 | ESC-102 is undefined when the denominator is 0 or less (only ESC-103 handles that); `g` comes from pilot sources only with no scaling to all queries; `refresh_per_day` and `rate` are not defined. | open |
+| 7 | ESC-092: the metric is `hit@10`, while spec 14's default is `ndcg@10`, and ESC-054 names no metric. Replay (b) is not said to be `local_only`. | open |
+| 8 | The T4 preset turns on `query.community_pass`, a paid query step. Say it runs only under `deep` or a budget (OPS-061). | open |
+| 9 | The transition table lacks rows for ESC-131 (mode change), ESC-133 (pin), a failed pilot, and approval of `demote` and `leave_t0`. `unproven` has no record field. Whether a T4 trial can start while a T3 recommendation is open is undefined (ESC-071). | open |
+| 10 | ESC-010 has no validation for inverted `promote_min_help` and `demote_max_help`. ESC-125 `drop_assets` before M4 should be refused under ESC-184. | open |
+| 11 | ESC-003 writes `eval_records` in the same transaction as settings. STO-053 lists settings (COR-062) as writable by any process, but not `eval_records`. | open |
+| 12 | The job kinds `escalation_review` and `tier_probe` appear in no other spec. | open |
