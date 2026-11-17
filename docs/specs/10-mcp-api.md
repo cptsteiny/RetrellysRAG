@@ -147,7 +147,7 @@ This file is the external contract of the MCP server: the exact parameters, resu
 |---|---|
 | API-060 | Every string a result copies from a document, or that a model wrote from document text, is a `UText` in spec 15's envelope form: item and grounding text, titles, heading paths, quotes and their prefix and suffix, `withheld` quotes, `native` locator values, date-candidate raw text, answer text and sentences, corpus-card topics, headings, titles and entity names (COR-085), link-advisor names, quotes and context words, conflict and ruling quotes, `open_source` text, work-item inputs, and the strings spec 15 section 3.2 adds: source URIs, file names and path-like fields, authors and tags read from documents, and warning strings that quote content. |
 | API-061 | Nothing else is wrapped: identifiers, addresses, labels, codes, enum values, numbers, dates, plugin-written messages and reasons, user-written descriptions and query text. |
-| API-062 | Every result that holds at least one `UText` carries a top-level `content_notice` string (MST-203): spec 15's standing instruction, unchanged (SEC-015). It is a reserved field like those of API-031. A result with no `UText` omits it. |
+| API-062 | Every evidence package, an abstention with no evidence included, and every other result that holds at least one `UText` carries a top-level `content_notice` string (MST-203): spec 15's standing instruction, unchanged (SEC-015). It is a reserved field like those of API-031. Any other result omits it. |
 | API-063 | The internal result schema of API-181 marks every `UText` field with `x-untrusted: true`. Spec 15's contract test walks these marks (SEC-010); a field that can hold document-derived text and lacks the mark fails that test. |
 
 ## 7. Paging

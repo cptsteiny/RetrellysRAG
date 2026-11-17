@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-018, D-019, D-028 (test side), D-036 (measurements only), D-039 (as applied to evaluation), D-041 |
 | Requirement prefix | `EVL` |
 | Depends on | 00 (master), 01 (identifiers, re-anchoring), 02 (storage rules for `logs/queries.db`), 05 (stages, weak-result signals), 06 (consumer of 4.4 and section 7), 07 (corpus deletion), 08 (conflict resolution records), 09 (bake-off orchestration), 12 (configuration), 13 (export, audit, budgets), 15 (cloud permission, secret masking) |
@@ -38,7 +38,7 @@ The log is the file `logs/queries.db` under the data home. Spec 02 defines how i
 | `query_stage` | One per telemetry event (MST-110): `query_id`, `seq`, `offset_ms` from query start, stage name, corpus, tier, enabling switch, model and provider, tokens in and out, cost, `latency_ms`, cache status, outcome, reason code. |
 | `query_signal` | One per weak-result signal computed: `query_id`, corpus, `name`, raw `value`, `percentile` against the corpus's history when known, `fired`, and the `state` and `suppressed` values spec 05 assigns (QRY section 6). Names and meaning belong to spec 05. |
 | `query_result` | One per returned evidence item: `query_id`, `label` (`E1`...), `rank`, `corpus_uid`, `chunk_id`, `source_id`, `source_version_id`, `kind`, `found_by`, `contributing_tier`, per-stage rank, `verification`. Identifiers only. |
-| `query_conflict` | Spec 08, 12.3, one per (`query_id`, `conflict_id`), with `type`, `candidate_type`, `type_confidence`, `mode`, `as_of`, `outcome`, `preferred`, `trace`, `rulings_applied`, `confidence`. |
+| `query_conflict` | Spec 08, 12.3, one per (`query_id`, `conflict_id`), with `type`, `candidate_type`, `type_confidence`, `mode`, `as_of`, `outcome`, `preferred`, `members_detail` (roles, loss reasons and the values compared; hashes and addresses, no passage text), `trace`, `rulings_applied`, `confidence`. |
 | `feedback`, `implicit_event`, `shadow_run` | Sections 3.1, 3.2 and 4.1. |
 | `daily_rollup` | Per day, corpus, agent: query count, abstentions, signal firing counts, feedback counts by answer, shadow outcomes, mean cost and latency. No text. |
 

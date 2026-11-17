@@ -403,6 +403,11 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `conflicts.tiebreak` | enum | `off` | U C | B | y |
 | `conflicts.tiebreak_weights` | table | 0.4, 0.3, 0.3 | U C | B | y |
 | `conflicts.verdict_cache` | bool | true | U C | B | n |
+| `conflicts.scope_min_confidence`, `.rule_polarity_min_overlap`, `.nli_entailment_threshold`, `.judge_confidence_cap` | number | 0.6, 0.6, 0.80, 0.9 | U C | B | y |
+| `conflicts.rule_context_tokens`, `.corroboration_min_total` | int | 3, 3 | U C | B | y |
+| `conflicts.scope_origin_confidence`, `.rule_scores` | table | spec 08 section 14 | U C | B | y |
+| `conflicts.polarity_pairs` | list | spec 08, CFL-021 | U C | B | y |
+| `conflicts.ruling_quote_chars` | int | 300 | U C | B | n |
 
 ### 5.7 `subscriptions`, `evaluation`, `budgets`, `privacy`, `access` (specs 07, 13, 14, 15)
 
@@ -478,7 +483,7 @@ Keys of the corpus-keyed families (`budgets.corpora.<corpus_id>`, `access.corpor
 | CFG-102 | Default ranges: counts, sizes, durations and `_usd` values are finite and at least 0; `_pct` integers are 0 to 100; shares, fractions, rates, cosines, probabilities and thresholds that the owner writes as a 0-to-1 number are 0 to 1. The registry carries tighter bounds where the owner's text gives them (for example `ingest.chunk.overlap_tokens` at most 10% of the target, TIR and ING text). Spec 12 states no per-key bound the owners do not (open point 9). |
 | CFG-103 | A cross-key rule of an owner (for example a standing budget's kinds being known job kinds, or `ingest.chunk.overlap_tokens` against `target_tokens`) is evaluated on the effective values the write would produce, not on the written value alone. |
 | CFG-104 | Placeholder segments are checked as CFG-043. A `<corpus_id>` that names no corpus the context can see is `COR_CORPUS_NOT_FOUND` at write; at load it is a stale key reported by `doctor` (COR-032), not an error. |
-| CFG-105 | `data.approvals.preapproved_tools` holds names of tools the catalog marks as gated (master section 11) other than `config`. Other names are ignored with notice `CFG_KEY_IGNORED`, reason `invalid_value`. |
+| CFG-105 | `data.approvals.preapproved_tools` holds names of tools the catalog marks as gated (master section 11) other than `config`, `ruling_save` and `ruling_revoke` (MST-134). Other names are ignored with notice `CFG_KEY_IGNORED`, reason `invalid_value`. |
 
 ### 6.1 At load
 
@@ -536,7 +541,7 @@ Codes: **file** the project file (a person edits it); **cc** `corpus_configure`;
 | CFG-201 | A project file cannot hold, and a per-call parameter cannot set: an approval or pre-approval, a budget, a custom-code allow-list entry, an access rule, a provider, a credential reference, a path, a model, or any security key (MST-134, COR-091, COR-092, SEC-002, SEC-192). A test places each in a project file and expects `CFG_KEY_IGNORED` (reason `unknown` or `wrong_layer`) and no effect. |
 | CFG-202 | The security keys are written only by a person: the `config` tool with approval on every write, or the CLI. An injected agent can ask; it cannot change one. |
 | CFG-203 | `data.approvals.preapproved_tools` and `data.home` are never written by any tool call, including `config`, which returns `CFG_KEY_NOT_WRITABLE`. They change only with the CLI at an interactive terminal, or by editing `config.toml`. The setup skill writes `data.home` by running `retrellys setup --data-home` (STO-011, PLG-051). |
-| CFG-204 | A pre-approval never covers the `config` tool: a `config` write is always confirmed by a person, because OPS-039 requires a person to approve every write of a budget and SEC-002 every write of a security key. A `config` entry in `preapproved_tools` is ignored (CFG-105). |
+| CFG-204 | A pre-approval never covers the `config` tool: a `config` write is always confirmed by a person, because OPS-039 requires a person to approve every write of a budget and SEC-002 every write of a security key. A `config` entry in `preapproved_tools` is ignored (CFG-105). So is an entry for `ruling_save` or `ruling_revoke`: a person approves every ruling (CFL-140). |
 | CFG-205 | The CLI confirms every write at an interactive terminal, showing the key, layer, old value and new value. It has no `--yes` flag (SEC-197). Without a terminal it does not write: it records a pending approval and exits (PLG-313). A key of class L is never queued this way; without a terminal its write is refused outright (PLG-270). |
 | CFG-206 | A write of a corpus-layer key needs `write_settings` on the corpus (spec 07 section 13); a read needs `see`. `read_only` blocks the write with `COR_CORPUS_READ_ONLY`, except a write of an `access.corpora.*` key, which a read-only rule never blocks (COR-303). |
 | CFG-207 | `subscribe` and `unsubscribe` write no configuration. The default set changes only by `corpus_create` (adding a corpus when `subscriptions.auto_subscribe_new` is true), a rename, a delete, the `config` tool or the CLI (COR-143). |
@@ -609,7 +614,7 @@ Each test is written before the code it covers (CLAUDE.md rule 3) and names the 
 | CFG-905 | Registry completeness: registry and section 5 list the same keys; each has a type, default, layers and class; every `[LIT]` and `[CAL]` default parses in its type (CFG-060, CFG-100). |
 | CFG-906 | Validation: a table-driven test of a wrong type, out-of-range, unknown enumeration and placeholder per key class; the three error codes; no write on failure (CFG-101 to CFG-104, CFG-121). |
 | CFG-907 | Writer matrix: each row of section 8 against each writer returns success or the stated error; `corpus_configure` refuses security and tier keys; `config` refuses tier, model, L, P and V keys (CFG-200 to CFG-204). |
-| CFG-908 | `preapproved_tools`: refused by `config`; ignored in a project file; ignored on a group-writable POSIX file; `config` in the list is ignored (CFG-105, CFG-115, CFG-203, CFG-204). |
+| CFG-908 | `preapproved_tools`: refused by `config`; ignored in a project file; ignored on a group-writable POSIX file; `config`, `ruling_save` and `ruling_revoke` in the list are ignored (CFG-105, CFG-115, CFG-203, CFG-204). |
 | CFG-909 | Approval: a `config` set on a host with elicitation asks once; without it, returns a pending approval and writes nothing until `retrellys approve`; a no-op asks nothing (CFG-252, CFG-253). |
 | CFG-910 | Epoch: a corpus-scope write of an `Aq = y` key raises the epoch in the same transaction with reason `settings:<key>`; an `Aq = n` key does not; a user-scope write changes `settings_fingerprint` (CFG-015, CFG-254, CFG-255). |
 | CFG-911 | File writes: comments, order and unknown keys survive; a crash between temporary file and rename leaves the old file; two concurrent writers both succeed in turn (CFG-045 to CFG-047, CFG-111). |

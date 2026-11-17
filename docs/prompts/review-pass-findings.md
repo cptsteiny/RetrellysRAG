@@ -14,10 +14,10 @@ small and certain; otherwise leave it `open` here and say why.
 
 | Spec | Reviewed | Must fix | Should fix | State |
 |---|---|---|---|---|
-| 00 | 2026-11-16 | 4 | 9 | Findings recorded; all open |
+| 00 | 2026-11-16 | 4 | 9 | 2 of 4 must-fix fixed, 2 recorded for the owner (questions 15 and 27); 7 of 9 should-fix fixed, 1 part fixed, 1 recorded for the owner (question 29) |
 | 01 | 2026-11-16 | 8 | 13 | All 8 must-fix and all 13 should-fix findings fixed on 2026-11-16 |
 | 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 12 should-fix fixed or part fixed, 10 still open |
-| 08 | 2026-11-16 | 9 | 17 | Findings recorded; one part fixed, the rest open |
+| 08 | 2026-11-16 | 9 | 17 | 7 of 9 must-fix fixed, 2 recorded for the owner (questions 25 and 26); all 17 should-fix fixed |
 
 ## Spec 01 - data model and provenance
 
@@ -129,37 +129,37 @@ keys are in spec 12 section 5.6; the milestones agree with D-041 and with specs
 
 | # | Finding | State |
 |---|---|---|
-| 1 | Section 12 intro says "Spec 01 reserves a `claim` derived-artifact kind for spec 08". Spec 01's kind list has no `claim`, nor has the master glossary. Delete the sentence, or add the kind to spec 01. | open |
-| 2 | CFL-138 and lifecycle step 5: a ruling survives a source change when the member passage hash is unchanged. D-021 says rulings "expire when a source changes". A departure not listed in "Open points". | open |
-| 3 | CFL-140: "Where user configuration has switched approval off ... the call acts at once". D-021 says rulings are "saved only with explicit user approval" and D-038 requires approval on every call; MST-134 does not exempt rulings. Exempt `ruling_save` and `ruling_revoke` from the MST-134 switch, or list the departure. | open |
-| 4 | CFL-117, section 10.1 `strict` and CFL-003: `strict` withholds losing claims from the ranked list, including those that lost on trust. D-015 says trust "never removes the lower-trust claim"; D-013 says "every losing claim stays in the results" and rejected "resolve and hide losers". The claim stays in `withheld` but not in the results. Put `strict` under "Open points", or exclude `lower_trust` losses from withholding. | open |
-| 5 | CFL-110 and CFL-114 against section 6.2 policy 3 and CFL-122, CFL-123. With the default empty `authority_classes` every source is unclassified and under the default `abstain` the authority policy "must not fire", so trust-tier-only resolution is unreachable by default; rule 3 of 5.1 types `authority_gap` only when classes are comparable and differ. State whether a trust tier alone triggers `authority_gap` and the policy. D-015 requires trust to act in resolution. | open |
-| 6 | CFL-165 ("`as_of` affects recency and nothing else") contradicts CFL-105, which also excludes claims from corroboration, bars them from being preferred and sets the role `postdates_as_of`; DAT-078 adds version selection. Reword CFL-165. | open |
-| 7 | CFL-003 says the pipeline "never removes an evidence item", but CFL-011, CFL-012 and QRY-123 make duplicate copies non-items listed only in `copies`. Name the duplicate-collapse exception. | open |
-| 8 | CFL-015 (4) `conflicts.scope_defaults` duplicated `ingest.scope.defaults` (ING-181) with different confidences (0.5 against 0.9). CFL-016's origins (`metadata`, `path`, `heading`, `text`, `default`, `query`) omit ING-181's `vcs`. CFL-019 says spec 03 and the pipeline give "the same answer", but ING-181 does no heading or text extraction. | Part fixed: spec 03 no longer has `ingest.scope.defaults`, so `conflicts.scope_defaults` is the one key. Still open: align the origin list of CFL-016 and rewrite CFL-019 |
-| 9 | D-038 says every switch and threshold is exposed. CFL-021 calls the antonym list "configurable" but gives no key; the NLI entailment 0.80 of section 4.2, the scope-confidence floor 0.6 (CFL-018), the R1 and R2 constants and the judge cap 0.9 (CFL-061) have no keys in section 14 (so none in spec 12 section 5.6). | open |
+| 1 | Section 12 intro says "Spec 01 reserves a `claim` derived-artifact kind for spec 08". Spec 01's kind list has no `claim`, nor has the master glossary. Delete the sentence, or add the kind to spec 01. | Fixed: the sentence is gone; a claim is built per query and is not a derived artifact |
+| 2 | CFL-138 and lifecycle step 5: a ruling survives a source change when the member passage hash is unchanged. D-021 says rulings "expire when a source changes". A departure not listed in "Open points". | Recorded: spec 08 open point 7 and owner question 25 (the spec keeps the passage-level reading) |
+| 3 | CFL-140: "Where user configuration has switched approval off ... the call acts at once". D-021 says rulings are "saved only with explicit user approval" and D-038 requires approval on every call; MST-134 does not exempt rulings. Exempt `ruling_save` and `ruling_revoke` from the MST-134 switch, or list the departure. | Fixed: pre-approval never covers `ruling_save` or `ruling_revoke` (MST-134, CFL-140, SEC-198, CFG-105, CFG-204, OPS-087) |
+| 4 | CFL-117, section 10.1 `strict` and CFL-003: `strict` withholds losing claims from the ranked list, including those that lost on trust. D-015 says trust "never removes the lower-trust claim"; D-013 says "every losing claim stays in the results" and rejected "resolve and hide losers". The claim stays in `withheld` but not in the results. Put `strict` under "Open points", or exclude `lower_trust` losses from withholding. | Recorded: spec 08 open point 8 and owner question 26 |
+| 5 | CFL-110 and CFL-114 against section 6.2 policy 3 and CFL-122, CFL-123. With the default empty `authority_classes` every source is unclassified and under the default `abstain` the authority policy "must not fire", so trust-tier-only resolution is unreachable by default; rule 3 of 5.1 types `authority_gap` only when classes are comparable and differ. State whether a trust tier alone triggers `authority_gap` and the policy. D-015 requires trust to act in resolution. | Fixed: a difference in trust tier alone gives type `authority_gap` and fires the authority policy (5.1 rule 3, policy 3, CFL-110, CFL-114, CFL-122) |
+| 6 | CFL-165 ("`as_of` affects recency and nothing else") contradicts CFL-105, which also excludes claims from corroboration, bars them from being preferred and sets the role `postdates_as_of`; DAT-078 adds version selection. Reword CFL-165. | Fixed: CFL-165 reworded |
+| 7 | CFL-003 says the pipeline "never removes an evidence item", but CFL-011, CFL-012 and QRY-123 make duplicate copies non-items listed only in `copies`. Name the duplicate-collapse exception. | Fixed: CFL-003 names the duplicate-collapse exception |
+| 8 | CFL-015 (4) `conflicts.scope_defaults` duplicated `ingest.scope.defaults` (ING-181) with different confidences (0.5 against 0.9). CFL-016's origins (`metadata`, `path`, `heading`, `text`, `default`, `query`) omit ING-181's `vcs`. CFL-019 says spec 03 and the pipeline give "the same answer", but ING-181 does no heading or text extraction. | Fixed: CFL-016 lists `vcs` and keeps `query` for the query context; CFL-019 says the work is divided, not repeated |
+| 9 | D-038 says every switch and threshold is exposed. CFL-021 calls the antonym list "configurable" but gives no key; the NLI entailment 0.80 of section 4.2, the scope-confidence floor 0.6 (CFL-018), the R1 and R2 constants and the judge cap 0.9 (CFL-061) have no keys in section 14 (so none in spec 12 section 5.6). | Fixed: ten keys added to section 14 and to spec 12 section 5.6 |
 
 ### Should fix
 
 | # | Finding | State |
 |---|---|---|
-| 1 | Section 12.3 lists `members_detail`, but spec 14's `query_conflict` record omits it. | open |
-| 2 | CFL-034 says a 0.2B model "would take tens of seconds for 40 sentence pairs"; research 08 section 4 says 8 to 14 s. | open |
-| 3 | Section 11 says the compact fields are "exactly" five, then lists `withheld` as compact; master 8.1 has five. State it as an extension. | open |
-| 4 | Stage 4 step 1 says for `show_all` "skip to step 4"; it should be step 5. | open |
-| 5 | Outcome `split` (policy 2, CFL-131) is not among the three outcomes of CFL-071; nothing says whether `split` ends the cascade, and policy 7 gives roles `contender` or `contested`, not `scoped`. | open |
-| 6 | Stage 2 step 5 builds conflicts from "contradicting pairs", leaving out `supersession` pairs from R3; how a multi-member conflict gets its type and scope is undefined. | open |
-| 7 | Section 5.1, the policy table of 6.2, 6.3, the scoring steps of 4.2 and the `resolution` table hold testable behaviour with no `CFL-` IDs. | open |
-| 8 | Policy confidence is never defined, so CFL-074 cannot be tested. | open |
-| 9 | CFL-081 weights use `authority_rank`, but CFL-116 says the trust tier feeds the tie-breaker. | open |
-| 10 | Unmarked numbers: R1 "3 identical tokens", the CFL-015 confidences 0.9, 0.8, 0.6, 0.5, 5-shingle, "top five rare terms", "fewer than 3 independent sources" in policy 5, and the `[CAL]` "300 characters" of CFL-132, which has no key. | open |
-| 11 | CFL-016 lists origin `query`, but CFL-017 says query qualifiers are never attached to claims. | open |
-| 12 | CFL-143 says the "first query after" a lapse gets `CFL_RULING_LAPSED`; step 6 and CFL-184 show it only when the conflict recurs, once per session. | open |
-| 13 | CFL-043 covers consent for `llm` detection only. Adjudication consent has no rule though COR-063 cites CFL-043 for it; the `delegated` cost class is not covered. | open |
-| 14 | Spec 05 assumes depth `fast` forces level `free` and cites CFL-166, which does not say that. `analyze` (1.1) does not list the duplicate groups spec 05 step 4 consumes. QRY-054 calls `choose_document_date`, which spec 08 never defines. | open |
-| 15 | `ms_per_pair` (CFL-032, CFL-033) means per sentence pair, but "pair" elsewhere means chunk pair. | open |
-| 16 | CFL-172 ends with "and so on": list the reason codes. | open |
-| 17 | The header omits D-010, D-017, D-018, D-039 and D-040, which the body uses. CFL-041 omits the standing instruction that SEC-017 says every document-bearing prompt carries. | open |
+| 1 | Section 12.3 lists `members_detail`, but spec 14's `query_conflict` record omits it. | Fixed: spec 14's `query_conflict` lists `members_detail` |
+| 2 | CFL-034 says a 0.2B model "would take tens of seconds for 40 sentence pairs"; research 08 section 4 says 8 to 14 s. | Fixed: CFL-034 says 8 to 14 s |
+| 3 | Section 11 says the compact fields are "exactly" five, then lists `withheld` as compact; master 8.1 has five. State it as an extension. | Fixed: section 11 states `withheld` as this spec's addition under `strict` |
+| 4 | Stage 4 step 1 says for `show_all` "skip to step 4"; it should be step 5. | Fixed |
+| 5 | Outcome `split` (policy 2, CFL-131) is not among the three outcomes of CFL-071; nothing says whether `split` ends the cascade, and policy 7 gives roles `contender` or `contested`, not `scoped`. | Fixed: `split` is an outcome (CFL-071) that ends the cascade (CFL-072); policy 7 says when a role is `contender` and when `contested` |
+| 6 | Stage 2 step 5 builds conflicts from "contradicting pairs", leaving out `supersession` pairs from R3; how a multi-member conflict gets its type and scope is undefined. | Fixed: step 5 includes `supersession` pairs; CFL-063 types a conflict of more than two members |
+| 7 | Section 5.1, the policy table of 6.2, 6.3, the scoring steps of 4.2 and the `resolution` table hold testable behaviour with no `CFL-` IDs. | Fixed: CFL-036, CFL-064, CFL-075 and CFL-163 make the steps and tables requirements |
+| 8 | Policy confidence is never defined, so CFL-074 cannot be tested. | Fixed: CFL-074 defines each policy's confidence |
+| 9 | CFL-081 weights use `authority_rank`, but CFL-116 says the trust tier feeds the tie-breaker. | Fixed: CFL-081 defines `authority_rank` by CFL-122 |
+| 10 | Unmarked numbers: R1 "3 identical tokens", the CFL-015 confidences 0.9, 0.8, 0.6, 0.5, 5-shingle, "top five rare terms", "fewer than 3 independent sources" in policy 5, and the `[CAL]` "300 characters" of CFL-132, which has no key. | Fixed: the numbers carry `[CAL]`; the R1 context, the total-sources bar and the ruling quote length have keys. The shingle size and the rare-term count are `[CAL]` constants with no key |
+| 11 | CFL-016 lists origin `query`, but CFL-017 says query qualifiers are never attached to claims. | Fixed with must-fix 8 |
+| 12 | CFL-143 says the "first query after" a lapse gets `CFL_RULING_LAPSED`; step 6 and CFL-184 show it only when the conflict recurs, once per session. | Fixed: CFL-143 |
+| 13 | CFL-043 covers consent for `llm` detection only. Adjudication consent has no rule though COR-063 cites CFL-043 for it; the `delegated` cost class is not covered. | Fixed: CFL-043 covers adjudication and the `delegated` cost class |
+| 14 | Spec 05 assumes depth `fast` forces level `free` and cites CFL-166, which does not say that. `analyze` (1.1) does not list the duplicate groups spec 05 step 4 consumes. QRY-054 calls `choose_document_date`, which spec 08 never defines. | Fixed: CFL-166 states the `fast` rule, `analyze` returns the duplicate groups, CFL-102 names `choose_document_date` |
+| 15 | `ms_per_pair` (CFL-032, CFL-033) means per sentence pair, but "pair" elsewhere means chunk pair. | Fixed: CFL-032 says a pair in `ms_per_pair` is a sentence pair |
+| 16 | CFL-172 ends with "and so on": list the reason codes. | Fixed: CFL-076 is the closed list of abstain reason codes and CFL-172 uses it |
+| 17 | The header omits D-010, D-017, D-018, D-039 and D-040, which the body uses. CFL-041 omits the standing instruction that SEC-017 says every document-bearing prompt carries. | Fixed: header and CFL-041 |
 
 ### Notes
 
@@ -180,26 +180,27 @@ table of the specs README and the file list of master section 13 agree.
 
 | # | Finding | State |
 |---|---|---|
-| 1 | MST-203 says every evidence package has a `content_notice`. API-062 says "A result with no `UText` omits it". An abstention is an evidence package with no `UText`, so the two disagree. The example JSON in 8.1 also omits `content_notice`. | open |
-| 2 | Section 8.4 lists `intra_document` as an eighth conflict type. D-021 lists seven, and spec 08 says "D-021's seven plus research 02 type C7". No decision records the addition. | open |
-| 3 | Section 11 catalog against D-038 and D-026. D-038: "Tools that delete, spend money or save a ruling require approval on every call". These can spend or delete but carry no "yes": `model_bakeoff`, `eval_run`, `golden_add` (paid runs: consent), `corpus_configure` (spend keys), `sync` (removals), `snapshot` `delete`. Owner question 15 covers only the delete side. | open |
-| 4 | MST-134 lists three cases a pre-approval never covers. OPS-034 adds a fourth, the export confirmed under SEC-291 (secrets found in text). SEC-198 lists only the cloud permission and the flagged-original export. | open |
+| 1 | MST-203 says every evidence package has a `content_notice`. API-062 says "A result with no `UText` omits it". An abstention is an evidence package with no `UText`, so the two disagree. The example JSON in 8.1 also omits `content_notice`. | Fixed: API-062 says an evidence package always carries the notice, an abstention included; the example in 8.1 has the field |
+| 2 | Section 8.4 lists `intra_document` as an eighth conflict type. D-021 lists seven, and spec 08 says "D-021's seven plus research 02 type C7". No decision records the addition. | Recorded: master open point 1, spec 08 open point 9 and owner question 27 |
+| 3 | Section 11 catalog against D-038 and D-026. D-038: "Tools that delete, spend money or save a ruling require approval on every call". These can spend or delete but carry no "yes": `model_bakeoff`, `eval_run`, `golden_add` (paid runs: consent), `corpus_configure` (spend keys), `sync` (removals), `snapshot` `delete`. Owner question 15 covers only the delete side. | Recorded: owner question 15 now covers the spend side too |
+| 4 | MST-134 lists three cases a pre-approval never covers. OPS-034 adds a fourth, the export confirmed under SEC-291 (secrets found in text). SEC-198 lists only the cloud permission and the flagged-original export. | Fixed: MST-134 and SEC-198 list the SEC-291 export, and the two ruling tools |
 
 ### Should fix
 
 | # | Finding | State |
 |---|---|---|
-| 1 | MST-133 says a gated action becomes a pending approval only "on a host without elicitation". API-096, OPS-073 step 7 and API-100 also create one when elicitation is cancelled, times out or errors; SEC-197 does so for the CLI without a terminal. | open |
-| 2 | MST-020 says "one elected worker". MST-032 and the `worker_leases` table are per corpus; D-029 says one process is elected. State which applies. | open |
-| 3 | The header's "Implements decisions" omits decisions the body implements: D-010 (6.3), D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039, D-040. D-041 is listed, but the body has no milestone definitions. Section 13 and 8.4 refer to subsystem prefixes, but the master has no prefix table (it is only in the specs README); MST-101 and MST-201 say "subsystem prefix" without defining the set. | open |
-| 4 | MST-001 ("within seconds"), MST-010 ("everything they would expect") and MST-024 ("Everything is measurable") are not testable as written. | open |
-| 5 | The T0 row's "about 200k tokens `[LIT]`" cites no source (research 01 carries it). | open |
-| 6 | Identifiers: `conflict_id` is "SHA-256 of the sorted member chunk hashes", where spec 08 hashes the sorted `text_sha256` values. Other specs use ids the table lacks (`event_id`, `entry_id`, `budget_id`, `lease_token`, `consent_ref`): add them, or say table-local keys belong to the spec that uses them. | open |
-| 7 | Row order: MST-094 precedes MST-093; MST-126 and MST-127 precede MST-122; MST-203 precedes MST-200 to MST-202; MST-132 follows MST-134. Reorder rows only; never renumber. | open |
-| 8 | Section 10 says "and the like" in a closed list of process settings. Spec 12 section 4 adds default provider, plugin cache directory and CLI output format. | open |
-| 9 | D-036 says the response reports "which tier contributed each item". The contributing tier is in the expanded form only (8.2). Show it in the compact form or note the departure. | open |
+| 1 | MST-133 says a gated action becomes a pending approval only "on a host without elicitation". API-096, OPS-073 step 7 and API-100 also create one when elicitation is cancelled, times out or errors; SEC-197 does so for the CLI without a terminal. | Fixed: MST-133 |
+| 2 | MST-020 says "one elected worker". MST-032 and the `worker_leases` table are per corpus; D-029 says one process is elected. State which applies. | Part fixed: MST-020 now says one elected worker at a time per corpus (MST-032). Whether D-029 means one worker for the whole data home is left to the spec 02 review |
+| 3 | The header's "Implements decisions" omits decisions the body implements: D-010 (6.3), D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039, D-040. D-041 is listed, but the body has no milestone definitions. Section 13 and 8.4 refer to subsystem prefixes, but the master has no prefix table (it is only in the specs README); MST-101 and MST-201 say "subsystem prefix" without defining the set. | Fixed: the header; section 13 has a prefix column and a sentence on milestones; MST-101 and MST-201 refer to it |
+| 4 | MST-001 ("within seconds"), MST-010 ("everything they would expect") and MST-024 ("Everything is measurable") are not testable as written. | Fixed: MST-001, MST-010, MST-024 |
+| 5 | The T0 row's "about 200k tokens `[LIT]`" cites no source (research 01 carries it). | Fixed: research 01, section 2 |
+| 6 | Identifiers: `conflict_id` is "SHA-256 of the sorted member chunk hashes", where spec 08 hashes the sorted `text_sha256` values. Other specs use ids the table lacks (`event_id`, `entry_id`, `budget_id`, `lease_token`, `consent_ref`): add them, or say table-local keys belong to the spec that uses them. | Fixed: `conflict_id` wording; a sentence says single-spec identifiers belong to the owning spec |
+| 7 | Row order: MST-094 precedes MST-093; MST-126 and MST-127 precede MST-122; MST-203 precedes MST-200 to MST-202; MST-132 follows MST-134. Reorder rows only; never renumber. | Fixed for MST-093, MST-122 and MST-132. MST-203 stays in 8.3 because it is a rule of the package |
+| 8 | Section 10 says "and the like" in a closed list of process settings. Spec 12 section 4 adds default provider, plugin cache directory and CLI output format. | Fixed: the eight settings are named and spec 12 section 4 is cited |
+| 9 | D-036 says the response reports "which tier contributed each item". The contributing tier is in the expanded form only (8.2). Show it in the compact form or note the departure. | Recorded: master open point 3 and owner question 29 |
 
 ### Notes
 
-- D-010 says tiers needing "heavy indexing" wait for approval. The master calls T4 "Heavy CPU" and "Automatic, with notice", and ESC-081 uses `approved_told`. Defensible, but the owner may want to see it.
-- `model/` and `models/` in section 3.3 are easy to confuse.
+- T4 against D-010: recorded as master open point 2 and owner question 28.
+- `model/` and `models/` in section 3.3 are easy to confuse. Open.
+
