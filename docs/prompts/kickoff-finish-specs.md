@@ -7,8 +7,9 @@ each file still to write.
 ## Resume here
 
 Last updated 2026-11-16. All seventeen files exist. The review pass is under way:
-specs 00, 01, 03 and 08 are reviewed and fixed; specs 02 and 04 were with the
-reviewer when this was written.
+specs 00, 01, 02, 03, 04, 07 and 08 are reviewed and fixed. Spec 05 is reviewed
+(17 must-fix findings recorded) and a `spec-writer` was fixing it; spec 06 was
+with the reviewer.
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` and the end of
    `docs/decisions/decision-log.md`. Run `git status` and `git log --oneline -10`.
@@ -17,13 +18,16 @@ reviewer when this was written.
    review fixes, and 4 and 8, which are owner questions.
 3. Review pass. `docs/prompts/review-pass-findings.md` holds every report and
    what was done about each finding. Open work, in this order:
-   - Specs 02 and 04: a reviewer was dispatched on 2026-11-16. If the findings
-     file has no section for them, dispatch again.
-   - Not yet reviewed: specs 05, 06, 07, 09, 10, 11, 12, 13, 14, 15 and 16.
-     Dispatch `spec-reviewer` on each, two at a time, with
-     `docs/prompts/agent-spec-reviewer.md`. Copy each report into the findings
-     file as soon as it arrives, then fix.
-   - Spec 03: ten should-fix findings are still open.
+   - Spec 05: if `docs/prompts/review-fix-report-05.md` exists, merge it (set the
+     states in the findings file, apply its "Needed in other files", add its
+     owner points to the questions, delete the report). If it does not exist and
+     the findings are still `open`, dispatch `spec-writer` on Sonnet to fix them:
+     it edits only its spec and writes that report.
+   - Spec 06: if the findings file has no section for it, dispatch the reviewer.
+   - Not yet reviewed: specs 09, 10, 11, 12, 13, 14, 15 and 16. For each:
+     `spec-reviewer` with `docs/prompts/agent-spec-reviewer.md`; copy the report
+     into the findings file and commit; then a `spec-writer` fixes the findings
+     as for spec 05. Two agents at a time.
    - A fix that adds a requirement must fall inside a range of spec 16's map;
      run spec 16's check (its section 11.1) after each round.
 4. Run the mechanical check below after every round of edits and commit.
