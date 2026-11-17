@@ -16,6 +16,7 @@ small and certain; otherwise leave it `open` here and say why.
 |---|---|---|---|---|
 | 00 | 2026-11-16 | 4 | 9 | 2 of 4 must-fix fixed, 2 recorded for the owner (questions 15 and 27); 7 of 9 should-fix fixed, 1 part fixed, 1 recorded for the owner (question 29) |
 | 01 | 2026-11-16 | 8 | 13 | All 8 must-fix and all 13 should-fix findings fixed on 2026-11-16 |
+| 02 | 2026-11-16 | 10 | 17 | Findings recorded; all open |
 | 03 | 2026-11-16 | 8 | 22 | 7 of 8 must-fix fixed, 1 recorded for the owner (question 23); 12 should-fix fixed or part fixed, 10 still open |
 | 04 | 2026-11-16 | 10 | 19 | Findings recorded; all open |
 | 08 | 2026-11-16 | 9 | 17 | 7 of 9 must-fix fixed, 2 recorded for the owner (questions 25 and 26); all 17 should-fix fixed |
@@ -258,3 +259,55 @@ section 5.
 - The master 6.2 switch `query.weak_result_signals` is absent from section 2.2. Spec 05 owns it.
 - TIR-186's 0.5 rerank bar differs from QRY-064's 0.05. Probably intended.
 - TIR-240's 19% against 96% figure is the 8B result in Han et al. Add that qualifier.
+
+## Spec 02 - storage
+
+Reviewer: `spec-reviewer` on Sonnet, 2026-11-16. About 75 references checked.
+Clean: the lease per corpus agrees with MST-032 and MST-034; `secure_delete`
+(SEC-225) and `data.home` (CFG-203, CFG-053, CFG-113) agree with specs 12 and 15;
+the `[LIT]` spot-checks against research 04 pass (STO-091, STO-094, STO-121,
+STO-122, STO-130, STO-233, STO-231); epoch use agrees with QRY-180, QRY-183,
+CFG-038, COR-062 and OPS-139 apart from must-fix 4 and 5; every `STO` ID cited by
+other specs exists; licences: filelock (MIT), portalocker (BSD-3), usearch
+(Apache-2.0).
+
+### Must fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | STO-001: "Every file other than the three databases ... is rebuildable ... The originals store is the one exception" is false. Figure crops (STO-145: "survives an originals purge") are not rebuildable; neither are `config.toml`, `catalog/user.toml`, snapshots or `evals/<run_id>.json`. MST-019 covers only vector files and approximate indexes. Limit the claim to derived files in a corpus directory and list the exceptions. | open |
+| 2 | Lease, Acquire step 3 and Release: Release deletes the registry row, and Acquire writes "`generation` + 1 (1 if no row)". The generation restarts, so fencing (STO-162, STO-195) fails: stalled A holds generation 1, B takes 2 and exits cleanly, C takes 1, and A's checkpoint `WHERE lease_generation=1` succeeds. Keep the row on release and clear its holder, or keep the counter elsewhere. | open |
+| 3 | STO-166 counts jobs "returned `data.worker.max_crash_resumes` times", but `jobs` has no such counter. `attempts` rises on every claim (STO-161), including preemption (STO-165) and resume. Add a `crash_resumes` column. | open |
+| 4 | STO-151 lists what raises the epoch but omits artifact validity changes: accepting a work item (STO-169) or making an artifact `valid` replaces a `chunk_fts` row (STO-093, STO-096), so MST-123 requires a raise. It also omits graph writes (STO-154 raises it separately) and approximate-index state changes, and never gives the reason `settings:<key>` that CFG-038, CFG-254 and COR-061 require. | open |
+| 5 | STO-190 says "Only the lease holder writes corpus content". STO-053, STO-169 and MOD-020 let any process accept work items, which writes `derived_artifacts`, links, `chunk_fts` and the epoch. Make STO-190 refer to the STO-053 exceptions. | open |
+| 6 | STO-116 lets "any process" delete a generation that is not current. STO-113 renames the new file at step 4 and commits at step 5. A collector in that gap deletes a live new file. Collect only generations below the current one, or add an age guard. | open |
+| 7 | Milestones, section 21 against the spec 16 map and D-041. STO-032 (`pending_approvals`) is M1 in the map; section 21 M0 says "registry (except tables of later specs)" and its M1 row omits it. STO-155 (relocation) is M1 in the map; section 21 M1 omits it. STO-154 (graph generation) is M5 in the map; section 21 M5 omits it. STO-320 (Protocols) is M1 in the map, but STO-004 (M0) depends on it. "Base tables through `derived_artifacts`" (M0) contradicts putting `secret_findings`, `tables`, `table_cells` in M1 and `figures` in M7, which sit before `derived_artifacts` in section 5. M0 requirements STO-017 and STO-190 step 6 cite M1 items (STO-116, STO-115, STO-282). `result_cache`, the registry tables of specs 07 and 13, and `schema_migrations` have no milestone in section 21. "Hardened registration of external paths" (M7) is not any requirement. | open |
+| 8 | STO-101 says one space is `active` whenever dense is on. STO-124 lets `activate_space` succeed only with full coverage. TIR-057 requires dense search on partial coverage during lazy backfill (D-022). Say `ensure_space` creates the first space `active`. | open |
+| 9 | Section 5 `chunks` puts `native` on the chunk. Spec 01 section 2.3 makes it a placement field. Move it to `chunk_placements`. | open |
+| 10 | Section 3 says `audit_events`, `spend_ledger`, `budgets` and `snapshots` have "Key, `at`, `body_json` only". Spec 13 section 2 defines typed columns and indexes: `action`, `corpus_uid`, `cost_usd`, and `rev` for the compare-and-set of OPS-004; `budgets` and `snapshots` have no `at`. Say the owner adds columns and indexes. | open |
+
+### Should fix
+
+| # | Finding | State |
+|---|---|---|
+| 1 | The header omits D-032 (STO-118, `linked_groups`), D-040 (audit, caches, snapshots) and D-018 (STO-270). | open |
+| 2 | STO-060 omits graph rows and `llm_cache` deletion (DAT-160, DAT-072, step 8). | open |
+| 3 | The `secret_findings` key (`source_version_id`, `char_start`) can collide when two rules match at one offset. Add `rule_id`. | open |
+| 4 | STO-191 says the worker serves "all corpora", but the CLI's `worker [--corpus <id>]...` can restrict it. | open |
+| 5 | STO-011 "No tool call writes `data.home`" is true only for MCP tools; the setup skill runs the CLI through a shell (PLG-051). | open |
+| 6 | STO-019 omits the virtual environment that PLG-033 puts in the plugin data directory. `<data home>/cache/` and `migrate.lock` are missing from the section 2 tree. | open |
+| 7 | STO-253: the query-log backup path is unspecified. | open |
+| 8 | STO-015 refuses a taken `corpus_id` but ignores spec 07's `as_id`. STO-033 gives no rule when a re-found `corpus_id` clashes. | open |
+| 9 | STO-272 and `secure_delete = ON` claim a purge "leaves no query text in the database file". WAL frames keep old text until a TRUNCATE checkpoint, and EVL-010 `redact_text` is an UPDATE. Add the checkpoint and cover updates. | open |
+| 10 | Platform claims stated as fact without `[LIT]` or an open point: STO-013 ("unverified" appears inline only); STO-014 `\\?\` behaviour; STO-140 Windows scanner sharing errors; STO-193(b) lock semantics on Windows and POSIX; STO-140 `os.replace` with no fsync of the object (originals are irreplaceable, so fsync before replace); STO-113 fsync and macOS `F_FULLFSYNC`. | open |
+| 11 | Unmarked thresholds: the 1.2x free space in STO-253, the 50 to 250 ms delay in STO-055, the 50 to 200 ms delay in STO-140, "a day", 4,096 rows, `k' = 2k + 10`, `2 * election_poll_s`, and 50% in STO-340. | open |
+| 12 | Untestable as written: STO-030 and STO-051 ("short": set a `[CAL]` bound); STO-195 "changes nothing the successor would not" (test that the old holder writes zero rows after takeover); STO-052 gives no overrun behaviour at 2 s. | open |
+| 13 | Undefined values: `worker_leases.holder_kind`; `work_items.state` (spec 09 section 4.1 says `pending`, `leased`, `accepted`, `dead`); job priority (specs 04 and 06 say "background" and "normal"; spec 02 has only integers). | open |
+| 14 | STO-160 has a `dead_letter_count` column, but STO-167 says it counts rows. Choose one. | open |
+| 15 | STO-190 step 6 "collect_orphans in dry-run safe form" is unclear. | open |
+| 16 | Toggling `data.keyword.trigram` or `split_identifiers` on an existing corpus has no backfill rule; STO-283 rebuilds `chunk_fts` only. | open |
+| 17 | There is no error-code table with `retryable` and `hint` (MST-100). Disk-full and corruption are unspecified. There is no logging requirement for lease or epoch events. | open |
+
+### Notes
+
+- D-029 and MST-020 say "one process" and "one elected worker"; spec 02 elects per corpus, which agrees with MST-032 and MST-034. No cap on heavy jobs across corpora exists on the 4-core baseline.
