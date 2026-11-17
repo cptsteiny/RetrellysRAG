@@ -386,7 +386,9 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | ESC | 045 | 045 | M5 | graph diagnostics shown |
 | ESC | 046 | 071 | M3 | proof; decision math; rungs |
 | ESC | 072 | 072 | M5 | skipping T3 |
-| ESC | 073 | 089 | M3 | trials |
+| ESC | 073 | 080 | M3 | rungs; fusion; T2 trial start |
+| ESC | 081 | 081 | M5 | T4 trial with notice |
+| ESC | 082 | 089 | M3 | trial evaluation and outcome |
 | ESC | 090 | 099 | M4 | pilots |
 | ESC | 100 | 100 | M3 | estimates (parts: time in M3, money in M4) |
 | ESC | 101 | 109 | M4 | recurring cost; break-even |

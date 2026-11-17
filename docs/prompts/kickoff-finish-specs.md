@@ -33,7 +33,7 @@ with the reviewer.
 4. Run the mechanical check below after every round of edits and commit.
 5. When every file is reviewed and fixed, set each status to `in review` in
    `docs/specs/README.md` and present the specification with the owner questions
-   (34 so far).
+   (35 so far).
 
 ## How to work
 
@@ -82,7 +82,7 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 | `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion; secret findings are stored per version (ING-094). | Reviewed 2026-11-16; findings fixed except keys for parser heuristics (M1 plan); owner questions 23 and 24 |
 | `04-retrieval-tiers.md` | Drafted on Opus (about 575 lines). Seven of nine open points settled. Left: the switch key form (spec 12), unmeasured defaults. | Reviewed 2026-11-16; all findings fixed (by `spec-writer`); owner question 32 |
 | `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the Snowball stop-word list (the site's licence is 3-clause BSD; read the list file itself before bundling), untested thresholds. `found_by`, `ranked_by_tier` and the signal fields were compared with spec 14 sections 1.1, 2.1 and 4 on 2026-11-16 and agree. | Reviewed 2026-11-16; all must-fix findings fixed (by `spec-writer`); owner question 34 |
-| `06-escalation-and-diagnostics.md` | Drafted on Opus (about 475 lines). Eight open points settled. Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewer pass |
+| `06-escalation-and-diagnostics.md` | Drafted on Opus (about 475 lines). Eight open points settled. Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewed 2026-11-16; all must-fix findings fixed (by `spec-writer`); owner question 35 |
 | `07-corpora-and-subscriptions.md` | Drafted (about 565 lines). Six open points settled. Since specs 10 and 15: an access action for every tool (section 13), `set_cloud_permission`, security keys written by `config` only, profiles written by the CLI only. Left: an owner question on the trust cap, unmeasured host behaviour. | Reviewed 2026-11-16; all findings fixed (by `spec-writer`); owner question 33 |
 | `08-conflict-resolution.md` | Drafted and revised. Names the `nli` default by reference to spec 09. | Reviewed 2026-11-16; findings fixed or sent to the owner (questions 25, 26, 27) |
 | `09-models-and-providers.md` | Drafted and revised. `nli` default from research 08; sizing tokenizer fixed at creation (MOD-075); unusable embedder after import (MOD-159); `cancel_batch`. Left: things only measurement or the owner can settle. | Reviewer pass |
@@ -307,6 +307,18 @@ the stated reading until the owner decides.
     a first page considers up to 12 candidates (8 plus slack 4), so two may
     go unanalysed; raising the default to 12 fixes it. Recommendation:
     confirm (a) to (c) and make the change in (d).
+
+35. **Escalation: what approvals cover, and trial evidence** (spec 06 open
+    points 13 and 14). (a) Approving a lazy change to T3 or T5 writes the
+    tier and nothing more; each later lazy job asks again unless a standing
+    budget exists. The alternative lets the approval screen create a
+    standing budget in the same step. (b) With a local model, T3 or T5 is
+    `cpu-heavy` and the `tier_set` approval itself is the consent. (c) At
+    5 % shadow sampling a trial needs about 600 queries for 30 informative
+    comparisons, so many trials end `unproven`; options are to leave it,
+    raise sampling to 10 % during a trial, or lengthen the trial.
+    Recommendation: (a) and (b) as drafted; for (c) leave it and revisit
+    after the first calibration in M3.
 
 ## Briefs for the remaining files
 

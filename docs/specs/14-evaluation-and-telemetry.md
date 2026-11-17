@@ -147,7 +147,7 @@ Research 05 (3.2) finds team-draft interleaving the most sample-efficient online
 
 ### 4.4 The interface spec 06 consumes
 
-`tier_contribution(corpus, tier, since = None, level = 0.95, by_shape = false)` returns statistics and no decision.
+`tier_contribution(corpus, tier, since = None, level = 0.95, by_shape = false)` returns statistics and no decision. `switch_contribution(corpus, switch, since = None)` returns `fired_n`, `numerator` and `denominator` of the marginal contribution of EVL-045 with "stages introduced at tier T" read as "stages of this switch" (used by ESC-120).
 
 | Field | Meaning |
 |---|---|
@@ -157,7 +157,7 @@ Research 05 (3.2) finds team-draft interleaving the most sample-efficient online
 | `golden`: `run_id`, `metric`, `n`, `delta` (tier minus comparator), interval at `level`, `label` (6.4), `mde`, `origin_mix`, `judge_status` | Latest golden comparison for this pair on the current index epoch, or null. |
 | `cost`: added latency p50 and p95, added CPU time, added USD per query | From stage events. |
 | `sufficient`: `shadow` (n_informative at least `evaluation.shadow.min_informative`, 30 `[CAL]`; research 05, 3.3 gives 30 to 50), `golden` (n at least `evaluation.stats.min_queries`) | Flags only. |
-| `by_shape` | Each field above per query shape, with its own `n`. |
+| `by_shape` | Each field above per query shape, with its own `n`. A query is counted once, under its primary shape. |
 
 | ID | Requirement |
 |---|---|

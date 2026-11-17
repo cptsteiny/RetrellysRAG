@@ -114,9 +114,9 @@ The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_a
 
 | Key group | Meaning owned by | Default | Affects queries | Written by | Cost of a change |
 |---|---|---|---|---|---|
-| `tiers.tier` | 04, 06 | `T1` | yes | `tier_set` | Per spec 06 (consent when costly) |
-| `tiers.switches."<name>"` (names of master 6.2; spelling of spec 04, section 14) | 04 | per tier preset | yes | `tier_set` | Per spec 04 index builds |
-| `tiers.pin` | 06 | none | no | `tier_pin` | None |
+| `tiers.tier` | 04, 06 | `T1` | yes | `tier_set`, and the escalation engine (ESC-003, actor `system:escalation`) | Per spec 06 (consent when costly) |
+| `tiers.switches."<name>"` (names of master 6.2; spelling of spec 04, section 14) | 04 | per tier preset | yes | `tier_set`, and the escalation engine (ESC-003) | Per spec 04 index builds |
+| `tiers.pin` | 06 | none | no | `tier_pin`, and `tier_set` with `repin` (ESC-180) | None |
 | `tiers.t0.*` to `tiers.t5.*`, `tiers.lazy.*`, `tiers.cache.*` (the tuning keys of spec 04, section 14) | 04 | the user-level value | yes, except the build, scheduling and cache keys spec 12 marks `n` | `corpus_configure` | A key that changes what an index holds marks that asset stale (MST-121); spec 04 lists the keys (TIR-154) |
 | `tiers.t1.convex_alpha` | 04 | written by calibration | yes | Spec 04's `fusion_calibrate` (TIR-072) | None |
 | `escalation.mode` and other `escalation.*` | 06 | `auto` | no | `corpus_configure` | None |
@@ -138,7 +138,7 @@ The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_a
 |---|---|
 | COR-060 | `corpus_configure` accepts only keys of the inventory whose "Written by" names it. A key owned by another tool returns `COR_KEY_ELSEWHERE` naming that tool: this stops an agent bypassing a tool's approval or consent. An unknown key returns `COR_KEY_UNKNOWN`; a value the owner's validator rejects returns `COR_VALUE_INVALID` with the owner's message. |
 | COR-061 | One `corpus_configure` call validates every key first and then writes all of them in one `corpus.db` transaction. Either all apply or none. If any written key is flagged "affects queries" the same transaction raises the epoch with reason `settings:<first key>`. |
-| COR-062 | `corpus_settings` writes are short single transactions that any server process may make, like job enqueue (STO-053). |
+| COR-062 | `corpus_settings` writes are short single transactions that any server process may make, like job enqueue (STO-053). The escalation engine uses the same settings write and may add its `eval_records` row in the same transaction (ESC-003). |
 | COR-063 | Keys that start spend or a standing consent (`conflicts.detection = llm`, `conflicts.adjudication = true`, `evaluation.shadow.allow_paid`) are refused by `corpus_configure` with `COR_CONSENT_REQUIRED` unless the owning spec's consent flow (CFL-043, EVL-170) is completed in the same call through elicitation. On a host without elicitation they are set only through the `config` tool or CLI. |
 | COR-064 | `cloud_permission` is never read from a bundle. Per operation: import that creates a corpus sets `unset`; registration of an existing directory sets `unset`; `rediscover_corpora` (STO-033) sets `unset`; a snapshot restore and an import with `on_exists = replace` leave the stored value as it was (the registry is not in the bundle or snapshot, OPS-133, OPS-163). A set to `unset` by one of these writes `cloud_decided_at` null and `decided_by = system`. Spec 15 owns the prompt and the decision to set `allow`; this file stores the value, returns it through `get_cloud_permission(corpus)` and writes it through `set_cloud_permission(corpus, value, decided_by)`, which sets `cloud_decided_at` and writes the audit event in the same registry transaction (SEC-174). `decided_by` is one of `prompt` (an elicitation answer, SEC-175), `approval` (`retrellys approve`), `cli` (`retrellys privacy set`), `configure` (`corpus_configure`, which may set only `local_only` or `unset`) and `system` (the resets above); it is held in the audit event only, not in the registry. Only the `prompt`, `approval` and `cli` callers may pass `allow` (SEC-175). |
 | COR-065 | Every `corpus_configure` call that changes a value writes one audit event (spec 13) with the corpus, the keys, and old and new values each cut to 200 characters `[CAL]`. |

@@ -386,7 +386,8 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `escalation.demand.min_shape_share`, `.min_weak_share` | number | 0.15, 0.25 | U C | B | n |
 | `escalation.demand.shapes`, `escalation.probe.bars` | table | spec 06 sections 5.1, 5.2 | U C | B | n |
 | `escalation.probe.sample_chunks`, `.per_source_max`, `.pseudo_terms`, `.max_age_days`, `.stale_change_pct` | int | 200, 5, 5, 90, 20 | U C | B | n |
-| `escalation.proof.prior`, `.credible_level`, `.promote_min_help`, `.demote_max_help` | number | 1.0, 0.90, 0.10, 0.05 | U C | B | n |
+| `escalation.proof.prior`, `.credible_level`, `.promote_min_help`, `.demote_max_help` (the third must exceed the fourth, ESC-010) | number | 1.0, 0.90, 0.10, 0.05 | U C | B | n |
+| `escalation.proof.min_nontied` | int | 30 | U C | B | n |
 | `escalation.trial.min_coverage`, `.max_days` | number, int | 0.8, 30 | U C | B | n |
 | `escalation.pilot.min_hits`, `.min_sources`, `.max_chunks`, `.max_days` | int | 3, 5, 2000, 14 | U C | B | n |
 | `escalation.pilot.max_share`, `.max_usd` | number | 0.20, 2.00 | U C | B | n |
