@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | draft |
-| Last changed | 2026-11-15 |
+| Last changed | 2026-11-16 |
 | Implements decisions | D-010, D-036 level 2, D-026 (tier builds as jobs with consent), D-019 (use of the quality signals), D-011 and D-012 (escalation side: the recommender speaks in tiers; a rung may be skipped); observes D-039, D-040, D-041 |
 | Requirement prefix | `ESC` |
 | Depends on | `00-master-spec.md`, `02-storage.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12, 15 |
@@ -97,7 +97,7 @@ Master 6.1 fixes the route; this file adds when it fires.
 | ID | Requirement |
 |---|---|
 | ESC-020 | T3 and T5 always need the user's consent, even when their role is assigned to a local model and the work is `cpu-heavy`, because master 6.1 names them consent tiers. The estimate then shows time, not money. |
-| ESC-021 | When `t0_eligible(corpus)` is false for a T0 corpus (TIR-041), the review creates a recommendation of kind `leave_t0` to `T1`, with the T1 embed estimate, in modes `auto` and `advisory` and also when the corpus is pinned. In `manual` only spec 04's notice `TIR_T0_OVER_LIMIT` appears. This file never changes a T0 corpus's tier itself. |
+| ESC-021 | When `t0_eligible(corpus)` is false for a T0 corpus (TIR-041), the review creates a recommendation of kind `leave_t0` to `T1`, with the T1 embed estimate (time only: the units and `time_s` of ESC-100), in modes `auto` and `advisory` and also when the corpus is pinned. In `manual` only spec 04's notice `TIR_T0_OVER_LIMIT` appears. This file never changes a T0 corpus's tier itself. |
 | ESC-022 | A tier change requested with `tier_set` follows the same cost rule: the change's cost class is the highest cost class of the jobs it enqueues, and consent follows section 10. |
 
 ## 5. Evidence
@@ -352,7 +352,7 @@ All four are in the `admin` toolset (master section 11). Spec 10 writes schemas.
 
 **`tier_analyze`** (no approval). Inputs: `corpus`; `refresh` (`none` default, `probes`, `all`); `targets` (tiers, default all above the current); `estimate_only` (return only the `Options` section of the report). Output: the report (section 15) and, for a refresh, `job_id`. A probe whose role has no model is reported in the report as `unavailable`, not as an error (MST-102). Errors: `COR_CORPUS_NOT_FOUND`.
 
-**`tier_set`** (approval each call). Inputs: `corpus`; `tier` (`T0` to `T5`) or `switches` (map of master 6.2 names), or `recommendation` (id); `pilot` (bool: build a pilot of the target only); `eager` (bool, default false); `drop_assets` (bool, default false); `repin` (bool); `dry_run` (bool: return what would change and the estimate). Output: old and new label and switches, jobs enqueued with estimates, `consent_ref` or `approval_id`, notices. Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`, `ESC_TIER_PINNED`, `ESC_TIER_INVALID` (unknown tier or switch name or value), `ESC_RECOMMENDATION_NOT_FOUND`, `ESC_RECOMMENDATION_CLOSED`, `ESC_ROLE_UNAVAILABLE` (the target needs a role with no model; hint names the setup step), `ESC_T0_TOO_LARGE` (setting T0 on a corpus over the limit; allowed with `force`, which keeps the TIR-041 notice), `OPS_CONSENT_DECLINED`, `OPS_BUDGET_EXCEEDED`, the spec 15 cloud-permission error.
+**`tier_set`** (approval each call). Inputs: `corpus`; `tier` (`T0` to `T5`) or `switches` (map of master 6.2 names), or `recommendation` (id); `pilot` (bool: build a pilot of the target only); `eager` (bool, default false); `drop_assets` (bool, default false); `repin` (bool); `dry_run` (bool: return what would change and the estimate). Output: old and new label and switches, jobs enqueued with estimates, `consent_ref` or `approval_id`, notices. Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`, `ESC_TIER_PINNED`, `ESC_TIER_INVALID` (unknown tier or switch name or value, or one the installed version does not offer, ESC-184), `ESC_RECOMMENDATION_NOT_FOUND`, `ESC_RECOMMENDATION_CLOSED`, `ESC_ROLE_UNAVAILABLE` (the target needs a role with no model; hint names the setup step), `ESC_T0_TOO_LARGE` (setting T0 on a corpus over the limit; allowed with `force`, which keeps the TIR-041 notice), `OPS_CONSENT_DECLINED`, `OPS_BUDGET_EXCEEDED`, the spec 15 cloud-permission error.
 
 **`tier_pin`** (no approval). Inputs: `corpus`, `action` (`pin`, `unpin`), `tier` (optional, default the current tier; a different tier is refused with `ESC_PIN_NOT_CURRENT`, use `tier_set` with `repin`). Output: the state. Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`, `ESC_PIN_NOT_CURRENT`.
 
@@ -362,6 +362,7 @@ All four are in the `admin` toolset (master section 11). Spec 10 writes schemas.
 | ESC-181 | A manual `tier_set` is the user's explicit choice (D-010: manual escalation always available). It needs no demand, potential or proof, and is never refused for lack of evidence; its consent follows ESC-112 for the jobs it enqueues. It ends any trial or pilot, closes the open recommendation as `superseded`, and starts a dwell. |
 | ESC-182 | `tier_set` with `dry_run` enqueues nothing, writes nothing, and needs no approval beyond the tool's own. |
 | ESC-183 | Notice codes (MST-201), each once per session: `ESC_TIER_RECOMMENDED`, `ESC_TIER_TRIAL_STARTED`, `ESC_TIER_SETTLED`, `ESC_TIER_DEMOTED`, `ESC_STEP_SUPPRESSED`, `ESC_SIGNAL_SUPPRESSED`, `ESC_SIGNAL_RESTORED`, `ESC_FUSION_CHANGED`, `ESC_NO_HISTORY`. Error codes: those of this section. |
+| ESC-184 | A build offers the tiers and switches whose milestone it includes (spec 16). `tier_set`, with or without `dry_run`, that names a tier or switch the installed version does not offer is refused with `ESC_TIER_INVALID`, and the message says so. No recommendation targets such a tier. |
 
 ## 18. Thresholds
 
@@ -435,8 +436,8 @@ Keys owned elsewhere and read here: `tiers.tier`, `tiers.switches.*` (04, writte
 | Milestone | Delivers | Why then |
 |---|---|---|
 | M2 | `tier_status` (basic) and `tier_set` for T0 to T2 without recommendations | T2 arrives in M2 and spec 07 lets only `tier_set` write `tiers.tier` |
-| M3 | The engine: state record and transitions, demand, the `rerank_headroom` probe, proof and decision math, T2 trials, cheap demotion, suppression, modes and pin, `comparator`, `tier_state`, `signal_trust`, `escalation_notices`, signal schedule, fusion (ESC-075), `leave_t0`, recommendations with consent for `free` and `cpu-heavy` changes, the review job, `tier_analyze`, `tier_pin` | D-041: the escalation engine. Spec 14 delivers shadow, `tier_contribution` and `SignalValidation` in M3 |
-| M4 | `context_dependence` probe, pilots, paid and delegated consent, estimates in money, break-even, costly demotion recommendations, `drop_assets` with the snapshot | T3 and spec 13's paid consent and ledger arrive in M4 |
+| M3 | The engine: state record and transitions, demand, the `rerank_headroom` probe, proof and decision math, T2 trials, cheap demotion, suppression, modes and pin, `comparator`, `tier_state`, `signal_trust`, `escalation_notices`, signal schedule, fusion (ESC-075), `leave_t0`, recommendations with consent for `free` and `cpu-heavy` changes and their time estimates (the units and `time_s` of ESC-100), the review job, `tier_analyze`, `tier_pin` | D-041: the escalation engine. Spec 14 delivers shadow, `tier_contribution` and `SignalValidation` in M3 |
+| M4 | `context_dependence` probe, pilots, paid and delegated consent, estimates in money (the cost fields of ESC-100; ESC-101 to ESC-104), break-even, costly demotion recommendations, `drop_assets` with the snapshot | T3 and spec 13's paid consent and ledger arrive in M4 |
 | M5 | `entity_structure` probe, T4 trials with notice, graph diagnostics in the report, rung skipping to `T4 (custom)` | T4 arrives in M5 |
 | M6 | `graph_structure` probe and T5 pilots | T5 arrives in M6 |
 
@@ -468,6 +469,6 @@ Keys owned elsewhere and read here: `tiers.tier`, `tiers.switches.*` (04, writte
 6. **"Overrides in either direction" (D-010).** Master 8.4 offers `auto`, `advisory` and `manual`, all as automatic or less. The more-automatic direction is read here as the standing budget for lazy work after a tier is approved (spec 13) and the manual `tier_set`. If the owner wants a mode that promotes costly tiers without asking, it needs a new decision, since OPS-038 forbids it.
 7. **Signals at T1.** Settled: spec 05 exposes its firing rule as `would_fire`, callable on logged values (QRY-073).
 8. **Spec 14 interfaces not yet named there.** Settled: `tier_contribution` returns the counts `n_higher_helped` and `n_no_gain`; `live_query_count` and `signal_history` are defined (EVL-047); `eval_run` accepts a `sources` filter (EVL-128).
-9. **`tier_set` in M2.** Spec 16 should confirm that `tier_set` and a basic `tier_status` ship with T2 in M2, ahead of the engine in M3.
+9. **`tier_set` in M2.** Settled: spec 16 places `tier_set` and a basic `tier_status` in M2 with T2, ahead of the engine in M3, and ESC-184 says what `tier_set` does for a tier the installed version does not offer.
 10. **Unmeasured values.** Every bar, window, prior and cap here is a starting value: research 05 (6.3) says no end-to-end validation of this kind of decision exists. The probes' cost on large corpora and the time of a T4 trial build beyond the derived NER figure (TIR-151) are unmeasured.
 11. **Recommendations in `status`.** Settled for spec 13: `status` lists pending recommendations (OPS-224). Spec 11's session hook must show them.
