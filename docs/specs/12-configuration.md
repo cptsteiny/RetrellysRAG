@@ -190,6 +190,7 @@ is `[CAL]`; a mark `[LIT]` is the owner's, with the owner's source.
 | `data.sqlite.busy_timeout_ms`, `.read_txn_max_s`, `.wal_truncate_bytes` | int, number, int | 30000 `[LIT]`, 2, 268435456 | U | A | n |
 | `data.text.compression_level` | int | 6 | U | A | n |
 | `data.keyword.split_identifiers`, `.trigram` | bool | true, false | U | A | n |
+| `data.tmp.max_age_hours` | int | 24 | U | A | n |
 | `data.vectors.db_dtype` | enum `float16`, `float32` | `float16` | U | A | n |
 | `data.vectors.headroom_pct`, `.compact_tombstone_pct`, `.search_block_rows`, `.delta_max_rows`, `.rebuild_batch_rows`, `.reuse_grace_hours`, `.sqlite_scan_rows` | int | 10, 20, 65536, 50000, 50000, 24, 20000 | U | A | n |
 | `data.ann.offer_bytes`, `.offer_p95_ms`, `.min_recall`, `.recall_samples` | int, int, number, int | 6442450944, 300, 0.95, 200 | U | A | n |

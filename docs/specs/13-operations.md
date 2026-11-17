@@ -14,7 +14,7 @@ This file defines what a person or an agent sees and can do to run the system: t
 
 ## 2. Registry tables
 
-Spec 02 section 3 fixes the keys of `audit_events`, `spend_ledger`, `budgets` and `snapshots`. This section defines the rest. Columns marked `body` live in `body_json`.
+Spec 02 section 3 fixes the keys of `audit_events`, `spend_ledger`, `budgets` and `snapshots`. This section defines the rest, and the migration that creates each table adds these typed columns and indexes. Columns marked `body` live in `body_json`.
 
 | Table | Columns | Meaning |
 |---|---|---|
@@ -32,7 +32,7 @@ Spec 02 section 3 fixes the keys of `audit_events`, `spend_ledger`, `budgets` an
 
 ## 3. Jobs for the user
 
-Storage defines the queue, states, `control`, `pause_reason`, checkpoints and the lease (STO-160 to STO-168, STO-190 to STO-195). The `pause_reason` values are `deferred` (ING-290), `consent`, `access` (COR-302) and `budget` (OPS-060, added here). A **transient job** is one that has no durable row because it runs in one process and has no corpus database to hold it yet or any longer: dry runs (ING-032), import, restore and the near-duplicate report. It has the fields of MST-090, lives in process memory and shows `durable = false`. If its process exits it is lost and is run again.
+Storage defines the queue, states, `control`, `pause_reason`, checkpoints and the lease (STO-160 to STO-168, STO-190 to STO-195). The `pause_reason` values are `deferred` (ING-290), `consent`, `access` (COR-302), `disk` (STO-288) and `budget` (OPS-060, added here). A **transient job** is one that has no durable row because it runs in one process and has no corpus database to hold it yet or any longer: dry runs (ING-032), import, restore and the near-duplicate report. It has the fields of MST-090, lives in process memory and shows `durable = false`. If its process exits it is lost and is run again.
 
 **`job_status` for one job** returns:
 
@@ -55,7 +55,7 @@ Storage defines the queue, states, `control`, `pause_reason`, checkpoints and th
 | OPS-014 | Jobs of a corpus the caller may not see (COR-300) are omitted from lists and return `OPS_JOB_NOT_FOUND` by id, so a hidden corpus is indistinguishable from a missing job. |
 | OPS-015 | `job_cancel` takes `job_id` and `action` (`cancel`, `pause`, `resume`) and an optional `reason`. A `queued` job changes state at once; a `running` job changes at its next checkpoint, after the unit in progress commits (STO-164), and until then `job_status` shows `control`. A job in `succeeded`, `failed` or `cancelled` returns `OPS_JOB_FINAL`. |
 | OPS-016 | Cancelling keeps every committed unit: nothing is rolled back and a partial result stays usable. The job writes its run report, releases its budget reservation (OPS-059) and, if a provider batch is open, asks the provider layer (spec 09) to cancel it and records the spend the provider reports for finished requests. |
-| OPS-017 | `resume` is accepted for `pause_reason = deferred`. For `consent` it returns `OPS_CONSENT_REQUIRED` and starts the consent procedure (OPS-030), so a job cannot be started without the consent it needs. For `budget` it re-runs the budget check (OPS-057). For `access` it re-checks `write_content` (COR-302). Otherwise it returns `OPS_RESUME_BLOCKED` with the reason. |
+| OPS-017 | `resume` is accepted for `pause_reason = deferred`. For `consent` it returns `OPS_CONSENT_REQUIRED` and starts the consent procedure (OPS-030), so a job cannot be started without the consent it needs. For `budget` it re-runs the budget check (OPS-057). For `access` it re-checks `write_content` (COR-302). For `disk` it resumes the job, which pauses again if the write still fails (STO-288). Otherwise it returns `OPS_RESUME_BLOCKED` with the reason. |
 | OPS-018 | `job_cancel` writes an audit event (OPS-090). A `cancel` or `pause` of a transient job stops its process-local task at the next unit. |
 
 ## 4. Consent and standing budgets

@@ -205,7 +205,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 **A user can:** ingest scanned PDFs, tables from layout analysis, figures and formulas, URL and git sources, more code languages, enable folder watching and scheduled refresh, and add an approximate index for very large corpora.
 
-**Delivers.** Spec 03: layout analysis, OCR, figures, formulas, `[codepack]` and `[sentences]` extras, URL and git connectors, folder watching, scheduled refresh. Specs 00, 01, 02: figure chunks (MST-065), URL and version-control origin (DAT-034, DAT-035), `figures` and crops, the approximate index, hardened external paths. Spec 09: `vision` role. Spec 15: URL-source purpose in the egress gate, rule sets recalibrated.
+**Delivers.** Spec 03: layout analysis, OCR, figures, formulas, `[codepack]` and `[sentences]` extras, URL and git connectors, folder watching, scheduled refresh. Specs 00, 01, 02: figure chunks (MST-065), URL and version-control origin (DAT-034, DAT-035), `figures` and crops, the approximate index. Spec 09: `vision` role. Spec 15: URL-source purpose in the egress gate, rule sets recalibrated.
 
 **Depends on:** M1 (ingestion), M4 (vision calls through providers and budgets).
 
@@ -295,7 +295,9 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 170 | 281 | M0 | lease; multi-process; migrations; query-log db; checks |
 | STO | 282 | 284 | M1 | orphan collection; index rebuilds |
 | STO | 285 | 300 | M0 | repair; copy primitive |
-| STO | 301 | 999 | M1 | disk usage; counts; benchmarks |
+| STO | 301 | 319 | M1 | disk usage; counts |
+| STO | 320 | 320 | M0 | Protocols (parts) |
+| STO | 321 | 999 | M1 | benchmarks |
 | ING | 001 | 003 | M1 | pipeline |
 | ING | 004 | 004 | M7 | cache of model-made outputs |
 | ING | 005 | 069 | M1 | roots; ignore; sync; acquisition |
@@ -649,6 +651,6 @@ open point 10). Each needs a decision and a requirement before it can be placed.
 3. **`tier_set` above the milestone's top tier.** Settled: ESC-184 refuses a tier or switch the installed version does not offer with `ESC_TIER_INVALID`.
 4. **T0 cannot be selected in M1.** Spec 04 delivers the T0 retriever in M1, a new corpus is T1 (COR-010) and only `tier_set` (M2) writes `tiers.tier`. The map keeps this: T0 is tested through the engine in M1 and reachable by users in M2. The alternative, a tier parameter on `corpus_create`, would let the first release offer T0. For the project owner (kickoff question 30).
 5. **`RetrievalStats` milestone.** Spec 04 puts `RetrievalStats` in M2, but spec 05 logs raw signals from it in M1 (`top_bm25`, `top_dense`, overlap). The map follows the dependency: TIR-105 is M1 for the lexical, dense and fused fields, and the rerank fields arrive in M2. Spec 04's table should say so.
-6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part: STO-153, TIR-090 to TIR-101, TIR-105, TIR-275, QRY-040, QRY-078, ESC-100, ESC-180 to ESC-182, OPS-039, OPS-261, SEC-112, PLG-265. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
+6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part: STO-151, STO-153, STO-320, TIR-090 to TIR-101, TIR-105, TIR-275, QRY-040, QRY-078, ESC-100, ESC-180 to ESC-182, OPS-039, OPS-261, SEC-112, PLG-265. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
 7. **Estimates in M3.** Settled: ESC-100 is delivered in parts. Its time estimate (units and `time_s`, from spec 09's `estimate`, MOD-064) arrives in M3 with `leave_t0` and the `free` and `cpu-heavy` recommendations; its cost fields and ESC-101 to ESC-104 arrive in M4. Spec 06 section 20 says so.
 8. **Owner questions that change milestone content:** 1 (signing key, M3), 11 (noise margin, M3), 12 (interleaving, M3: if removed, EVL-050 to EVL-053 leave the map), 17 (toolset for delegated work, M4), 20 (poisoning flag, not planned until decided), 22 (distribution, M1), 28 (whether T4 waits for consent, M5), 30 (T0 in the first release, M1). The map follows the drafts until the owner decides.

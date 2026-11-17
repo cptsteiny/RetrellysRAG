@@ -29,7 +29,7 @@ reviewer when this was written.
 4. Run the mechanical check below after every round of edits and commit.
 5. When every file is reviewed and fixed, set each status to `in review` in
    `docs/specs/README.md` and present the specification with the owner questions
-   (29 so far).
+   (31 so far).
 
 ## How to work
 
@@ -72,10 +72,10 @@ $missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
 
 | File | State | Still owed |
 |---|---|---|
-| `00-master-spec.md` | Written; extended by each draft: identifiers (`approval_id`, `holder_id`, `golden_id`, `run_id`, `bakeoff_id`, `session_id`, `snapshot_id`, `recommendation_id`, `item_id`, `batch_id`), the `query_assist` role, the terms graph generation and trial, MST-089 (`answer` object), MST-094 (transient job), MST-203 (`content_notice`), `verification_detail`, the security rule sets in the processing fingerprint (MST-126), root descriptions. Approval rules reworded: a conditional tool carries no host flag and the server confirms every gated action itself (MST-131); pending approvals depend on elicitation alone (MST-133); pre-approval is never set by a tool and never covers the cloud permission or flagged exports (MST-134). | Reviewed 2026-11-16; findings fixed or sent to the owner (questions 15, 27, 28, 29); one part open pending the spec 02 review (worker lease per corpus) |
+| `00-master-spec.md` | Written; extended by each draft: identifiers (`approval_id`, `holder_id`, `golden_id`, `run_id`, `bakeoff_id`, `session_id`, `snapshot_id`, `recommendation_id`, `item_id`, `batch_id`), the `query_assist` role, the terms graph generation and trial, MST-089 (`answer` object), MST-094 (transient job), MST-203 (`content_notice`), `verification_detail`, the security rule sets in the processing fingerprint (MST-126), root descriptions. Approval rules reworded: a conditional tool carries no host flag and the server confirms every gated action itself (MST-131); pending approvals depend on elicitation alone (MST-133); pre-approval is never set by a tool and never covers the cloud permission or flagged exports (MST-134). | Reviewed 2026-11-16; findings fixed or sent to the owner (questions 15, 27, 28, 29); the worker-lease reading of D-029 is owner question 31 |
 | `01-data-model-and-provenance.md` | Drafted and revised. `parse_status` gains `no_text`; DAT-147 allows a short-lived orphaned vector; propagation step 8 states the cache rule; no `community` artifact kind; effect of turning `history_searchable` off; a sync never re-stores a purged original; per-version secret findings and scan facts (DAT-060); a stored URL may differ in an export (DAT-061). | Reviewed 2026-11-16; all findings fixed |
-| `02-storage.md` | Drafted and revised (about 530 lines). Index ids for indexable artifacts (STO-108), `get_vectors`, graph generation (STO-154), relocation (STO-155), tables for `llm_cache`, `result_cache`, golden queries, `eval_records`, `link_suggestions`, `secret_findings`; `secure_delete`; `kind` on pending approvals. Left: open points 1, 6 and 8 need tests at M0 or M1; 4 waits on spec 12; 9 on spec 11. | Reviewer pass |
-| `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion; secret findings are stored per version (ING-094). | Reviewed 2026-11-16; must-fix findings fixed, ten should-fix findings open (findings file) |
+| `02-storage.md` | Drafted and revised (about 530 lines). Index ids for indexable artifacts (STO-108), `get_vectors`, graph generation (STO-154), relocation (STO-155), tables for `llm_cache`, `result_cache`, golden queries, `eval_records`, `link_suggestions`, `secret_findings`; `secure_delete`; `kind` on pending approvals. Left: open points 1, 6 and 8 need tests at M0 or M1; 4 waits on spec 12; 9 on spec 11. | Reviewed 2026-11-16; all must-fix findings fixed (by `spec-writer`); platform claims to test in the M0 plan (open point 10); owner question 31 |
+| `03-ingestion.md` | Drafted and revised. Folder and file sources are identified by root name and relative path (ING-011, ING-014: an owner question below); a missing sizing tokenizer refuses ingestion; secret findings are stored per version (ING-094). | Reviewed 2026-11-16; findings fixed except keys for parser heuristics (M1 plan); owner questions 23 and 24 |
 | `04-retrieval-tiers.md` | Drafted on Opus (about 575 lines). Seven of nine open points settled. Left: the switch key form (spec 12), unmeasured defaults. | Reviewer pass |
 | `05-query-pipeline.md` | Drafted on Opus (about 490 lines). Five open points settled. Left: two owner questions below, the Snowball stop-word list (the site's licence is 3-clause BSD; read the list file itself before bundling), untested thresholds. `found_by`, `ranked_by_tier` and the signal fields were compared with spec 14 sections 1.1, 2.1 and 4 on 2026-11-16 and agree. | Reviewer pass |
 | `06-escalation-and-diagnostics.md` | Drafted on Opus (about 475 lines). Eight open points settled. Left: one owner question below, a milestone check for spec 16, unmeasured bars. | Reviewer pass |
@@ -265,6 +265,15 @@ the stated reading until the owner decides.
     drafted, T0 selectable from M2; (b) a `tier` parameter on `corpus_create`
     limited to T0 and T1, so M1 offers T0. Recommendation: (a); M1 is already
     the largest milestone and D-041 names it "Tier 1 end to end".
+
+31. **One worker per corpus, and heavy jobs across corpora** (spec 02 open
+    point 11). D-029 says one process is elected to run background jobs.
+    The drafts elect one worker per corpus (MST-032), so a machine with
+    several corpora can run one `cpu-heavy` job per corpus at once, with no
+    cap on the 4-core baseline. Options: (a) one lease for the whole data
+    home; (b) per-corpus leases plus a machine-wide limit on concurrent
+    `cpu-heavy` jobs (a new key, default 1); (c) as drafted, no limit.
+    Recommendation: (b), recorded as a decision that refines D-029.
 
 ## Briefs for the remaining files
 
