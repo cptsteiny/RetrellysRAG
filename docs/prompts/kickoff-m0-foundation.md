@@ -143,7 +143,7 @@ duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
 | Task 8 Key syntax and key registry | not started |
 | Task 9 User layer, resolver and writes | not started |
 | Task 10 Process settings and the data home | not started |
-| Task 11 Path checks, cache directory, private creation | not started |
+| Task 11 Path checks, cache directory, private creation | done, 2026-11-20. Manual run on this Mac (pre-approved): `CloudStorage` empty; every folder under `Mobile Documents` refused `STO_PATH_SYNCED` with fs type `apfs`, so the path rule, not the fs type, catches iCloud (as D-052 expected). Deviations: refusal messages end "This check is a heuristic and can be wrong." (hints stay word for word as spec 02); `ensure_data_home` lives in `paths.py`, Task 14 calls it; `cache_dir` takes a structural `CacheSettings`. For Task 28 step 5: sync names match exactly, so `OneDrive - <org>` folders are not caught (propose a prefix rule); add CI fs-type names to `KNOWN_LOCAL_FS`. Report: `docs/plans/reports/m0-task-11.md` |
 | Task 12 SQLite connections and migration runner | not started |
 | Task 13 Base schemas and query-log rules | not started |
 | Task 14 Registry, corpus store and index epoch | not started |
