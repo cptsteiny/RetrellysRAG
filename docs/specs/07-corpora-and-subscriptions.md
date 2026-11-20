@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-16 |
-| Implements decisions | D-015, D-016 (per-corpus setting), D-024, D-032, D-038 (project file and profiles), D-039 (per-corpus value), D-040 (corpus cards, access rules), D-041 |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-015, D-016 (per-corpus setting), D-024, D-032, D-038 (project file and profiles), D-039 (per-corpus value), D-040 (corpus cards, access rules), D-041; D-066 to D-069 |
 | Requirement prefix | `COR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 04, 05, 06, 10, 12, 13, 15 (section 17) |
 
@@ -315,7 +315,7 @@ The two values are separate and set separately. Neither is derived from the othe
 |---|---|
 | COR-120 | A weight that is not a finite number from 0.1 to 10 returns `COR_WEIGHT_INVALID`; a tier that is not `high`, `normal` or `low` returns `COR_VALUE_INVALID`. Both apply to `subscribe`. A bad value read from a stored layer (project file, profile, default set) is not applied: the field takes the default of this section (COR-123), the entry stays, and the resolver adds notice `CFG_KEY_IGNORED`, reason `invalid_value`, with layer `project`, `profile` or `user` (the default set) and never the value. A stored value is never changed by spec 05's clamp; the expanded evidence package reports both requested and applied weight (spec 05). |
 | COR-121 | This file does not define how weight enters ranking, the clamp or the minimum share (spec 05), or how a trust tier is used (spec 08, CFL-115 to CFL-118). No code of this file reads either value except to store, validate and return it. |
-| COR-122 | The **session** and **project** layers can be written by an agent or by repository content, so they cannot raise trust: `trust_tier = high` from either is `normal`, with notice `COR_TRUST_CAPPED` once per session (project file) or error `COR_TRUST_NOT_ALLOWED` (`subscribe`), unless `subscriptions.allow_high_trust_overrides` is true (default false). Lowering trust is always allowed. Profile and default layers are user-authored and may hold any tier (research 02, section 6.3, pitfall B5, security). The cap only lowers a tier from `high` to `normal`; it never removes a corpus or a claim (CFL-117). |
+| COR-122 | (D-066) The **session** and **project** layers can be written by an agent or by repository content, so they cannot raise trust: `trust_tier = high` from either is `normal`, with notice `COR_TRUST_CAPPED` once per session (project file) or error `COR_TRUST_NOT_ALLOWED` (`subscribe`), unless `subscriptions.allow_high_trust_overrides` is true (default false). Lowering trust is always allowed. Profile and default layers are user-authored and may hold any tier (research 02, section 6.3, pitfall B5, security). The cap only lowers a tier from `high` to `normal`; it never removes a corpus or a claim (CFL-117). |
 | COR-123 | An entry with a missing field takes the default of this section, not the value from a lower layer. |
 
 ## 12. Linked groups and the link advisor (D-032)
@@ -592,8 +592,8 @@ Interfaces: this file **offers** `resolve_subscriptions`, `trust_of`, `bridge_al
 4. **Embedder pick with no size.** Settled: the sizing tokenizer is fixed at creation without waiting for the pick (MOD-075), and the pick runs at creation only when a size hint is given, otherwise at the first ingestion (MOD-070, section 3.2 step 3).
 5. **`history_searchable` turned off.** Settled: spec 01 (DAT-074) says turning it off removes superseded versions from the indexes through a job, and keeps them until they expire.
 6. **Switch key names.** Settled: CFG-041 keeps `tiers.tier` and `tiers.switches."<switch>"` for all files.
-7. **High-trust cap (COR-122).** D-024 puts the trust tier on every layer's entry. This file lets the session and project layers lower trust but not raise it, because repository content or an injected agent could otherwise steer conflict resolution (research 02, section 6.3, pitfall B5). The owner should confirm this reading of D-015 and D-024.
+7. **High-trust cap (COR-122).** Settled by D-066: the cap stays (COR-122).
 8. **Session identifier form.** Settled: `session_id` is `ses_` + UUIDv7 (master section 5).
 9. **Unmeasured behaviour.** That `roots/list` arrives on hosts other than Claude Code, the exact form of the `clientInfo` fields on each host, and `CLAUDE_PROJECT_DIR` on hosts that are not Claude Code come from documentation (research 06, sections 1, 2 and 4), not tests. The fallbacks of section 7 cover the failure cases. Linking thresholds are guesses until real corpora have been scanned.
-10. **Bad weight or tier in a stored layer (COR-120, COR-091).** The text applies the pattern of CFG-110 and COR-123: the bad field takes its default, the entry stays, and a notice says so. The alternative is to skip the whole entry, which is stricter but removes a corpus from queries because of a typo. The owner should confirm; recommendation: keep the default.
-11. **A hidden corpus's id through `corpus_create`.** `corpus_create` has access action `none` (spec 10), so a `corpus_id` that belongs to a hidden corpus returns `COR_ID_EXISTS`, which confirms the corpus exists (COR-300 says a hidden corpus looks missing). Options: accept it, because access rules are not security (section 13, Limits); or have `corpus_create` return a different refusal that does not name the cause. Recommendation: accept. Spec 10 follows it (API-124) until the owner decides (owner question 33 (b)).
+10. **Bad weight or tier in a stored layer (COR-120, COR-091).** Settled by D-068 (a): the bad field takes its default; the entry stays.
+11. **A hidden corpus's id through `corpus_create`.** Settled by D-068 (b): accepted (API-124).

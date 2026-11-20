@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063 |
+| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070 |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
 | Depends on | 00 to 11, 13, 14, 15; interfaces to 16 |
@@ -38,7 +38,7 @@ list of process settings and rank above the user file for those.
 | CFG-001 | The effective value of a key is the value in the most specific layer that holds one, among the layers the key may be held in (the Layers column of section 5). A layer holds a value for a key only when one is set; there is no stored null. |
 | CFG-002 | Each key has a set of allowed layers in the registry, and may have a narrower set of allowed values in one layer (CFG-100). A value found in a layer outside that set is ignored on load (CFG-110) and refused on write (CFG-121). |
 | CFG-003 | The corpus layer applies only to an operation that names a corpus. A query reads each searched corpus's own corpus layer for the keys that allow it, and the user layer for the rest, once per query. A key set only at the user layer is therefore one value for all corpora. |
-| CFG-004 | The project layer holds only the keys of spec 07 section 9. It is read through spec 07's resolver (COR-090, COR-091) and wins over the user and corpus layers for those keys. Subscriptions are not merged by this file; spec 07 section 8 owns their resolution. |
+| CFG-004 | The project layer holds only the keys of spec 07 section 9. It is read through spec 07's resolver (COR-090, COR-091) and wins over the user and corpus layers for those keys, except `conflicts.resolution`, which applies only when the corpus layer holds no value for that corpus (D-069). Subscriptions are not merged by this file; spec 07 section 8 owns their resolution. |
 | CFG-005 | The per-call layer holds only the parameters of section 2.2. Each is validated like the key it overrides, and the owner's clamp applies (for example `query.max_token_budget`). |
 | CFG-006 | A caller that reads configuration gets one immutable snapshot per query or job step. A write that lands during a query takes effect for the next one. Corpus-layer values are read inside the query's read transaction (STO-052), so they agree with the epoch the query records. A corpus-layer change is seen at the next read transaction. |
 | CFG-007 | Other server processes see a changed `config.toml` at their next resolution, found by file size and modification time (CFG-353; from M1 COR-115 adds the registry and the project file). Each key takes effect at one of four points (table below); the registry records it per key or key family (CFG-100), and a test changes a key of each family and checks it does not act sooner. A key takes effect at the next call unless the table below says otherwise. |
@@ -760,4 +760,4 @@ The `CFG` rows of the requirement map in spec 16 section 11 must agree with the 
 14. **Master spec gaps.** Settled: master section 10 names the five layers and the process settings, and MST-123 names the settings fingerprint in the result-cache key (QRY section 12).
 15. **Variables the Anthropic SDK reads.** Settled by D-063: the adapters pass the endpoint explicitly (MOD-046).
 16. **Search while access rules cannot be read.** Settled by D-062: as drafted (CFG-119); a copy in `registry.db` is revisited if broken files prove common.
-17. **A project file can loosen a corpus's `strict`.** CFG-004 follows spec 07: a project file's `conflicts.resolution` wins over the corpus layer, so a file shared through version control can turn a corpus-layer `strict` into `show_all`. Options: (a) as drafted; (b) the project value applies only when the corpus layer holds no value; (c) the project file may move the setting only toward `strict`. Recommendation: (b), because a person set the corpus value explicitly and the project file is shared with other people. It departs from spec 07's rule, so the owner decides.
+17. **A project file can loosen a corpus's `strict`.** Settled by D-069: the project value applies only when the corpus layer holds none (CFG-004).

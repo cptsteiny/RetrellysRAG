@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057 |
+| Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057; D-068 |
 | Requirement prefix | `API` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `05-query-pipeline.md`, `06-escalation-and-diagnostics.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 11, 12, 15, 16 |
 
@@ -280,7 +280,7 @@ A **gated action** is a call of a flagged tool that would act (not a dry run, AP
 | API-121 | A corpus the context may not see gives the same response as a `corpus_id` that never existed: same error code, `message`, `hint`, `detail` and notices (COR-300), except as API-124 says. Lists, counts, cards, group views, job lists (OPS-014) and `status` (OPS-222) leave it out. |
 | API-122 | A corpus is resolved and checked once per call; an alias resolves before the check. The context's profile comes from the server arguments (COR section 7); agent identity never enters the check (COR-103). |
 | API-123 | `read_only` blocks `write_content`, `write_settings` and `delete` with `COR_CORPUS_READ_ONLY` (COR-301). A `config` write of an `access.corpora.*` key is not blocked by the rule it changes (COR-303). |
-| API-124 | `corpus_create` has access action `none`, so a `corpus_id` or `as_id` that belongs to a hidden corpus returns `COR_ID_EXISTS`, which tells the caller the id is taken. Access rules guard against mistakes and are not security (COR section 13, Limits), and spec 07 open point 11 recommends accepting this. It is the one exception to API-121. API-187 leaves `corpus_create` out of the identical-response comparison and tests this case on its own (open point 18). |
+| API-124 | `corpus_create` has access action `none`, so a `corpus_id` or `as_id` that belongs to a hidden corpus returns `COR_ID_EXISTS`, which tells the caller the id is taken. Access rules guard against mistakes and are not security (COR section 13, Limits), and D-068 (b) accepts this. It is the one exception to API-121. API-187 leaves `corpus_create` out of the identical-response comparison and tests this case on its own (open point 18). |
 
 ## 12. Tools
 

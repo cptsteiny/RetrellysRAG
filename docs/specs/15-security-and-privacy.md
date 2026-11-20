@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-039; the security posture of D-038; the guardrails of D-028; the privacy side of D-018 and D-023; observes D-009, D-010, D-045, D-054, D-025, D-034, D-035, D-040; D-059 to D-061, D-064, D-065 |
+| Implements decisions | D-039; the security posture of D-038; the guardrails of D-028; the privacy side of D-018 and D-023; observes D-009, D-010, D-045, D-054, D-025, D-034, D-035, D-040; D-059 to D-061, D-064, D-065; D-068 |
 | Requirement prefix | `SEC` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12 (section 21) |
 
@@ -286,7 +286,7 @@ Corpus id and description; the operation in words ("write a short context line f
 | SEC-174 | The answer is recorded in the registry with `cloud_decided_at`, and one audit event `config.write` for `privacy.cloud_permission` with old and new value (spec 13, section 7), written in the same transaction. |
 | SEC-175 | `allow` can be set only by the flow of 9.2 (an elicitation `accept` or `retrellys approve`) or by the CLI `retrellys privacy set <corpus> allow` at a terminal (spec 11). `corpus_configure` may set only `local_only` or `unset` (spec 07, section 5); no tool, project file or import can set `allow`. A test tries each and expects refusal. |
 | SEC-176 | The permission applies to every agent, host and process on the machine. A change takes effect at the next unit of work: a job re-reads the value before each batch of calls, and a change from `allow` to `local_only` or `unset` pauses the job at its next checkpoint. An open provider batch is cancelled (MOD-194). Artifacts already written stay valid (MST-121). A change of the permission is reported, by the CLI, `corpus_configure` and `corpus_info`, with this sentence word for word: "The change takes effect at the next unit of work; text already sent to a cloud model cannot be recalled, and artifacts already written stay valid." |
-| SEC-177 | The permission is not part of an export, a snapshot restore or an import (COR-064, OPS-105, OPS-134). The imported corpus asks again on first need. |
+| SEC-177 | The permission is not part of an export, a snapshot restore or an import (COR-064, OPS-105, OPS-134). An import that creates a corpus starts at `unset` and asks again on first need; a snapshot restore and an import that replaces a corpus keep the stored value (D-068 (c), COR-064). |
 | SEC-178 | `privacy.cloud_policy = never` (default `ask`) makes every corpus behave as `local_only` without changing stored values, and is the single switch to keep all corpus content local. It is set by a person only (SEC-002). While the value cannot be read it is held as `never`, and `check_cloud` refuses with reason `unreadable` (CFG-116, CFG-117). |
 | SEC-179 | The cloud check precedes the cost consent (spec 13, section 4, step 2). A refusal asks no cost question. An approved permission grants no spend (D-039 is separate from D-010). |
 | SEC-180 | Document-bearing LLM calls carry no tool definitions, no web-search tool, no code-execution tool and no file tool. A test inspects each adapter's request builder. This limits what an injected instruction can do to the text of the reply. |
