@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050 |
+| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105) |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
 | Depends on | 00 to 11, 13, 14, 15; interfaces to 16 |
@@ -529,7 +529,7 @@ Keys of the corpus-keyed families (`budgets.corpora.<corpus_id>`, `access.corpor
 | CFG-102 | Default ranges: counts, sizes, durations and `_usd` values are finite and at least 0; `_pct` integers are 0 to 100; shares, fractions, rates, cosines, probabilities and thresholds that the owner writes as a 0-to-1 number are 0 to 1. The registry carries tighter bounds where the owner's text gives them (for example `ingest.chunk.overlap_tokens` at most 10% of the target, TIR and ING text). Spec 12 states no per-key bound the owners do not (open point 9). |
 | CFG-103 | A cross-key rule of an owner (for example a standing budget's kinds being known job kinds, or `ingest.chunk.overlap_tokens` against `target_tokens`) is evaluated on the effective values the write would produce, not on the written value alone. |
 | CFG-104 | Placeholder segments are checked as CFG-043. A `<corpus_id>` that names no corpus the context can see is `COR_CORPUS_NOT_FOUND` at write; at load it is a stale key reported by `doctor` (COR-032), not an error. |
-| CFG-105 | `data.approvals.preapproved_tools` holds names of tools the catalog marks as gated (master section 11) other than `config`, `ruling_save` and `ruling_revoke` (MST-134). Other names are ignored with notice `CFG_KEY_IGNORED`, reason `invalid_value`. Whatever the list holds, a pre-approval never covers what MST-134 excludes: the cloud permission, an export of originals flagged as holding a secret or of text in which the export's rescan found secrets (SEC-102, SEC-291), a `config` write, `ruling_save` and `ruling_revoke`. |
+| CFG-105 | `data.approvals.preapproved_tools` holds names of tools the catalog marks as gated (master section 11) other than `config`, `ruling_save` and `ruling_revoke`, and other than tools whose only gated actions are destructive (MST-134, D-054). Other names are ignored with notice `CFG_KEY_IGNORED`, reason `invalid_value`. Whatever the list holds, a pre-approval never covers what MST-134 excludes: every destructive action, the cloud permission, an export of originals flagged as holding a secret or of text in which the export's rescan found secrets (SEC-102, SEC-291), a `config` write, `ruling_save` and `ruling_revoke`. |
 
 ### 6.1 At load
 

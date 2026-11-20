@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-001, D-038, D-047; observes D-023, D-025, D-026, D-028, D-029, D-039, D-041 |
+| Implements decisions | D-001, D-038, D-047, D-056; observes D-023, D-025, D-026, D-028, D-029, D-039, D-041 |
 | Requirement prefix | `PLG` |
 | Depends on | `00-master-spec.md`, `02-storage.md`, `07-corpora-and-subscriptions.md`, `09-models-and-providers.md`, `10-mcp-api.md`, `12-configuration.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`, `15-security-and-privacy.md`; interfaces to 03, 06, 08, 16 |
 
@@ -495,7 +495,7 @@ Each part arrives with the milestone of what it depends on, and a conformance te
 3. **Enabling `admin` (spec 10 open point 10).** Open, for the owner. PLG-054 follows D-038 literally: `query` by default, a setup prompt offers `admin`, and a skill that needs `work_next` says it needs `admin`. Two alternatives: (a) a third toolset holding only `work_next` and `work_submit`, which keeps `admin` off for most users and gives the enrichment subagent what it needs, but adds a toolset beyond D-038; (b) enabling `admin` by default in Claude Code, because Claude Code defers tool loading (research 06, section 2), which costs no context there but leaves other hosts on `query`.
 4. **Envelope on the CLI.** Settled: SEC-022 confirms PLG-312.
 5. **First start.** The time and size of the first environment build, the host's start-up timeout for an MCP server, and whether the launcher may assume `uv` is installed are unmeasured. If the build can outlast the timeout, the setup skill needs a separate prebuild step (a `retrellys setup` run). To measure at M1.
-6. **Scout approvals.** Open, for the owner. Each draft is a `model_assign` call and asks for approval (spec 10 open point 6). A scout run of 20 drafts means 20 prompts.
+6. **Scout approvals.** Settled by D-056: `draft` needs no approval, so a scout run asks only for downloads and assignments.
 7. **Delegated judging.** Settled: spec 09 section 4.1 lists `eval_judge` as a work-item role (EVL-170).
 8. **Distribution.** Settled by D-047: PyPI, package `retrellysrag`, command `retrellys`, `uv` a documented prerequisite, and the main repository public from the first release as the plugin's marketplace (PLG-160, PLG-161).
 9. **Extra names.** Settled: MOD-252 names the runtime extras `torch`, `ner` and `openvino`; spec 03 names `docling`, `ocr`, `vlm`, `codepack` and `sentences`.

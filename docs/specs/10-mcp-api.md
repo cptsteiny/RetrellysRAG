@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-18 |
-| Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041 |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057 |
 | Requirement prefix | `API` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `05-query-pipeline.md`, `06-escalation-and-diagnostics.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 11, 12, 15, 16 |
 
@@ -191,8 +191,8 @@ This file is the external contract of the MCP server: the exact parameters, resu
 
 | ID | Requirement |
 |---|---|
-| API-090 | `_meta["anthropic/requiresUserInteraction"]` is true on exactly the tools the catalog marks "yes": `corpus_delete`, `document_remove`, `tier_set`, `ruling_save`, `ruling_revoke`, `model_assign`, `originals_purge` (MST-131). In Claude Code the flag forces an explicit approval on every call of the tool `[LIT]` (research 06, section 2; Claude Code documentation read 2026-11-14). It is a request to the host and no more (API-098). |
-| API-091 | Tools with a conditional rule (`link_groups` apply, `config` writes, `snapshot` restore, `query_log` purge, `import_corpus` with `on_exists = replace`, paid runs of `model_bakeoff`, `eval_run` and `golden_add`, `export_corpus` with flagged originals or with secrets found in text, `corpus_configure` consent keys, `job_cancel` resuming a job that awaits consent) do not set the flag, because the flag is per tool and would also gate their reads (MST-131). Their gated action is confirmed under 9.2 and 9.3. |
+| API-090 | `_meta["anthropic/requiresUserInteraction"]` is true on exactly the tools the catalog marks "yes": `corpus_delete`, `document_remove`, `tier_set`, `ruling_save`, `ruling_revoke`, `originals_purge` (MST-131). In Claude Code the flag forces an explicit approval on every call of the tool `[LIT]` (research 06, section 2; Claude Code documentation read 2026-11-14). It is a request to the host and no more (API-098). |
+| API-091 | Tools with a conditional rule (`link_groups` apply, `config` writes, `snapshot` restore and delete, `query_log` purge, `import_corpus` with `on_exists = replace`, `export_corpus` with `overwrite`, the gated actions of `model_assign` (D-056), paid runs of `model_bakeoff`, `eval_run` and `golden_add`, `export_corpus` with flagged originals or with secrets found in text, `corpus_configure` consent keys, `job_cancel` resuming a job that awaits consent) do not set the flag, because the flag is per tool and would also gate their reads (MST-131). Their gated action is confirmed under 9.2 and 9.3. |
 | API-092 | `_meta["anthropic/alwaysLoad"]` is true on `search` and on no other tool (MST-132). Claude Code defers every other tool definition and loads the names and the instructions only, and `alwaysLoad` keeps one tool loaded `[LIT]` (research 06, section 2). |
 | API-093 | Each tool sets the MCP annotations of the index in section 10: `readOnlyHint` true where marked `ro`, `destructiveHint` true where marked `d`, both false otherwise. `d` marks a tool that can delete or overwrite stored data or a file in a way a repeated call does not undo (`sync` removes sources; `export_corpus` with `overwrite` replaces a bundle). `ruling_revoke` is not `d`: it sets a state and keeps the row (CFL section 9). `ro` and `d` never both. Both are always sent, because MCP's default for `destructiveHint` is true `[LIT]` (MCP specification 2025-06-18, schema `ToolAnnotations`). `idempotentHint` and `openWorldHint` are not sent. |
 
@@ -206,7 +206,7 @@ A **gated action** is a call of a flagged tool that would act (not a dry run, AP
 | API-095 | `message` is plain text of at most 2,000 characters `[CAL]`. Its first line is `RetrellysRAG asks for approval: <tool> <action> on <corpus>`. Then the owner's summary: what will happen and what is lost (COR-040, OPS-034, OPS-160, OPS-190), the estimate with time and cost ranges and basis (OPS-031, MOD-180, ESC-112), and what declining does. It holds no document text except titles in spec 15's form. |
 | API-096 | Answers, the three actions of MCP revision 2025-06-18 `accept`, `decline` and `cancel` `[LIT]` (MCP specification 2025-06-18, Elicitation): `accept` with `confirm` true approves (audit `approval = host`, OPS-091). `accept` with `confirm` false, or `decline`, refuses with the tool's declined code (`COR_APPROVAL_DECLINED`, `CFL_APPROVAL_DECLINED`, `EVL_APPROVAL_DECLINED`, `EVL_CONSENT_DECLINED`, `MOD_DOWNLOAD_DECLINED`; otherwise `OPS_CONSENT_DECLINED`). `cancel`, no answer within `data.approvals.elicit_timeout_s` (90 `[CAL]`, inside the two minutes after which Claude Code moves a tool call to the background `[LIT]`, research 06, section 2), or an elicitation error counts as `deferred` and becomes a pending approval (OPS section 4, step 7). |
 | API-097 | A dry run, `estimate_only` or `inspect_only` call of a gated tool sends no elicitation and records no pending approval; it changes nothing. The host's flag is per tool, not per parameter, so a host may still ask the user before a dry run of a flagged tool (MST-131, ESC-182). That prompt is the host's own: the server cannot see it and does not depend on it (API-098). |
-| API-098 | The server never treats the host's own handling of the flag as approval, because it cannot observe it (MST-131, SEC-191). A gated action runs only after elicitation approval, `retrellys approve` (OPS-083), a covering standing budget (consent only, OPS-037), or a pre-approval in user configuration (MST-134, OPS-087). MST-134 owns the list of what a pre-approval never covers, and this file does not change it: the cloud permission; an export that includes originals flagged as holding a secret, or text in which the export's rescan found secrets (SEC-102, SEC-291); a `config` write (CFG-204); `ruling_save`; `ruling_revoke` (CFL-140). An entry for `config`, `ruling_save` or `ruling_revoke` in `data.approvals.preapproved_tools` is ignored (OPS-087), and a standing budget covers none of the six (OPS-034, OPS-038, SEC-198). |
+| API-098 | The server never treats the host's own handling of the flag as approval, because it cannot observe it (MST-131, SEC-191). A gated action runs only after elicitation approval, `retrellys approve` (OPS-083), a covering standing budget (consent only, OPS-037), or a pre-approval in user configuration (MST-134, OPS-087). MST-134 owns the list of what a pre-approval never covers, and this file does not change it: every destructive action (D-054); the cloud permission; an export that includes originals flagged as holding a secret, or text in which the export's rescan found secrets (SEC-102, SEC-291); a `config` write (CFG-204); `ruling_save`; `ruling_revoke` (CFL-140). An entry for `config`, `ruling_save` or `ruling_revoke` in `data.approvals.preapproved_tools` is ignored (OPS-087), and a standing budget covers none of the six (OPS-034, OPS-038, SEC-198). |
 | API-099 | The cloud-permission prompt of D-039 is a separate `elicitation/create`, sent before any cost consent (SEC-179). Its `message` is the text of spec 15 section 9.3. Its requested schema holds one required string property `decision` with the enumeration `allow`, `local_only` and no default. `accept` records the chosen value; `decline`, `cancel` and a timeout record nothing (spec 15 section 9.2, step 6). The wait is `privacy.prompt.query_timeout_s` (45 `[CAL]`, spec 15 section 9.2, step 5), not `data.approvals.elicit_timeout_s`. |
 
 ### 9.3 Pending approval
@@ -259,14 +259,14 @@ A **gated action** is a call of a flagged tool that would act (not a dry run, AP
 | `ruling_revoke` | admin | yes | every call | - | read | M2 |
 | `model_list` | admin | - | - | ro | see | M3 |
 | `model_bakeoff` | admin | - | paid run | - | read | M3 |
-| `model_assign` | admin | yes | every call | - | write_settings (corpus scope) | M3 |
+| `model_assign` | admin | - | `assign`, `embed_switch_start`, `embed_switch_confirm`, `rollback`, `download` (D-056) | - | write_settings (corpus scope) | M3 |
 | `eval_run` | admin | - | paid run | - | read | M1 |
 | `eval_report` | admin | - | - | ro | see | M1 |
 | `golden_add` | admin | - | paid drafting | - | write_settings | M1 |
 | `config` | admin | - | `set`, `unset` | - | corpus scope: see; `set`, `unset` write_settings | M1 |
-| `export_corpus` | admin | - | flagged originals; secrets found in text | d | read | M1 |
+| `export_corpus` | admin | - | flagged originals; secrets found in text; `overwrite` (D-055) | d | read | M1 |
 | `import_corpus` | admin | - | `on_exists = replace` | d | write_content (existing target) | M1 |
-| `snapshot` | admin | - | `restore` | d | read; `delete`, `restore` write_content | M1 |
+| `snapshot` | admin | - | `restore`; `delete` (D-055) | d | read; `delete`, `restore` write_content | M1 |
 | `query_log` | admin | - | `purge` | d | see | M1 |
 | `originals_purge` | admin | yes | every call | d | write_content | M1 |
 | `work_next` | admin | - | - | - | read | M4 |
@@ -526,7 +526,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 | `candidates`, `corpus` | `[string]` catalog keys; `CorpusRef` | no | MOD-140; - | |
 | `estimate_only`, `time_limit_minutes` | bool; integer, at least 1 | no | false; - | Reduced bake-off (MOD-133) |
 
-**`model_assign`** (`admin`; approval each call). Assignment, embedder switch, drafts, downloads and gates (MOD sections 10 and 12); `rollback` follows MOD-160 (`activate_space` on the retired space; if it is incomplete, the result offers a `cpu-heavy` coverage job and the call is repeated afterwards). Result: `changes`, `provenance` (`{license_class, training_data_class, training_data_note}`), `estimate`, `fit_check` (`embed_switch_start`), `job_id` and `job` for `embed_switch_start`, `download`, `gate` and the coverage job of a `rollback` (MOD-160), and `approval`. Errors: `MOD_GATE_FAILED`, `MOD_LICENCE_BLOCKED`, `MOD_CUSTOM_CODE_REFUSED`, `MOD_PROVENANCE_BLOCKED`, `MOD_DOWNLOAD_DECLINED`, `MOD_HASH_MISMATCH`, `MOD_MODEL_NOT_INSTALLED`, `MOD_UNKNOWN_ROLE`, `OPS_CONSENT_DECLINED`.
+**`model_assign`** (`admin`; `assign`, `embed_switch_start`, `embed_switch_confirm`, `rollback` and `download` gated, D-056). Assignment, embedder switch, drafts, downloads and gates (MOD sections 10 and 12); `rollback` follows MOD-160 (`activate_space` on the retired space; if it is incomplete, the result offers a `cpu-heavy` coverage job and the call is repeated afterwards). Result: `changes`, `provenance` (`{license_class, training_data_class, training_data_note}`), `estimate`, `fit_check` (`embed_switch_start`), `job_id` and `job` for `embed_switch_start`, `download`, `gate` and the coverage job of a `rollback` (MOD-160), and `approval`. Errors: `MOD_GATE_FAILED`, `MOD_LICENCE_BLOCKED`, `MOD_CUSTOM_CODE_REFUSED`, `MOD_PROVENANCE_BLOCKED`, `MOD_DOWNLOAD_DECLINED`, `MOD_HASH_MISMATCH`, `MOD_MODEL_NOT_INSTALLED`, `MOD_UNKNOWN_ROLE`, `OPS_CONSENT_DECLINED`.
 | Parameter | Type | Req | Default | Meaning or constraint |
 |---|---|---|---|---|
 | `action` | `assign`, `embed_switch_start`, `embed_switch_confirm`, `embed_switch_cancel`, `rollback`, `draft`, `download`, `gate` | yes | - | |
@@ -602,7 +602,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 | `scope`, `corpus` | `user` or `corpus`; `CorpusRef` | no; `corpus` with `scope = corpus` | `user` | Layer read or written |
 | `cursor` | `Cursor` | no | - | Continues a prefix read by `get` or `explain` (CFG-153) |
 
-**`export_corpus`** (`admin`; flagged originals and secrets found in text confirm). Writes a bundle (OPS section 8). Result: `job_id` and `job`, or the dry-run preview (OPS-100); the OPS-106 result through `job_status`; `approval` when a confirmation was needed. Errors: `COR_CORPUS_NOT_FOUND`, `OPS_DEST_EXISTS`, `OPS_NO_SPACE`, `OPS_FLAGGED_NOT_CONFIRMED`, `OPS_CONSENT_DECLINED`, `SEC_EXPORT_FLAGGED_DENIED`, `SEC_EXPORT_SECRETS_FOUND` (counts per rule and document identifiers in `detail`, never values). Flagged originals and secrets found in text are never pre-approved (API-098).
+**`export_corpus`** (`admin`; flagged originals, secrets found in text and `overwrite` confirm, D-055). Writes a bundle (OPS section 8). Result: `job_id` and `job`, or the dry-run preview (OPS-100); the OPS-106 result through `job_status`; `approval` when a confirmation was needed. Errors: `COR_CORPUS_NOT_FOUND`, `OPS_DEST_EXISTS`, `OPS_NO_SPACE`, `OPS_FLAGGED_NOT_CONFIRMED`, `OPS_CONSENT_DECLINED`, `SEC_EXPORT_FLAGGED_DENIED`, `SEC_EXPORT_SECRETS_FOUND` (counts per rule and document identifiers in `detail`, never values). Flagged originals and secrets found in text are never pre-approved (API-098).
 | Parameter | Type | Req | Default | Meaning or constraint |
 |---|---|---|---|---|
 | `corpus`, `dest` | `CorpusRef`, `Path` | yes | - | |
@@ -619,7 +619,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 | `on_exists`, `embedding`, `check` | `refuse`, `replace`; `auto`, `reembed`; `quick`, `full` | no | `refuse`, `auto`, `quick` | |
 | `import_query_log`, `inspect_only` | bool, bool | no | false, false | |
 
-**`snapshot`** (`admin`; `restore` gated). Snapshots and restore (OPS section 10). Result: a snapshot record, or `snapshots` and the corpus total (OPS-152); `job_id` for `create` and `restore`; `approval` for `restore`. Errors: `OPS_SNAPSHOT_NOT_FOUND`, `OPS_SNAPSHOT_NAME_INVALID`, `OPS_SNAPSHOT_INCOMPATIBLE`, `OPS_NO_SPACE`, `COR_CORPUS_BUSY`, `OPS_CONSENT_DECLINED`, `COR_CORPUS_READ_ONLY`.
+**`snapshot`** (`admin`; `restore` and `delete` gated, D-055). Snapshots and restore (OPS section 10). Result: a snapshot record, or `snapshots` and the corpus total (OPS-152); `job_id` for `create` and `restore`; `approval` for `restore` and `delete`. Errors: `OPS_SNAPSHOT_NOT_FOUND`, `OPS_SNAPSHOT_NAME_INVALID`, `OPS_SNAPSHOT_INCOMPATIBLE`, `OPS_NO_SPACE`, `COR_CORPUS_BUSY`, `OPS_CONSENT_DECLINED`, `COR_CORPUS_READ_ONLY`.
 | Parameter | Type | Req | Default | Meaning or constraint |
 |---|---|---|---|---|
 | `action`, `corpus` | `create`, `list`, `delete`, `pin`, `unpin`, `restore`; `CorpusRef` | yes | - | |
@@ -804,12 +804,12 @@ These are CLI only (OPS section 1, spec 13 open point 9). No tool is added for t
 
 ## Open points
 
-1. **Conditional approval and the flag.** Settled in the master spec: MST-131 now says a tool with a conditional rule does not set the flag, and that the server confirms every gated action itself. The owner is asked to confirm with point 4.
+1. **Conditional approval and the flag.** Settled by D-055 (MST-131).
 2. **The flag as approval.** Settled: MST-133 now depends on elicitation alone, so a host that honours the flag but lacks elicitation gets pending approvals (API-098, SEC-191).
-3. **Pre-approval.** Settled: OPS-034 lets a pre-approval cover a destructive confirmation of a tool the user named (MST-134) and never a standing budget; OPS-039 says `data.approvals.preapproved_tools` is written only at a terminal or in the file, and the `config` tool refuses it.
-4. **Deletion without approval.** Open, for the owner. D-038 says tools that delete need approval each call. The catalog gives none to `snapshot` `delete`, `export_corpus` `overwrite`, removals by `sync` or `link_groups` `unlink`, and this file follows the catalog. The other half is settled: the master catalog now lists the confirmations of `export_corpus`, `corpus_configure`, `golden_add` and `job_cancel`.
+3. **Pre-approval.** Settled: D-054 bars every destructive action from pre-approval (MST-134), and a standing budget never covers one (OPS-034); OPS-039 says `data.approvals.preapproved_tools` is written only at a terminal or in the file, and the `config` tool refuses it.
+4. **Deletion without approval.** Settled by D-055: `snapshot` `delete` and `export_corpus` `overwrite` are gated (API-091); `sync` removals and `link_groups` `unlink` are not.
 5. **Loose owner descriptions.** Settled. The owner specs now state: `subscription_list` `verbose`, `corpus_configure` `forget_aliases` and `link_groups` `names` on `apply` (spec 07, section 14); `tier_analyze` `estimate_only` (spec 06); one status per member in `ruling_save` (spec 08); `model_assign` `entry` and `gate` (spec 09); `golden_add` `review` values and `eval_run` `configurations` (spec 14). The rest are parameter details this file owns under API-011: `snapshot` addressed by `name`, `golden_add` `max`, relative paths in `ingest`, no paging in `related`, and the page sizes, which are `[CAL]`.
-6. **One tool, unrelated actions.** Open, for the owner. `model_assign` is an approval-each-call tool in the catalog, so storing a scout draft or running a gate asks for approval, though neither assigns, downloads or spends.
+6. **One tool, unrelated actions.** Settled by D-056: `model_assign` is gated per action (API-091).
 7. **`original_path`.** Settled: spec 07 section 14 names `open_source` with `want = original_path` as the one path a tool returns from inside a corpus directory, and SEC-100 withholds it for a flagged original.
 8. **Resources serve text only.** Settled: DAT-270 stands, and API-131 points to `open_source` for the file.
 9. **`verification` in two forms.** Settled: master section 8.2 and spec 01 section 10 name the expanded object `verification_detail`.
@@ -822,4 +822,4 @@ These are CLI only (OPS section 1, spec 13 open point 9). No tool is added for t
 16. **Structured output.** Settled as drafted (API-030).
 17. **Unmeasured limits.** Description lengths, the definition budget, the 2 s return target, the result caps and the elicitation timeout (90 s) are starting values to measure at M1.
 18. **A hidden id through `corpus_create`.** API-124 follows the recommendation of spec 07 open point 11 (accept that `COR_ID_EXISTS` reveals a hidden corpus's id). The owner has not confirmed it. The alternative is a different refusal that does not name the cause, which would also need a code in spec 07.
-19. **Approval requests shown per agent.** OPS-085 shows each agent only its own approval requests, while API-004 and COR-103 say identity never affects access. API-004 treats the first as a view of an agent's own requests, since identity is self-reported. The owner confirms that this is intended.
+19. **Approval requests shown per agent.** Settled by D-057: OPS-085 is a view filter, as API-004 reads it.
