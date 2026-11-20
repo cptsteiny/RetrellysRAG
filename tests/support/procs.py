@@ -1,0 +1,89 @@
+"""Start child Python processes for multi-process tests (M0 plan Task 7).
+
+A child is a module of `tests.support`, run as `python -m tests.support.<module>` with the
+repository root on `PYTHONPATH`. Children talk to the test through single lines on standard
+output and by standard input being closed.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def run_py(
+    code_module: str, *args: str, env: dict[str, str] | None = None
+) -> subprocess.Popen[str]:
+    """Start `sys.executable -m tests.support.<code_module> <args>` and return the process.
+
+    Standard input and output are text pipes (UTF-8) so the test can exchange lines.
+    """
+    child_env = dict(os.environ)
+    child_env["PYTHONUTF8"] = "1"
+    child_env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(REPO_ROOT), child_env.get("PYTHONPATH", "")) if part
+    )
+    if env:
+        child_env.update(env)
+    return subprocess.Popen(
+        [sys.executable, "-m", f"tests.support.{code_module}", *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=child_env,
+        cwd=str(REPO_ROOT),
+    )
+
+
+def read_line(proc: subprocess.Popen[str]) -> str:
+    """Read one line from the child's standard output; fail with its error text if it ended."""
+    assert proc.stdout is not None
+    line = proc.stdout.readline().strip()
+    if not line:
+        proc.wait(timeout=30)
+        stderr = proc.stderr.read() if proc.stderr else ""
+        raise AssertionError(f"child ended without a line (exit {proc.returncode}): {stderr}")
+    return line
+
+
+def send_line(proc: subprocess.Popen[str], text: str = "go") -> None:
+    """Write one line to the child's standard input."""
+    assert proc.stdin is not None
+    proc.stdin.write(text + "\n")
+    proc.stdin.flush()
+
+
+def close_stdin(proc: subprocess.Popen[str]) -> None:
+    """Close the child's standard input, which a waiting child reads as 'finish'."""
+    assert proc.stdin is not None
+    proc.stdin.close()
+
+
+def finish(proc: subprocess.Popen[str], timeout: float = 60) -> tuple[str, str]:
+    """Wait for the child, require exit code 0, and return the rest of its output."""
+    if proc.stdin is not None and not proc.stdin.closed:
+        proc.stdin.close()
+    out = proc.stdout.read() if proc.stdout else ""
+    err = proc.stderr.read() if proc.stderr else ""
+    code = proc.wait(timeout=timeout)
+    assert code == 0, f"child exited {code}: {err}"
+    return out, err
+
+
+def stop(*procs: subprocess.Popen[str]) -> None:
+    """Kill and reap children that are still running, and close their pipes."""
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=30)
+        finally:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
