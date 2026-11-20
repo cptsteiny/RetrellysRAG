@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-007, D-036, D-041, D-043, D-044, D-045, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-083; D-093, D-095 |
+| Implements decisions | D-007, D-036, D-041, D-043, D-044, D-045, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-083; D-093, D-095; D-099 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
 
@@ -742,7 +742,7 @@ open point 10). Each needs a decision and a requirement before it can be placed.
 5. **`RetrievalStats` milestone.** Settled: spec 04 section 15 and TIR-105 deliver the lexical, dense and fused fields in M1 and the rerank fields in M2. TIR-101 (LLM phrasings) is M4 and TIR-231 (community key) M5 in the map, as spec 04 now says.
 6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part (each map row marked `parts`): STO-151, STO-153, STO-320, ING-032, ING-043, ING-061, COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089, the rows `OPS 136-179`, SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906. OPS-261 is no longer in this list: it is one M3 row. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
 7. **Estimates in M3.** Settled: ESC-100 is delivered in parts. Its time estimate (units and `time_s`, from spec 09's `estimate`, MOD-064) arrives in M3 with `leave_t0` and the `free` and `cpu-heavy` recommendations; its cost fields and ESC-101 to ESC-104 arrive in M4. Spec 06 section 20 says so.
-8. **Owner questions that change milestone content** (numbers are those of `docs/prompts/kickoff-owner-questions.md`). 36: a local bulk run that asks first (M4). The map follows the drafts until the owner decides.
+8. **Owner questions that change milestone content** (numbers are those of `docs/prompts/kickoff-owner-questions.md`). None remain: every owner question that moved milestone content is settled (D-045 to D-099).
 9. **Stand-ins for spec 06 before M3.** Settled by D-095 (c): the stand-ins as described.
 10. **Authority class at ingestion (ING-180).** Settled by D-095 (b): ING-180 is M2.
 11. **Consent for `cpu-heavy` jobs in M1 (TIR-007).** Spec 04 section 15 puts TIR-007 in M4, but TIR-061 lets the M1 embed job be `cpu-heavy`, and TIR-007 sends such a job through `request_consent`, which spec 13 delivers for `free` and `cpu-heavy` in M1. The map places TIR-007 in M1 with the `paid` and `delegated` part in M4; TIR-006 stays M4.

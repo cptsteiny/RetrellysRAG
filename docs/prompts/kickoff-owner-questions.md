@@ -15,7 +15,7 @@ history.
 ## Start here
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md`, and the whole of
-   `docs/decisions/decision-log.md` (D-001 to D-097; the next entry is D-098). Run
+   `docs/decisions/decision-log.md` (D-001 to D-099; the next entry is D-100). Run
    `git status` and `git log --oneline -10`, and `uv --version` (uv runs the checks
    below). Development moved to an Apple Silicon Mac on 2026-11-19:
    `docs/prompts/macos-move-audit.md` records what that changes, and questions 45 to
@@ -186,7 +186,7 @@ write a map range as `API 103-110`.
 the ranges of each prefix cover 001 to 999. It must report `problems: 0`, then the
 count per milestone.
 
-Last result, 2026-11-20, after group 12: 1,869 IDs, no duplicates, `undefined: 0`;
+Last result, 2026-11-20, after group 13: 1,869 IDs, no duplicates, `undefined: 0`;
 392 ranges, `problems: 0`. The PowerShell scripts used until then
 gave the same result.
 
@@ -255,11 +255,11 @@ hold what is already known; the re-audit adds to them.
 | 29 | 8 | carried through | Confirmed (2026-11-20). D-080. | Master open point 3. Re-audit 2026-11-20: unchanged (master open point 3; QRY-124, MST-085). |
 | 30 | 11 | carried through | (a) T0 selectable from M2 (2026-11-20). D-093. | Spec 16 open point 4. Related to 44. Re-audit 2026-11-20: unchanged (spec 16 open point 4; COR-010, `tier_set` in M2). |
 | 31 | 2 | carried through | (b) Per-corpus leases plus a machine-wide cap `data.worker.max_cpu_heavy_jobs` (default 1), slot lock files; refines D-029 (2026-11-20). D-050. | Spec 02 open point 11. The lease design is M0. Re-audit 2026-11-20: unchanged; `data.worker.max_running_jobs` (1) limits one corpus only. Option (b) changes STO-161 (claim), section 12, the key table and spec 12; MST-032 stays. Implementation note for (b): N slot lock files in the data home, released by the OS when a process dies, avoid the crashed-counter failure the open point names. |
-| 32 | 13 | answered | (c) A standing budget set by a person may also cover eager hand-offs of newly ingested chunks (2026-11-20). | Spec 04 open point 11. Related to 36. |
+| 32 | 13 | carried through | (c) A standing budget set by a person may also cover eager hand-offs of newly ingested chunks (2026-11-20). D-098. | Spec 04 open point 11. Related to 36. |
 | 33 | 5 | carried through | Confirmed (a), (b), (c) (2026-11-20). D-068. | Spec 07 open points 10 and 11. (b) is followed by spec 10 (API-124) until decided. See the note on 6. Re-audit 2026-11-20: unchanged (spec 07 open points 10 and 11; API-124 follows (b)); (c) matches COR-064 and OPS-134. |
 | 34 | 8 | carried through | Confirm (a) to (c); (d) `conflicts.top_n` default 12 (2026-11-20). D-081. | Spec 05 open points 10 and 12. (d) raising `conflicts.top_n` to 12 has not been applied. Re-audit 2026-11-20: (a) spec 05 open point 10 (QRY-055), (b) open point 12 (QRY-045, CFL-043), (c) QRY-080, (d) `conflicts.top_n` still 10 (CFL-001, spec 08 and 12 key tables) while the first page analyses `result_size` 8 plus slack 4; `pair_cap` 20 bounds the extra work. |
 | 35 | 11 and 9 | carried through | (a) and (b) carried through: confirmed as drafted (2026-11-20), D-094. (c) carried through: leave, report the shortfall, revisit after M3's first calibration (2026-11-20), D-084. (a), (b) open. | Spec 06 open points 13 and 14. (a) and (b) in group 11; (c), trial evidence at 5 % sampling, in group 9 with 11, 12 and 42. |
-| 36 | 13 | answered | Settled by D-092's general rule; no refusal on `cpu` (2026-11-20). | Spec 09 open point 5. Option (b) needs a master spec change (section 6.3). |
+| 36 | 13 | carried through | Settled by D-092's general rule; no refusal on `cpu` (2026-11-20). D-099. | Spec 09 open point 5. Option (b) needs a master spec change (section 6.3). |
 | 37 | 12 | carried through | Confirmed (a) and (b) (2026-11-20). D-097. | Spec 09 open points 6 and 7. Re-audit 2026-11-20: unchanged (spec 09 open points 6 and 7; MOD-158, MOD-034). D-082's 0.05 margin makes the `upgrade` check pass more often, which matters for (a). |
 | 38 | 3 | carried through | (a) Keep the per-agent view (OPS-085) (2026-11-20). D-057. | Spec 10 open point 19. OPS-085 now separates agents from the CLI and the session-start hook, which see every request. Re-audit 2026-11-20: OPS-085 now also gives the CLI and the session-start hook every request; API-004 calls it a view. Unchanged otherwise. |
 | 39 | 4 | carried through | (a) Key `privacy.cli.envelope` (`auto`, `always`); `auto` also wraps when a documented agent variable (`CLAUDECODE`, `GEMINI_CLI`) is set (2026-11-20). D-061. | Spec 15 open point 14; spec 11 PLG-323. Re-audit 2026-11-20: SEC-022 and PLG-323 accept the limit for now. Research 12 section 2 checks whether agents' terminals are detectable. |

@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-004, D-009, D-010, D-023, D-028, D-032, D-033, D-034, D-035, D-038, D-039, D-045, D-046, D-048, D-053, D-056; D-063, D-065; D-096, D-097 |
+| Implements decisions | D-004, D-009, D-010, D-023, D-028, D-032, D-033, D-034, D-035, D-038, D-039, D-045, D-046, D-048, D-053, D-056; D-063, D-065; D-096, D-097; D-099 |
 | Requirement prefix | `MOD` |
 | Depends on | 00 (master), 01 (generator record), 02 (job queue, vector files, `activate_space`), 03 (sizing tokenizer), 04 (what tiers do with a role), 06 (estimates for tier changes), 08 (`nli`, `judge`), 10 (tool schemas, `Estimate`), 12 (configuration), 13 (consent, budgets, jobs), 14 (bake-off tests), 15 (model-file safety, privacy, network policy) |
 
@@ -595,7 +595,7 @@ Spec 12 compiles these.
 2. **Host-delegated throughput.** Items per minute for a subagent are unmeasured, so the lease, batch and warning defaults are `[CAL]`. The model name a subagent reports is self-reported and the server cannot verify it.
 3. **Estimated speeds.** Speeds for the `gpu-small`, `gpu-large` and `apple` profiles, for ONNX or OpenVINO Granite R2, for Qwen3-Reranker on CPU and for GLiNER are estimates or unmeasured (research 03, 14; research 11 found no published Apple speed for the 0.6B Qwen3 models), so the defaults in 2.1 for those are starting values until the timing run measures them. On `apple` they run on ONNX Runtime on the CPU until M3 (D-053): community ONNX builds exist (Qwen3-Embedding-0.6B in fp32, fp16, int8 and q4; Qwen3-Reranker-0.6B in q4 only), and Qwen3-Reranker scores by the yes/no logits of a causal model, so it needs its own scoring adapter, specified in the M2 plan with the `rerank` role. Measuring them on the development Mac needs the owner's approval first (about 3 to 4 GB of downloads). `strength_rank` is curated because vendor scores are not comparable across benchmarks (research 03, 3.1).
 4. **Signing key custody.** Settled by D-065: MOD-108.
-5. **Start of a long local bulk run.** Master 6.3 gives a local run the class `cpu-heavy`: the user is told and may defer, and no approval is asked (MOD-005, MOD-188). A local bulk run on the `cpu` profile can take days (MOD-004). Options: (a) keep master 6.3, start unless deferred; (b) add to master 6.3 a rule that a `cpu-heavy` estimate above a stated time asks first; (c) refuse local bulk runs on `cpu`. Recommendation: (b), because (a) can start a multi-day run unasked and (c) refuses what D-033 says not to refuse. It needs a master spec change.
+5. **Start of a long local bulk run.** Settled by D-099 under D-092: a long local bulk run asks first; it is never refused.
 6. **Automatic swap under `models.embed.backfill = upgrade`.** Settled by D-097 (a): the written setting is the advance approval (MOD-158).
 7. **Vision through host-delegated work.** Settled by D-097 (b): `vision` is not delegated (MOD-034).
 8. **Facts to check.** Settled on 2026-11-18: the Qwen3-Embedding-4B and -8B licence (section 2.1), the licences of `fastembed`, `keyring` and `cryptography` (MOD-252) and the Sonnet 5.5 and Opus 5.5 prices (MOD-220). `tqdm` and `certifi` are allowed by D-045; research 09 (2026-11-20) lists the transitive licences of the base install, and the lock's are checked again in the M1 plan.
