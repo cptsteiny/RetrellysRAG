@@ -55,6 +55,11 @@ jobs:
       - name: Tests
         run: uv run pytest -m "not manual"
 
+      # Prints each probe's measurement so the log records it per system (spec 02 open
+      # points 6 and 10; Task 28 step 5).
+      - name: Platform probes (output shown)
+        run: uv run pytest -m probe -s -q
+
   supply-chain:
     name: supply chain and trace
     runs-on: ubuntu-latest
