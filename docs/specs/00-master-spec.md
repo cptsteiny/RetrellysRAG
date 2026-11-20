@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-16 |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -64,7 +64,7 @@ These hold everywhere. Each is a requirement.
 | MST-019 | **SQLite is the source of truth.** Every other on-disk structure (vector files, optional approximate indexes) can be rebuilt from the corpus database. |
 | MST-020 | **No resident daemon.** Each agent's server process reads stores directly. Background work on a corpus is done by one elected worker at a time (MST-032). |
 | MST-021 | **Local first.** Nothing leaves the machine except calls to providers the user configured and downloads the user approved. Sending a corpus's text to a cloud LLM needs a recorded per-corpus decision. |
-| MST-022 | **Permissive dependencies only.** Anything bundled is MIT, Apache-2.0, BSD or similarly permissive. Copyleft or restricted tools are optional extras the user installs. |
+| MST-022 | **Permissive dependencies only.** Anything bundled is MIT, Apache-2.0, BSD or similarly permissive. Copyleft or restricted tools are optional extras the user installs. The one exception is an MPL-2.0 package that is unmodified, not vendored, installed from the hashed lock and on the owner-approved list (D-045; SEC-301). |
 | MST-023 | **Models are data.** Model choices live in a catalog and configuration, not in code. |
 | MST-024 | **Everything is measurable.** Every stage records tier, model, tokens, latency, cache status and reason in a telemetry event (MST-110). |
 | MST-025 | **CPU-only is a supported baseline.** Every default works on a 4-core, 16 GB machine with no GPU. Heavier options are always selectable, with a stated time and latency cost, and are never refused. |
@@ -156,7 +156,7 @@ retrellysrag/
 
 | ID | Requirement |
 |---|---|
-| MST-050 | Supported operating systems: Windows 10/11, macOS, Linux. |
+| MST-050 | Supported operating systems: Windows 10/11, macOS 14 or later on Apple Silicon (D-048), Linux. |
 | MST-051 | The plugin runs on a uv-managed Python 3.12 or 3.13. It does not depend on the system Python. |
 | MST-052 | Hardware profiles: `cpu` (no usable GPU, or under 8 GB VRAM), `gpu-small` (8 GB up to 20 GB VRAM), `gpu-large` (20 GB or more), `apple` (Apple Silicon). The boundaries are `[CAL]`. The profile is detected at setup and refined by a timing run (spec 09). |
 

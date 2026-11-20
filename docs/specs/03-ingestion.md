@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-16 |
-| Implements decisions | D-006, D-030, D-037; ingestion parts of D-016, D-017, D-020, D-032 |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-006, D-030, D-037, D-045; ingestion parts of D-016, D-017, D-020, D-032 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
 
@@ -228,7 +228,7 @@ An extra is installed by the user and enabled per corpus. A missing or unconfigu
 
 | ID | Requirement |
 |---|---|
-| ING-121 | Every bundled or extra dependency is MIT, BSD, Apache-2.0, ISC, PSF or CC0 (MST-022, SEC-301). The base install downloads nothing when parsing. A continuous-integration license scan enforces an allowlist and the deny list in ING-122. |
+| ING-121 | Every bundled or extra dependency carries a licence on the allow-list of SEC-301 (MST-022), or is an MPL-2.0 package on the owner-approved list (D-045). The base install downloads nothing when parsing. A continuous-integration license scan enforces an allowlist and the deny list in ING-122. |
 | ING-122 | **Never bundled:** PyMuPDF, pymupdf4llm, pymupdf-layout (AGPL or commercial); `ebooklib` (AGPL); `extract-msg` (GPL); `pandoc` (GPL); `pygit2` (GPLv2 with exception); `pathspec`, `ocrmypdf`, `pikepdf` (MPL-2.0); Marker and Surya weights (RAIL-M use limits); MinerU (custom terms); fastText `lid.176` weights (CC BY-SA); `leidenalg`, `python-igraph` (GPL). The base install must not import them (research 04, sections 12.2, 12.5). |
 | ING-123 | The layout extra pins a tested Docling version range and converts its output into neutral blocks. Docling's `charspan` is relative to each item's own text (research 04, section 2.3), so the adapter computes extracted-text offsets itself. |
 | ING-124 | `ingest.layout.max_pages_per_file` (300 `[CAL]`) bounds layout analysis: a longer PDF uses the base parser and the report says so. `ingest.layout.formats` (default `["pdf"]`) selects the formats routed to the layout parser. |
@@ -526,6 +526,6 @@ What this spec needs from other specs. These are agreed requirements on those sp
 
 To be verified when M1 is implemented:
 
-1. The HTTP client for URL fetching. `httpx` is BSD-3-Clause and requires `certifi`, which is MPL-2.0 (both checked on their package index entries on 2026-11-16). ING-122 keeps MPL-2.0 packages out of the bundle, and the Anthropic and OpenAI SDKs of spec 09 also depend on `httpx`. The owner decides whether an unmodified, unvendored MPL-2.0 dependency is acceptable (kickoff question 24). Still to verify at M1: wheels for the Ruby, PHP and Kotlin grammar packages (research verified only Python, TypeScript, Rust, Go, Java, C++, C#, SQL and Bash).
+1. The HTTP client for URL fetching. Settled by D-045: an unmodified, unvendored MPL-2.0 package on the owner-approved list (`certifi`, `tqdm`) is allowed; ING-122's deny list is unchanged. Checked on the package index on 2026-11-20 (research 09): the Anthropic and OpenAI SDKs now depend on `httpx2` (BSD-3-Clause), which uses `truststore` (MIT) rather than `certifi`; `certifi` enters through `fastembed`'s `requests`. The M1 plan picks the URL client from the lock, preferring `httpx2`, which the SDKs already install. Still to verify at M1: wheels for the Ruby, PHP and Kotlin grammar packages (research verified only Python, TypeScript, Rust, Go, Java, C++, C#, SQL and Bash).
 2. How completely `python-docx`, `python-pptx` and `openpyxl` expose footnotes, text boxes and comments (ING-333).
 3. **Readings of D-037**, for the owner to confirm (kickoff question 23). (a) D-037 lists scan before parse; the scan needs text, so it runs after parsing and the step numbers stay (ING-001). (b) D-037 calls the table summary a chunk; D-020 says generated text is never source text, so the summary is a derived artifact that is indexed like a chunk (MST-066, ING-144). (c) D-037 turns `tables` on when a layout parser is installed; this file turns it on for every format whose files carry table structure (Word, PowerPoint, Excel, HTML, Markdown, EPUB, CSV) and needs layout analysis only for PDF (section 9.1).

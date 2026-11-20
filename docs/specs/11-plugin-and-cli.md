@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-18 |
-| Implements decisions | D-001, D-038; observes D-023, D-025, D-026, D-028, D-029, D-039, D-041 |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-001, D-038, D-047; observes D-023, D-025, D-026, D-028, D-029, D-039, D-041 |
 | Requirement prefix | `PLG` |
 | Depends on | `00-master-spec.md`, `02-storage.md`, `07-corpora-and-subscriptions.md`, `09-models-and-providers.md`, `10-mcp-api.md`, `12-configuration.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`, `15-security-and-privacy.md`; interfaces to 03, 06, 08, 16 |
 
@@ -260,8 +260,8 @@ A subagent is `agents/<name>.md`. Its `tools` field lists exact MCP tool names (
 
 | ID | Requirement |
 |---|---|
-| PLG-160 | Two artifacts are released with the same version: the Python package `retrellysrag` (wheel, Apache-2.0) and the plugin directory. Where the package is published and how the plugin is listed in a marketplace are open point 8. |
-| PLG-161 | **Plugin install.** The user installs and enables the plugin through the host's plugin flow, and answers the prompts of section 5. The first server start builds the environment (PLG-036). Nothing is installed outside the plugin's data directory, uv's cache and uv's own directory for managed Python interpreters (uv's locations, outside the plugin). The plugin does not install uv; if `uv` is absent the launcher prints how to install it and exits (open point 5). |
+| PLG-160 | Two artifacts are released with the same version: the Python package `retrellysrag` (wheel, Apache-2.0), published on PyPI, and the plugin directory (D-047). The project's public repository is the plugin's marketplace: it holds `.claude-plugin/marketplace.json` listing the plugin. The user installs with `claude plugin marketplace add <owner>/<repository>` and then `claude plugin install <plugin>@<marketplace>`; the release documentation gives the exact names (research 09, section 4). |
+| PLG-161 | **Plugin install.** The user installs and enables the plugin through the host's plugin flow, and answers the prompts of section 5. The first server start builds the environment (PLG-036). Nothing is installed outside the plugin's data directory, uv's cache and uv's own directory for managed Python interpreters (uv's locations, outside the plugin). The plugin does not install uv, and Claude Code neither installs nor bundles it (research 09, section 4): `uv` is a documented prerequisite (D-047). If `uv` is absent the launcher prints how to install it and exits (open point 5). |
 | PLG-162 | **Standalone install** (any host, and the CLI without Claude Code): `uv tool install retrellysrag --python 3.12`, or 3.13. This puts `retrellys` on the PATH of every host. The documented locked install for contributors is `uv sync --locked` (SEC-300). |
 | PLG-163 | **Extras** (MOD-252, ING section 8.4): `docling` (layout), `ocr`, `vlm`, `codepack`, `sentences`, and the model runtimes `torch`, `ner` (spaCy and GLiNER) and `openvino` (MOD-252). For the plugin, the names go in the `extras` option and the launcher passes one `--extra` each; standalone, each is installed as `retrellysrag[<name>]`. A missing extra is a missing capability with the install command in the notice (MST-102, MOD-252). Installing an extra downloads no model (ING section 8.4). |
 | PLG-164 | **Upgrade.** A plugin update replaces `${CLAUDE_PLUGIN_ROOT}` and keeps the data directory (research 06, section 1). The next start re-syncs the environment from the new `uv.lock`. A corpus migrates at its first write-open after a snapshot of the database (MST-120, OPS-250). `status` shows `OPS_MIGRATION_PENDING` until then. A downgrade follows OPS-252 and the hook says what is blocked. |
@@ -497,7 +497,7 @@ Each part arrives with the milestone of what it depends on, and a conformance te
 5. **First start.** The time and size of the first environment build, the host's start-up timeout for an MCP server, and whether the launcher may assume `uv` is installed are unmeasured. If the build can outlast the timeout, the setup skill needs a separate prebuild step (a `retrellys setup` run). To measure at M1.
 6. **Scout approvals.** Open, for the owner. Each draft is a `model_assign` call and asks for approval (spec 10 open point 6). A scout run of 20 drafts means 20 prompts.
 7. **Delegated judging.** Settled: spec 09 section 4.1 lists `eval_judge` as a work-item role (EVL-170).
-8. **Distribution.** Open, for the owner. The package index and name, the marketplace listing and the exact plugin install commands are not decided.
+8. **Distribution.** Settled by D-047: PyPI, package `retrellysrag`, command `retrellys`, `uv` a documented prerequisite, and the main repository public from the first release as the plugin's marketplace (PLG-160, PLG-161).
 9. **Extra names.** Settled: MOD-252 names the runtime extras `torch`, `ner` and `openvino`; spec 03 names `docling`, `ocr`, `vlm`, `codepack` and `sentences`.
 10. **Other host configuration.** The file formats of Codex, Gemini CLI and Cursor are not in the research. Only the generic server entry is specified; the per-host instructions are documentation written at M1.
 11. **`models update` without the opt-in.** Settled: MOD-105 says a request made with the setting off asks at the terminal, fetches once and leaves the setting off (PLG-272).
