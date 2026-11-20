@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-20 |
 | Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-037 (provenance parts); D-075, D-077 |
 | Requirement prefix | `DAT` |

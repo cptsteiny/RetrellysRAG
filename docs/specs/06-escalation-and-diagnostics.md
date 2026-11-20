@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-20 |
 | Implements decisions | D-010, D-036 level 2, D-026 (tier builds as jobs with consent), D-019 (use of the quality signals), D-011 and D-012 (escalation side: the recommender speaks in tiers; a rung may be skipped); observes D-039, D-040, D-041; D-084; D-091, D-092, D-094 |
 | Requirement prefix | `ESC` |

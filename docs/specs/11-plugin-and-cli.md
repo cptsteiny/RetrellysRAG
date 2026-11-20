@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-20 |
 | Implements decisions | D-001, D-038, D-047, D-056; observes D-023, D-025, D-026, D-028, D-029, D-039, D-041; D-061; D-072 to D-074; D-100 |
 | Requirement prefix | `PLG` |

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-20 |
 | Implements decisions | D-003, D-015 (retrieval weight), D-032 (fan-out, rank fusion, joint reranking, linked groups at query time), D-036 level 1, D-040 (explain mode, exact-match result cache), D-023 (answer mode); observes D-010, D-039, D-042; D-078 to D-081; D-088 |
 | Requirement prefix | `QRY` |

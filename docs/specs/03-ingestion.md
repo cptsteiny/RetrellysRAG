@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-20 |
 | Implements decisions | D-006, D-030, D-037, D-045; ingestion parts of D-016, D-017, D-020, D-032; D-075 to D-077 |
 | Requirement prefix | `ING` |

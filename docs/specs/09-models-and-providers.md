@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-20 |
 | Implements decisions | D-004, D-009, D-010, D-023, D-028, D-032, D-033, D-034, D-035, D-038, D-039, D-045, D-046, D-048, D-053, D-056; D-063, D-065; D-096, D-097; D-099 |
 | Requirement prefix | `MOD` |

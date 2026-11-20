@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-20 |
 | Implements decisions | D-013, D-014, D-015 (trust tier half), D-021, D-032 and D-034 (conflict-related parts); observes D-010, D-017, D-018, D-039, D-040; D-081; D-087 to D-090 |
 | Requirement prefix | `CFL` |
