@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070; D-081; D-082 |
+| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070; D-081; D-082; D-092 |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
 | Depends on | 00 to 11, 13, 14, 15; interfaces to 16 |
@@ -499,6 +499,7 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `budgets.query.max_usd`, `.max_llm_calls` | number, int | 0.10, 50 | U | A | y |
 | `budgets.soft_pct` | int | 80 | U | A | n |
 | `budgets.consent.overrun_factor` | number | 1.2 | U | A | n |
+| `budgets.consent.cpu_heavy_ask_minutes` | int | 30 | U | A | n |
 | `budgets.ledger.retention_days` | int | 0 (forever) | U | A | n |
 | `privacy.cloud_policy` | enum `ask`, `never` | `ask` | U | S | y |
 | `privacy.cli.envelope` | enum `auto`, `always` | `auto` | U | S | n |

@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-090; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -314,7 +314,7 @@ Every operation belongs to one cost class. The class decides whether consent is 
 | Class | Definition | Consent |
 |---|---|---|
 | `free` | No LLM tokens, no long processing. | None. |
-| `cpu-heavy` | No LLM tokens, but expected to run longer than 5 minutes `[CAL]` or to use most of the machine. | None, but the user is told beforehand with an estimate and may defer it. |
+| `cpu-heavy` | No LLM tokens, but expected to run longer than 5 minutes `[CAL]` or to use most of the machine. | With an estimate of at most `budgets.consent.cpu_heavy_ask_minutes` (30 `[CAL]`): none, but the user is told beforehand with the estimate and may defer it. With a longer estimate: explicit, with a time estimate (D-092). `0` turns the question off. |
 | `paid` | Spends LLM tokens through an API provider. | Explicit, with a cost and time estimate, unless covered by a standing budget (spec 13). |
 | `delegated` | Spends the user's agent-session capacity through host-delegated work. | Explicit, with an estimate of items and time. |
 
@@ -614,5 +614,5 @@ Each is a question for the project owner; the number is the question's in
 `docs/prompts/kickoff-owner-questions.md`.
 
 1. **An eighth conflict type.** Settled by D-089: `intra_document` is kept.
-2. **T4 escalates automatically.** D-010 makes tiers that need heavy indexing wait for approval. Section 6.1 lets T4, whose build is `cpu-heavy`, start as a trial with a notice and an estimate that the user may defer (ESC-081) (question 28).
+2. **T4 escalates automatically.** Settled by D-092: the T4 trial starts with a notice when its estimate is under `budgets.consent.cpu_heavy_ask_minutes`, and asks first above it.
 3. **Contributing tier per item.** Settled by D-080: per corpus in the compact form, per item in the expanded form.
