@@ -1,0 +1,7 @@
+[project]
+name = "demo"
+version = "0.1.0"
+dependencies = ["a>=1,<2"]
+
+[tool.uv]
+exclude-newer = "2026-11-13T00:00:00Z"

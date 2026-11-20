@@ -1,0 +1,111 @@
+version = 1
+revision = 3
+requires-python = ">=3.12, <3.14"
+
+[options]
+exclude-newer = "2026-11-13T00:00:00Z"
+
+[[package]]
+name = "demo"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "a" },
+    { name = "b" },
+    { name = "f", extra = ["crypto"] },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "d" },
+]
+
+[[package]]
+name = "a"
+version = "1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "c", marker = "sys_platform == 'win32'" },
+    { name = "e", marker = "sys_platform != 'win32'" },
+]
+sdist = { url = "https://files.example/a-1.0.tar.gz", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" }
+wheels = [
+    { url = "https://files.example/a-1.0-py3-none-any.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+]
+
+[[package]]
+name = "b"
+version = "2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.example/b-2.0.tar.gz", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" }
+wheels = [
+    { url = "https://files.example/b-2.0-cp312-cp312-win_amd64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+    { url = "https://files.example/b-2.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+    { url = "https://files.example/b-2.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+    { url = "https://files.example/b-2.0-cp313-cp313-win_amd64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+    { url = "https://files.example/b-2.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+    { url = "https://files.example/b-2.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+]
+
+[[package]]
+name = "c"
+version = "3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.example/c-3.0.tar.gz", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" }
+wheels = [
+    { url = "https://files.example/c-3.0-cp312-cp312-win_amd64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+    { url = "https://files.example/c-3.0-cp313-cp313-win_amd64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+]
+
+[[package]]
+name = "d"
+version = "4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.example/d-4.0.tar.gz", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" }
+wheels = [
+    { url = "https://files.example/d-4.0-py3-none-any.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+]
+
+[[package]]
+name = "e"
+version = "5.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.example/e-5.0.tar.gz", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" }
+wheels = [
+    { url = "https://files.example/e-5.0-py3-none-any.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+]
+
+[[package]]
+name = "f"
+version = "6.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.example/f-6.0.tar.gz", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" }
+wheels = [
+    { url = "https://files.example/f-6.0-py3-none-any.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+]
+
+[package.optional-dependencies]
+crypto = [
+    { name = "g" },
+]
+
+[[package]]
+name = "g"
+version = "7.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.example/g-7.0.tar.gz", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" }
+wheels = [
+    { url = "https://files.example/g-7.0-cp37-abi3-win_amd64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+    { url = "https://files.example/g-7.0-cp37-abi3-macosx_13_0_arm64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+    { url = "https://files.example/g-7.0-cp37-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+]
+
+[[package]]
+name = "h"
+version = "8.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.example/h-8.0.tar.gz", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" }
+wheels = [
+    { url = "https://files.example/h-8.0-py3-none-any.whl", hash = "sha256:abababababababababababababababababababababababababababababababab", size = 100, upload-time = "2026-10-01T00:00:00Z" },
+]
+

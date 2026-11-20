@@ -1,0 +1,13 @@
+{
+  "id": "PYSEC-demo-cvss",
+  "summary": "Demo issue with only a CVSS vector",
+  "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],
+  "affected": [
+    {
+      "package": {"ecosystem": "PyPI", "name": "demo-pkg"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0.0"}]}
+      ]
+    }
+  ]
+}

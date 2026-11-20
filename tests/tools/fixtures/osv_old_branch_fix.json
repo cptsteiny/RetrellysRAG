@@ -1,0 +1,13 @@
+{
+  "id": "GHSA-demo-old-branch",
+  "summary": "Fixed only on an older branch than the locked version",
+  "database_specific": {"severity": "CRITICAL"},
+  "affected": [
+    {
+      "package": {"ecosystem": "PyPI", "name": "demo-pkg"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0.9.1"}]}
+      ]
+    }
+  ]
+}

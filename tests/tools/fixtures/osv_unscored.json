@@ -1,0 +1,13 @@
+{
+  "id": "PYSEC-demo-unscored",
+  "summary": "Demo issue with no severity data",
+  "severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"}],
+  "affected": [
+    {
+      "package": {"ecosystem": "PyPI", "name": "demo-pkg"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0.0"}]}
+      ]
+    }
+  ]
+}

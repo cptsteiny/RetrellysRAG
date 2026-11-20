@@ -1,0 +1,21 @@
+[project]
+name = "demo"
+version = "0.1.0"
+dependencies = [
+    "a>=1,<2",
+    "foo>=1",
+]
+
+[dependency-groups]
+dev = [
+    "b>=2",
+    "pywinpty>=3; sys_platform == 'win32'",
+    { include-group = "extra-tools" },
+]
+extra-tools = [
+    "Some_Tool[extra]>=1.0",
+]
+
+[tool.uv]
+no-build = true
+exclude-newer = "2026-11-13T00:00:00Z"

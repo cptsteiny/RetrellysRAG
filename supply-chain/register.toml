@@ -1,0 +1,82 @@
+# Review register (SEC-302): one entry per direct dependency of pyproject.toml, runtime and dev.
+# tools/supply_chain/register_check.py fails when a direct dependency has no entry.
+#
+# size_bytes: the wheel for CPython 3.13 on macOS arm64 as named in uv.lock (the pure-Python
+#   wheel where there is one; for pywinpty, which installs on Windows only, the win_amd64 wheel).
+# release_history_checked: true only after the project's release history was read for signs of
+#   a compromised release. false means that review has not been done; the lock-time cutoff of
+#   SEC-303 (7 days) is the only control until then. The owner reviews each false entry before
+#   the M1 plan is approved (SEC-302).
+# runs_code_at_install: false for every wheel; the install is wheels-only (SEC-300).
+
+[mcp]
+licence = "MIT"
+maintainer = "Model Context Protocol project (LF Projects, LLC)"
+release_history_checked = false
+runs_code_at_install = false
+size_bytes = 368664
+reviewed = 2026-11-20
+
+[filelock]
+licence = "MIT"
+maintainer = "tox-dev organisation"
+release_history_checked = false
+runs_code_at_install = false
+size_bytes = 218040
+reviewed = 2026-11-20
+
+[psutil]
+licence = "BSD-3-Clause"
+maintainer = "psutil project"
+release_history_checked = false
+runs_code_at_install = false
+size_bytes = 129859
+reviewed = 2026-11-20
+
+[tomlkit]
+licence = "MIT"
+maintainer = "python-poetry organisation"
+release_history_checked = false
+runs_code_at_install = false
+size_bytes = 52225
+reviewed = 2026-11-20
+
+[pytest]
+licence = "MIT"
+maintainer = "pytest-dev organisation"
+release_history_checked = false
+runs_code_at_install = false
+size_bytes = 411776
+reviewed = 2026-11-20
+
+[pytest-timeout]
+licence = "MIT"
+maintainer = "pytest-dev organisation"
+release_history_checked = false
+runs_code_at_install = false
+size_bytes = 14382
+reviewed = 2026-11-20
+
+[jsonschema]
+licence = "MIT"
+maintainer = "python-jsonschema organisation"
+release_history_checked = false
+runs_code_at_install = false
+size_bytes = 90630
+reviewed = 2026-11-20
+
+[ruff]
+licence = "MIT"
+maintainer = "Astral Software Inc."
+release_history_checked = false
+runs_code_at_install = false
+size_bytes = 9504737
+reviewed = 2026-11-20
+
+[pywinpty]
+licence = "MIT"
+maintainer = "spyder-ide organisation"
+release_history_checked = false
+runs_code_at_install = false
+size_bytes = 2107365
+reviewed = 2026-11-20

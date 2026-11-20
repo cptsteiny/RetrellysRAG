@@ -1,0 +1,56 @@
+# Supply-chain policy
+
+This directory holds the files the supply-chain checks read (spec 15 section 19, SEC-300 to
+SEC-305). The checks are standard-library scripts under `tools/supply_chain/`; CI runs them
+(M0 plan, Task 4) and so can you.
+
+| File | Holds | Checked by |
+|---|---|---|
+| `policy.toml` | The licence allow-list, the deny list and the owner-approved MPL-2.0 packages (SEC-301, D-045) | `licence_scan.py`, `lock_checks.py` |
+| `register.toml` | One review entry per direct dependency (SEC-302) | `register_check.py` |
+| `../uv.lock` | Every runtime and dev package, pinned with hashes (SEC-300) | `lock_checks.py`, `advisory_audit.py` |
+
+## Running the checks
+
+```
+uv run python tools/supply_chain/licence_scan.py     # SEC-301, MST-022, MOD-253
+uv run python tools/supply_chain/register_check.py   # SEC-302
+uv run python tools/supply_chain/lock_checks.py      # SEC-300, SEC-303, MOD-250, MST-050
+uv run python tools/supply_chain/advisory_audit.py   # SEC-304 (needs network)
+```
+
+Each prints its problems and a summary line, and exits 1 when there is a problem.
+
+* `licence_scan.py` reads the installed distributions only. A package the lock names for
+  another operating system (`pywin32`, `colorama`, `pywinpty`) is not installed on this
+  system; the script lists it and the scan on the system that installs it covers it, which is
+  why CI runs on Windows, macOS and Linux.
+* `advisory_audit.py` sends the names and versions of the locked packages (nothing else) to
+  `api.osv.dev`. It fails on a high or critical advisory with a fixed version above the
+  locked one. It only warns when a high advisory has no fix, and when an advisory carries no
+  severity word and no CVSS v3 vector (CVSS v4 vectors are not scored); read those by hand.
+  The audit is also not run by the test suite, which uses a fake database.
+
+## Refreshing the lock (SEC-303)
+
+The lock is updated by a deliberate refresh, never as a side effect. A release younger than
+7 days is not adopted, so a compromised release has time to be found.
+
+1. Set `exclude-newer` in `[tool.uv]` of `pyproject.toml` to the refresh date minus 7 days
+   (midnight UTC, for example `2026-11-13T00:00:00Z` for a refresh on 2026-11-20).
+2. Run `uv lock --upgrade`.
+3. Run the four scripts above and `uv run pytest`. A new package needs a licence the policy
+   allows; one that does not is an owner decision, and the allow-list is not widened to
+   make a check pass.
+4. Add a `register.toml` entry for each new direct dependency.
+5. Commit `pyproject.toml` and `uv.lock` together.
+
+The install is wheels-only: `[tool.uv] no-build = true` makes uv refuse a source build
+(SEC-300, PLG-032), and `lock_checks.py` fails when a package has no wheel.
+
+## Adding to the lists
+
+* A licence identifier on the allow-list, or an MPL-2.0 package on `mpl_approved`, is an
+  owner decision recorded in the decision log (D-045).
+* The deny list holds package names that fail whatever licence they declare (ING-122,
+  TIR-282, SEC-302, MOD-251).

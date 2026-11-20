@@ -1,0 +1,51 @@
+# Licence policy read by tools/supply_chain/licence_scan.py (SEC-301, MST-022, D-045).
+# Adding an identifier to `allow`, or a package to `mpl_approved`, is an owner decision.
+
+# SPDX identifiers a bundled dependency may carry (SEC-301, D-045 part 2).
+allow = [
+    "MIT",
+    "MIT-0",
+    "MIT-CMU",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "PSF-2.0",
+    "Zlib",
+    "CC0-1.0",
+]
+
+# Package names that fail whatever licence they declare. Names are compared after PEP 503
+# normalisation.
+deny = [
+    # ING-122: never bundled (AGPL, GPL, MPL-2.0 outside the approved list, restricted terms)
+    "pymupdf",
+    "pymupdf4llm",
+    "pymupdf-layout",
+    "ebooklib",
+    "extract-msg",
+    "pandoc",
+    "pygit2",
+    "pathspec",
+    "ocrmypdf",
+    "pikepdf",
+    "marker-pdf",  # Marker weights (RAIL-M use limits)
+    "surya-ocr",  # Surya weights (RAIL-M use limits)
+    "mineru",  # custom terms
+    # TIR-282: GPL graph packages
+    "leidenalg",
+    "python-igraph",
+    "cdlib",
+    "graph-tool",
+    # SEC-302: compromised releases 1.82.7 and 1.82.8 (MOD-011)
+    "litellm",
+    # MOD-251: no in-process llama.cpp bindings
+    "llama-cpp-python",
+]
+
+# MPL-2.0 packages the owner approved (D-045 part 1). Each stays on the list only while the
+# condition holds.
+[mpl_approved]
+certifi = "MPL-2.0. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains it carries its notice and a link to its source (MPL-2.0 section 3.2)."
+tqdm = "MPL-2.0 AND MIT. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains it carries its notice and a link to its source (MPL-2.0 section 3.2)."

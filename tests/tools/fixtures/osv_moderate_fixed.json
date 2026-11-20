@@ -1,0 +1,13 @@
+{
+  "id": "GHSA-demo-moderate-fixed",
+  "summary": "Demo moderate issue with a fix",
+  "database_specific": {"severity": "MODERATE"},
+  "affected": [
+    {
+      "package": {"ecosystem": "PyPI", "name": "demo-pkg"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.3.0"}]}
+      ]
+    }
+  ]
+}

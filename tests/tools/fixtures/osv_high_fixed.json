@@ -1,0 +1,13 @@
+{
+  "id": "GHSA-demo-high-fixed",
+  "summary": "Demo high severity issue with a fix",
+  "database_specific": {"severity": "HIGH"},
+  "affected": [
+    {
+      "package": {"ecosystem": "PyPI", "name": "Demo_Pkg"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.4"}]}
+      ]
+    }
+  ]
+}

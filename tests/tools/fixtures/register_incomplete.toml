@@ -1,0 +1,37 @@
+[a]
+licence = "MIT"
+maintainer = "Example project"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 1000
+reviewed = 2026-11-20
+
+[foo]
+licence = "MIT"
+maintainer = "Example project"
+runs_code_at_install = false
+size_bytes = 1000
+
+[b]
+licence = "MIT"
+maintainer = "Example project"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 2000
+reviewed = 2026-11-20
+
+[pywinpty]
+licence = "MIT"
+maintainer = "Example project"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 3000
+reviewed = 2026-11-20
+
+[some-tool]
+licence = "MIT"
+maintainer = "Example project"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 4000
+reviewed = 2026-11-20
