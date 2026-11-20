@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070 |
+| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070; D-081 |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
 | Depends on | 00 to 11, 13, 14, 15; interfaces to 16 |
@@ -418,7 +418,7 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `escalation.review.interval_hours`, `.every_queries` | int | 24, 100 | U C | B | n |
 | `conflicts.detection` | enum `free`, `local`, `llm` | derived (CFG-014) | U C Q | B (`llm`: consent key) | y |
 | `conflicts.resolution` | enum `auto`, `show_all`, `strict` | `auto` | U C P Q | B | y |
-| `conflicts.top_n`, `.pair_cap`, `.sentence_pairs_per_pair`, `.local_time_budget_ms`, `.local_min_pairs`, `.llm_max_groups`, `.withheld_quote_chars` | int | 10, 20, 2, 3000, 6, 5, 200 | U C | B | y |
+| `conflicts.top_n`, `.pair_cap`, `.sentence_pairs_per_pair`, `.local_time_budget_ms`, `.local_min_pairs`, `.llm_max_groups`, `.withheld_quote_chars` | int | 12, 20, 2, 3000, 6, 5, 200 | U C | B | y |
 | `conflicts.pair_min_cosine`, `.pair_min_term_overlap`, `.nli_contradiction_threshold`, `.nli_uncertain_floor` | number | 0.75, 0.40, 0.80, 0.40 | U C | B | y |
 | `conflicts.duplicate_jaccard`, `.duplicate_containment` | number | 0.85, 0.90 | U C | B | y |
 | `conflicts.scope_keys`, `.authority_classes`, `.authority_rules`, `.date_precedence` | list | spec 08 section 14 | U C | B | y |

@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-16 |
-| Implements decisions | D-003, D-015 (retrieval weight), D-032 (fan-out, rank fusion, joint reranking, linked groups at query time), D-036 level 1, D-040 (explain mode, exact-match result cache), D-023 (answer mode); observes D-010, D-039, D-042 |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-003, D-015 (retrieval weight), D-032 (fan-out, rank fusion, joint reranking, linked groups at query time), D-036 level 1, D-040 (explain mode, exact-match result cache), D-023 (answer mode); observes D-010, D-039, D-042; D-078 to D-081 |
 | Requirement prefix | `QRY` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `04-retrieval-tiers.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 06, 10, 12, 13, 15 (section 16) |
 
@@ -497,11 +497,11 @@ Keys read from other specs: `tiers.*` (04), `conflicts.top_n` and `conflicts.res
 2. **`result_cache` table.** Settled: spec 02 lists `result_cache` in the corpus database, always leaves it empty in a copy (STO-300), and allows its no-wait writes from any process.
 3. **Entities of chosen passages.** Settled: spec 04 offers `entities_for(corpus, chunk_ids)` (TIR-165).
 4. **Consent for query-time spend.** Settled: spec 13 treats the caller's choice of `deep`, a per-query budget or answer mode as the consent, within its ceilings and caps, and answers `authorize_query_spend` through its per-query check (OPS-061).
-5. **Deep without a weak signal.** D-036 requires a fired signal for every deeper step, so `deep` on a query with strong results runs nothing more and lists the steps under `deeper` (`signals_strong`). The caller can still name them in `steps` (QRY-097). The owner should confirm this reading.
-6. **Signals off at T1.** `query.weak_result_signals` is a T2 switch, so a T1 corpus never opens a deeper step automatically and its confidence is `strong` or `none` (QRY-080), although raw values are logged (QRY-071) so the cold-start count starts early.
+5. **Deep without a weak signal.** Settled by D-078: `deep` permits but does not force a step (QRY-097 names steps).
+6. **Signals off at T1.** Settled by D-079: signals start at T2; raw values are logged from T1.
 7. **Spec 14 record fields.** Settled: the query record has a `tool` field and `query_signal` carries `state` and `suppressed` (spec 14, section 2.1).
 8. **Stop-word list.** Part checked on 2026-11-16: the Snowball licence page says everything given out on the Snowball site is under the 3-clause BSD licence except where explicitly noted, and it does not name the stop-word lists. Before bundling, read the list file itself for a note of its own, and count its words. There is no list for other languages.
 9. **Unmeasured values.** Every shape-rule weight, the relevance bar, the clamp range, the floor, the percentile and cold-start thresholds, the semantic-cache thresholds and the latency targets are starting values with no published figure for this setting (research 05, section 6.3: no end-to-end validation exists). Search-result blocks passing through MCP hosts are not used by this file; synthesis calls the provider directly, where the citations feature is documented.
-10. **Floor without rerank.** D-015 promises every subscribed corpus a minimum share of results; D-032 narrows that to the candidate pool. With no rerank (T0, T1, `fast`) the pool has no effect on the final list, so QRY-055 applies no floor there. Options: (a) as written; (b) at T1 apply the floor to the first `result_size + query.package.slack` items, which would let a minority corpus's best items enter the final page ahead of better-ranked items of a heavily weighted corpus, against D-032's "pool only". Recommendation: (a). The owner should confirm.
+10. **Floor without rerank.** Settled by D-081 (a): no floor without a rerank pool (QRY-055).
 11. **Bar for report artifacts.** `global_search` (T5, M6) returns community reports as `artifact` candidates (TIR-240). QRY-064 has no bar for them. Options: (a) keep a report when it is within the top `query.relevance.walk_top` of the step's list; (b) keep a report only when a surviving `global_point` is grounded in it; (c) keep every report the step returns. Decide in the M6 plan.
-12. **Judge spend and the step allowance.** The judge of spec 08 (`conflicts.detection = llm`) draws on the one ceiling (QRY-045) and on its own consent (CFL-043), not on the step allowance, so a corpus with a standing consent gets the judge at `auto` with allowance 0. Option: also require the step allowance, which would make the judge never run at `auto` unless the caller passes `budget_usd`. Recommendation: as written. The owner should confirm.
+12. **Judge spend and the step allowance.** Settled by D-081 (b): the judge draws on the ceiling under its own consent.

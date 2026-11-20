@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -615,4 +615,4 @@ Each is a question for the project owner; the number is the question's in
 
 1. **An eighth conflict type.** D-021 lists seven conflict types. Section 8.4 adds `intra_document`, a contradiction inside one source version (research 02, type C7), which no decision records (question 27).
 2. **T4 escalates automatically.** D-010 makes tiers that need heavy indexing wait for approval. Section 6.1 lets T4, whose build is `cpu-heavy`, start as a trial with a notice and an estimate that the user may defer (ESC-081) (question 28).
-3. **Contributing tier per item.** D-036 says the response reports which tier contributed each item. The compact form reports the tier per corpus and each item names its corpus; the per-item contributing tier is in the expanded form only (8.2, QRY-124) (question 29).
+3. **Contributing tier per item.** Settled by D-080: per corpus in the compact form, per item in the expanded form.

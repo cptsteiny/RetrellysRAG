@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-16 |
-| Implements decisions | D-013, D-014, D-015 (trust tier half), D-021, D-032 and D-034 (conflict-related parts); observes D-010, D-017, D-018, D-039, D-040 |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-013, D-014, D-015 (trust tier half), D-021, D-032 and D-034 (conflict-related parts); observes D-010, D-017, D-018, D-039, D-040; D-081 |
 | Requirement prefix | `CFL` |
 | Depends on | 00 (master), 01 (data model: dates, hashes), 02 (storage), 03 (ingestion: authority and scope hints), 05 (query pipeline), 07 (subscriptions), 09 (models: `nli`, `judge`, catalog), 11 (CLI approval), 13 (audit, budgets, export), 14 (query log), 15 (envelope, privacy) |
 
@@ -34,7 +34,7 @@ Five stages run after retrieval, fusion and reranking, on the top evidence only.
 
 | ID | Requirement |
 |---|---|
-| CFL-001 | The pipeline runs once per query on the items spec 05 is about to return, limited to the first `conflicts.top_n` (10 `[CAL]`). On a continued query (cursor), spec 05 passes the new page's items with the earlier ones, and a conflict is reported on the page where its last member appears. |
+| CFL-001 | The pipeline runs once per query on the items spec 05 is about to return, limited to the first `conflicts.top_n` (12 `[CAL]`, so a first page's `result_size` plus slack is covered; D-081). On a continued query (cursor), spec 05 passes the new page's items with the earlier ones, and a conflict is reported on the page where its last member appears. |
 | CFL-002 | No stage calls an LLM unless `conflicts.detection` is `llm` with consent (4.3) or `conflicts.adjudication` is on. |
 | CFL-003 | The pipeline never removes an evidence item and never changes ranks, with two exceptions. A near-duplicate copy is listed under its representative and is not an item of its own (CFL-011, CFL-012; spec 05 does the collapse, QRY-123). And `resolution = strict` withholds losing claims from the ranked list (section 10). |
 | CFL-004 | Each stage emits one telemetry event (MST-110) named `conflict.normalize`, `conflict.detect`, `conflict.classify`, `conflict.resolve`, `conflict.report`, with level, pair counts, outcome and reason code. |
@@ -416,7 +416,7 @@ All under the `conflicts` root (master section 10); spec 12 compiles them. The t
 |---|---|---|---|
 | `conflicts.detection` | enum | `free` at T0 to T1, `local` from T2 | Master 6.2 switch |
 | `conflicts.resolution` | enum | `auto` | Default for per-query `resolution` |
-| `conflicts.top_n` | int | 10 | Items analysed per query |
+| `conflicts.top_n` | int | 12 | Items analysed per query (D-081) |
 | `conflicts.pair_cap` | int | 20 | Candidate pairs per query |
 | `conflicts.pair_min_cosine` | float | 0.75 | Same-topic test, same embedding model |
 | `conflicts.pair_min_term_overlap` | float | 0.40 | Same-topic test, lexical |
