@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -54,7 +54,7 @@ These hold everywhere. Each is a requirement.
 | ID | Principle |
 |---|---|
 | MST-011 | **One chunk universe.** Every index, graph element, summary and citation refers to the same content-addressed chunks. |
-| MST-012 | **Merge, never replace.** A higher tier adds candidates that are fused and ranked together with lower-tier results. It never takes over a query. |
+| MST-012 | **Merge, never replace.** A higher tier adds candidates that are fused and ranked together with lower-tier results. It never takes over a query. The one exception is opt-in interleaving on sampled queries, which a user switches on per corpus (D-083, EVL-050). |
 | MST-013 | **Every tier can abstain.** Any stage may report that it found nothing relevant. An abstention is a normal result. |
 | MST-014 | **Lazy by default, eager by explicit choice.** Eager operations state their expected time and cost before they start. |
 | MST-015 | **No single signal triggers a costly action.** Costly steps need agreement between independent signals, and costly tier changes need user consent. |

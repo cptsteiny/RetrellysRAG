@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-16 |
-| Implements decisions | D-010, D-036 level 2, D-026 (tier builds as jobs with consent), D-019 (use of the quality signals), D-011 and D-012 (escalation side: the recommender speaks in tiers; a rung may be skipped); observes D-039, D-040, D-041 |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-010, D-036 level 2, D-026 (tier builds as jobs with consent), D-019 (use of the quality signals), D-011 and D-012 (escalation side: the recommender speaks in tiers; a rung may be skipped); observes D-039, D-040, D-041; D-084 |
 | Requirement prefix | `ESC` |
 | Depends on | `00-master-spec.md`, `02-storage.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12, 15 |
 
@@ -496,5 +496,5 @@ Keys owned elsewhere and read here: `tiers.tier`, `tiers.switches.*` (04, writte
 10. **Unmeasured values.** Every bar, window, prior and cap here is a starting value: research 05 (6.3) says no end-to-end validation of this kind of decision exists. The probes' cost on large corpora and the time of a T4 trial build beyond the derived NER figure (TIR-151) are unmeasured.
 11. **Recommendations in `status`.** Settled for spec 13: `status` lists pending recommendations (OPS-224). Spec 11's session hook must show them.
 12. **Changes this file needs in other specs.** Settled: spec 02 lists the escalation rows and job kinds (STO-053), spec 07 names the engine and `tier_set` with `repin` as writers (section 5, COR-062), spec 13 accepts `operation = tier_change`, spec 14 offers `switch_contribution`, primary-shape `by_shape` and the interleaved counts (section 4.4), and spec 16 holds the map rows.
-13. **Evidence in a trial at 5 % sampling.** ESC-083 states that a trial may end `unproven` for lack of shadow runs. Options: leave as is and report the shortfall; raise `evaluation.shadow.sample_rate` to 0.10 (the top of research 05's 5 to 10 % range) while a trial runs; or lengthen `escalation.trial.max_days`. Not chosen here: the rate is spec 14's and costs background CPU on every live query.
+13. **Evidence in a trial at 5 % sampling.** Settled by D-084: left as is; the shortfall is reported, and the rate is revisited after M3's first calibration.
 14. **What a lazy approval of T3 or T5 leaves undone.** ESC-118 follows spec 13: the approval writes the tier and covers no later lazy job, so with no standing budget (OPS-036) every lazy prefix or extraction job waits `paused` for its own approval. Options: leave as written, with the approval screen saying how to set a standing budget with the `config` tool (OPS-039); or have the approval screen offer to create one in the same step, which needs a change to OPS-038 and OPS-039. Not chosen here: a standing budget is spend authority that OPS-039 lets only a person set in configuration.

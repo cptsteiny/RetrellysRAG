@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070; D-081 |
+| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070; D-081; D-082 |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
 | Depends on | 00 to 11, 13, 14, 15; interfaces to 16 |
@@ -481,7 +481,7 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `evaluation.stats.window_queries` | int | 100 | U | A | n |
 | `evaluation.stats.alpha` | number | 0.05 | U | A | n |
 | `evaluation.stats.bootstrap_resamples`, `.min_queries` | int | 10000, 30 | U | A | n |
-| `evaluation.stats.noise_margin` | number | 0.02 | U | A | n |
+| `evaluation.stats.noise_margin` | number | 0.05 | U | A | n |
 | `evaluation.eval_result_size`, `evaluation.bakeoff.collection_max_chunks`, `.prefix_collection_max_chunks` | int | 20, 20000, 2000 | U | A | n |
 | `evaluation.signal_validation.min_auc` | number | 0.65 | U | A | n |
 | `evaluation.signal_validation.min_each_class`, `.material_change_pct` | int | 20, 20 | U | A | n |
