@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-19 |
-| Implements decisions | D-007, D-036, D-041, D-043 |
+| Implements decisions | D-007, D-036, D-041, D-043, D-044 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
 
@@ -622,38 +622,67 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 
 | ID | Requirement |
 |---|---|
-| RDM-006 | **The check of RDM-001.** The script below, run from the repository root, reports every defined ID that falls in no range or in more than one, every range with `From` above `To`, every overlap and every gap in the 001 to 999 cover, and then prints the number of requirements per milestone. Run on an unchanged map it reports nothing but the counts. |
+| RDM-006 | **The check of RDM-001.** The Python script below uses only the standard library and runs on Windows, macOS and Linux. Saved to a scratch file and run from the repository root with `uv run --no-project --python 3.13 <file>`, it reports every ID defined more than once and every reference to an ID no spec defines; every defined ID that falls in no range or in more than one, every range with `From` above `To`, every overlap and every gap in the 001 to 999 cover; and then the number of requirements per milestone. It exits with status 1 when it finds a problem. Run on an unchanged map it reports no problem, only the counts. |
 
-```powershell
-$defs = @{}
-foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
-  Select-String -Path $f.FullName -Pattern '^\|\s*([A-Z]{3})-(\d{3})\s*\|' | ForEach-Object {
-    $g = $_.Matches[0].Groups
-    $defs["$($g[1].Value)-$($g[2].Value)"] = @($g[1].Value, [int]$g[2].Value) } }
-$ranges = @()
-Select-String -Path docs/specs/16-roadmap.md -Pattern '^\|\s*([A-Z]{3})\s*\|\s*(\d{3})\s*\|\s*(\d{3})\s*\|\s*(M[0-7]|not planned)\s*\|' | ForEach-Object {
-  $g = $_.Matches[0].Groups
-  $ranges += [pscustomobject]@{ Prefix = $g[1].Value; From = [int]$g[2].Value; To = [int]$g[3].Value; Milestone = $g[4].Value } }
-$problems = @()
-foreach ($id in ($defs.Keys | Sort-Object)) {
-  $p = $defs[$id][0]; $n = $defs[$id][1]
-  $hits = @($ranges | Where-Object { $_.Prefix -eq $p -and $n -ge $_.From -and $n -le $_.To })
-  if ($hits.Count -ne 1) { $problems += "$id is in $($hits.Count) ranges" } }
-foreach ($grp in ($ranges | Group-Object Prefix)) {
-  $s = @($grp.Group | Sort-Object From)
-  if ($s[0].From -ne 1) { $problems += "$($grp.Name) does not start at 001" }
-  if ($s[-1].To -ne 999) { $problems += "$($grp.Name) does not end at 999" }
-  for ($i = 0; $i -lt $s.Count; $i++) {
-    if ($s[$i].From -gt $s[$i].To) { $problems += "$($grp.Name) $($s[$i].From)-$($s[$i].To) is reversed" }
-    if ($i -gt 0 -and $s[$i].From -le $s[$i-1].To) { $problems += "$($grp.Name) overlaps at $($s[$i].From)" }
-    if ($i -gt 0 -and $s[$i].From -gt $s[$i-1].To + 1) { $problems += "$($grp.Name) has a gap before $($s[$i].From)" } } }
-"Defined: $($defs.Count); ranges: $($ranges.Count); problems: $($problems.Count)"
-$problems
-$placed = foreach ($id in $defs.Keys) {
-  $p = $defs[$id][0]; $n = $defs[$id][1]
-  $r = @($ranges | Where-Object { $_.Prefix -eq $p -and $n -ge $_.From -and $n -le $_.To })
-  if ($r.Count -eq 1) { $r[0].Milestone } }
-$placed | Group-Object | Sort-Object Name | ForEach-Object { "$($_.Name): $($_.Count)" }
+```python
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+specs = sorted(Path("docs/specs").glob("[0-9]*.md"))
+if not specs:
+    sys.exit("Run from the repository root: docs/specs/ not found.")
+def_rx = re.compile(r"^\|\s*([A-Z]{3})-(\d{3})\s*\|")
+ref_rx = re.compile(r"\b(?:MST|DAT|STO|ING|TIR|QRY|ESC|COR|CFL|MOD|API|PLG|CFG|OPS|EVL|SEC|RDM)-\d{3}\b")
+range_rx = re.compile(r"^\|\s*([A-Z]{3})\s*\|\s*(\d{3})\s*\|\s*(\d{3})\s*\|\s*(M[0-7]|not planned)\s*\|")
+
+defs, dupes, lines = {}, [], {}
+for f in specs:
+    lines[f] = f.read_text(encoding="utf-8").splitlines()
+    for line in lines[f]:
+        if m := def_rx.match(line):
+            key = f"{m[1]}-{m[2]}"
+            if key in defs:
+                dupes.append(key)
+            defs[key] = (m[1], int(m[2]))
+missing = [f"{f.name}:{n} {ref}" for f in specs for n, line in enumerate(lines[f], 1)
+           for ref in ref_rx.findall(line) if ref not in defs]
+print(f"Defined: {len(defs)}; duplicates: {', '.join(dupes)}; undefined: {len(missing)}")
+if missing:
+    print(*missing, sep="\n")
+
+ranges = [(m[1], int(m[2]), int(m[3]), m[4])
+          for line in lines[Path("docs/specs/16-roadmap.md")] if (m := range_rx.match(line))]
+problems, placed = [], Counter()
+for key, (p, n) in sorted(defs.items()):
+    hits = [r for r in ranges if r[0] == p and r[1] <= n <= r[2]]
+    if len(hits) != 1:
+        problems.append(f"{key} is in {len(hits)} ranges")
+    else:
+        placed[hits[0][3]] += 1
+by_prefix = defaultdict(list)
+for r in ranges:
+    by_prefix[r[0]].append(r)
+for p, group in sorted(by_prefix.items()):
+    s = sorted(group, key=lambda r: r[1])
+    if s[0][1] != 1:
+        problems.append(f"{p} does not start at 001")
+    if s[-1][2] != 999:
+        problems.append(f"{p} does not end at 999")
+    for i, (_, lo, hi, _) in enumerate(s):
+        if lo > hi:
+            problems.append(f"{p} {lo:03}-{hi:03} is reversed")
+        if i and lo <= s[i - 1][2]:
+            problems.append(f"{p} overlaps at {lo:03}")
+        if i and lo > s[i - 1][2] + 1:
+            problems.append(f"{p} has a gap before {lo:03}")
+print(f"Ranges: {len(ranges)}; problems: {len(problems)}")
+if problems:
+    print(*problems, sep="\n")
+for milestone, count in sorted(placed.items()):
+    print(f"{milestone}: {count}")
+sys.exit(1 if dupes or missing or problems else 0)
 ```
 
 ## 12. Not planned

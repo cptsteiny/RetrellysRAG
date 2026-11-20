@@ -2,7 +2,7 @@
 
 Use this prompt to start a new session. The specification (`docs/specs/`, 17 files)
 is written, reviewed and fixed; every file's status is `in review`. What stands
-between it and approval is 44 questions only the project owner can settle. This
+between it and approval is 49 questions only the project owner can settle. This
 session walks the owner through them, group by group, and carries each answer into
 the decision log and the specs. Then the owner approves the specification and
 milestone M0 starts.
@@ -15,8 +15,11 @@ history.
 ## Start here
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md`, and the whole of
-   `docs/decisions/decision-log.md` (D-001 to D-043; the next entry is D-044). Run
-   `git status` and `git log --oneline -10`.
+   `docs/decisions/decision-log.md` (D-001 to D-044; the next entry is D-045). Run
+   `git status` and `git log --oneline -10`, and `uv --version` (uv runs the checks
+   below). Development moved to an Apple Silicon Mac on 2026-11-19:
+   `docs/prompts/macos-move-audit.md` records what that changes, and questions 45 to
+   49 come from it.
 2. Read the tracker below. Resume at the first group whose questions are not all
    `carried through`. If a group is part done, resume at its first question that is
    not `answered`.
@@ -47,7 +50,8 @@ history.
   file in the repo. After a usage limit, resume a stopped agent with a message;
   do not start a duplicate.
 - **Commit locally** after each group, and after anything that would be costly to
-  lose. Never push. End commit messages with the attribution line the session's
+  lose. Do not push: under D-044 every push is asked for, and the remote does not
+  exist yet. End commit messages with the attribution line the session's
   instructions give.
 - **Privacy** (rule 10): no personal names, email addresses or local user paths in
   committed files or in research queries. If the owner answers question 1 or 2
@@ -157,7 +161,8 @@ current group if it belongs there.
 2. Present a short summary: the decisions made (numbers and one line each), the
    specs that changed, and anything left open on purpose for the milestone plans
    (keys for spec 03's parser heuristics, M1; spec 02's platform claims, M0; the
-   measurements each spec lists under its open points).
+   measurements each spec lists under its open points; the technical items of
+   `docs/prompts/macos-move-audit.md` section 4).
 3. Ask the owner to approve the specification. On approval, set every status to
    `approved` in `docs/specs/README.md` and in each file's header, commit, and
    then run the `start-milestone` skill for M0. If the owner wants changes first,
@@ -165,34 +170,25 @@ current group if it belongs there.
 
 ## The two checks
 
-Run both from the repository root after every change to a spec. Write each script
-to a scratch file and run it with
-`powershell.exe -NoProfile -ExecutionPolicy Bypass -File <script>`.
+Both checks are one Python script: the block in spec 16 section 11.1 (RDM-006). It
+uses only the standard library and runs on macOS, Linux and Windows. After every
+change to a spec, save the block to a scratch file and run it from the repository
+root with `uv run --no-project --python 3.13 <file>`. It exits with status 1 when
+either check finds a problem.
 
-**Mechanical check:** every requirement ID defined once, every reference defined.
-It must report no duplicates and `undefined: 0`.
-
-```powershell
-$defs = @{}; $dupes = @()
-foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
-  Select-String -Path $f.FullName -Pattern '^\|\s*([A-Z]{3}-\d{3})\s*\|' | ForEach-Object {
-    $id = $_.Matches[0].Groups[1].Value; if ($defs.ContainsKey($id)) { $dupes += $id }; $defs[$id] = $f.Name } }
-$missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
-  Select-String -Path $f.FullName -Pattern '\b(MST|DAT|STO|ING|TIR|QRY|ESC|COR|CFL|MOD|API|PLG|CFG|OPS|EVL|SEC|RDM)-\d{3}\b' -AllMatches |
-    ForEach-Object { foreach ($m in $_.Matches) { if (-not $defs.ContainsKey($m.Value)) { "$($f.Name):$($_.LineNumber) $($m.Value)" } } } }
-"Defined: $($defs.Count); duplicates: $($dupes -join ', '); undefined: $(@($missing).Count)"; $missing
-```
-
+**Mechanical check** (its first lines of output): every requirement ID defined
+once, every reference defined. It must report no duplicates and `undefined: 0`.
 A reference to a range end that is not a defined ID (for example "API-103 to
 API-110" when API-103 does not exist) counts as undefined: cite defined IDs, or
 write a map range as `API 103-110`.
 
-**Map check:** the PowerShell block of spec 16 section 11.1. Every requirement ID
-must sit in exactly one map range, and the ranges of each prefix must cover 001 to
-999. It must report `problems: 0`.
+**Map check** (the rest): every requirement ID sits in exactly one map range, and
+the ranges of each prefix cover 001 to 999. It must report `problems: 0`, then the
+count per milestone.
 
-Last result, 2026-11-19: 1,859 IDs, no duplicates, `undefined: 0`; 389 ranges,
-`problems: 0`.
+Last result, 2026-11-19, with the Python script on macOS: 1,859 IDs, no duplicates,
+`undefined: 0`; 389 ranges, `problems: 0`. The PowerShell scripts used until then
+gave the same result.
 
 ## Group plan
 
@@ -202,13 +198,14 @@ re-audit.
 
 | # | Group | Questions | Earliest milestone | How to ask | Leads for research |
 |---|---|---|---|---|---|
-| 1 | Licences, provenance and distribution | 24, 14, 2, 22 | M0 (the licence gate of RDM-104) and before M1 ships | 24 and 14 together; 2 and 22 one by one (the owner supplies facts) | MPL-2.0 obligations for an unmodified dependency installed from a package index; licences of the transitive dependencies of the planned base install (Anthropic and OpenAI SDKs, `fastembed`, `onnxruntime`, `model2vec`, `tokenizers`, `httpx`); the status of model weights trained on CC BY-SA data (research 08 left it open); package-name availability on the package index; how a Claude Code plugin is listed in a marketplace; whether Claude Code installs or expects `uv` |
-| 2 | Storage and background work | 31, 13 | M0 | together | Published measurements of float16 vector storage on retrieval quality; SQLite write contention with several processes (check research 04 first) |
+| 1 | Licences, provenance, distribution and platforms | 24, 14, 2, 22, 45, 49 | M0 (the licence gate of RDM-104; the systems of RDM-102) and before M1 ships | 24 and 14 together; 2 and 22 one by one (the owner supplies facts); 45 and 49 together | MPL-2.0 obligations for an unmodified dependency installed from a package index; licences of the transitive dependencies of the planned base install (Anthropic and OpenAI SDKs, `fastembed`, `onnxruntime`, `model2vec`, `tokenizers`, `httpx`); the status of model weights trained on CC BY-SA data (research 08 left it open); package-name availability on the package index; how a Claude Code plugin is listed in a marketplace; whether Claude Code installs or expects `uv`; wheel coverage of the base install on macOS arm64 and Linux for Python 3.12 and 3.13, and the minimum macOS those wheels need (research 03's dry run covered Windows x64 on Python 3.14 only); the cores and memory of hosted CI runners for a private repository |
+| 2 | Storage and background work | 31, 13, 48 | M0 | 31 and 13 together; 48 on its own | Published measurements of float16 vector storage on retrieval quality; SQLite write contention with several processes (check research 04 first); where current macOS sync clients mount their folders, whether iCloud's Desktop and Documents sync can be detected cheaply, and the file-system type names `psutil` reports on macOS |
+| 2b | Apple Silicon runtime | 46 | M1 (hardware detection and the default embedder) | one by one | ONNX builds of Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B and their speed on Apple CPUs; the state of MLX and of torch's MPS device for embedding and reranking from Python |
 | 3 | Approvals and pre-approval | 21, 15, 16, 38, 41 (b) | M1 | 21 one by one; the rest together | How Claude Code treats a tool flagged for approval on every call, and whether a user can allow it permanently (research 06 first) |
 | 4 | Privacy, the cloud permission and security | 18, 19, 39, 43 (a) and (c), 20, 1 | M1 to M4 | 18 and 19 together; 39, 43 (a), 43 (c) and 20 together; 1 one by one | Release-signing key custody and rotation practice for a small open-source project; evidence on detecting corpus poisoning (research 05, 5.5 first); whether a process can tell a pseudo-terminal from a person; which environment variables the Anthropic and OpenAI Python SDKs read |
 | 5 | Corpora, subscriptions and configuration layers | 5, 6, 33, 43 (b) and (d) | M1 | together, two calls | None expected |
 | 6 | Tools, command line and plugin surface | 10, 17, 40, 42 (b) | M1 | together | Whether other MCP hosts support elicitation; whether Claude Code skills can stand in for slash commands (research 06 first) |
-| 7 | Ingestion | 4, 23 | M1 | together | None expected |
+| 7 | Ingestion | 4, 23, 47 | M1 | together (47 is related to 4) | None expected |
 | 8 | Query pipeline and the evidence package | 8, 9, 29, 34 | M1 and M2 | together | None expected |
 | 9 | Evaluation | 11, 12, 35 (c), 42 (a) and (c) | M1 to M3 | together | Evidence on interleaving and on noise margins for "not worse" tests (research 05 first) |
 | 10 | Conflicts and rulings | 25, 26, 27, 41 (a) | M2 | together | None expected (research 02 covers conflict types) |
@@ -271,14 +268,21 @@ hold what is already known; the re-audit adds to them.
 | 42 | 9 and 6 | open | | Spec 14 open points 10 to 12. (a) and (c) in group 9; (b) in group 6 with 10. Spec 16 notes EVL-121 (M2) cannot be tested until (b) is settled. |
 | 43 | 4 and 5 | open | | Spec 12 open points 15 to 17. (a) and (c) in group 4; (b) and (d) in group 5. (a) departs from MST-102. |
 | 44 | 11 | open | | Spec 16 open points 9, 10 and 14. Related to 30. |
+| 45 | 1 | audited | | From the macOS audit (section 3). MST-050, RDM-102, RDM-110. Related to 49. |
+| 46 | 2b | audited | | From the macOS audit (section 3). MOD-053, spec 09 section 2.1, MOD-252; option (a) needs a log entry on D-004. |
+| 47 | 7 | audited | | From the macOS audit (section 3). ING-011, ING-014; spec 01 `canonical_uri`; spec 13 import. Raised in the review of spec 03 ("Notes") and left open. Related to 4. |
+| 48 | 2 | audited | | From the macOS audit (section 3). STO-013; spec 02 open point 10 (a). |
+| 49 | 1 | open | | Follows D-044 (the reference laptop is retired). RDM-110's run by hand. Related to 45. |
 
 ## The questions
 
 The numbers are fixed: the specs cite them as "owner question N" or "kickoff
 question N", and spec 16 open point 8 lists those that move milestone content. A
-new question takes the next number (45 onward). The texts are as written during
+new question takes the next number (50 onward). The texts are as written during
 drafting and review, from 2026-11-14 to 2026-11-19: re-audit each one (step 1)
 before presenting it, and present it in your own words from the current spec.
+Questions 45 to 49 come from the audit of the move to macOS
+(`docs/prompts/macos-move-audit.md`), which holds their full options.
 
 1. **Signing key** for the community model catalog (spec 09): who holds it and
    how it rotates. Needed before the online catalog ships in M3. With it:
@@ -577,3 +581,50 @@ before presenting it, and present it in your own words from the current spec.
     (c) Before M3, spec 05 uses stand-ins for the escalation engine's state
     (the stored tier, no notices, every signal trusted). Recommendation:
     confirm all three.
+
+45. **macOS scope, and the baseline on a Mac** (MST-050, RDM-102, RDM-110).
+    MST-050 names macOS without a chip or version. RDM-110 asks for a 4-core,
+    16 GB machine with no GPU for each system, which no current Mac is, and
+    macOS 27 runs on Apple Silicon only. Options: (a) Apple Silicon only, with a
+    minimum macOS set in the M0 plan from the wheel tags; on macOS, RDM-110 runs
+    on the smallest current Mac (16 GB) at the `apple` profile, and the `cpu`
+    path is tested by forcing `hardware.profile = cpu` with 4 threads; (b) Intel
+    Macs too, at the `cpu` profile; (c) decide when the M1 plan is written.
+    Recommendation: (a).
+46. **The runtime of the `apple` profile** (MOD-053, spec 09 section 2.1,
+    MOD-252). MOD-053 says bf16 or fp16 on `apple` but names no runtime. The
+    `apple` defaults (Qwen3-Embedding-0.6B, Qwen3-Reranker-0.6B) have no runtime
+    in the base install, and the development Mac meets this first, in M1.
+    Options: (a) on `apple`, the same base runtimes as on `cpu` (ONNX Runtime on
+    the CPU); Apple GPU acceleration is researched later and offered as an extra
+    through the bake-off, which defers part of D-004 on Apple and needs a log
+    entry; (b) torch with the MPS device through the `torch` extra; (c) MLX
+    through a new extra. Recommendation: (a): one runtime path in M1,
+    wheels-only, and D-033's timing run still picks the embedder.
+47. **Source identity across machines** (ING-011, ING-014). `folder:` URIs fold
+    case on Windows only and are not Unicode-normalized. APFS is case-insensitive
+    by default and macOS may store names decomposed, so a corpus moved between
+    Windows, macOS and Linux gets new identities for paths with capitals or
+    accents, against ING-014. Options: (a) always NFC, and a per-root case rule
+    recorded when the root is created (by probing its file system) and carried
+    in exports; (b) always NFC and always fold case, with a rule for two files
+    that differ only by case; (c) keep. Recommendation: (a).
+48. **Corpus databases in synced folders on macOS** (STO-013). The folder-name
+    check misses `~/Library/CloudStorage/<Provider>-<account>` and iCloud's
+    Desktop and Documents sync, which syncs `~/Desktop` and `~/Documents` in
+    place and can evict files. Options: (a) refuse any path under
+    `~/Library/CloudStorage/` or `~/Library/Mobile Documents/`, and on macOS warn
+    without refusing for `~/Documents` and `~/Desktop`; (b) also refuse those
+    two; (c) names only, as drafted. Recommendation: (a), adding macOS type
+    names (`webdav`, the macFUSE names) to the network list, verified at M0.
+49. **The release run on a real baseline machine** (RDM-110). RDM-110 lets
+    hosted runners stand for the 4-core, 16 GB, no-GPU class, and also asks for
+    one run by hand on a real machine of that class per system before release.
+    The laptop that was that machine is retired (D-044), and no current Mac is
+    of that class (question 45). Options: (a) drop the run by hand, so the
+    hosted runners are the release check; (b) keep it, on a rented 4-core,
+    16 GB cloud machine for Windows and Linux, with macOS as question 45
+    decides; (c) keep it as written and find a machine per system at release
+    time. Recommendation: (b). An hour's rental per release is cheap, and it
+    catches first-use problems a runner cannot, such as a real host install or
+    a host started from the desktop.
