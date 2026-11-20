@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | draft |
+| Status | in review |
 | Last changed | 2026-11-16 |
 | Implements decisions | D-011, D-012, D-022, D-042; tier parts of D-033 (adaptive embedder, backfill); observes D-006, D-010, D-020, D-032, D-036, D-039 |
 | Requirement prefix | `TIR` |
@@ -507,7 +507,7 @@ Spec 09 owns the protocol; this table owns content. Inputs carry `chunk_id` or `
 
 | ID | Requirement |
 |---|---|
-| TIR-260 | Work items are created only by the jobs of TIR-114, TIR-203, 9.2 and TIR-232, after `request_consent` has approved the job (TIR-007, MOD-028); an accepted item goes through the same acceptance path as an API result. |
+| TIR-260 | Work items are created only by the jobs of TIR-114, TIR-203, 9.2 and TIR-232, after `request_consent` has approved the job (TIR-007, MOD-028); an accepted item goes through the same acceptance path as an API result. Every prompt builder of this file (7.1, 9.1, 9.2, 9.4 and the query-time steps) follows SEC-043: a chunk for which `llm_excluded(native_flags)` is true (SEC-043) is not placed in a prompt; the skip is counted with reason `injection_suspected`. |
 
 ## 11. Hooks for escalation (spec 06)
 
@@ -517,7 +517,7 @@ Spec 09 owns the protocol; this table owns content. Inputs carry `chunk_id` or `
 | TIR-271 | `build_subset(corpus, switch, source_ids, budget)` builds one asset for named sources only (a pilot) as the switch's normal job restricted to those sources, with its estimate first; retrievers then use the built part and report coverage. While the switch is off, what a pilot built is not used by live queries (MST-074). It is used by evaluation runs that turn the switch on for the run through `run_query` overrides (spec 05) and by spec 14's test-collection comparisons, and it is kept when the switch is later turned on, so the full build skips it. `lazy_promotion` runs only for a switch in `lazy` mode, so it never extends a pilot. |
 | TIR-272 | `source_hits(corpus, since)` reads, through spec 14 (EVL-046), the distinct queries per source in which the source was hit (7.2). With the query log off there are no hit counts and lazy promotion does not run. |
 | TIR-273 | `contribution_counts(corpus, since)` aggregates from the query log (spec 14) the evidence items each retriever and tier contributed, using the labels of TIR-002. |
-| TIR-274 | `drop_asset(corpus, switch)` removes an asset only on request (D-036): keyword rows, a space (STO-107), prefixes from index text, graph rows, communities, or report caches; artifacts are tombstoned, not edited. |
+| TIR-274 | `drop_asset(corpus, switch)` removes an asset only on request (D-036): keyword rows, a space (STO-107), prefixes from index text, graph rows, communities, or report caches; artifacts are tombstoned, not edited. Each drop writes the audit event `asset.drop` (OPS-097). |
 
 ## 12. Process memory and caches
 
@@ -591,10 +591,10 @@ Switch values live under `tiers.switches` by canonical name; the tier preset is 
 
 | Milestone | Delivers |
 |---|---|
-| M1 | Sections 2 to 5 except calibration: retriever interface, vocabularies (TIR-008), indexing entry point, index text, section spans, T0 `scan`, `lexical`, `dense`, `hybrid` with `rrf`, `expand`, the embed job with reuse and coverage and its `fingerprint` parameter (TIR-062), `RetrievalStats` lexical, dense and fused fields (TIR-105; spec 05 logs raw signals from M1) |
+| M1 | Sections 2 to 5 except calibration: retriever interface, vocabularies (TIR-008), indexing entry point, index text, section spans, T0 `scan`, `lexical`, `dense`, `hybrid` with `rrf`, `expand`, the embed job with reuse and coverage and its `fingerprint` parameter (TIR-062), `RetrievalStats` lexical, dense and fused fields (TIR-105; spec 05 logs raw signals from M1) |; TIR-007 for `free` and `cpu-heavy` jobs (the embed job can be `cpu-heavy`, TIR-061)
 | M2 | T2: `rerank`, `multi_phrasing` with caller phrasings only, the `RetrievalStats` rerank fields, `max_ms` (TIR-094). M2 has no LLM and no spend, so TIR-101 is not here |
 | M3 | `fusion_calibrate` and `convex` (needs spec 14 labels); backfill of a stronger embedder through the embed job into a `building` space (MOD-152, TIR-062); `source_hits` (TIR-272, delivered with EVL-046) and the embed job's use of it (5.3 step 1) |
-| M4 | T3: consent and budget conversion (TIR-007, TIR-009), prefixes (API and host-delegated), `lazy_promotion`, LLM phrasings (TIR-101), `iterative`, the query-time LLM cache |
+| M4 | T3: TIR-007 for `paid` and `delegated` jobs, budget conversion (TIR-009), prefixes (API and host-delegated), `lazy_promotion`, LLM phrasings (TIR-101), `iterative`, the query-time LLM cache |
 | M5 | T4: graph build, walk, communities with the community key (TIR-231, TIR-173), `partition_communities` (TIR-175), community pass, diagnostics, `ner` switch rebuild, stale-key rules (TIR-154) |
 | M6 | T5: extraction, merging, relation-aware walk, reports (using the M5 key), global search, follow-ups |
 

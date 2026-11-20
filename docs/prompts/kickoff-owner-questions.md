@@ -1,0 +1,579 @@
+# Kickoff: the owner's questions on the specification
+
+Use this prompt to start a new session. The specification (`docs/specs/`, 17 files)
+is written, reviewed and fixed; every file's status is `in review`. What stands
+between it and approval is 44 questions only the project owner can settle. This
+session walks the owner through them, group by group, and carries each answer into
+the decision log and the specs. Then the owner approves the specification and
+milestone M0 starts.
+
+The previous phase is recorded in `docs/prompts/kickoff-finish-specs.md` (how the
+specs were written) and `docs/prompts/review-pass-findings.md` (every review
+finding and what was done about it). Read them only when a question needs that
+history.
+
+## Start here
+
+1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md`, and the whole of
+   `docs/decisions/decision-log.md` (D-001 to D-043; the next entry is D-044). Run
+   `git status` and `git log --oneline -10`.
+2. Read the tracker below. Resume at the first group whose questions are not all
+   `carried through`. If a group is part done, resume at its first question that is
+   not `answered`.
+3. Tell the owner, in a few lines: how many groups and questions are left, that
+   each group takes one round of questions, that every answer is saved as it
+   comes, and that they can stop at any point and resume in a later session.
+4. Work through the groups in the order of the group plan, using the procedure
+   below for each.
+
+## Rules for this session
+
+- **The owner decides.** Never answer a question on the owner's behalf, and never
+  treat the drafts' current reading as decided. Until a question is answered, the
+  specs keep their current text.
+- **Always recommend.** Every question is presented with a recommendation and the
+  reasons for it, even where the owner must supply a fact (for example a name):
+  then recommend what to supply or how to decide it.
+- **Decisions are binding and append-only** (CLAUDE.md rule 1). Log decisions with
+  the `change-decision` skill: the walk-through below does its steps 1 to 3, the
+  owner's answer replaces its wait, and its steps 4 to 6 record and carry through.
+  Only log what the owner agreed to. Never edit an existing entry.
+- **Check facts yourself** (CLAUDE.md rule 4). Research is web-only. Do not install
+  anything, download models or datasets, or run benchmarks without asking first
+  and stating time and disk (rule 8).
+- **Sub-agents:** at most two in flight. `researcher` (Sonnet) for sourced research;
+  `spec-writer` (Sonnet, high effort) for a spec change too large to edit by hand;
+  `spec-reviewer` for a check after a large change. Every agent's output goes to a
+  file in the repo. After a usage limit, resume a stopped agent with a message;
+  do not start a duplicate.
+- **Commit locally** after each group, and after anything that would be costly to
+  lose. Never push. End commit messages with the attribution line the session's
+  instructions give.
+- **Privacy** (rule 10): no personal names, email addresses or local user paths in
+  committed files or in research queries. If the owner answers question 1 or 2
+  with a person's name, ask whether it may be committed before writing it.
+- **Plain language** for the owner: short sentences, no internal shorthand, IDs in
+  brackets only where they help the owner check the spec.
+
+## The walk-through, one group at a time
+
+### Step 1: re-audit each question of the group
+
+The question texts below were written while the specs were drafted and reviewed
+(2026-11-14 to 2026-11-19). The specs changed after many of them were written, so
+the text below is a lead, not the truth. For each question:
+
+1. Read every spec text the question cites, as it is now: the open point, the
+   requirements, the milestone rows of spec 16. Search the specs for the topic as
+   well, because related text may sit elsewhere.
+2. Read the decision-log entries it touches. Note whether the current spec text
+   follows a decision, reads it one way among several, or departs from it.
+3. Check whether the question is still open. A later fix may have settled it in
+   part (the tracker's audit notes list what is known). Check its overlap with the
+   other questions the notes name, and whether two questions describe the same
+   behaviour differently.
+4. List, for each realistic option, which specs and requirements would change, and
+   which milestone the change lands in.
+5. Write one line per question into the tracker's audit notes: what changed since
+   the question was written, and the status `audited`. Commit at the end of the
+   step if the group is large.
+
+### Step 2: decide whether research is warranted, and do it
+
+Research is warranted when the recommendation would otherwise rest on memory or
+assumption about something outside the repository: a licence and its obligations,
+a legal question, a price, the behaviour of Claude Code, the MCP protocol or
+another host, a package's availability, or published evidence for a method or a
+threshold. It is not warranted for a question of internal consistency, which the
+specs answer.
+
+1. Read `docs/research/` first: reports 01 to 08 may already answer it.
+2. A single fact (one licence, one documentation page) may be checked in the
+   session with a web fetch. Record the fact, its source URL and the date in the
+   tracker's audit notes, and later in the spec that uses it.
+3. A question that needs several sources, a survey or judgement goes to the
+   `researcher` agent: one brief per group, web only, generic search terms (no
+   project name), a time target of about 20 minutes, written to
+   `docs/research/NN-<topic>.md` with the next free number (09 onward). Read the
+   report before presenting.
+4. The group plan lists leads where research may be warranted. They are leads, not
+   instructions: decide during the re-audit, and add research the plan does not
+   foresee when the re-audit shows a need.
+
+### Step 3: present the group
+
+In the chat, before asking:
+
+1. One short paragraph: what the group is about and why it matters now (the
+   earliest milestone it affects).
+2. For each question, in this shape:
+   - **The question**, restated in plain words from the current spec, not copied
+     from the text below.
+   - **What the spec does now**, with the requirement or open-point references.
+   - **What the decision log says.**
+   - **Options**, two to four, each with what it changes and what it costs. Include
+     "keep the current reading" when the spec has one.
+   - **Recommendation**, always, with the reasons, the main risk, and how sure you
+     are. Name the research it rests on, if any.
+
+Then ask with the AskUserQuestion tool: at most four questions per call, two to four
+options per question, the recommended option first with "(Recommended)" in its
+label. The dialog may hide the chat text, so each question in the dialog must stand
+on its own: name the topic and the stake in the question itself. Use the option
+`preview` only to compare concrete text (a sentence, a config snippet). A question
+with sub-parts (a), (b), (c) may be asked as one question with combined options
+when the parts go together, or split into separate questions when they do not.
+Questions the group plan marks "one by one" are asked in their own call.
+
+### Step 4: record the answers at once
+
+As soon as the owner answers: set each question's tracker status to `answered`,
+write the answer in a few words, and commit the kickoff file. A usage limit must
+never lose an answer. If an answer raises a new question, add it to the end of the
+question list with the next number and the status `open`, and ask it in the
+current group if it belongs there.
+
+### Step 5: carry the group through
+
+1. Log the decisions with the `change-decision` skill (its steps 4 to 6): one entry
+   per question, or one per set of sub-parts that only make sense together. An
+   answer that confirms the drafts' reading is still a decision and is logged. A
+   pure fact with no design choice (the copyright line) needs no entry: update the
+   file it lives in.
+2. Update every affected spec: requirement text, the open point (mark it "Settled
+   by D-NNN"), the header's "Implements decisions", "Last changed", and spec 16's
+   map when a milestone moves. For a large change, dispatch `spec-writer` with the
+   decision and the list of requirements to change, and have it write a short
+   report of what it changed; merge and delete the report.
+3. Run both checks (below). Both must pass.
+4. Set the tracker status to `carried through` with the decision numbers, commit the
+   log, the specs and the kickoff together, and tell the owner in two or three
+   lines what changed.
+
+## After the last group
+
+1. Re-read the tracker: every question `carried through`, no open point in any spec
+   that names an owner question still open. Run both checks.
+2. Present a short summary: the decisions made (numbers and one line each), the
+   specs that changed, and anything left open on purpose for the milestone plans
+   (keys for spec 03's parser heuristics, M1; spec 02's platform claims, M0; the
+   measurements each spec lists under its open points).
+3. Ask the owner to approve the specification. On approval, set every status to
+   `approved` in `docs/specs/README.md` and in each file's header, commit, and
+   then run the `start-milestone` skill for M0. If the owner wants changes first,
+   make them and ask again.
+
+## The two checks
+
+Run both from the repository root after every change to a spec. Write each script
+to a scratch file and run it with
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File <script>`.
+
+**Mechanical check:** every requirement ID defined once, every reference defined.
+It must report no duplicates and `undefined: 0`.
+
+```powershell
+$defs = @{}; $dupes = @()
+foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
+  Select-String -Path $f.FullName -Pattern '^\|\s*([A-Z]{3}-\d{3})\s*\|' | ForEach-Object {
+    $id = $_.Matches[0].Groups[1].Value; if ($defs.ContainsKey($id)) { $dupes += $id }; $defs[$id] = $f.Name } }
+$missing = foreach ($f in Get-ChildItem docs/specs/[0-9]*.md) {
+  Select-String -Path $f.FullName -Pattern '\b(MST|DAT|STO|ING|TIR|QRY|ESC|COR|CFL|MOD|API|PLG|CFG|OPS|EVL|SEC|RDM)-\d{3}\b' -AllMatches |
+    ForEach-Object { foreach ($m in $_.Matches) { if (-not $defs.ContainsKey($m.Value)) { "$($f.Name):$($_.LineNumber) $($m.Value)" } } } }
+"Defined: $($defs.Count); duplicates: $($dupes -join ', '); undefined: $(@($missing).Count)"; $missing
+```
+
+A reference to a range end that is not a defined ID (for example "API-103 to
+API-110" when API-103 does not exist) counts as undefined: cite defined IDs, or
+write a map range as `API 103-110`.
+
+**Map check:** the PowerShell block of spec 16 section 11.1. Every requirement ID
+must sit in exactly one map range, and the ranges of each prefix must cover 001 to
+999. It must report `problems: 0`.
+
+Last result, 2026-11-19: 1,859 IDs, no duplicates, `undefined: 0`; 389 ranges,
+`problems: 0`.
+
+## Group plan
+
+Ordered by the earliest milestone each group affects, so the answers M0 needs come
+first. "Leads" are places where research may be warranted; decide during the
+re-audit.
+
+| # | Group | Questions | Earliest milestone | How to ask | Leads for research |
+|---|---|---|---|---|---|
+| 1 | Licences, provenance and distribution | 24, 14, 2, 22 | M0 (the licence gate of RDM-104) and before M1 ships | 24 and 14 together; 2 and 22 one by one (the owner supplies facts) | MPL-2.0 obligations for an unmodified dependency installed from a package index; licences of the transitive dependencies of the planned base install (Anthropic and OpenAI SDKs, `fastembed`, `onnxruntime`, `model2vec`, `tokenizers`, `httpx`); the status of model weights trained on CC BY-SA data (research 08 left it open); package-name availability on the package index; how a Claude Code plugin is listed in a marketplace; whether Claude Code installs or expects `uv` |
+| 2 | Storage and background work | 31, 13 | M0 | together | Published measurements of float16 vector storage on retrieval quality; SQLite write contention with several processes (check research 04 first) |
+| 3 | Approvals and pre-approval | 21, 15, 16, 38, 41 (b) | M1 | 21 one by one; the rest together | How Claude Code treats a tool flagged for approval on every call, and whether a user can allow it permanently (research 06 first) |
+| 4 | Privacy, the cloud permission and security | 18, 19, 39, 43 (a) and (c), 20, 1 | M1 to M4 | 18 and 19 together; 39, 43 (a), 43 (c) and 20 together; 1 one by one | Release-signing key custody and rotation practice for a small open-source project; evidence on detecting corpus poisoning (research 05, 5.5 first); whether a process can tell a pseudo-terminal from a person; which environment variables the Anthropic and OpenAI Python SDKs read |
+| 5 | Corpora, subscriptions and configuration layers | 5, 6, 33, 43 (b) and (d) | M1 | together, two calls | None expected |
+| 6 | Tools, command line and plugin surface | 10, 17, 40, 42 (b) | M1 | together | Whether other MCP hosts support elicitation; whether Claude Code skills can stand in for slash commands (research 06 first) |
+| 7 | Ingestion | 4, 23 | M1 | together | None expected |
+| 8 | Query pipeline and the evidence package | 8, 9, 29, 34 | M1 and M2 | together | None expected |
+| 9 | Evaluation | 11, 12, 35 (c), 42 (a) and (c) | M1 to M3 | together | Evidence on interleaving and on noise margins for "not worse" tests (research 05 first) |
+| 10 | Conflicts and rulings | 25, 26, 27, 41 (a) | M2 | together | None expected (research 02 covers conflict types) |
+| 11 | Tiers, escalation and roadmap placement | 30, 44, 7, 28, 35 (a) and (b) | M2 to M5 | 30 and 44 together; 7, 28 and 35 together | None expected (research 05 covers escalation) |
+| 12 | Models | 3, 37 | M3 and M4 | together | None expected |
+| 13 | Consent and spending | 32, 36 | M4 | together | None expected |
+
+Questions 35, 41, 42 and 43 have sub-parts in different groups: each part is asked,
+answered and logged in its own group, and the tracker marks the question
+`carried through` when every part is.
+
+## Tracker
+
+Status values: `open`, `audited`, `answered`, `carried through`. The audit notes
+hold what is already known; the re-audit adds to them.
+
+| Q | Group | Status | Answer and decision | Audit notes |
+|---|---|---|---|---|
+| 1 | 4 | open | | Spec 15 open point 6 and spec 09 open point 4. Needed before the online catalog ships (M3). |
+| 2 | 1 | open | | The line sits in `NOTICE` at the repository root ("The RetrellysRAG authors"). No spec text depends on it. |
+| 3 | 12 | open | | Written early. `query_assist` now exists in master section 7; MOD-034 says it cannot go to host-delegated work. Check what is still undecided. |
+| 4 | 7 | open | | ING-011, ING-014. Check whether spec 03 still lists it as open. |
+| 5 | 5 | open | | COR-122. |
+| 6 | 5 | open | | Says the cloud permission resets to `unset` on import; question 33 (c) says an import that replaces a corpus keeps it. Check COR-064, OPS-134 and spec 15 section 9 and make the two agree before asking. |
+| 7 | 11 | open | | Spec 06 open point 6. Related to 28 and 35. |
+| 8 | 8 | open | | Spec 05 open point 5. Related to 34 (b) and 9. |
+| 9 | 8 | open | | Spec 05 open point 6. Related to 34 (c). Spec 16 open point 8 places it in M1 (QRY-071, QRY-080). |
+| 10 | 6 | open | | Spec 13 open point 9. 42 (b) adds a dataset-fetch command to this list; 40 (b) concerns skills as slash commands. |
+| 11 | 9 | open | | EVL-095. The question says M3; spec 16 open point 8 puts the margin in M1 (EVL-095) and its use in M3 (MOD-158). |
+| 12 | 9 | open | | Spec 14 section 4.3. EVL-054 (the interleaving hook for spec 05) was added after the question; related to 35 (c). |
+| 13 | 2 | open | | STO-100. |
+| 14 | 1 | open | | Spec 09 section 2.1 and open point 1; research 08. Related to 24. |
+| 15 | 3 | open | | Spec 10 open points 1 and 4; re-read API-090 to API-098 as revised on 2026-11-18. |
+| 16 | 3 | open | | Spec 10 open point 6; spec 11 open point 6 (a scout run of 20 drafts asks 20 times). |
+| 17 | 6 | open | | Spec 10 open point 10; spec 11 open point 3. |
+| 18 | 4 | open | | Spec 15 open point 1. |
+| 19 | 4 | open | | Spec 15 open point 2. `privacy.cloud_policy` (SEC-178) is M4 in spec 16. |
+| 20 | 4 | open | | Spec 15 open point 10. Not planned in spec 16 until decided. |
+| 21 | 3 | open | | Written before the review. MST-134 now lists more that a pre-approval never covers (the cloud permission, exports of flagged originals or of text with secrets, `config` writes, `ruling_save`, `ruling_revoke`); re-read MST-134, OPS-087, SEC-198 and CFG-204 and restate the question. |
+| 22 | 1 | open | | Spec 11 open points 5, 8 and 14 (first-start build, distribution, a second environment for the CLI). Needed before M1 ships. |
+| 23 | 7 | open | | Spec 03 open point 3. |
+| 24 | 1 | open | | Spec 03 open point 1, spec 15 open point 13, MOD-252. Covers `certifi` (required by `httpx`) and `tqdm` (required by `fastembed`, MPL-2.0 and MIT, checked 2026-11-18). Blocks the M0 licence gate (RDM-104) as written. |
+| 25 | 10 | open | | Spec 08 open point 7. |
+| 26 | 10 | open | | Spec 08 open point 8. Related to 43 (b), a project file loosening `strict`. |
+| 27 | 10 | open | | Master open point 1; spec 08 open point 9. |
+| 28 | 11 | open | | Master open point 2; spec 06. Related to 7 and 35. |
+| 29 | 8 | open | | Master open point 3. |
+| 30 | 11 | open | | Spec 16 open point 4. Related to 44. |
+| 31 | 2 | open | | Spec 02 open point 11. The lease design is M0. |
+| 32 | 13 | open | | Spec 04 open point 11. Related to 36. |
+| 33 | 5 | open | | Spec 07 open points 10 and 11. (b) is followed by spec 10 (API-124) until decided. See the note on 6. |
+| 34 | 8 | open | | Spec 05 open points 10 and 12. (d) raising `conflicts.top_n` to 12 has not been applied. |
+| 35 | 11 and 9 | open | | Spec 06 open points 13 and 14. (a) and (b) in group 11; (c), trial evidence at 5 % sampling, in group 9 with 11, 12 and 42. |
+| 36 | 13 | open | | Spec 09 open point 5. Option (b) needs a master spec change (section 6.3). |
+| 37 | 12 | open | | Spec 09 open points 6 and 7. |
+| 38 | 3 | open | | Spec 10 open point 19. OPS-085 now separates agents from the CLI and the session-start hook, which see every request. |
+| 39 | 4 | open | | Spec 15 open point 14; spec 11 PLG-323. |
+| 40 | 6 | open | | Spec 11 open point 19. |
+| 41 | 10 and 3 | open | | Spec 13 open points 12 and 13. (a) in group 10; (b) in group 3. |
+| 42 | 9 and 6 | open | | Spec 14 open points 10 to 12. (a) and (c) in group 9; (b) in group 6 with 10. Spec 16 notes EVL-121 (M2) cannot be tested until (b) is settled. |
+| 43 | 4 and 5 | open | | Spec 12 open points 15 to 17. (a) and (c) in group 4; (b) and (d) in group 5. (a) departs from MST-102. |
+| 44 | 11 | open | | Spec 16 open points 9, 10 and 14. Related to 30. |
+
+## The questions
+
+The numbers are fixed: the specs cite them as "owner question N" or "kickoff
+question N", and spec 16 open point 8 lists those that move milestone content. A
+new question takes the next number (45 onward). The texts are as written during
+drafting and review, from 2026-11-14 to 2026-11-19: re-audit each one (step 1)
+before presenting it, and present it in your own words from the current spec.
+
+1. **Signing key** for the community model catalog (spec 09): who holds it and
+   how it rotates. Needed before the online catalog ships in M3. With it:
+   whether releases are signed and published with trusted publishing (spec 15
+   open point 6, SEC-306).
+2. **Copyright line** in `NOTICE` ("The RetrellysRAG authors"): confirm or
+   replace.
+3. **A new model role, `query_assist`** (master section 7; spec 04). Short LLM
+   calls inside a query (phrasings, hop queries, sub-queries, relevance tests,
+   report ratings, follow-up questions) fit no existing role. Running them under
+   `summarize` would put 50 relevance tests on the low-volume model. The drafts
+   add the role with the high-volume model as default, in line with D-035.
+4. **How folder and file sources are identified** (spec 03, ING-011, ING-014).
+   By the root's name and the path relative to the root, so identifiers survive
+   a moved folder or an import on another machine. The cost: every folder and
+   file root has a name, and a file under two roots belongs to the root
+   declared first.
+5. **Trust cap by layer** (spec 07, COR-122). Session and project layers can
+   lower a corpus's trust tier but not raise it, so a repository file or an
+   injected instruction cannot steer conflict resolution. D-024 has no such
+   limit.
+6. **Spec 07 choices:** the cloud permission is machine-local and resets to
+   `unset` on import; access rules are changed only through `config` or the
+   CLI; a renamed corpus keeps its old name as an alias; a corpus belongs to at
+   most one linked group.
+7. **Per-corpus escalation "in either direction"** (spec 06 open point 6).
+   D-010 allows a corpus to be made more automatic than the default; the master
+   spec's modes only go as far as the default or less. Is a mode wanted that
+   builds costly tiers without asking, within a budget, or do standing budgets
+   (spec 13) cover it?
+8. **What `deep` means** (spec 05 open point 5). A deeper step still needs a
+   weak-result signal at `deep`, so a deep query with strong results runs
+   nothing extra unless the caller names steps. Alternative: `deep` always runs
+   the step the shape calls for.
+9. **Weak-result signals at T1** (spec 05 open point 6). Signals start at T2,
+   so a T1 corpus never goes deeper on its own; raw values are still logged so
+   the 100-query warm-up starts early.
+10. **Operations with no MCP tool** (spec 13 open point 9): the near-duplicate
+    report, the audit trail, the spend report, cache clean-up, restoring an
+    original, removing all data, and defining a named profile (spec 07,
+    section 10). CLI only. Should agents run any of them?
+11. **Noise margin** for "not significantly worse" (spec 14, EVL-095). The
+    draft uses 0.02, which needs about 860 test queries; on an ordinary golden
+    set the embedder swap check (MOD-158) will rarely pass. 0.05 needs about
+    140. Recommendation: 0.05.
+12. **Interleaving** (spec 14, section 4.3). The most sample-efficient tier
+    comparison, but it changes the list the caller receives on sampled queries.
+    No decision asks for it; the draft has it off by default. Keep or remove?
+13. **Vectors at half precision in SQLite** (spec 02, STO-100). Halves database
+    size; the search file stays float32. Confirm, or make float32 the default.
+14. **Share-alike training data** of the default `nli` model (SNLI, CC BY-SA
+    4.0; research 08, section 3). Whether share-alike reaches trained weights is
+    a legal question. The catalog discloses it (D-034). Raise it with the legal
+    review the IP register already recommends.
+
+15. **Approval rules in the tool catalog** (spec 10 open points 1 and 4).
+    MST-131 now says a tool whose rule is conditional carries no host approval
+    flag, because the flag would also gate its reads; the server confirms the
+    gated action itself. D-038 says tools that delete need approval on every
+    call, yet the catalog gives none to `snapshot` `delete`, `export_corpus`
+    `overwrite`, removals by `sync` and `link_groups` `unlink`. The drafts
+    follow the catalog. Recommendation: gate `snapshot` `delete` and
+    `export_corpus` `overwrite`; leave `sync` (it has the mass-removal guard)
+    and `unlink` (it deletes nothing). The same holds on the spend side (D-026,
+    D-038 "spend money"): `model_bakeoff`, `eval_run`, `golden_add` and
+    `corpus_configure` carry no host flag, because only some of their calls
+    spend; the server asks for consent through elicitation before a paid run
+    or a spend key. Confirm that this meets D-026 and D-038, or mark the whole
+    tools "yes" and accept a question on their free calls too.
+16. **`model_assign` asks on every call** (spec 10 open point 6), so storing a
+    scout draft or running a gate asks too, though neither assigns, downloads
+    or spends. Recommendation: make its rule conditional, with approval for
+    `assign`, the embedder switch, `rollback` and `download` only.
+17. **Host-delegated work needs the `admin` toolset** (spec 10 open point 10).
+    `work_next` and `work_submit` are `admin` tools, so a session must enable
+    all of `admin` for its enrichment subagent. Options: (a) as drafted, the
+    setup prompt offers `admin` and delegated work says it needs it; (b) a
+    third toolset holding only the two work tools, which departs from D-038's
+    two toolsets; (c) the Claude Code plugin enables `admin` by default, since
+    Claude Code defers tool loading. Recommendation: (b).
+18. **What the cloud permission covers** (spec 15 open point 1). D-039 speaks
+    of a corpus's text. The draft applies the permission to all corpus content,
+    figure images included. A call that sends only the query is refused for a
+    `local_only` corpus and is not asked about for an `unset` one.
+19. **Two additions beyond D-039** (spec 15 open point 2). `retrellys approve
+    --deny` on a cloud-permission request records `local_only`, so the
+    question is not asked again each session. A new setting
+    `privacy.cloud_policy = never` treats every corpus as `local_only`.
+20. **Poisoning anomaly flag** (spec 15 open point 10). Research 05 (5.5)
+    proposes flagging a new document that nearly duplicates the top results of
+    a high-traffic query. No spec carries it. Add it, or leave it out?
+21. **Pre-approving destructive tools** (MST-134, OPS-034). A user can name any
+    tool in `data.approvals.preapproved_tools`, a destructive one included,
+    and it then acts without a question (audited, and shown by `status`). The
+    cloud permission and exports of flagged originals are never covered.
+    Alternative: destructive tools can never be pre-approved. Already fixed on
+    the strength of D-021: `ruling_save` and `ruling_revoke` can never be
+    pre-approved (MST-134, CFL-140).
+
+22. **Distribution** (spec 11 open point 8). The package index and package
+    name, how the plugin is listed in a marketplace, and whether the launcher
+    may assume `uv` is installed. Needed before M1 ships.
+
+23. **Three readings of D-037 in spec 03** (its open point 3). (a) D-037 lists
+    scan before parse; the scan needs text, so it runs after parsing. (b) D-037
+    calls the table summary a chunk; D-020 says generated text is never source
+    text, so the summary is a derived artifact that is indexed like a chunk
+    (MST-066). (c) D-037 turns `tables` on when a layout parser is installed;
+    spec 03 turns it on for every format that carries table structure and needs
+    layout analysis only for PDF. Confirm, or amend D-037.
+24. **An MPL-2.0 dependency** (spec 03 open point 1). `httpx` (BSD-3-Clause)
+    requires `certifi`, which is MPL-2.0; both were checked on 2026-11-16. The
+    Anthropic and OpenAI SDKs depend on `httpx`, so `certifi` cannot be avoided
+    while those SDKs are used (D-035). `fastembed` (Apache-2.0) requires
+    `tqdm`, which is MPL-2.0 and MIT (checked 2026-11-18), so the same
+    question covers it. D-009 allows MIT, Apache and BSD for
+    bundled dependencies, and ING-122 keeps MPL-2.0 packages out. Recommendation:
+    allow MPL-2.0 for a named, unmodified dependency that is installed and not
+    vendored, since its copyleft covers only changed MPL files; record it as a
+    decision.
+
+25. **When a ruling expires** (spec 08 open point 7). D-021: rulings are "tied
+    to content hashes (expire when a source changes)". Spec 08 reads the hash
+    as the passage's: a ruling lapses when a member passage's text changes or
+    its source is removed, and survives an edit elsewhere in the document.
+    Alternative: any new version of a member's source lapses the ruling.
+    Recommendation: keep the passage reading; the other makes every ruling on
+    a living document lapse at its next edit.
+26. **`resolution = strict`** (spec 08 open point 8). D-013 keeps every losing
+    claim in the results and rejects "resolve and hide losers"; D-015 says a
+    trust tier never removes the lower-trust claim. `strict` takes losing
+    claims out of the ranked evidence and lists them in the conflict record's
+    `withheld` field with address, reason and a quote. It is never the
+    built-in default. Options: (a) keep as drafted; (b) keep, but claims that
+    lost only on trust tier stay in the ranked evidence; (c) drop `strict`.
+    Recommendation: (a), recorded as a decision, since the loser stays in the
+    package and the caller asked for it.
+27. **An eighth conflict type, `intra_document`** (master open point 1; spec
+    08 open point 9). D-021 lists seven. The drafts add a type for a
+    contradiction inside one source version: no policy picks a side, and the
+    user is told the document contradicts itself. Recommendation: keep it and
+    record it as a decision.
+28. **T4 escalates automatically, with notice** (master open point 2;
+    ESC-081). D-010 makes tiers that need heavy indexing wait for approval.
+    The T4 build is `cpu-heavy` and free of charge; the drafts start it as a
+    trial with a notice and a time estimate, and the user may defer or cancel
+    it. Options: (a) as drafted; (b) T4 always waits for consent, like T3 and
+    T5; (c) automatic when the estimate is under a time bar, consent above
+    it. Recommendation: (c), which keeps free upgrades frictionless and rules
+    out a surprise build of hours, the two aims D-010 states.
+29. **Contributing tier per item** (master open point 3). D-036 says the
+    response reports which tier contributed each item. The compact form gives
+    the tier per corpus and each item names its corpus; the per-item
+    contributing tier is in the expanded form only, to keep the compact form
+    small (MST-085). Recommendation: keep; confirm.
+
+30. **T0 in the first release** (spec 16 open point 4). D-011 says T0 is
+    available but not the default. In the drafts a new corpus is T1 and only
+    `tier_set`, which arrives in M2, changes the tier, so the first release
+    (M1) builds and tests T0 but no user can select it. Options: (a) as
+    drafted, T0 selectable from M2; (b) a `tier` parameter on `corpus_create`
+    limited to T0 and T1, so M1 offers T0. Recommendation: (a); M1 is already
+    the largest milestone and D-041 names it "Tier 1 end to end".
+
+31. **One worker per corpus, and heavy jobs across corpora** (spec 02 open
+    point 11). D-029 says one process is elected to run background jobs.
+    The drafts elect one worker per corpus (MST-032), so a machine with
+    several corpora can run one `cpu-heavy` job per corpus at once, with no
+    cap on the 4-core baseline. Options: (a) one lease for the whole data
+    home; (b) per-corpus leases plus a machine-wide limit on concurrent
+    `cpu-heavy` jobs (a new key, default 1); (c) as drafted, no limit.
+    Recommendation: (b), recorded as a decision that refines D-029.
+
+32. **Consent for eager builds at ingestion** (spec 04 open point 11). When a
+    paid switch is set to `eager`, each ingestion batch hands new chunks to a
+    paid job. A standing budget covers lazy work only (OPS-037, OPS-038), so
+    every batch asks for consent. Options: (a) as drafted; (b) approving an
+    eager switch carries a standing approval, within a budget, for chunks
+    added later. Recommendation: (b), with the budget cap of OPS-036.
+
+33. **Small confirmations from spec 07** (its open points 10 and 11). (a) A
+    bad weight or trust tier stored in a project file, profile or default
+    takes the default value with a notice; the entry is not skipped. (b)
+    `corpus_create` with the id of a corpus hidden by an access rule answers
+    `COR_ID_EXISTS`, which confirms the corpus exists; accepted because
+    access rules are a guard against mistakes, not a security boundary.
+    (c) An import that replaces a corpus keeps its cloud permission; an
+    import that creates one starts at `unset`. Recommendation: confirm all
+    three.
+
+34. **Confirmations from spec 05** (its open points 10 and 12, and QRY-080).
+    (a) The minimum share per corpus (D-015) is applied in the rerank pool,
+    so at T0, T1 and depth `fast`, where nothing is reranked, there is no
+    pool and no floor; the alternative reorders a fused list against D-032.
+    (b) The conflict judge spends from the per-query ceiling under its own
+    consent (CFL-043), not from the step allowance, so a corpus's standing
+    consent works at depth `auto`. (c) With weak-result signals off,
+    confidence is `strong` or `none` only. (d) `conflicts.top_n` is 10 while
+    a first page considers up to 12 candidates (8 plus slack 4), so two may
+    go unanalysed; raising the default to 12 fixes it. Recommendation:
+    confirm (a) to (c) and make the change in (d).
+
+35. **Escalation: what approvals cover, and trial evidence** (spec 06 open
+    points 13 and 14). (a) Approving a lazy change to T3 or T5 writes the
+    tier and nothing more; each later lazy job asks again unless a standing
+    budget exists. The alternative lets the approval screen create a
+    standing budget in the same step. (b) With a local model, T3 or T5 is
+    `cpu-heavy` and the `tier_set` approval itself is the consent. (c) At
+    5 % shadow sampling a trial needs about 600 queries for 30 informative
+    comparisons, so many trials end `unproven`; options are to leave it,
+    raise sampling to 10 % during a trial, or lengthen the trial.
+    Recommendation: (a) and (b) as drafted; for (c) leave it and revisit
+    after the first calibration in M3.
+
+36. **A long local bulk run starts unasked** (spec 09 open point 5). Master
+    6.3 makes a local run `cpu-heavy`: the user is told with an estimate and
+    may defer, but is not asked. On the `cpu` profile a local LLM bulk run
+    can take days (MOD-004). Options: (a) keep master 6.3; (b) add to master
+    6.3 that a `cpu-heavy` estimate above a stated time asks first; (c)
+    refuse local bulk runs on `cpu`, against D-033's "does not refuse".
+    Recommendation: (b), with the time as a `[CAL]` key.
+
+37. **Two readings in spec 09** (its open points 6 and 7). (a) With
+    `models.embed.backfill = upgrade` a stronger embedder is built in the
+    background and swapped in when its check passes, the written setting
+    counting as the approval D-028 (5) asks for (audited). Alternatives:
+    remove `upgrade`, or let `upgrade` build and make the swap a pending
+    approval. (b) `vision` cannot go to host-delegated work, because a work
+    item carries text only. Recommendation: confirm both.
+
+38. **Approval requests shown per agent** (spec 10 open point 19). OPS-085
+    shows each agent only its own pending approval requests in `status`,
+    while API-004 and COR-103 say identity never affects access. Spec 10
+    treats OPS-085 as a view filter, not an access rule, because identity
+    is self-reported. Options: (a) keep it; (b) show every request to every
+    agent. Recommendation: (a), since it limits what a confused agent sees.
+    Spec 10 also follows the recommendation of question 33 (b) for a hidden
+    id through `corpus_create` (API-124).
+
+39. **The CLI envelope at a pseudo-terminal** (spec 15 open point 14; spec
+    11 PLG-323). The CLI wraps document text in the envelope when its output
+    is not a terminal or `--json` is given. An agent that runs the CLI
+    through a pseudo-terminal looks like a person and gets unwrapped text.
+    Options: (a) a key `privacy.cli.envelope` (`auto` default, `always`);
+    (b) always wrap, markers visible to a person; (c) accept the limit.
+    Recommendation: (a).
+
+40. **Readings of D-001 and D-038 in spec 11** (its open point 19). (a) The
+    setup prompts `toolsets`, `profile` and `extras` go beyond D-038's list
+    (data home, API key, default provider). (b) Skills serve as D-001's slash
+    commands; the plugin has no `commands/` directory. (c) The setup skill
+    cannot set the data home itself: `data.home` needs a terminal (CFG-203,
+    CFG-205), so the skill shows the command and the user runs it.
+    Recommendation: confirm all three.
+
+41. **Two points from spec 13** (its open points 12 and 13). (a) Imported
+    rulings and D-021: a bundle carries its corpus-scope rulings (CFL-137),
+    while D-021 says a ruling is saved only with explicit approval. Options:
+    the import call stands for approval; rulings arrive as proposals, each
+    needing `ruling_save`; or one confirmation of the whole set at import,
+    showing the count. (b) A denied approval cancels the waiting job; an
+    expired one leaves it paused, and `resume` asks again. Recommendation:
+    (a) one confirmation of the whole set; (b) as written.
+
+42. **Three points from spec 14** (its open points 10 to 12). (a) Past its
+    approved cost an evaluation run stops and labels its results partial,
+    while a bake-off pauses and asks again (OPS-033, MOD-141). (b) A listed
+    dataset is fetched by a CLI command only, with its manifest shipped
+    beside `security/endpoints.toml`; this adds one to the operations with
+    no MCP tool (question 10). (c) A host-delegated judge is identified by
+    its self-reported model name, flagged `self_reported`. Recommendation:
+    confirm all three.
+
+43. **Points from spec 12** (its open points 15 to 17). (a) While
+    `config.toml` cannot be read, the restrictive keys are held at their
+    strict values (fail closed). For access rules that means `search`
+    refuses until the file parses, which departs from MST-102 ("a
+    configuration problem never fails a query"); the alternative keeps a
+    copy of the rules in `registry.db`. (b) A project file's
+    `conflicts.resolution` can loosen a corpus's `strict`; options: keep
+    spec 07's rule, apply the project value only when the corpus layer has
+    none, or let it only tighten. (c) The Anthropic SDK reads its own
+    environment, including a base-URL variable that could redirect calls;
+    the adapter can set the endpoint itself so the variable has no effect.
+    (d) Confirm: a running process keeps the last valid restrictive values;
+    enabling a consent key through `config` uses one prompt for both the
+    write approval and the consent. Recommendation: (a) refuse now, keep a
+    copy later if broken files prove common; (b) project value only when the
+    corpus layer has none; (c) the adapter sets the endpoint; (d) confirm.
+
+44. **Milestone placements from the roadmap review** (spec 16 open points 9,
+    10 and 14). (a) The optional corpus-card summary (COR-087) arrives in M6
+    with the `summarize` role, not M4; the alternative gives `summarize` to
+    M4 with the API providers. (b) The authority class at ingestion
+    (ING-180) arrives in M2 with conflict resolution; in M1 it is unset.
+    (c) Before M3, spec 05 uses stand-ins for the escalation engine's state
+    (the stored tier, no notices, every signal trusted). Recommendation:
+    confirm all three.

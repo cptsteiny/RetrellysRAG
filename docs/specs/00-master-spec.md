@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | draft |
+| Status | in review |
 | Last changed | 2026-11-16 |
 | Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
@@ -611,7 +611,7 @@ requirement in exactly one of them.
 ## Open points
 
 Each is a question for the project owner; the number is the question's in
-`docs/prompts/kickoff-finish-specs.md`.
+`docs/prompts/kickoff-owner-questions.md`.
 
 1. **An eighth conflict type.** D-021 lists seven conflict types. Section 8.4 adds `intra_document`, a contradiction inside one source version (research 02, type C7), which no decision records (question 27).
 2. **T4 escalates automatically.** D-010 makes tiers that need heavy indexing wait for approval. Section 6.1 lets T4, whose build is `cpu-heavy`, start as a trial with a notice and an estimate that the user may defer (ESC-081) (question 28).

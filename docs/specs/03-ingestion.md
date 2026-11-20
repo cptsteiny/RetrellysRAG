@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | draft |
+| Status | in review |
 | Last changed | 2026-11-16 |
 | Implements decisions | D-006, D-030, D-037; ingestion parts of D-016, D-017, D-020, D-032 |
 | Requirement prefix | `ING` |
@@ -23,7 +23,7 @@ Nine steps (D-037) run per document as background jobs (MST-035): 1 discover (se
 | ING-003 | Steps 3 to 7 commit in one transaction per document together with the keyword rows of step 8 (DAT-160). A reader never sees chunks without keyword rows, or a `current` version without chunks. |
 | ING-004 | Outputs that cost model calls (figure descriptions, OCR text) are cached keyed by input hash and processing fingerprint, so a resumed or repeated document does not pay twice. |
 | ING-005 | Ingestion reads and writes only its own corpus (D-032). The same file in two corpora is ingested twice, independently, with its own `source_id` and its own originals (DAT-051). |
-| ING-006 | Chunk size is counted with the corpus's fixed sizing tokenizer (MST-127, `ingest.chunk.tokenizer`), set when the corpus is created (MOD-075). The embedder is picked by spec 09's `pick_embedder` once the first ingestion has sized the corpus, after the discover step (MOD-070). A later embedding switch does not change chunk boundaries; the notice `MOD_EMBED_TRUNCATION` is raised when the new model's input limit is below `ingest.chunk.max_tokens` (MOD-154). |
+| ING-006 | Chunk size is counted with the corpus's fixed sizing tokenizer (MST-127, `ingest.chunk.tokenizer`), set when the corpus is created (MOD-075). The embedder is picked by spec 09's `pick_embedder` once the first ingestion has sized the corpus, after the discover step (MOD-070). A later embedding switch does not change chunk boundaries; the notice `MOD_EMBED_TRUNCATION` is raised when the share of truncated chunks passes `models.embed.truncation_warn_pct` (MOD-154). |
 
 ## 3. Sources
 
@@ -108,7 +108,7 @@ What each class triggers: `added`, a new source and version through steps 2 to 9
 | ID | Requirement |
 |---|---|
 | ING-070 | Only `http` and `https` are fetched, only during an `ingest` or `sync` job for a declared URL source, never during a query or verification (DAT-212). |
-| ING-071 | Limits: `ingest.url.max_redirects` (5 `[CAL]`); body size `ingest.url.max_bytes` (50 MiB `[CAL]`), enforced while streaming; connect timeout 10 s and read timeout 30 s `[CAL]`. Loopback, private and link-local addresses are refused, including as redirect targets, unless `ingest.url.allow_private`. |
+| ING-071 | Limits: `ingest.url.max_redirects` (5 `[CAL]`); body size `ingest.url.max_bytes` (50 MiB `[CAL]`), enforced while streaming; connect timeout 10 s and read timeout 30 s `[CAL]`. Loopback, private and link-local addresses are refused, including as redirect targets, unless `ingest.url.allow_private`. `ingest.url.allow_private` is a security key (SEC-144): written only by `config` or the CLI. |
 | ING-072 | The origin record keeps requested URL, final URL, retrieval time, HTTP status, content type, ETag and Last-Modified, with user-info removed (DAT-034, DAT-036). `source_modified_at` is Last-Modified when present. |
 | ING-073 | Format comes from the content type, then the URL extension, then sniffing. `application/octet-stream` and unknown types are sniffed. A type with no parser fails with `ING_URL_CONTENT_TYPE`. |
 | ING-074 | HTML is stored as fetched and parsed by the HTML parser. No script runs and no sub-resource is fetched. |
@@ -122,7 +122,7 @@ What each class triggers: `added`, a new source and version through steps 2 to 9
 | ID | Requirement |
 |---|---|
 | ING-080 | A git root lists files with `git ls-files -z`: tracked files only by default, plus untracked non-ignored files when `include_untracked`. Submodule contents are not read. Content is read from the working-tree file, not a git object. |
-| ING-081 | Only read-only git commands run (`ls-files`, `rev-parse`, `log`, `status`, `config --get`, `describe`), with `GIT_TERMINAL_PROMPT=0` and `--no-optional-locks`. Never fetch, pull, checkout or any writing command. |
+| ING-081 | Only read-only git commands run (`ls-files`, `rev-parse`, `log`, `status`, `config --get`, `describe`), with `GIT_TERMINAL_PROMPT=0` and `--no-optional-locks`. Never fetch, pull, checkout or any writing command. Every `git` call also carries the flags of SEC-093. |
 | ING-082 | The origin record holds remote URL, `HEAD` commit (one per run), branch, repository-relative path and `vcs_dirty` (DAT-035), true for files `git status --porcelain -z` lists as modified. |
 | ING-084 | Without `git` on `PATH` a git root fails `ING_GIT_UNAVAILABLE`; a plain folder still works (ING-015). |
 | ING-085 | File dates come from one `git log --name-only` pass over at most `ingest.git.max_history_commits` (20,000 `[CAL]`) commits, not one call per file. Renames are not followed. |
@@ -145,7 +145,7 @@ Detection rules, the mask and the injection check belong to spec 15. This spec c
 | ING-092 | In `report` and `mask` the version's `original_has_secret` is set when any finding exists; the original is stored byte for byte (MST-125, DAT-059). |
 | ING-093 | In `skip` mode, if the file was a current source, the previous version stays current and the document is reported `skipped_secret`. The skip is recorded with the file's content hash and the rule-set version, so later syncs skip the file again without parsing it until either changes (as ING-046). |
 | ING-094 | Each finding is stored with its version as a secret-finding row, and the version records the scan mode and the rule-set version (DAT-060); no value is stored. In `skip` mode no version exists, so findings appear in the run report only. The run report counts findings per rule and per document. A scan failure sends that document to the dead-letter list rather than storing unscanned text. |
-| ING-095 | Hidden content is dropped at parse and counted: HTML `script`, `style`, comments, and elements with `hidden` or inline `display:none` or `visibility:hidden`; Word runs marked hidden. A chunk is affected when its span holds the place where content was dropped; affected chunks carry `native.flags = ["hidden_text_dropped"]`. Spec 15's injection check runs on each chunk's text in step 10, when chunks are formed (SEC-040). Where it returns a finding, the chunk gets `injection_suspected` in `native.flags` and the matching rule identifiers in `native.injection_rules` (SEC-040). Plain-text formats are never altered (DAT-126). |
+| ING-095 | Hidden content is dropped at parse and counted: HTML `script`, `style`, comments, and elements with `hidden` or inline `display:none` or `visibility:hidden`; Word runs marked hidden. A chunk is affected when its span holds the place where content was dropped; affected chunks carry `native.flags = ["hidden_text_dropped"]`. Spec 15's injection check runs on each chunk's text in step 10, when chunks are formed (SEC-040). Where `injection_check` returns `suspected` true (SEC-040), the chunk gets `injection_suspected` in `native.flags` and the matching rule identifiers in `native.injection_rules` (SEC-040). Plain-text formats are never altered (DAT-126). |
 
 ## 8. Parsing
 
@@ -156,7 +156,7 @@ Detection rules, the mask and the injection check belong to spec 15. This spec c
 | ING-100 | A registry maps a `format_id` (`pdf`, `docx`, `pptx`, `xlsx`, `html`, `markdown`, `epub`, `rtf`, `eml`, `msg`, `ipynb`, `csv`, `json`, `yaml`, `xml`, `text`, `code:<language>`, `image`) to a parser. An entry declares extensions, sniff rule, parser name and version, capabilities (`has_page`, `has_regions`, `has_char_offsets`, `has_tables`, `has_headings`) and the providing extra. |
 | ING-101 | Parsers implement one `Protocol`: `parse(bytes, options) -> ParseResult` holding `blocks`, optional `text`, document metadata (title, author, raw date candidates, page count), capabilities used and warnings. Extras register through Python entry points. Callers never see a third-party type (MST-041). |
 | ING-102 | When an extra provides a parser for a format and its corpus switch is on (for example `ingest.layout.enabled` for `pdf`), it replaces the base parser for that format. A corpus can pin a parser per format (`ingest.parsers.<format_id>`). |
-| ING-103 | Parsers run in a pool of child processes (`ingest.parse_workers`, 0 = cores minus one, at most 4 `[CAL]`) with a per-file limit `ingest.limits.parse_timeout_s` (300 `[CAL]`). A crash, timeout or memory failure fails that document (`ING_PARSE_FAILED`, `ING_PARSE_TIMEOUT`), never the job. |
+| ING-103 | Parsers run in a pool of child processes (`ingest.parse_workers`, 0 = cores minus one, at most 4 `[CAL]`) with a per-file limit `ingest.limits.parse_timeout_s` (300 `[CAL]`). A crash, timeout or memory failure fails that document (`ING_PARSE_FAILED`, `ING_PARSE_TIMEOUT`), never the job. Children start with the scrubbed environment of SEC-090. XML, HTML and EPUB parsing uses the `lxml` options of SEC-091. Zip-based files are refused under SEC-092 (`ingest.limits.max_archive_bytes`, `.max_archive_ratio`). |
 | ING-104 | Decoding uses the byte-order mark, then UTF-8, then `charset-normalizer`. Undecodable bytes become U+FFFD and are counted. A BOM is dropped. |
 | ING-105 | Extraction is deterministic: the same bytes and parser version give the same extracted text and blocks. |
 
@@ -425,13 +425,13 @@ Algorithm per code file.
 
 Spec 10 turns these into exact schemas. All four are in the `admin` toolset (MST-130) and return job IDs where work can exceed a few seconds.
 
-**`ingest`** declares source roots and syncs them. Inputs: `corpus`; `sources` (roots as in 3.1); `remember` (default true: keep the roots in `ingest.sources`; false ingests once and later syncs do not see them); `dry_run`; `defer`. Output: `job_id`, or for a dry run the report of ING-032. Errors: `ING_SOURCE_NOT_FOUND`, `ING_SOURCE_INVALID` (bad pattern, URL scheme or git name), `ING_UNSUPPORTED_FORMAT`, `ING_FILE_TOO_LARGE`, `ING_NETWORK_DENIED`, `ING_GIT_UNAVAILABLE`, `ING_TOKENIZER_MISSING`, `ING_ROOT_NAME_FIXED`, and spec 07's access errors for a read-only corpus.
+**`ingest`** declares source roots and syncs them. Inputs: `corpus`; `sources` (roots as in 3.1); `remember` (default true: keep the roots in `ingest.sources`; false ingests once and later syncs do not see them); `dry_run`; `defer`. Output: `job_id`, or for a dry run the report of ING-032. Errors: `ING_SOURCE_NOT_FOUND`, `ING_SOURCE_INVALID` (bad pattern, URL scheme or git name), `ING_UNSUPPORTED_FORMAT`, `ING_FILE_TOO_LARGE`, `ING_NETWORK_DENIED`, `ING_GIT_UNAVAILABLE`, `ING_TOKENIZER_MISSING`, `ING_ROOT_NAME_FIXED`, and spec 07's access errors for a read-only corpus. It writes the audit event `ingest.start` (OPS-097).
 
-**`sync`** compares declared roots with the ledger and processes the difference. Inputs: `corpus`; `roots` (subset by name or path; default all); `dry_run`; `reprocess`; `retry_failed`; `allow_mass_removal`; `force_refetch` (URLs); `defer`. Output: `job_id` or the dry-run report. Errors: `ING_NO_SOURCES`, `ING_TOKENIZER_MISSING`; `ING_MASS_REMOVAL_BLOCKED` is reported per root and is not fatal.
+**`sync`** compares declared roots with the ledger and processes the difference. Inputs: `corpus`; `roots` (subset by name or path; default all); `dry_run`; `reprocess`; `retry_failed`; `allow_mass_removal`; `force_refetch` (URLs); `defer`. Output: `job_id` or the dry-run report. Errors: `ING_NO_SOURCES`, `ING_TOKENIZER_MISSING`; `ING_MASS_REMOVAL_BLOCKED` is reported per root and is not fatal. It writes the audit event `sync.start`, and `reprocess.start` when it reprocesses; a sync that reprocesses more than `data.snapshots.reprocess_min_docs` documents first calls `request_auto_snapshot(corpus, before_reprocess)` (OPS-097, OPS-156).
 
-**`document_list`** returns the manifest of a corpus. It is read-only and returns no document text. Filters: `status` (`active` default, `removed`, `failed` for current dead-letter entries, `all`); `path_glob`, `uri_prefix`, `title_contains`; `format`, `mimetype`, `language`, `tag`, `authority_class`; size, `ingested_*` and `modified_*` ranges; `has_secret`, `original_state`, `parse_status` (`ok`, `no_text`, `partial`, `failed`), `has_warnings`. `sort` is `uri` (default), `ingested_at`, `size`, `title` or `modified_at`, either direction. `limit` defaults to 100 `[CAL]` (at most 1,000 `[CAL]`) with an opaque `cursor`. Each row: `source_id`, `address` (with version pin), `uri`, `uri_kind`, `title`, `mimetype`, `size_bytes`, first 16 hex of the content hash, `status`, version count, `ingested_at`, `source_modified_at`, `page_count`, chunk count, `tags`, `authority_class`, `language`, `original_state`, `original_has_secret`, `parse_status`, `warnings`, `scope_hints`; a `failed` row carries dead-letter fields instead. The result adds `total_matching`, counts by status and `next_cursor`. Error: `ING_FILTER_INVALID`.
+**`document_list`** returns the manifest of a corpus. It is read-only and returns no document text. Filters: `status` (`active` default, `removed`, `failed` for current dead-letter entries, `all`); `path_glob`, `uri_prefix`, `title_contains`; `format`, `mimetype`, `language`, `tag`, `authority_class`; size, `ingested_*` and `modified_*` ranges; `has_secret`, `original_state`, `parse_status` (`ok`, `no_text`, `partial`, `failed`), `has_warnings`. `sort` is `uri` (default), `ingested_at`, `size`, `title` or `modified_at`, either direction. `limit` defaults to 100 `[CAL]` (at most 1,000 `[CAL]`) with an opaque `cursor`. Each row: `source_id`, `address` (with version pin), `uri`, `uri_kind`, `title`, `mimetype`, `size_bytes`, first 16 hex of the content hash, `status`, version count, `ingested_at`, `source_modified_at`, `page_count`, chunk count, `tags`, `authority_class`, `language`, `original_state`, `original_has_secret`, `parse_status`, `warnings`, `scope_hints`; a `failed` row carries dead-letter fields instead. The result adds `total_matching`, counts by status and `next_cursor`. Error: `ING_FILTER_INVALID` (a `path_glob` that does not compile, or a range whose minimum is above its maximum; API-018).
 
-**`document_remove`** removes sources from search; it needs approval each call (MST-131). Inputs: `corpus`; one selector form: `source_ids`, `uri_prefix`, `path_glob` or `tag`; `dry_run`. Output: count and paged list of affected sources and, unless a dry run, a `job_id` for propagation. Behavior: DAT-081, marking the sources removed by the user (ING-044). It does not purge originals (use `originals_purge`). Errors: `ING_NO_MATCH`, `ING_SELECTOR_INVALID`.
+**`document_remove`** removes sources from search; it needs approval each call (MST-131). Inputs: `corpus`; one selector form: `source_ids`, `uri_prefix`, `path_glob` or `tag`; `dry_run`. Output: count and paged list of affected sources and, unless a dry run, a `job_id` for propagation. Behavior: DAT-081, marking the sources removed by the user (ING-044). It does not purge originals (use `originals_purge`). Only a dry run pages the affected list with `cursor`; a real call returns the first `limit` rows and the full count, because it removes the whole selection. Errors: `ING_NO_MATCH`, `ING_SELECTOR_INVALID` (no selector, more than one, or a pattern that does not compile; API-018). A real call writes the audit event `document.remove`; one that selects more than `data.snapshots.bulk_removal_pct` of the active sources first calls `request_auto_snapshot(corpus, before_bulk_removal)` (OPS-097, OPS-156).
 
 | ID | Requirement |
 |---|---|
@@ -461,7 +461,7 @@ Keys of spec 01 (`ingest.originals.*`, `ingest.origin.*`, `ingest.history.*`, `i
 | `ingest.sync.min_removed_for_guard` | int | 20 `[CAL]` | Fewest removals at which the guard applies (ING-041). |
 | `ingest.url.max_bytes` | int | 50 MiB `[CAL]` | Largest fetched body. |
 | `ingest.url.max_redirects` | int | 5 `[CAL]` | Redirect limit. |
-| `ingest.url.allow_private` | bool | false | Allow private and loopback hosts. |
+| `ingest.url.allow_private` | bool | false | Allow private and loopback hosts. A security key read from user configuration only (spec 15 section 20, SEC-144). |
 | `ingest.url.min_refetch_minutes` | int | 60 `[CAL]` | Minimum gap between fetches of one URL. |
 | `ingest.url.user_agent` | text | `RetrellysRAG/<version>` | Fetch user agent. |
 | `ingest.git.max_history_commits` | int | 20000 `[CAL]` | Commits read for file dates. |
@@ -506,7 +506,7 @@ Keys of spec 01 (`ingest.originals.*`, `ingest.origin.*`, `ingest.history.*`, `i
 
 ## 21. Milestones
 
-**M1** (D-041): the pipeline; sync and dry run; `ingest`, `sync`, `document_list`, `document_remove`; folder and file roots with ignore rules; all base formats (8.3) including tables in structural formats; bundled code grammars; secret scan; date, title, language, authority, scope hint and tag extraction; chunking; hand-off; session-start check; run reports.
+**M1** (D-041): the pipeline; sync and dry run; `ingest`, `sync`, `document_list`, `document_remove`; folder and file roots with ignore rules; all base formats (8.3) including tables in structural formats; bundled code grammars; secret scan; date, title, language, scope hint and tag extraction; chunking; hand-off; session-start check; run reports. Authority class (ING-180) is M2: it calls the evaluator of CFL-111, and until then `authority_class` is unset; the first reclassification pass (CFL-113) fills it. The URL and git behaviour of ING-032, ING-043 and ING-061 is M7.
 
 **M7**: layout analysis, OCR, figure extraction and description, formulas; `[codepack]` and `[sentences]` extras; URL and git connectors (with the version-control origin fields and git date candidates they need); folder watching; scheduled refresh.
 

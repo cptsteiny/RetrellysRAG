@@ -52,3 +52,18 @@ Sources:
 
 - Whether other MCP hosts (Codex, Gemini CLI, Cursor) support elicitation, roots and resources. The core must degrade gracefully when they do not.
 - Whether MCP hosts pass Anthropic `search_result` blocks from tool results through to the model.
+- Not documented on the pages read on 2026-11-18 (section 5): whether an executable in `bin/` may be a `.cmd` or `.ps1` file on Windows; how Claude Code shows an MCP server that failed to start; whether an optional `userConfig` value the user left empty reaches the server as an empty variable or not at all.
+
+## 5. Additions read on 2026-11-18
+
+Read from the plugin manifest reference (https://code.claude.com/docs/en/plugins-reference)
+and the hooks reference (https://code.claude.com/docs/en/hooks) on 2026-11-18.
+
+| Fact | Design consequence |
+|---|---|
+| A `userConfig` option is a strict object: `type`, `title` and `description` are required; `required`, `default` ("value used when the user provides nothing"), `options`, `multiple`, `sensitive`, `min` and `max` are optional. An unknown key fails validation. `options` needs Claude Code v2.1.271 or later. | Every setup prompt carries a title and a description; a prompt with fixed choices raises the minimum Claude Code version. |
+| Hook processes receive `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`, `CLAUDE_PROJECT_DIR` and `CLAUDE_PLUGIN_OPTION_<KEY>` for every option. MCP stdio servers receive the first three; option values reach them only through `${user_config.KEY}` in `command`, `args` or `env`. Commands run through the Bash tool receive none of these variables. | The hook reads options from `CLAUDE_PLUGIN_OPTION_<KEY>`; the server gets them through its `env` entry; the CLI run by an agent through the Bash tool cannot see them. |
+| Files in `bin/` are on the Bash tool's `PATH`; the reference says nothing of a hook's `PATH`. | A hook calls `${CLAUDE_PLUGIN_ROOT}/bin/<name>`, not the bare name. |
+| `SessionStart` matchers: `startup`, `resume`, `clear`, `compact`, `fork`. With exit code 0, plain-text standard output is added as context Claude sees, at the start of the conversation; with exit code 2, standard error is shown to the user only. | The session-start hook's text reaches the agent, not the user's screen. |
+| A hook's `timeout` is in seconds; the default for a `command` hook is 600. At launch, `SessionStart` runs before MCP servers are available, so `mcp_tool` hooks are skipped then. | The hook is a `command` hook with its own short timeout, and does not call the MCP server. |
+| On Windows, substituted paths use forward slashes, except in exec-form hooks and PowerShell hooks; PowerShell is the default hook shell when Git Bash is not installed. Exec form (`args`) keeps each path one argument. | Use exec form for the hook command. |

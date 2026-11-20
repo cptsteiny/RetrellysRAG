@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | draft |
-| Last changed | 2026-11-16 |
-| Implements decisions | D-038 |
+| Status | in review |
+| Last changed | 2026-11-19 |
+| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13) |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
 | Depends on | 00 to 11, 13, 14, 15; interfaces to 16 |
@@ -36,12 +36,20 @@ list of process settings and rank above the user file for those.
 | ID | Requirement |
 |---|---|
 | CFG-001 | The effective value of a key is the value in the most specific layer that holds one, among the layers the key may be held in (the Layers column of section 5). A layer holds a value for a key only when one is set; there is no stored null. |
-| CFG-002 | Each key has a set of allowed layers in the registry. A value found in a layer outside that set is ignored on load (CFG-110) and refused on write (CFG-251). |
+| CFG-002 | Each key has a set of allowed layers in the registry, and may have a narrower set of allowed values in one layer (CFG-100). A value found in a layer outside that set is ignored on load (CFG-110) and refused on write (CFG-121). |
 | CFG-003 | The corpus layer applies only to an operation that names a corpus. A query reads each searched corpus's own corpus layer for the keys that allow it, and the user layer for the rest, once per query. A key set only at the user layer is therefore one value for all corpora. |
 | CFG-004 | The project layer holds only the keys of spec 07 section 9. It is read through spec 07's resolver (COR-090, COR-091) and wins over the user and corpus layers for those keys. Subscriptions are not merged by this file; spec 07 section 8 owns their resolution. |
 | CFG-005 | The per-call layer holds only the parameters of section 2.2. Each is validated like the key it overrides, and the owner's clamp applies (for example `query.max_token_budget`). |
-| CFG-006 | A caller that reads configuration gets one immutable snapshot per query or job step. A write that lands during a query takes effect for the next one. Corpus-layer values are read inside the query's read transaction (STO-052), so they agree with the epoch the query records. |
-| CFG-007 | Other server processes see a changed `config.toml` at their next resolution, found by file size and modification time (COR-115). A corpus-layer change is seen at the next read transaction. No restart is needed for any key. |
+| CFG-006 | A caller that reads configuration gets one immutable snapshot per query or job step. A write that lands during a query takes effect for the next one. Corpus-layer values are read inside the query's read transaction (STO-052), so they agree with the epoch the query records. A corpus-layer change is seen at the next read transaction. |
+| CFG-007 | Other server processes see a changed `config.toml` at their next resolution, found by file size and modification time (CFG-353; from M1 COR-115 adds the registry and the project file). Each key takes effect at one of four points (table below); the registry records it per key or key family (CFG-100), and a test changes a key of each family and checks it does not act sooner. A key takes effect at the next call unless the table below says otherwise. |
+| CFG-008 | The table below is the registry's `takes_effect` field. A write by a tool says in its result `notes` when the key takes effect at `job` or `restart`, so a person is not told a change is live when it is not. |
+
+| Takes effect | Keys |
+|---|---|
+| `connection`: the next database connection the process opens | `data.sqlite.*`, `data.querylog.busy_timeout_ms` |
+| `job`: the next job or job step that starts, never one already running | `ingest.*`, `data.vectors.*`, `data.keyword.*`, `data.ann.*`, `data.text.*`, `models.embed.*`, `models.work.*`, the `tiers.*` keys a build reads, `escalation.*`, `evaluation.golden.*` |
+| `restart`: the next start of the server, worker or command | `hardware.threads`, `.background_threads`, `.search_threads`, `.max_open_vector_files`, `data.worker.*`, `data.permissions.enforce`, `models.cache_dir` |
+| `call`: the next call of the tool or command | every other key |
 
 ### 2.1 Merging
 
@@ -51,7 +59,7 @@ list of process settings and rank above the user file for those.
 | CFG-011 | **Lists** (including lists of tables such as `ingest.sources` and `conflicts.authority_rules`) are replaced whole. Lists from two layers are never concatenated, so an `unset` at the specific layer returns the whole list of the layer below. |
 | CFG-012 | **Tables** (such as `tiers.t1.field_weights`, `conflicts.scope_defaults`) merge per leaf key: a leaf set in a more specific layer replaces that leaf only. The same applies to each `<name>` of a key family (`providers.<name>.*`, `models.assign.<role>.*`). |
 | CFG-013 | `unset` removes a value from one layer. It never writes the default into that layer, and it returns the key to the layer below. |
-| CFG-014 | A **derived default** is computed when no layer holds a value, and the registry says so: `tiers.switches."<switch>"` from the preset of the corpus's `tiers.tier`; `conflicts.detection` (`free` at T0 and T1, `local` from T2, master 6.2); `hardware.search_threads` and `hardware.threads` (automatic, from the hardware); `ingest.chunk.tokenizer` (the embedder's at creation, fixed); `models.assign.<role>` (spec 09 section 2, by hardware profile). |
+| CFG-014 | A **derived default** is computed when no layer holds a value, and the registry says so. The mechanism is M0 and is tested with a test-only key; each rule below is tested in the milestone in which its key enters the registry (section 13), because it needs that subsystem's presets or detection: `tiers.switches."<switch>"` from the preset of the corpus's `tiers.tier`; `conflicts.detection` (`free` at T0 and T1, `local` from T2, master 6.2); `hardware.search_threads` and `hardware.threads` (automatic, from the hardware); `ingest.chunk.tokenizer` (the embedder's at creation, fixed); `models.assign.<role>` (spec 09 section 2, by hardware profile). |
 | CFG-015 | The config layer offers `settings_fingerprint(context)`: the first 16 hex of SHA-256 over the canonical JSON of the effective values of every key marked `Aq = y` in section 5, taken from the default, user and project layers. Corpus-layer values are covered by each corpus's index epoch (STO-151). Spec 05 includes the fingerprint in its result-cache key beside the epochs and the subscription fingerprint (COR-114), so a change to a user-level query setting cannot return a cached package (D-040). A key whose effect on results is in doubt is marked `y`: a wrong `y` costs one cache miss, a wrong `n` can return a stale package. |
 
 ### 2.2 Per-call parameters
@@ -63,14 +71,14 @@ Spec 10 owns the parameters. This table says which key each overrides.
 | `depth` (`search`) | `query.depth` | user, project |
 | `resolution`, `detection` (`search`) | `conflicts.resolution`, `conflicts.detection` | user, corpus, project |
 | `token_budget`, `result_size` (`search`, `expand`) | `query.token_budget`, `query.result_size` | user |
-| `budget_usd` (`search`) | the per-query budget, clamped to `budgets.query.max_usd` (QRY-040, OPS-061) | user |
+| `budget_usd` (`search`) | `query.budget.auto_usd` at depth `auto` and `query.budget.deep_usd` at depth `deep` (no effect at `fast`), clamped to `budgets.query.max_usd` (QRY-040, OPS-061) | user |
 | `max_chars` (`open_source`) | `query.open_source.max_chars` | user |
 | `max_items` (`work_next`) | `models.work.batch_items` | user |
 
 | ID | Requirement |
 |---|---|
 | CFG-020 | A per-call parameter never changes a stored layer. `deep`, `answer` mode and every parameter that starts a paid step are consent matters of specs 05 and 13, not configuration. |
-| CFG-021 | No other key has a per-call form. In particular no tool parameter sets a security key, a budget, an access rule or an approval list. |
+| CFG-021 | No other key has a per-call form. In particular no tool parameter sets a security key, a standing budget or cap (`budgets.*`), an access rule or an approval list. The one money parameter is `budget_usd` of `search`: it sets the allowance of one query's paid steps, it is clamped to the ceiling `budgets.query.max_usd` and so can never raise it, and it changes no stored layer (CFG-020). |
 
 ## 3. Files and formats
 
@@ -108,9 +116,9 @@ cap_usd = 5.0
 
 | ID | Requirement |
 |---|---|
-| CFG-030 | The file is read with the standard-library TOML parser and never executed. It is created on the first write, with the owner-only mode of SEC-222 when `data.permissions.enforce` is true. A missing file is an empty user layer. |
+| CFG-030 | The file is read with the standard-library TOML parser and never executed. It is created on the first write; from M1 it has the owner-only mode of SEC-222 when `data.permissions.enforce` is true. A missing file is an empty user layer. |
 | CFG-031 | Writes follow section 3.5. The server never rewrites the file except to apply a write of section 9 or 10. |
-| CFG-032 | A credential value is never written to `config.toml`. A `credential_ref` holds a reference (MOD-040, SEC-210). A value that matches a secret rule in a key that is not a reference is refused (CFG-123). |
+| CFG-032 | No code path of this file writes a credential value to `config.toml`: a `credential_ref` holds a reference (MOD-040, SEC-210). From M1, CFG-123 adds the secret-rule scan of every other value. |
 
 ### 3.2 The corpus layer
 
@@ -118,7 +126,7 @@ cap_usd = 5.0
 |---|---|
 | CFG-035 | The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_at`) of `corpus.db`, confirmed by spec 07 section 5 and STO section 5. `key` is the canonical key string of CFG-040; `value_json` is the JSON form of the value (CFG-042). No row means no value in the layer. |
 | CFG-036 | The table travels with export, snapshot and restore. It never holds `privacy.cloud_permission` (registry, machine-local, COR-064), budgets, access rules, provider or credential data. |
-| CFG-037 | The fixed facts `corpus_uid`, `ingest.chunk.tokenizer` and the `embed` assignment live in `corpus_meta`. They are shown by `config get` and `explain` as read-only entries of layer `corpus` and are never rows of `corpus_settings` (COR-003). |
+| CFG-037 | Two kinds of fact about a corpus live in `corpus_meta` and are never rows of `corpus_settings`. **Fixed facts**: `corpus_uid` and `sizing_tokenizer`, shown as the key `ingest.chunk.tokenizer` (COR-003); a write returns `COR_KEY_FIXED`. **The embedder assignment** `embed_assignment` (spec 02), shown as the corpus layer of the keys `models.assign.embed.provider` and `.model`; it is not fixed: only `model_assign` (MOD-152) changes it and, before M3, the CLI (spec 09 section 17); a `config` tool write returns `CFG_KEY_NOT_WRITABLE`, owner `model_assign`. `config get` and `explain` show both kinds as read-only entries of layer `corpus`. There is no configuration key named `models.embed`; `models.embed.*` holds only the tuning keys of section 5.2. |
 | CFG-038 | A write to `corpus_settings` is a short single transaction that any server process may make (COR-062, STO-053). When the key is marked `Aq = y` the same transaction raises the index epoch with reason `settings:<key>` (COR-061, STO-151). |
 
 ### 3.3 The project file
@@ -129,7 +137,7 @@ resolution`, `[setup.<corpus_id>]`). This file adds only the mapping to keys.
 
 | ID | Requirement |
 |---|---|
-| CFG-039 | `[query] depth` is the key `query.depth` and `[conflicts] resolution` is the key `conflicts.resolution`, in layer `project`. No other configuration key can be held there. |
+| CFG-039 | `[query] depth` is the key `query.depth` and `[conflicts] resolution` is the key `conflicts.resolution`, in layer `project`. No other configuration key can be held there. The registry carries a narrower set of values for layer `project`: `query.depth` allows `fast` and `auto` and refuses `deep`; `conflicts.resolution` allows all three values (spec 07 section 9). A refused value is an invalid value of layer `project` (CFG-110, CFG-114). |
 
 ### 3.4 Key syntax
 
@@ -138,7 +146,7 @@ resolution`, `[setup.<corpus_id>]`). This file adds only the mapping to keys.
 | CFG-040 | A key is written as dot-separated segments. A segment that contains a dot, or a character outside `A-Za-z0-9_-`, is double-quoted with TOML basic-string escapes. The key parser is the TOML key parser. The canonical form (used in `corpus_settings`, `config` results, audit events and logs) quotes a segment only when it must. |
 | CFG-041 | **Switch keys.** The final form for every spec is `tiers.switches."<switch>"`, with the switch named as in master section 6.2, for example `tiers.switches."index.dense"`, `tiers.switches."query.multi_phrasing"`. In a TOML file this is `[tiers.switches]` followed by `"index.dense" = true`, or the dotted form. The one switch of 6.2 not held there is `conflicts.detection`, which is the `conflicts` key of that name (spec 08 section 14, spec 07 section 5). Spec 04 section 14 and spec 07 section 5 use the first form already. |
 | CFG-042 | Value types map between TOML and JSON as follows: bool, integer, float (a `number` key accepts an integer), string, array, table. A `date` key is a TOML local date or the JSON string `YYYY-MM-DD`. A switch with values on and off is a boolean; a switch with `off`, `lazy`, `eager` is a string; `retrieve.fusion` is the string `rrf` or `convex`. A JSON number with an integral value such as `5.0` is accepted for an integer key. JSON `null` is never a value: `unset` removes. |
-| CFG-043 | A key is case-sensitive. A placeholder segment in a key pattern (`<role>`, `<type>`, `<switch>`, `<corpus_id>`, `<name>`, `<format_id>`) must match what its owner defines: a role of master section 7, a conflict type of master 8.4, a switch of 6.2, an existing `corpus_id` the context can see, a bare TOML key for a provider name, a format id of spec 03. |
+| CFG-043 | A key is case-sensitive. A placeholder segment in a key pattern (`<role>`, `<type>`, `<switch>`, `<corpus_id>`, `<name>`, `<format_id>`) must match what its owner defines: a role of master section 7, a conflict type of master 8.4, a switch of 6.2, an existing `corpus_id` the context can see, a bare TOML key for a provider name, a format id of spec 03. The `<corpus_id>` and `<format_id>` checks apply from M1, when corpora and parsers exist. |
 
 ### 3.5 Writing `config.toml`
 
@@ -161,24 +169,25 @@ The agent's MCP server configuration is where a host sets these. A project file 
 | Profile | `--profile` | `RETRELLYSRAG_PROFILE` | `subscriptions.profile` | COR section 7 |
 | Default provider | none | `RETRELLYSRAG_DEFAULT_PROVIDER` | `models.default_provider` | MOD-002, PLG-053 |
 | Plugin cache directory | none | `RETRELLYSRAG_PLUGIN_DATA` | `<data home>/cache/` | STO-019, PLG-033 |
-| CLI output format | `--format`, `--json` | `RETRELLYSRAG_FORMAT` | `human` | PLG-310 |
+| CLI output format | `--output`, `--json` | `RETRELLYSRAG_FORMAT` | `human` | PLG-310 |
 
 | ID | Requirement |
 |---|---|
-| CFG-050 | The set of variables above is closed. There is no general `RETRELLYSRAG_<KEY>` override of an arbitrary key, so nothing that can set a process variable can change an approval, a budget or a security key (open point 6). The only other variables the server reads are credentials, not configuration: those a `credential_ref` of the form `env:<VARIABLE>` names, and `RETRELLYSRAG_ANTHROPIC_KEY`, the key collected by the plugin's setup prompt (MOD-041, PLG-052). `RETRELLYSRAG_EXTRAS` is read by the plugin launcher only, never by the server (PLG-163). |
-| CFG-051 | Precedence for each setting: argument, then variable, then the file key, then the default. Arguments and variables are fixed for the process, so `tools/list` does not change (API-111). |
+| CFG-050 | The set of variables above is closed. There is no general `RETRELLYSRAG_<KEY>` override of an arbitrary key, so nothing that can set a process variable can change an approval, a budget or a security key (open point 6). The only other variables the server reads are credentials, not configuration: (1) those a `credential_ref` of the form `env:<VARIABLE>` names; (2) `RETRELLYSRAG_ANTHROPIC_KEY`, the key collected by the plugin's setup prompt (MOD-041, PLG-052); (3) the variables the Anthropic SDK itself reads when the `anthropic` adapter builds its default client (MOD-041): the API key `ANTHROPIC_API_KEY` and the auth token `ANTHROPIC_AUTH_TOKEN` (open point 15 for the other SDK variables). None of the three sets a key of section 5. `RETRELLYSRAG_EXTRAS` is read by the plugin launcher only, never by the server (PLG-163). The `hook` command and the launcher also read the host variables `CLAUDE_PLUGIN_OPTION_DATA_HOME`, `CLAUDE_PLUGIN_OPTION_PROFILE`, `CLAUDE_PROJECT_DIR` and `CLAUDE_PLUGIN_DATA` (PLG-033, PLG-141), and never `CLAUDE_PLUGIN_OPTION_API_KEY`. |
+| CFG-051 | Precedence for each setting: argument, then variable, then the file key, then the default. Two settings have a longer chain, which their owner states: the project directory is the argument, `RETRELLYSRAG_PROJECT_DIR`, `CLAUDE_PROJECT_DIR`, the host's roots, then the working directory (spec 07 section 7); the profile is the argument, `RETRELLYSRAG_PROFILE`, `subscriptions.profile`, then none. Arguments and variables are fixed for the process, so `tools/list` does not change (API-111). An empty environment variable is treated as unset, for every variable of this section (PLG-031); CFG-052 applies the same to `RETRELLYSRAG_OFFLINE`. |
 | CFG-052 | Offline is the exception to ordered precedence: it is on when any of the argument, the variable or the file key is true (SEC-146). `RETRELLYSRAG_OFFLINE` set to `1`, `true` or `yes` (any case) is true; unset, empty, `0`, `false` or `no` has no effect; any other value is treated as true and raises notice `CFG_ENV_INVALID`. A variable can therefore tighten the policy and never loosen it. |
 | CFG-053 | `data.home` is read only from the `config.toml` at the default location (STO-011). A `data.home` found in a `config.toml` inside a redirected data home is ignored with notice `CFG_KEY_IGNORED`, reason `wrong_layer`, so redirects never chain. |
 | CFG-054 | `config explain` names the argument or variable that supplies a setting and whether it is set. It never prints the resolved absolute path of the data home or of any configuration file. |
-| CFG-055 | The CLI accepts the same arguments and honours the same variables. Spec 11 gives the syntax. |
+| CFG-055 | The CLI accepts the same arguments and honours the same `RETRELLYSRAG_*` variables, apart from `--toolsets` and `RETRELLYSRAG_TOOLSETS`, which only the server reads, and `RETRELLYSRAG_FORMAT`, which only the CLI reads. It never reads a `CLAUDE_PLUGIN_OPTION_*` variable: the host does not give them to commands run through the Bash tool (research 06, section 5). Spec 11 gives the syntax. |
+| CFG-056 | The session-start hook reads host variables only (PLG-141). It finds the data home in this order: `CLAUDE_PLUGIN_OPTION_DATA_HOME` (empty counts as unset, CFG-051), the `data.home` redirect in the `config.toml` at the default location (STO-011), the platform default (STO-010). It takes the profile from `CLAUDE_PLUGIN_OPTION_PROFILE` and the project from `CLAUDE_PROJECT_DIR`, and reads no `RETRELLYSRAG_*` variable. |
+| CFG-057 | **Invalid process settings.** `--toolsets` or `RETRELLYSRAG_TOOLSETS` naming a toolset other than `query` or `admin`: exit 2 with `PLG_USAGE`, before the server serves (API-111). `RETRELLYSRAG_FORMAT` outside the formats of PLG-310, or `RETRELLYSRAG_DEFAULT_PROVIDER` outside the values of `models.default_provider`: the variable is ignored, notice `CFG_ENV_INVALID` is raised, and the next source in the chain supplies the value. `RETRELLYSRAG_PROFILE` is passed as text; a profile that does not exist is COR-105's case (notice `COR_PROFILE_NOT_FOUND`), not a configuration error. A notice names the variable and never its value. |
 
 ## 5. The key inventory
 
 Every key of every owner spec, grouped as the owners group them. The owner's meaning
-is not repeated; the Owner column names where it is. A default shown without a mark
-is `[CAL]`; a mark `[LIT]` is the owner's, with the owner's source.
+is not repeated. A default shown without a mark is `[CAL]`; a mark `[LIT]` is the owner's, and the owner's source stands next to it in the row.
 
-**Layers** (besides `default`, which every key has): `U` user, `C` corpus, `P` project, `Q` per call (section 2.2). **Class** (section 8): `A` user key; `B` user and corpus key written by `corpus_configure`; `S` security key; `T` owning tool; `F` fixed at creation; `L` CLI or file only; `P` plugin-written; `V` held in the registry, read-only to `config`. **Aq**: `y` when a change alters what a search returns (spec 07 section 5 for corpus keys; this file's classification for the others, open point 7).
+**Layers** (besides `default`, which every key has): `U` user, `C` corpus, `P` project, `Q` per call (section 2.2). **Class** (section 8): `A` user key; `B` user and corpus key written by `corpus_configure`; `S` security key; `T` owning tool; `F` fixed at creation; `L` CLI or file only; `P` plugin-written; `V` held in the registry, read-only to `config`. **Restrictive keys** are those of the table in section 6.1 (CFG-116); every `S` key is one. When a key takes effect is the table of CFG-007. **Aq**: `y` when a change alters what a search returns (spec 07 section 5 for corpus keys; this file's classification for the others, open point 7).
 
 ### 5.1 `data` (spec 02 section 20, spec 13, spec 10, spec 11, spec 15)
 
@@ -187,7 +196,7 @@ is `[CAL]`; a mark `[LIT]` is the owner's, with the owner's source.
 | `data.home` | text | platform default (STO-010) | U (default-location file only, CFG-053) | L | n |
 | `data.allow_unsafe_paths` | bool | false | U | A | n |
 | `data.sqlite.synchronous` | enum `NORMAL`, `FULL` | `NORMAL` | U | A | n |
-| `data.sqlite.busy_timeout_ms`, `.read_txn_max_s`, `.wal_truncate_bytes` | int, number, int | 30000 `[LIT]`, 2, 268435456 | U | A | n |
+| `data.sqlite.busy_timeout_ms`, `.read_txn_max_s`, `.wal_truncate_bytes` | int, number, int | 30000 `[LIT]` (research 04, 9.1), 2, 268435456 | U | A | n |
 | `data.text.compression_level` | int | 6 | U | A | n |
 | `data.keyword.split_identifiers`, `.trigram` | bool | true, false | U | A | n |
 | `data.tmp.max_age_hours` | int | 24 | U | A | n |
@@ -197,7 +206,7 @@ is `[CAL]`; a mark `[LIT]` is the owner's, with the owner's source.
 | `data.worker.heartbeat_s`, `.lapse_s`, `.election_poll_s`, `.max_running_jobs`, `.max_crash_resumes` | int | 10, 60, 30, 1, 3 | U | A | n |
 | `data.jobs.retention_days`, `.status_window_h` | int | 30, 24 | U | A | n |
 | `data.migrations.keep_backups`, `data.check.sample_pct`, `data.querylog.busy_timeout_ms` | int | 2, 5, 250 | U | A | n |
-| `data.approvals.ttl_hours`, `.elicit_timeout_s` | int | 72, 300 | U | A | n |
+| `data.approvals.ttl_hours`, `.elicit_timeout_s` | int | 72, 90 | U | A | n |
 | `data.approvals.preapproved_tools` | list of text | empty | U (CFG-203) | L | n |
 | `data.audit.retention_days` | int | 730 (0 keeps all) | U | A | n |
 | `data.snapshots.auto_keep`, `.auto_retention_days`, `.warn_bytes`, `.bulk_removal_pct`, `.reprocess_min_docs` | int | 3, 30, 10737418240, 25, 100 | U | A | n |
@@ -220,11 +229,10 @@ SQLite settings with no key are not configurable: `journal_mode` (`WAL`), `forei
 | `hardware.detected`, `hardware.timings` | table | written by plugin | U | P | n |
 | `hardware.threads`, `.background_threads`, `.timing_max_age_days` | int | 0, 0, 90 | U | A | n |
 | `hardware.search_threads`, `.max_open_vector_files` (spec 02) | int | 0 (derived), 16 | U | A | n |
-| `providers.<name>.kind` | enum `anthropic`, `openai_compatible`, `local`, `host_delegated`, `none` | none | U | A | n |
+| `providers.<name>.kind` | enum `anthropic`, `openai_compatible`, `local`, `host_delegated`, `none` | unset (no value until a person sets one; `none` is a value) | U | A | n |
 | `providers.<name>.base_url`, `.credential_ref` | text | none | U | A | n |
 | `providers.<name>.max_concurrency` | int | per MOD-190 | U | A | n |
-| `models.assign.<role>.provider`, `.model` | text | spec 09 section 2 | U C | T (`model_assign`) | y for `embed`, `rerank`, `nli`, `classify`, `ner`; n for LLM roles (MOD-151) |
-| `models.embed` (assignment in `corpus_meta`) | text | adaptive pick | C | T (`model_assign`) | y |
+| `models.assign.<role>.provider`, `.model` | text | spec 09 section 2 | U C (for `embed`, the corpus layer is `embed_assignment` of `corpus_meta`, CFG-037) | T (`model_assign`; before M3 the CLI) | y for `embed`, `rerank`, `nli`, `classify`, `ner`; n for LLM roles (MOD-151) |
 | `models.default_provider` | enum `auto`, `anthropic`, `openai_compatible`, `host_delegated`, `none` | `auto` | U | A | n |
 | `models.provenance` | enum `disclose`, `strict` | `disclose` | U | A | y |
 | `models.licence_overrides`, `.custom_code_allowlist` | list | empty | U | A | n |
@@ -237,6 +245,16 @@ SQLite settings with no key are not configurable: `journal_mode` (`WAL`), `forei
 | `models.bakeoff.max_candidates`, `.overrun_factor`, `.speed_margin_pct` | int, number, int | 4, 1.2, 30 | U | A | n |
 | `models.calls.max_retries`, `.timeout_read_s`, `.batch_requests`, `.batch_poll_s` | int | 5, 120, 10000, 60 | U | A | n |
 | `models.work.batch_items`, `.max_batch_items`, `.lease_s`, `.max_lease_expiries`, `.max_attempts`, `.volume_warn_items` | int | 20, 50, 900, 3, 2, 500 | U | A | n |
+| `models.work.prefix_max_overlap_pct`, `.assumed_items_per_min` | int | 50, 10 | U | A | n |
+| `models.fit.ram_share_pct` | int | 60 | U | A | n |
+| `models.embed.batch_local`, `.batch_torch`, `.batch_api` | int | 32, 16, 64 | U | A | n |
+| `models.embed.write_overhead`, `.multilingual_share_pct`, `.est_chars_per_token`, `.est_chunk_tokens` | number, int, int, int | 1.1, 10, 4, 350 | U | A | n |
+| `models.timing.repeats`, `.noisy_pct`, `.max_measure_s` | int | 3, 30, 60 | U | A | n |
+| `models.timing.embed_passages`, `.nli_pairs`, `.ner_words` | int | 64 `[LIT]` (research 03, 10.2), 8, 5000 | U | A | n |
+| `models.calls.timeout_connect_s`, `.timeout_embed_s`, `.timeout_local_llm_s`, `.backoff_base_s`, `.backoff_cap_s`, `.record_chars` | int | 10, 60, 600, 1, 60, 2000 | U | A | n |
+| `models.calls.batch_queue_requests` | int | 200000 `[LIT]` (research 03, 7.1) | U | A | n |
+| `models.estimate.low_pct`, `.stale_widen_pct` | int | 20, 25 | U | A | n |
+| `models.estimate.default_tokens_in`, `.default_tokens_out` | int | 800 `[LIT]`, 100 `[LIT]` (research 03, 7.1) | U | A | n |
 
 ### 5.3 `ingest` (specs 01, 03, 15)
 
@@ -256,7 +274,8 @@ SQLite settings with no key are not configurable: `journal_mode` (`WAL`), `forei
 | `ingest.sync.on_removed`, `.max_removed_fraction` | enum `remove`, `report`; number | `remove`, 0.5 | U C | B | n |
 | `ingest.sync.min_removed_for_guard` | int | 20 | U C | B | n |
 | `ingest.url.max_bytes`, `.max_redirects`, `.min_refetch_minutes` | int | 52428800, 5, 60 | U C | B | n |
-| `ingest.url.allow_private`, `ingest.url.user_agent` | bool, text | false, `RetrellysRAG/<version>` | U C | B | n |
+| `ingest.url.allow_private` | bool | false | U (user configuration only, spec 15 section 20) | S | n |
+| `ingest.url.user_agent` | text | `RetrellysRAG/<version>` | U C | B | n |
 | `ingest.git.max_history_commits` | int | 20000 | U C | B | n |
 | `ingest.special.tables`, `.figures_extract`, `.figures_describe` | bool | true, false, false | U C | B | n |
 | `ingest.special.ocr`, `.formulas` | enum `auto`, `off`, `force`; enum `auto`, `on`, `off` | `auto`, `auto` | U C | B | n |
@@ -293,8 +312,8 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 |---|---|---|---|---|---|
 | `tiers.tier` | enum `T0` to `T5` | `T1` | C | T (`tier_set`) | y |
 | `tiers.switches."<switch>"` | per switch (CFG-042) | derived from the preset (CFG-014) | C | T (`tier_set`) | y |
-| `tiers.pin` | text | none | C | T (`tier_pin`) | n |
-| `tiers.t0.max_corpus_tokens`, `.whole_document_max_tokens` | int | 200000 `[LIT]`, 4000 | U C | B | y |
+| `tiers.pin` | text | none | C | T (`tier_pin`, and `tier_set` with `repin`, ESC-180) | n |
+| `tiers.t0.max_corpus_tokens`, `.whole_document_max_tokens` | int | 200000 `[LIT]` (research 01, 1 item 7), 4000 | U C | B | y |
 | `tiers.t1.field_weights` | table | heading 2.0, header 1.0, prefix 1.0, body 1.0, ident 0.5 | U C | B | y |
 | `tiers.t1.max_query_terms`, `.lexical_k`, `.dense_k`, `.fused_k` | int | 32, 50, 50, 50 | U C | B | y |
 | `tiers.t1.rrf_k`, `.rrf_weights` | int, table | 60, 1.0 each | U C | B | y |
@@ -302,11 +321,11 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `tiers.t1.convex_min_labels`, `.embed_write_batch` | int | 20, 256 | U C | B | y, n |
 | `tiers.t1.embed_priority` | enum `background`, `normal` | `background` | U C | B | n |
 | `tiers.t1.merge_min_siblings`, `.section_max_tokens`, `.neighbour_window` | int | 2, 1500, 1 | U C | B | y |
-| `tiers.t2.rerank_n` | table by profile | cpu 20 `[LIT]`; gpu-small 50, gpu-large 100, apple 50 | U C | B | y |
+| `tiers.t2.rerank_n` | table by profile | cpu 20 `[LIT]` (research 03, 5.3); gpu-small 50, gpu-large 100, apple 50 | U C | B | y |
 | `tiers.t2.rerank_time_budget_ms`, `.max_phrasings`, `.llm_phrasings` | int | 2000, 4, 3 | U C | B | y |
 | `tiers.t2.original_weight` | number | 2.0 | U C | B | y |
 | `tiers.t3.doc_context_max_tokens` | int | 8000 | U C | B | y |
-| `tiers.t3.prefix_max_tokens` | int | 100 `[LIT]` | U C | B | y |
+| `tiers.t3.prefix_max_tokens` | int | 100 `[LIT]` (research 01, 2.4) | U C | B | y |
 | `tiers.t3.hop_budget`, `.hop_bridge_terms`, `.hop_decay` | int, int, number | 2, 5, 0.5 | U C | B | y |
 | `tiers.lazy.check_minutes`, `.promote_min_queries`, `.window_days`, `.max_chunks_per_day` | int | 60, 3, 30, 2000 | U C | B | n |
 | `tiers.t4.entity_types` | list | spec 04 section 8.1 | U C | B | y |
@@ -430,9 +449,21 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `subscriptions.cards.topics`, `.headings`, `.sample_chunks`, `.max_seconds`, `.min_interval_minutes`, `.brief_chars`, `.refresh_min_changed` | int | 12, 20, 2000, 20, 60, 400, 500 | U | A | n |
 | `subscriptions.cards.refresh_fraction` | number | 0.10 | U | A | n |
 | `subscriptions.cards.llm_summary` | bool | false | U | A | n |
-| `subscriptions.link_advisor.*` (spec 07 section 15: `enabled`, scan, helper 1 to 4 floors, `examples`, `max_alerts_per_session`) | bool, int, number | spec 07 section 15 | U | A | n |
+| `subscriptions.link_advisor.enabled` | bool | true | U | A | n |
+| `subscriptions.link_advisor.scan_interval_days`, `.min_chunks`, `.sample_chunks` | int | 7, 200, 500 | U | A | n |
+| `subscriptions.link_advisor.min_mentions` | int | 2 | U | A | n |
+| `subscriptions.link_advisor.generic_df_max` | number | 0.30 | U | A | n |
+| `subscriptions.link_advisor.min_shared_entities` | int | 20 | U | A | n |
+| `subscriptions.link_advisor.min_overlap`, `.min_mass` | number | 0.10, 0.10 | U | A | n |
+| `subscriptions.link_advisor.context_min_mentions` | int | 5 | U | A | n |
+| `subscriptions.link_advisor.context_min_cosine`, `.context_ok_cosine`, `.false_link_share_max` | number | 0.15, 0.30, 0.30 | U | A | n |
+| `subscriptions.link_advisor.demand_window_days`, `.demand_min_queries` | int | 30, 10 | U | A | n |
+| `subscriptions.link_advisor.demand_min_share` | number | 0.05 | U | A | n |
+| `subscriptions.link_advisor.preview_max_queries`, `.preview_time_budget_s`, `.preview_valid_hours` | int | 50, 60, 24 | U | A | n |
+| `subscriptions.link_advisor.examples`, `.max_alerts_per_session` | int | 10, 2 | U | A | n |
 | `evaluation.log.enabled` | bool | true | U | A | n |
 | `evaluation.log.retention_days`, `.rollup_retention_days`, `.agent_label` | int, int, text | 90, 365, empty | U | A | n |
+| `evaluation.log.attribution_max_chars` | int | 64 | U | A | n |
 | `evaluation.feedback_window_h` | int | 24 | U | A | n |
 | `evaluation.signals.requery_window_s`, `.engagement_window_s` | int | 90, 600 | U | A | n |
 | `evaluation.signals.requery_jaccard`, `.requery_cosine`, `.min_feedback_rate` | number | 0.5, 0.85, 0.2 | U | A | n |
@@ -442,19 +473,24 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `evaluation.shadow.allow_paid` | bool | false | U C | B (consent key) | n |
 | `evaluation.golden.draft_count`, `.max_per_source`, `.min_chunk_tokens`, `.leak_ngram_max` | int | 100, 5, 40, 6 | U C | B | n |
 | `evaluation.golden.unanswerable_share`, `.leak_overlap_max` | number | 0.15, 0.5 | U C | B | n |
-| `evaluation.golden.min_unanswerable_share` | number | 0.10 `[LIT]` | U C | B | n |
-| `evaluation.golden.mine_requires_feedback` | bool | true | U C | B | n |
-| `evaluation.stats.alpha` | number | 0.05 `[LIT]` | U | A | n |
+| `evaluation.golden.min_unanswerable_share` | number | 0.10 | U C | B | n |
+| `evaluation.golden.mine_requires_feedback` | bool, only `true` accepted (EVL-060) | true | U C | B | n |
+| `evaluation.golden.dedup_jaccard`, `.unreviewed_warn_share` | number | 0.8, 0.5 | U C | B | n |
+| `evaluation.golden.lexical_bias_min_user` | int | 30 | U C | B | n |
+| `evaluation.matching.span_overlap_min` | number | 0.5 | U | A | n |
+| `evaluation.stats.window_queries` | int | 100 | U | A | n |
+| `evaluation.stats.alpha` | number | 0.05 | U | A | n |
 | `evaluation.stats.bootstrap_resamples`, `.min_queries` | int | 10000, 30 | U | A | n |
 | `evaluation.stats.noise_margin` | number | 0.02 | U | A | n |
-| `evaluation.eval_result_size`, `evaluation.bakeoff.collection_max_chunks` | int | 20, 20000 | U | A | n |
-| `evaluation.signal_validation.min_auc` | number | 0.65 `[LIT]` | U | A | n |
+| `evaluation.eval_result_size`, `evaluation.bakeoff.collection_max_chunks`, `.prefix_collection_max_chunks` | int | 20, 20000, 2000 | U | A | n |
+| `evaluation.signal_validation.min_auc` | number | 0.65 | U | A | n |
 | `evaluation.signal_validation.min_each_class`, `.material_change_pct` | int | 20, 20 | U | A | n |
 | `evaluation.judge.both_orders` | bool | true | U | A | n |
-| `evaluation.judge.min_check_items` | int | 50 `[LIT]` | U | A | n |
+| `evaluation.judge.min_check_items` | int | 50 | U | A | n |
 | `evaluation.judge.min_kappa` | number | 0.6 | U | A | n |
 | `evaluation.judge.accept_unvalidated`, `evaluation.datasets.acknowledged` | bool, list | false, empty | U | A | n |
 | `budgets.monthly.cap_usd`, `budgets.delegated.max_items_per_day` | number, int | 0 (none), 0 (none) | U | A | n |
+| `budgets.ledger.tolerance_usd` (spec 13, OPS-064) | number | 0.01 | U | A | n |
 | `budgets.corpora.<corpus_id>.cap_usd`, `.period` | number, enum `month`, `total` | 0, `month` | U | A | n |
 | `budgets.corpora.<corpus_id>.standing.kinds` | list | empty | U | A | n |
 | `budgets.corpora.<corpus_id>.standing.usd_per_period`, `.max_job_usd` | number | 0, 0 | U | A | n |
@@ -467,7 +503,7 @@ The tuning keys below the first three rows are user-level defaults that `corpus_
 | `privacy.cloud_policy` | enum `ask`, `never` | `ask` | U | S | y |
 | `privacy.prompt.query_timeout_s` | int | 45 | U | S | n |
 | `privacy.network.offline` | bool | false | U | S | n |
-| `privacy.network.hosts.model_download`, `.catalog`, `.scout` | list | `security/endpoints.toml` | U | S | n |
+| `privacy.network.hosts.model_download`, `.catalog`, `.scout`, `.dataset` | list | `security/endpoints.toml` | U | S | n |
 | `privacy.network.provider_locality.<name>` | enum `auto`, `local`, `cloud` | `auto` | U | S | n |
 | `privacy.network.ca_bundle` | text | none | U | S | n |
 | `privacy.injection.exclude_from_llm`, `privacy.originals.flagged_paths`, `privacy.export.rescan` | bool | true, false, true | U | S | n |
@@ -488,44 +524,66 @@ Keys of the corpus-keyed families (`budgets.corpora.<corpus_id>`, `access.corpor
 
 | ID | Requirement |
 |---|---|
-| CFG-100 | The registry records, per key or key pattern: type, enumeration values, minimum and maximum, default (or derived-default rule), allowed layers, class, `Aq`, and the owner's validator where the owner has cross-key rules. One code path validates every layer and every writer. |
+| CFG-100 | The registry records, per key or key pattern: type, enumeration values, minimum and maximum, default (or derived-default rule), allowed layers, the allowed values in a layer where narrower (CFG-039), class, `Aq`, when it takes effect (CFG-007), whether it is restrictive (CFG-116) and its held value, and the owner's validator where the owner has cross-key rules. One code path validates every layer and every writer. |
 | CFG-101 | Types are strict (CFG-042). A string for an integer, a float with a fraction for an integer, a boolean for a number, a list of the wrong element type, or an enumeration value not in the list is invalid. Enumerations are exact, lower-case where the owner writes them so. |
 | CFG-102 | Default ranges: counts, sizes, durations and `_usd` values are finite and at least 0; `_pct` integers are 0 to 100; shares, fractions, rates, cosines, probabilities and thresholds that the owner writes as a 0-to-1 number are 0 to 1. The registry carries tighter bounds where the owner's text gives them (for example `ingest.chunk.overlap_tokens` at most 10% of the target, TIR and ING text). Spec 12 states no per-key bound the owners do not (open point 9). |
 | CFG-103 | A cross-key rule of an owner (for example a standing budget's kinds being known job kinds, or `ingest.chunk.overlap_tokens` against `target_tokens`) is evaluated on the effective values the write would produce, not on the written value alone. |
 | CFG-104 | Placeholder segments are checked as CFG-043. A `<corpus_id>` that names no corpus the context can see is `COR_CORPUS_NOT_FOUND` at write; at load it is a stale key reported by `doctor` (COR-032), not an error. |
-| CFG-105 | `data.approvals.preapproved_tools` holds names of tools the catalog marks as gated (master section 11) other than `config`, `ruling_save` and `ruling_revoke` (MST-134). Other names are ignored with notice `CFG_KEY_IGNORED`, reason `invalid_value`. |
+| CFG-105 | `data.approvals.preapproved_tools` holds names of tools the catalog marks as gated (master section 11) other than `config`, `ruling_save` and `ruling_revoke` (MST-134). Other names are ignored with notice `CFG_KEY_IGNORED`, reason `invalid_value`. Whatever the list holds, a pre-approval never covers what MST-134 excludes: the cloud permission, an export of originals flagged as holding a secret or of text in which the export's rescan found secrets (SEC-102, SEC-291), a `config` write, `ruling_save` and `ruling_revoke`. |
 
 ### 6.1 At load
 
 | ID | Requirement |
 |---|---|
-| CFG-110 | Loading never aborts on one bad key. For each key found in a layer, in order: an unknown key is **unknown**; a key outside its allowed layers is **wrong layer**; a value that fails validation is **invalid value**. The value of such a key is not applied, so the layer below supplies the effective value. Notice `CFG_KEY_IGNORED` (once per session per key and layer) carries `key`, `layer` and `reason` (`unknown`, `wrong_layer`, `invalid_value`) and never the value. `layer` may also be `profile`. A key in a project file that spec 07 section 9 does not list raises `COR_PROJECT_KEY_IGNORED` instead (COR-091), so in layer `project` this notice has only the reason `invalid_value`. |
+| CFG-110 | Loading never aborts on one bad key. For each key found in a layer, in order: an unknown key is **unknown**; a key outside its allowed layers is **wrong layer**; a value that fails validation is **invalid value**. The value of such a key is not applied, so the layer below supplies the effective value, except for a restrictive key, which CFG-116 and CFG-117 hold. Notice `CFG_KEY_IGNORED` (once per session per key and layer) carries `key`, `layer` (`user`, `corpus` or `project`) and `reason` (`unknown`, `wrong_layer`, `invalid_value`) and never the value. From M1, a key in a project file that spec 07 section 9 does not list raises `COR_PROJECT_KEY_IGNORED` instead (COR-091), so in layer `project` this notice has only the reason `invalid_value`. |
 | CFG-111 | An unknown key in `config.toml` or `corpus_settings` is retained: a rewrite keeps it, so a file written by a newer version survives an older one. `doctor` and `config explain` list it. |
-| CFG-112 | A `config.toml` that does not parse is `CFG_FILE_INVALID` (notice). Every key of the layer is then treated as absent, which is the safe direction because defaults carry no pre-approval and no budget. Writes to the file are refused until it parses (CFG-047). |
+| CFG-112 | A `config.toml` that does not parse is `CFG_FILE_INVALID` (notice). Every key of the layer that is not restrictive is then treated as absent. A restrictive key is not: defaults can be looser than a person's setting (a dropped `privacy.network.offline = true`, a dropped cap or access rule), so the restrictive keys are held as CFG-116 to CFG-119 say. Writes to the file are refused until it parses (CFG-047). |
 | CFG-113 | Exception to CFG-112: if the unparseable file is the one at the default data-home location and neither `--data-home` nor `RETRELLYSRAG_HOME` is set, the server cannot tell whether it held a `data.home` redirect. It does not create a registry in that directory. The server starts without a data home and every tool returns `CFG_FILE_INVALID` (retryable false, hint: fix or remove the file, or set `RETRELLYSRAG_HOME`). |
 | CFG-114 | A `.retrellysrag.toml` is validated by spec 07 (COR-090, COR-091). Its two configuration keys are validated by this file's rules and an invalid value is ignored with `CFG_KEY_IGNORED`, layer `project` (COR-091). |
 | CFG-115 | On POSIX, a `config.toml` writable by group or others causes `data.approvals.preapproved_tools` to be ignored for that run and notice `SEC_PERMISSIONS_LOOSE` (SEC-192). On Windows `doctor` reports the principals with access (SEC-221). No other key is affected. |
+
+**Failing closed.** Falling back to a default is safe only when the default is the stricter value. For the keys below it is not: a person's `offline = true`, `cloud_policy = never`, cap or access rule would vanish with a broken file or one mistyped value. A **restrictive key** is a key whose absence, or whose default, allows what a person's value would stop.
+
+| Group | Restrictive keys | Held value while no valid value exists |
+|---|---|---|
+| Network | `privacy.network.offline`; `privacy.network.hosts.*`; `privacy.network.provider_locality.<name>`; `privacy.network.ca_bundle` | `offline` true; host lists empty; locality `cloud`; an unreadable bundle refuses every connection that purpose would make |
+| Cloud | `privacy.cloud_policy` | `never` |
+| Other privacy | `privacy.injection.exclude_from_llm`, `privacy.originals.flagged_paths`, `privacy.export.flagged_originals`, `privacy.export.rescan` | true, false, `deny`, true |
+| Spend | every key of `budgets.*` | No spend for the scope the key governs: all paid and host-delegated work and every reservation for a monthly or delegated key; of that corpus for `budgets.corpora.<id>.*`; of queries for `budgets.query.*`. A cap of 0 means no cap (OPS-053), so the held value is "no spend", never 0 |
+| Access | `access.corpora.<id>.read_only`, `.visible_to` | `read_only` true; hidden from every profile (the CLI owner view of COR-304 still sees it) |
+| Ingest security | `ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*`, `ingest.url.allow_private` | Ingestion, sync and URL fetching of the corpus (every corpus when the key is at the user layer) are refused; search and reads continue |
+| Files and models | `data.permissions.enforce`, `models.verify_on_load` | true, `hash` |
+
+Keys that only loosen (`data.approvals.preapproved_tools`, `models.licence_overrides`, `models.custom_code_allowlist`) are not restrictive: absent means nothing is pre-approved or allowed. The per-corpus cloud permission is in `registry.db`, not in a file, and is unaffected.
+
+| ID | Requirement |
+|---|---|
+| CFG-116 | The registry flags each restrictive key and records its held value (CFG-100). The set is the table above, and every key of class S is in it. A key is **held** when its value cannot be read: the `config.toml` does not parse or cannot be read (CFG-112, CFG-351), or the key's value in any layer is invalid (CFG-110, CFG-352). A held key takes the stricter of its held value and any valid value another layer gives. |
+| CFG-117 | While a restrictive key is held, no action runs that its held value would stop: no call to a provider that is not on loopback, no paid or host-delegated job, step or reservation, no network connection for a purpose that `privacy.network.*` governs (model download, catalog, scout, dataset fetch, URL ingestion), no export that includes flagged originals, and no write to a corpus (ingestion, sync, configuration, removal) that an access rule or a budget could have blocked. Work that no restrictive key governs continues: local search over the corpora CFG-119 allows, local models already on disk, `free` jobs, `config get` and `explain`, `status` and `doctor`. A refused tool call returns `CFG_SETTING_HELD` (retryable false; hint: fix the named key or `config.toml`) and names the key; a paid step inside a query is skipped with notice `CFG_SETTING_HELD`, and the query does not fail (CFG-350). |
+| CFG-118 | A running process keeps the last user layer it read successfully. While a restrictive key is held, the process applies that key's value from the kept layer, not the held value; the held value of CFG-116 applies only where the process has no valid value, which is a process that starts with a broken file. |
+| CFG-119 | **Access rules unreadable.** With no valid value for `access.corpora.*` the server cannot tell which corpora a profile may see. Until it can, `search` and the other tools that read corpora return `CFG_SETTING_HELD`, and `corpus_list` lists none; the CLI owner view and `doctor` still work (open point 16). `status`, `doctor` and the session-start hook show the error (`CFG_FILE_INVALID` or the key's `CFG_KEY_IGNORED`) with the held keys and the actions blocked, with no value of a key. |
 
 ### 6.2 At write
 
 | ID | Requirement |
 |---|---|
-| CFG-120 | A write validates before it asks for approval, so a person is never asked to approve a value that would be refused. After approval the write validates again against the state at that moment (OPS-083). |
-| CFG-121 | Errors: unknown key `CFG_KEY_UNKNOWN`, with up to 3 `[CAL]` nearest known key names in `detail.suggestions`; invalid value `CFG_VALUE_INVALID`, with the expected type or range in `detail.expected`; key not writable by this writer or in this layer `CFG_KEY_NOT_WRITABLE` (CFG-251). The three codes are not retryable. |
-| CFG-122 | A write of a fixed key (`ingest.chunk.tokenizer`, `corpus_uid`) returns `COR_KEY_FIXED` (COR-003), from every writer. |
+| CFG-120 | Every writer validates a write before it applies it, so an invalid value is never written. |
+| CFG-121 | Errors: unknown key `CFG_KEY_UNKNOWN`, with up to 3 `[CAL]` nearest known key names in `detail.suggestions`; invalid value `CFG_VALUE_INVALID`, with the expected type or range in `detail.expected`; key not writable by this writer or in this layer `CFG_KEY_NOT_WRITABLE` (the `config` tool's order is CFG-251). The three codes are not retryable. |
+| CFG-122 | A write of a fixed key (`ingest.chunk.tokenizer`, `corpus_uid`) returns `COR_KEY_FIXED` (COR-003), from every writer. It applies from M1, when the first fixed key exists. |
 | CFG-123 | A value written to a key outside the credential-reference keys is scanned with spec 15's secret rules. A match is refused with `CFG_VALUE_INVALID`, reason `secret_suspected`, with no part of the value in the message. A `credential_ref` that is not of the forms of MOD-040 is `CFG_VALUE_INVALID`. |
+| CFG-124 | A gated write validates before it asks for approval, so a person is never asked to approve a value that would be refused. After approval the write validates again against the state at that moment (OPS-083). |
 
 ## 7. `config explain`
 
 | ID | Requirement |
 |---|---|
-| CFG-150 | `explain` on a key returns spec 10's `key`, `effective` and `layers`, plus: `source` (the layer that supplied `effective`); `type`; `default` (or `derived`: the rule of CFG-014); `allowed_layers`; `writers` (the names of section 8); `affects_queries`; `read_only` and, when true, `owner` (the tool) and `reason`; `process_setting` (`argument` or `environment`, its name, and whether it is set) where section 4 applies. |
+| CFG-150 | `explain` on a key returns spec 10's `key`, `effective` and `layers`, plus: `source` (the layer that supplied `effective`); `type`; `default` (or `derived`: the rule of CFG-014); `allowed_layers`; `writers` (the names of section 8); `affects_queries`; `read_only` and, when true, `owner` (the tool) and `reason`; `process_setting` (`argument` or `environment`, its name, and whether it is set) where section 4 applies; `takes_effect` (CFG-007); `restrictive` and, when the key is held, `held: true` (CFG-116). `ignored` and `project_may_override` are CFG-154 and CFG-151. |
 | CFG-151 | `layers` lists every layer the key may be held in, from most specific to least, each as `{layer, present, value}`. Layer names are `default`, `user`, `corpus`, `project`, `call`. The `config` tool never reads the project file or a call (spec 10), so it lists `default`, `user` and, with `scope = corpus`, `corpus`. For `query.depth` and `conflicts.resolution` it adds `project_may_override: true`. The CLI's `explain`, run in a project directory, also lists `project`. |
 | CFG-152 | `explain` never returns a file path, a directory, the resolved data home, or the text of any file. Layer names stand for locations. A text value passes spec 15's redaction (`redact`) before it is returned. A credential value never appears, because none is stored (CFG-032, MOD-043); a `credential_ref` is shown as the reference. |
-| CFG-153 | `explain` and `get` on a prefix ending in `.` return the keys below it, at most 200 `[CAL]` per call, with `truncated` true and a cursor when more exist (API-052). Placeholder families list only entries that exist. |
+| CFG-153 | `explain` and `get` on a prefix ending in `.` return the keys below it, at most 200 `[CAL]` per call, with `truncated` true and `next_cursor` set when more exist (API-031, API-052). Placeholder families list only entries that exist. |
 | CFG-154 | `explain` lists a key found in a layer but ignored (CFG-110) as an entry with `ignored: true` and the reason, so a person can find why a value had no effect. |
 | CFG-155 | **Read-only entries.** These keys exist only for reading and are listed by `get` and `explain`: `subscriptions.profiles.<name>` (description, `inherit`, entries, `exclude`; spec 07 section 10), `subscriptions.groups.<name>` (members, `excluded_names`, description; spec 07 section 12), `privacy.cloud_permission.<corpus_id>` (value and decision time), the corpus's fixed facts (CFG-037). Their layer name is `registry` or `corpus`; `set` and `unset` return `CFG_KEY_NOT_WRITABLE` naming the owner (CLI `profile`, `link_groups`, spec 15's flow and `privacy set`, `corpus_create`). |
-| CFG-156 | Corpus-keyed entries (`access.corpora.<id>`, `budgets.corpora.<id>`, `privacy.cloud_permission.<id>`, entries of profiles, groups and `subscriptions.default` that name a corpus) are returned only for corpora the context can `see`. Others are omitted from a prefix listing and are `CFG_KEY_UNKNOWN` on an exact read, so a hidden corpus is indistinguishable from a missing one (COR-300). |
+| CFG-156 | Corpus-keyed entries (`access.corpora.<id>`, `budgets.corpora.<id>`, `privacy.cloud_permission.<id>`, entries of profiles, groups and `subscriptions.default` that name a corpus) are returned only for corpora the context can `see`. Others are omitted from a prefix listing and are `CFG_KEY_UNKNOWN` on an exact read, so a hidden corpus is indistinguishable from a missing one (COR-300). `config explain` carries the sentence of SEC-200 word for word (PLG-083). |
 
 ## 8. Who may write what
 
@@ -533,13 +591,14 @@ Codes: **file** the project file (a person edits it); **cc** `corpus_configure`;
 
 | Class | Key groups | file | cc | tool | config | CLI |
 |---|---|---|---|---|---|---|
-| A | User-level keys of section 5 (`data` except below, `hardware` except plugin keys, `providers`, `models` except assignment, `query`, `subscriptions`, `evaluation` user keys, `budgets`, `access`, `ingest.originals.warn_bytes`, `ingest.origin.*`, `ingest.locator.*`) | no | no | no | yes, scope user | yes |
-| B | Per-corpus keys (`escalation`, `conflicts`, the tuning keys of `tiers`, non-security `ingest`, `evaluation.shadow.*`, `evaluation.golden.*`, `ingest.originals.store`, `ingest.history.*`) | `query.depth` and `conflicts.resolution` only | yes, scope corpus | `ingest` writes `ingest.sources` | yes, either scope | yes |
+| A | User-level keys of section 5 (`data` except below, `hardware` except plugin keys, `providers`, `models` except assignment, `query`, `subscriptions`, `evaluation` user keys, `budgets`, `access`, `ingest.originals.warn_bytes`, `ingest.origin.*`, `ingest.locator.*`), except the next row | no | no | no | yes, scope user | yes |
+| A, `query.depth` | `query.depth` (user key with a project-file form: `fast` or `auto`, CFG-039) | yes, by a person editing the file | no | no | yes, scope user | yes |
+| B | Per-corpus keys (`escalation`, `conflicts`, the tuning keys of `tiers`, non-security `ingest`, `evaluation.shadow.*`, `evaluation.golden.*`, `ingest.originals.store`, `ingest.history.*`) | `conflicts.resolution` only | yes, scope corpus | `ingest` writes `ingest.sources` | yes, either scope | yes |
 | B, consent keys | `conflicts.detection = llm`, `conflicts.adjudication = true`, `evaluation.shadow.allow_paid` | no | only with consent by elicitation in the same call (COR-063) | no | yes | yes |
-| S | Security keys: `ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*`, `privacy.*` (except registry value), `data.permissions.enforce`, `models.verify_on_load` | no | no (SEC-002) | no | yes | yes |
+| S | Security keys: `ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*`, `ingest.url.allow_private`, `privacy.*` (except registry value), `data.permissions.enforce`, `models.verify_on_load` | no | no (SEC-002) | no | yes | yes |
 | T | `tiers.tier`, `tiers.switches.*` | no | no | `tier_set` | no | yes (as `tier_set`) |
-| T | `tiers.pin` | no | no | `tier_pin` | no | yes |
-| T | `models.assign.*`, `models.embed` | no | no | `model_assign` | no | yes |
+| T | `tiers.pin` | no | no | `tier_pin`, and `tier_set` with `repin` | no | yes |
+| T | `models.assign.*`; for `embed` at scope corpus the corpus's `embed_assignment` (CFG-037) | no | no | `model_assign` (M3) | no | yes; before M3 the only writer (spec 09 section 17) |
 | F | `ingest.chunk.tokenizer` | no | no | `corpus_create` at creation | no | no |
 | L | `data.approvals.preapproved_tools`, `data.home` | no | no | no | no (`CFG_KEY_NOT_WRITABLE`) | yes, by hand edit also |
 | P | `hardware.detected`, `hardware.timings`, `tiers.t1.convex_alpha` | no | no | `fusion_calibrate` for the last | no | `unset` only |
@@ -550,10 +609,10 @@ Codes: **file** the project file (a person edits it); **cc** `corpus_configure`;
 | CFG-200 | No writer other than those the row names may write the key. `corpus_configure` returns `COR_KEY_ELSEWHERE` for a key of another writer (COR-060). The `config` tool returns `CFG_KEY_NOT_WRITABLE` with `detail.owner` naming the writer. |
 | CFG-201 | A project file cannot hold, and a per-call parameter cannot set: an approval or pre-approval, a budget, a custom-code allow-list entry, an access rule, a provider, a credential reference, a path, a model, or any security key (MST-134, COR-091, COR-092, SEC-002, SEC-192). A test places each in a project file and expects notice `COR_PROJECT_KEY_IGNORED` (COR-091) and no effect. |
 | CFG-202 | The security keys are written only by a person: the `config` tool with approval on every write, or the CLI. An injected agent can ask; it cannot change one. |
-| CFG-203 | `data.approvals.preapproved_tools` and `data.home` are never written by any tool call, including `config`, which returns `CFG_KEY_NOT_WRITABLE`. They change only with the CLI at an interactive terminal, or by editing `config.toml`. The setup skill writes `data.home` by running `retrellys setup --data-home` (STO-011, PLG-051). |
+| CFG-203 | `data.approvals.preapproved_tools` and `data.home` are never written by any tool call, including `config`, which returns `CFG_KEY_NOT_WRITABLE`. They change only with the CLI at an interactive terminal, or by editing `config.toml`. The user writes `data.home` with `retrellys setup --data-home` at a terminal; the setup skill shows the command and does not run it (STO-011, PLG-051). |
 | CFG-204 | A pre-approval never covers the `config` tool: a `config` write is always confirmed by a person, because OPS-039 requires a person to approve every write of a budget and SEC-002 every write of a security key. A `config` entry in `preapproved_tools` is ignored (CFG-105). So is an entry for `ruling_save` or `ruling_revoke`: a person approves every ruling (CFL-140). |
-| CFG-205 | The CLI confirms every write at an interactive terminal, showing the key, layer, old value and new value. It has no `--yes` flag (SEC-197). Without a terminal it does not write: it records a pending approval and exits (PLG-313). A key of class L is never queued this way; without a terminal its write is refused outright (PLG-270). |
-| CFG-206 | A write of a corpus-layer key needs `write_settings` on the corpus (spec 07 section 13); a read needs `see`. `read_only` blocks the write with `COR_CORPUS_READ_ONLY`, except a write of an `access.corpora.*` key, which a read-only rule never blocks (COR-303). |
+| CFG-205 | The CLI confirms every write at an interactive terminal, showing the key, layer, old value and new value. It has no `--yes` flag (SEC-197). Without a terminal it does not write: it records a pending approval and exits 3 with `OPS_APPROVAL_NEEDS_TERMINAL` (PLG-313). A key of class L is never queued this way; without a terminal its write is refused outright with the same code and exit 3 (PLG-270). |
+| CFG-206 | A write of a corpus-layer key, or of a key named by a corpus (`budgets.corpora.<id>.*`), needs `write_settings` on the corpus (spec 07 section 13); a read needs `see`. `read_only` blocks the write with `COR_CORPUS_READ_ONLY`, except a write of an `access.corpora.*` key, which a read-only rule never blocks (COR-303). |
 | CFG-207 | `subscribe` and `unsubscribe` write no configuration. The default set changes only by `corpus_create` (adding a corpus when `subscriptions.auto_subscribe_new` is true), a rename, a delete, the `config` tool or the CLI (COR-143). |
 
 ## 9. The `config` tool
@@ -568,15 +627,15 @@ Spec 10 gives the parameters: `action` (`get`, `explain`, `set`, `unset`), `key`
 | CFG-250 | `get` returns `{key, value, layer}` for the effective value at the scope: with scope `user` the user layer over the default, with scope `corpus` the corpus layer over both. `layer` is the layer that supplied it. A key with no value and no default returns `value: null`, `layer: default`. |
 | CFG-251 | **Write validation order**, after the schema check of API-017: (1) the corpus for scope `corpus` exists and the context has the access of CFG-206; (2) the key is in the registry (`CFG_KEY_UNKNOWN`); (3) the key is writable by this writer in this scope: class (section 8) and allowed layers, else `CFG_KEY_NOT_WRITABLE` with `detail.reason` `class`, `layer`, `scope` or `owner`; (4) the key is not fixed (`COR_KEY_FIXED`); (5) the value validates (CFG-101 to CFG-103, CFG-123). Scope `corpus` for a key with no `C` layer is `CFG_KEY_NOT_WRITABLE`, reason `scope`; scope `user` for a key with no `U` layer likewise. |
 | CFG-252 | A `set` whose value equals the layer's current value, and an `unset` of an absent value, return success with `changed: false`, ask for no approval and write no audit event. |
-| CFG-253 | Every other `set` and `unset` is a gated action (MST-131). The elicitation message names the key, the scope, the old and new values each cut to 200 characters `[CAL]`, whether the key affects queries, and, for a security key, the line "this changes a security setting". A credential-bearing key shows only that it changes. On a host without elicitation the call records a pending approval (OPS-080) and returns `approval_id`; `retrellys approve` applies exactly the stored parameters (OPS-083). Declining returns `OPS_CONSENT_DECLINED`. |
+| CFG-253 | Every other `set` and `unset` is a gated action (MST-131). The elicitation message names the key, the scope, the old and new values each cut to 200 characters `[CAL]`, whether the key affects queries, and, for a security key, the line "this changes a security setting". A credential-bearing key shows only that it changes. From M4, a `set` that enables a consent key (`conflicts.detection = llm`, `conflicts.adjudication = true`, `evaluation.shadow.allow_paid = true`) adds the owner's consent text to the same message (the per-query cost estimate, CFL-043; EVL-170), and the person's approval of the write is also the standing consent of COR-063: one prompt, not two. On a host without elicitation the call records a pending approval (OPS-080) and returns `approval_id`; `retrellys approve` applies exactly the stored parameters (OPS-083). Declining returns `OPS_CONSENT_DECLINED`. |
 | CFG-254 | **Apply.** Scope `user`: the lock-and-replace write of section 3.5. Scope `corpus`: one `corpus.db` transaction that writes or deletes the row and, when `Aq = y`, raises the epoch with reason `settings:<key>` (COR-061). The in-process view reloads at once; other processes see the change at their next resolution (CFG-007). |
 | CFG-255 | A user-scope write of an `Aq = y` key raises no epoch, because it names no corpus. It changes `settings_fingerprint` (CFG-015), so no cached package computed before it is returned after it. |
 | CFG-256 | Keys that change what a stored document looks like (security `ingest.*` keys, chunk size, special-object toggles) do not re-process anything. They mark versions `stale_processing` as their owners say (ING-045, SEC-045, SEC-064) and reprocessing runs on request. The result says so in `notes`. |
-| CFG-257 | `set` and `unset` return `{key, scope, old, new, changed}`, plus `epoch_raised` and `approval` as in API's `Approval` type. `old` and `new` are cut to 200 characters. For a key under `providers.*.credential_ref` they are the reference strings. |
-| CFG-258 | Each applied write writes one audit event `config.write` (OPS section 7) with the key, scope, the corpus where there is one, the old and new values each cut to 200 characters, the actor and the approval kind. A refused or declined write is recorded with outcome `refused` or `declined` (OPS-090). A key under `data.approvals`, `budgets`, `privacy` or `access` uses the same action. Reads are not audited. |
+| CFG-257 | `set` and `unset` return `{key, scope, old, new, changed}`, plus `epoch_raised` and `approval` as in API's `Approval` type. `old` and `new` are cut to 200 characters `[CAL]` (COR-065). For a key under `providers.*.credential_ref` they are the reference strings. |
+| CFG-258 | Each applied write writes one audit event `config.write` (OPS section 7) with the key, scope, the corpus where there is one, the old and new values each cut to 200 characters `[CAL]` (COR-065), the actor and the approval kind. A refused or declined write is recorded with outcome `refused` or `declined` (OPS-090). A key under `data.approvals`, `budgets`, `privacy` or `access` uses the same action. Reads are not audited. |
 | CFG-259 | The tool emits one telemetry event per call (MST-110, stage `config`) with action, outcome and latency, and no value. |
-| CFG-260 | Error codes of the tool: `CFG_KEY_UNKNOWN`, `CFG_VALUE_INVALID`, `CFG_KEY_NOT_WRITABLE` (spec 10), plus `CFG_FILE_INVALID` (user file does not parse), `CFG_WRITE_BUSY` (lock not taken in time; retryable), `CFG_WRITE_FAILED` (file system refused the write; not retryable; the old file is intact), `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`, `COR_KEY_FIXED`, `OPS_CONSENT_DECLINED`. Notice codes of this file: `CFG_KEY_IGNORED`, `CFG_ENV_INVALID`, `CFG_FILE_INVALID`. Each carries `retryable` and `hint` (MST-100). |
-| CFG-261 | The CLI command `retrellys config` offers the four actions with the same results (spec 11, section 11.2). It is the only route to write class L keys and to `unset` class P keys. Spec 11 owns its syntax. |
+| CFG-260 | Error codes of the tool: `CFG_KEY_UNKNOWN`, `CFG_VALUE_INVALID`, `CFG_KEY_NOT_WRITABLE` (spec 10), plus `CFG_FILE_INVALID` (user file does not parse), `CFG_WRITE_BUSY` (lock not taken in time; retryable), `CFG_WRITE_FAILED` (file system refused the write; not retryable; the old file is intact), `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`, `COR_KEY_FIXED`, `OPS_CONSENT_DECLINED`. Error and notice code `CFG_SETTING_HELD` (CFG-117; retryable false) is returned by the tools that a held key stops, not by `config`. Notice codes of this file: `CFG_KEY_IGNORED`, `CFG_ENV_INVALID`, `CFG_FILE_INVALID`, `CFG_SETTING_HELD`. Each carries `retryable` and `hint` (MST-100). |
+| CFG-261 | The CLI command `retrellys config` offers the four actions with the results of the tool, except that it also writes the keys the tool refuses: class T keys (as `tier_set`, `tier_pin` or `model_assign`, so before M3 it assigns the embedder), class L keys, and `unset` of class P keys; it confirms each write at a terminal (CFG-205). Spec 11 owns its syntax (section 11.2). |
 
 ## 10. Keys the plugin writes itself
 
@@ -587,66 +646,73 @@ Spec 10 gives the parameters: `action` (`get`, `explain`, `set`, `unset`), `key`
 | `data.home` | default-location file | When the setup prompt redirects the data home (STO-011) | Setup, via the CLI |
 | `providers.<name>.*` | user | When setup defines a provider. The typed key goes to the credential store only (MOD-042) | Setup, via the CLI |
 | `subscriptions.default` | user | A new corpus is added when `subscriptions.auto_subscribe_new` is true (COR-010); a rename rewrites the entry; a delete removes it (COR-030, COR-042) | `corpus_create`, lifecycle code |
-| `access.corpora.<id>`, `budgets.corpora.<id>` | user | A rename rewrites the key (COR-030); `doctor` rewrites stale keys with confirmation (COR-032) | Lifecycle code, `doctor` |
+| `access.corpora.<id>`, `budgets.corpora.<id>` | user | Rename exception (CFG-304): a rename moves the key to the new id (COR-030); `doctor` moves stale keys with a person's confirmation (COR-032) | Lifecycle code, `doctor` |
 | `tiers.tier`, `tiers.switches.*`, `tiers.pin` | corpus | A tier change by the escalation engine, in its settings transaction (ESC-003) | `tier_set`, `tier_pin`, escalation |
 | `tiers.t1.convex_alpha` | corpus | After `fusion_calibrate` (TIR-072) | Spec 04 |
-| `ingest.chunk.tokenizer`, `models.embed` | `corpus_meta` | At creation, fixed (COR-003) | `corpus_create`, `model_assign` |
+| `ingest.chunk.tokenizer` | `corpus_meta` | At creation, fixed (COR-003) | `corpus_create` |
+| `embed_assignment` (corpus layer of `models.assign.embed.*`, CFG-037) | `corpus_meta` | At the first pick (MOD-070) and at an approved embedder swap (MOD-152); before M3 by the CLI | `corpus_create`, `model_assign`, CLI |
 
 | ID | Requirement |
 |---|---|
-| CFG-300 | A plugin write goes through the same registry, validation and file write path as a tool write (CFG-045 to CFG-047, CFG-100). It needs no approval where the owner spec defines the action as automatic. It never writes a key of class S, a budget, an access rule or `data.approvals.*`. |
+| CFG-300 | A plugin write goes through the same registry, validation and file write path as a tool write (CFG-045 to CFG-047, CFG-100). It needs no approval where the owner spec defines the action as automatic. It never writes a key of class S, the content of a budget or an access rule, or `data.approvals.*`; the one exception is the rename of CFG-304. |
 | CFG-301 | `hardware.detected` and `hardware.timings` are tables the plugin owns. A person may delete them with the CLI to force a new detection or timing run. The plugin never writes `hardware.profile`: that key is the person's override (MOD-051). |
-| CFG-302 | A plugin write of a user-layer key logs at info with the key and writer; it writes no `config.write` audit event unless the key falls under `data.approvals`, `budgets`, `privacy` or `access`, which the plugin never writes. Corpus-layer plugin writes are audited by the owning tool's action (`tier.set`, `tier.pin`, `model.assign`). |
+| CFG-302 | A plugin write of a user-layer key logs at info with the key and writer; it writes no `config.write` audit event unless the key falls under `data.approvals`, `budgets`, `privacy` or `access`, which the plugin never writes except as CFG-304 says. Corpus-layer plugin writes are audited by the owning tool's action (`tier.set`, `tier.pin`, `model.assign`). |
 | CFG-303 | Plugin-written values are ordinary values to the reader: `explain` shows them with their layer and the writer's name from this table. |
+| CFG-304 | **Rename exception (MST-134, OPS-039).** Rename code (COR-030) and `doctor` (COR-032) may move the keys `access.corpora.<old_id>.*` and `budgets.corpora.<old_id>.*` to `<new_id>`, in one `config.toml` write (CFG-045). The move changes only the `<corpus_id>` segment: no value, cap, rule or list entry is added, removed or altered, and a move that would overwrite an existing `<new_id>` key is refused. The rename writes no `config.write` event; the `corpus.rename` event (OPS section 7) records each key moved. A `doctor` move asks a person to confirm at a terminal first and writes one `config.write` event per key moved. If the write fails, COR-032 applies: the old keys still resolve through the alias. |
 
 ## 11. Failure behaviour and logging
 
 | ID | Requirement |
 |---|---|
-| CFG-350 | A configuration problem never fails a query (MST-102). A bad key falls back to the layer below with a notice. The only failures are CFG-113 (data home unknown) and a write refused by CFG-121 to CFG-123 or CFG-251. |
-| CFG-351 | The data home's `config.toml` missing is not an error. A `config.toml` that cannot be read for permission reasons is treated as unparseable (CFG-112). |
-| CFG-352 | A `corpus_settings` row that fails validation or names an unknown key is treated as in CFG-110, with the corpus named in the notice. A `corpus_settings` read failure is the corpus database's own failure (spec 02) and fails that corpus's operation only. |
-| CFG-353 | The resolver never touches the network or a model. A warm resolution of one key takes under 1 ms `[CAL]` and reads no file (COR-115). |
-| CFG-354 | Loading logs at info the count of keys read per layer. Each ignored key logs at warning with key, layer and reason. Each write logs at info with key, scope, actor and outcome. No log line holds a value of a key under `providers`, `privacy` or `access`, a path, or any text from a document (EVL-017). Debug level adds the layer trace of one resolution. |
+| CFG-350 | A configuration problem never fails a query (MST-102). A bad key falls back to the layer below with a notice. The only failures are CFG-113 (data home unknown), a write refused by CFG-121 to CFG-123 or CFG-251, and the tool calls that a held restrictive key stops (CFG-117, CFG-119, from M1); a query still runs, and skips the step that a held key stops. |
+| CFG-351 | The data home's `config.toml` missing is not an error. A `config.toml` that cannot be read for permission reasons is treated as unparseable (CFG-112), so its restrictive keys are held (CFG-116). |
+| CFG-352 | A `corpus_settings` row that fails validation or names an unknown key is treated as in CFG-110, with the corpus named in the notice; a restrictive key in it is held (CFG-116). A `corpus_settings` read failure is the corpus database's own failure (spec 02) and fails that corpus's operation only. |
+| CFG-353 | The resolver never touches the network or a model. A warm resolution of one key takes under 5 ms `[CAL]` (the bound of COR-115) and makes one `stat` of `config.toml`; it reads the file again only when the size or modification time changed. |
+| CFG-354 | Loading logs at info the count of keys read per layer. Each ignored key logs at warning with key, layer and reason. Each write logs at info with key, scope, actor and outcome. No log line holds a value of a key under `providers`, `privacy` or `access`, a path, or any text from a document (the log rule of EVL-017 applies from M1). Debug level adds the layer trace of one resolution. |
 | CFG-355 | Notices carry codes of the prefix `CFG` and appear once per session per cause (MST-083, MST-201). |
 
 ## 12. Conformance tests
 
-Each test is written before the code it covers (CLAUDE.md rule 3) and names the requirement it verifies.
+Each test is written before the code it covers (CLAUDE.md rule 3) and names the requirement it verifies. A test runs in the milestone of the requirements it names (RDM-101): CFG-901, CFG-904, CFG-905, CFG-911, CFG-912 and CFG-919 verify only M0 requirements and run at M0 (with later keys added to CFG-905 and CFG-919 as they enter); the others run at M1, and the parts of CFG-900, CFG-903 and CFG-906 that name only the default and user layers run at M0.
 
 | ID | Requirement |
 |---|---|
 | CFG-900 | Layer order: the same key set in all five layers returns the call value; removing layers one by one returns each lower value (CFG-001, CFG-002, CFG-005). |
 | CFG-901 | Merge: scalar replace, list replace, table leaf merge, `unset` returns the lower layer (CFG-010 to CFG-013). |
 | CFG-902 | Project whitelist: every other root and every approval, credential and security key placed in a project file is ignored with `COR_PROJECT_KEY_IGNORED` (CFG-004, CFG-201). |
-| CFG-903 | Arguments and variables: precedence for each row of section 4; offline true from any source and never loosened; invalid `RETRELLYSRAG_OFFLINE` fails closed; `data.home` in a redirected home ignored (CFG-051 to CFG-053). |
+| CFG-903 | Arguments and variables: precedence for each row of section 4; offline true from any source and never loosened; invalid `RETRELLYSRAG_OFFLINE` fails closed; `data.home` in a redirected home ignored (CFG-051 to CFG-053). The offline source combination is tested with the file key from M1, when `privacy.network.offline` is in the registry. |
 | CFG-904 | Key syntax: every switch name of master 6.2 round-trips through TOML, JSON and the canonical form as `tiers.switches."<switch>"` (CFG-040 to CFG-042). |
 | CFG-905 | Registry completeness: registry and section 5 list the same keys; each has a type, default, layers and class; every `[LIT]` and `[CAL]` default parses in its type (CFG-060, CFG-100). |
 | CFG-906 | Validation: a table-driven test of a wrong type, out-of-range, unknown enumeration and placeholder per key class; the three error codes; no write on failure (CFG-101 to CFG-104, CFG-121). |
-| CFG-907 | Writer matrix: each row of section 8 against each writer returns success or the stated error; `corpus_configure` refuses security and tier keys; `config` refuses tier, model, L, P and V keys (CFG-200 to CFG-204). |
+| CFG-907 | Writer matrix: each row of section 8 against each of the five writers (project file, `corpus_configure`, owning tool, `config` tool, CLI) returns success or the stated error; `corpus_configure` refuses security and tier keys; the `config` tool refuses tier, model, L, P and V keys; the CLI writes class T keys before M3 and class L keys, and `unset`s class P keys (CFG-200 to CFG-204, CFG-261). |
 | CFG-908 | `preapproved_tools`: refused by `config`; ignored in a project file; ignored on a group-writable POSIX file; `config`, `ruling_save` and `ruling_revoke` in the list are ignored (CFG-105, CFG-115, CFG-203, CFG-204). |
 | CFG-909 | Approval: a `config` set on a host with elicitation asks once; without it, returns a pending approval and writes nothing until `retrellys approve`; a no-op asks nothing (CFG-252, CFG-253). |
 | CFG-910 | Epoch: a corpus-scope write of an `Aq = y` key raises the epoch in the same transaction with reason `settings:<key>`; an `Aq = n` key does not; a user-scope write changes `settings_fingerprint` (CFG-015, CFG-254, CFG-255). |
 | CFG-911 | File writes: comments, order and unknown keys survive; a crash between temporary file and rename leaves the old file; two concurrent writers both succeed in turn (CFG-045 to CFG-047, CFG-111). |
-| CFG-912 | Broken files: unparseable `config.toml` gives defaults and a notice; at the default location with no argument it gives CFG-113; a bad key falls back to the layer below (CFG-110 to CFG-113). |
+| CFG-912 | Broken files: unparseable `config.toml` gives defaults for the keys that are not restrictive, and a notice; at the default location with no argument it gives CFG-113; a bad key falls back to the layer below (CFG-110 to CFG-113). |
 | CFG-913 | `explain`: result holds layer names, never a path, credential value or secret-like text; the fields of CFG-150; ignored keys listed; the read-only entries refuse writes (CFG-150 to CFG-155). |
 | CFG-914 | Access: a hidden corpus's keys are absent from prefix listings and unknown on exact reads; `read_only` blocks a corpus-scope write but not an `access.*` write (CFG-156, CFG-206). |
-| CFG-915 | Audit: each applied, refused and declined write writes one `config.write` event with values cut to 200 characters and no credential value (CFG-258). |
+| CFG-915 | Audit: each applied, refused and declined write writes one `config.write` event with values cut to 200 characters `[CAL]` and no credential value (CFG-258). |
+| CFG-916 | Fail closed: for each group of the CFG-116 table, with a broken file and with one invalid value, at process start and in a running process, none of the actions of CFG-117 runs (no provider call, no spend, no network purpose, no blocked write); local search and `free` jobs run; `status` and `doctor` show the error and the held keys; a running process keeps the last valid values (CFG-116 to CFG-119). Before M1 the test uses a test-only restrictive key. |
+| CFG-917 | Process settings: an invalid `RETRELLYSRAG_FORMAT`, `_DEFAULT_PROVIDER` or `_TOOLSETS` behaves as CFG-057 says; the hook's data-home order is CFG-056; the CLI ignores `CLAUDE_PLUGIN_OPTION_*` (CFG-055). |
+| CFG-918 | Rename: a rename moves `access.corpora.*` and `budgets.corpora.*` keys without changing a value, refuses a move onto an existing key, and writes the audit events of CFG-304. |
+| CFG-919 | Takes effect: a key of each row of the CFG-007 table, written while a connection, job or process is running, changes nothing for it until the stated point. |
 
 ## 13. Milestones (D-041)
 
-The owner specs fix when each key's subsystem ships, and a key enters the registry then
-(CFG-060). Spec 16 confirms this table.
+A requirement goes in the earliest milestone whose capabilities it needs (RDM-101), and a key enters the registry in the milestone of the subsystem that reads it (CFG-060; spec 16 and the owners' milestone tables). Where an M0 requirement mentions a later capability, the text says the later part applies "from M1".
 
 | Milestone | Delivers |
 |---|---|
-| M0 | Key registry and validation; default and user layers; reading `config.toml`; the arguments and variables of section 4 that M0 needs (data home); file write path; `data.*` and `hardware.*` keys (spec 02 section 21) |
-| M1 | Corpus layer through `corpus_settings` (with `corpus_create`, `corpus_configure`); project file layer (spec 07, M1); `settings_fingerprint`; the `config` tool (spec 10 lists it in M1) and `config explain`; `retrellys config`; the registry keys of ingestion, query, storage and the M1 parts of spec 09, 13, 14, 15; security keys; read-only profile entries. `privacy.cloud_permission` entries are read-only until M4 |
-| M2 | `conflicts.*`, T2 keys, `tier_set` keys and `tiers.t0` to `t2` tuning |
-| M3 | `escalation.*`, `evaluation.shadow.*`, the model keys of spec 09 M3 |
-| M4 | `budgets.*`, T3 keys, paid provider keys, the cloud-permission flow |
-| M5, M6 | `tiers.t4.*` and group entries in `explain` (M5); `tiers.t5.*` (M6) |
-| M7 | Layout, OCR, watch and schedule keys take effect |
+| M0 | Key registry and validation; default and user layers; reading `config.toml`; file write path (CFG-001, 002, 007 to 014, 030 to 031, 040 to 053, 055, 057, 060, 061, 100 to 104, 106 to 113, 120, 121, 350, 351, 353 to 355); the arguments and variables of section 4 for the data home, toolsets, offline (argument and variable only) and CLI output; the `data.*` keys of spec 02's M0 parts. Derived defaults and restrictive keys are tested with test-only keys |
+| M1 | Corpus layer through `corpus_settings` (with `corpus_create`, `corpus_configure`); project file layer; per-call parameters; `settings_fingerprint`; the `config` tool and `config explain` (CFG-054, 123 to 124, 150 to 156, 200 to 261); `retrellys config`; plugin writes (section 10); fail-closed holding (CFG-116 to CFG-119); the hook's data-home order (CFG-056). Keys: the other `data.*`; `hardware.*`; `ingest.*` except the M7 keys; `tiers.tier`, `tiers.t0.*`, `tiers.t1.*` except calibration; the M1 parts of `query.*`, `evaluation.log.*`, `.signals.*`, `.golden.*`, `.matching.*`, `.stats.*`, `.eval_result_size`; `subscriptions.*` except `link_advisor`; `access.*`; the security keys of spec 15 M1 (`privacy.network.offline`, `.hosts.*`, `.ca_bundle`, `privacy.injection.*`, `privacy.originals.*`, `privacy.export.*`, `data.permissions.enforce`, `models.verify_on_load`, `ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*`, `ingest.url.allow_private`); the M1 `models.*` keys (embed assignment, download, timing, embed batches); read-only profile entries |
+| M2 | `conflicts.*`; `tiers.switches`, `tier_set`, `tiers.t2.*`; `models.provenance`; the M2 parts of `query.*` (rerank, confidence, deeper steps); `data.neardup.max_clusters`; the consent-key refusal of COR-063 |
+| M3 | `escalation.*`; `tiers.pin`; `tiers.t1.convex_*` and `.alpha_step`; `evaluation.shadow.*` (not `allow_paid`), `.signal_validation.*`, `.bakeoff.*`; `models.assign` through `model_assign`; the other `models.*` keys of spec 09 M3 (catalog, scout, bake-off, fit, backfill, licence and custom-code lists) |
+| M4 | `providers.*`; `models.calls.*`, `.work.*`, `.estimate.*`; `budgets.*`; `query.budget.*`, `query.answer.*` for synthesis; `tiers.t3.*`, `tiers.lazy.*`, `tiers.cache.*`; `privacy.cloud_policy`, `privacy.prompt.*`, `privacy.network.provider_locality.*`; `evaluation.judge.*`, `evaluation.shadow.allow_paid`; `subscriptions.cards.llm_summary`; the cloud-permission flow; the consent text of CFG-253. `privacy.cloud_permission` entries are read-only in `explain` until M4 |
+| M5, M6 | `tiers.t4.*`, `subscriptions.link_advisor.*` and group entries in `explain` (M5); `tiers.t5.*` (M6) |
+| M7 | Layout, OCR, watch and schedule keys enter the registry and take effect |
+
+The `CFG` rows of the requirement map in spec 16 section 11 must agree with the milestone of each requirement above (section 14).
 
 ## 14. Needs from other specs, and how they are met
 
@@ -669,8 +735,11 @@ The owner specs fix when each key's subsystem ships, and a key enters the regist
 | Result cache keyed on settings (D-040) | Spec 05 QRY-180 | CFG-015; spec 05 includes the fingerprint |
 | CLI `config` command: what it must do | Spec 11, PLG-270, PLG-313 | CFG-205, CFG-261 |
 | Spec 11's keys, variables and the default-provider setting | Spec 11 section 5, PLG-053; MOD-002 | Sections 4, 5.1, 5.2 |
+| Milestone of each requirement | Spec 16 section 11, RDM-101 | Section 13. Spec 16 changes its `CFG` rows to match |
+| `status`, `doctor` and the hook show a held setting; `corpus.rename` records moved keys | Spec 13 (OPS section 7, `status`, `doctor`); spec 11 PLG-141 | CFG-119, CFG-304 |
+| `config` block lists `derived`, `owner`, `reason`, `ignored`, `project_may_override`, `takes_effect`, `restrictive`, `held` and the code `CFG_SETTING_HELD` | Spec 10 | CFG-150, CFG-151, CFG-154, CFG-260 |
 
-**Keys added by this file:** none. Error codes `CFG_FILE_INVALID`, `CFG_WRITE_BUSY`, `CFG_WRITE_FAILED` and notice codes `CFG_KEY_IGNORED`, `CFG_ENV_INVALID` are added to those spec 10 names; spec 10 lists them in its `config` block.
+**Keys added by this file:** none. Error codes `CFG_FILE_INVALID`, `CFG_WRITE_BUSY`, `CFG_WRITE_FAILED`, `CFG_SETTING_HELD` and notice codes `CFG_KEY_IGNORED`, `CFG_ENV_INVALID` are added to those spec 10 names; spec 10 lists them in its `config` block.
 
 ## Open points
 
@@ -688,3 +757,6 @@ The owner specs fix when each key's subsystem ships, and a key enters the regist
 12. **Pre-approval and `config`.** Settled: MST-134 and OPS-087 now state that a pre-approval never covers a `config` write.
 13. **Ordinary `config` writes at the CLI.** Settled: PLG-313 lists `config set` and `config unset` among the commands that confirm at a terminal.
 14. **Master spec gaps.** Settled: master section 10 names the five layers and the process settings, and MST-123 names the settings fingerprint in the result-cache key (QRY section 12).
+15. **Variables the Anthropic SDK reads.** CFG-050 names `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` (MOD-041). The SDK may read others, among them a base-URL variable, which could send requests to a host outside `privacy.network.hosts`. Options: (a) the adapter passes the endpoint from `providers.<name>.base_url` or its built-in default explicitly, so the SDK's base-URL variable has no effect, and spec 09 lists the variables that remain; (b) accept every SDK variable and document them. Recommendation: (a). Spec 09 owns the adapter.
+16. **Search while access rules cannot be read.** CFG-119 refuses `search` when `access.corpora.*` has no valid value, because a hidden corpus must not become visible, and this departs from "a configuration problem never fails a query" (CFG-350, MST-102). Options: (a) as drafted; (b) search every corpus, which fails open and is not offered; (c) store a copy of the access rules in `registry.db` at each valid load and apply it while the file is broken, so a restart with a broken file still enforces the last known rules. Recommendation: (a) now, because it needs no new storage and the case needs a broken file at process start; (c) if broken files prove common.
+17. **A project file can loosen a corpus's `strict`.** CFG-004 follows spec 07: a project file's `conflicts.resolution` wins over the corpus layer, so a file shared through version control can turn a corpus-layer `strict` into `show_all`. Options: (a) as drafted; (b) the project value applies only when the corpus layer holds no value; (c) the project file may move the setting only toward `strict`. Recommendation: (b), because a person set the corpus value explicitly and the project file is shared with other people. It departs from spec 07's rule, so the owner decides.

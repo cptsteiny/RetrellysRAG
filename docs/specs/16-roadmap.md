@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | draft |
-| Last changed | 2026-11-16 |
+| Status | in review |
+| Last changed | 2026-11-19 |
 | Implements decisions | D-007, D-036, D-041, D-043 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -27,7 +27,7 @@ and the row's `What` says `parts`.
 
 | ID | Requirement |
 |---|---|
-| RDM-001 | **Map completeness.** The script of section 11 reports no defined ID that falls in no range or in more than one, and no overlapping, reversed or missing range. It is run after every change to a spec. |
+| RDM-001 | **Map completeness.** Every ID defined in a spec falls in exactly one range of the map, and no range is overlapping, reversed or missing. RDM-006 (section 11.1) is the check; it is run after every change to a spec. |
 | RDM-002 | **Partition.** For each prefix the ranges run from 001 to 999 with no gap and no overlap, so no future ID can fall outside the map. |
 | RDM-003 | **No behaviour.** This file adds no behaviour. Every placement that differs from an owner spec's milestone section, or that resolves a conflict between two, is listed under "Open points" with the reading followed. |
 | RDM-004 | **No schedule.** This file holds no date of delivery and no effort figure. |
@@ -45,17 +45,18 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 **A user can** (a developer): `uv sync`, run `uv run pytest`, start the worker loop from a test or a Python entry point (the `retrellys worker` command is M1), and drive test-only tools through the command line and the MCP layer. Nothing searches yet.
 
-**Delivers.** Spec 00: process model, jobs, errors, migrations, epoch, identifier derivation, platform rules, IP notice. Spec 01: conventions only (DAT-001 to DAT-004). Spec 02: data home, registry, base tables through `derived_artifacts`, migrations, jobs, lease, the worker loop, originals store, `copy_consistent`, query-log file rules. Spec 10: the API layer and conformance harness on test-only tools. Spec 11: CLI skeleton, launcher, `runtime/` lock, parity test. Spec 12: key registry, validation, default and user layers, `config.toml` read and write. Spec 15: hashed lock, licence scan, review register, advisory audit in CI.
+**Delivers.** Spec 00: process model, jobs, errors, migrations, epoch, identifier derivation, platform rules, IP notice, the notice object and its once-per-session rule (MST-083, MST-201; open point 13). Spec 01: conventions only (DAT-001 to DAT-004). Spec 02: data home, registry, base tables through `derived_artifacts`, migrations, jobs, lease, the worker loop, originals store, `copy_consistent`, query-log file rules. Spec 10: the API layer and conformance harness on test-only tools. Spec 11: CLI skeleton, launcher, `runtime/` lock, parity test. Spec 12: key registry, validation, default and user layers, `config.toml` read and write; derived defaults and restrictive keys are tested with test-only keys, and the `hardware.*` keys arrive in M1 (spec 12 section 13). Spec 15: hashed lock, licence scan, review register, advisory audit in CI.
 
 **Depends on:** nothing.
 
 | ID | Requirement |
 |---|---|
-| RDM-100 | **Completion rule (every milestone, D-043).** Every requirement the map places in a milestone has at least one passing test whose name carries its ID, and a check lists any ID of the milestone that no test names. The milestone is not complete until that list is empty. |
+| RDM-100 | **Completion rule (every milestone, D-043).** Every requirement the map places in a milestone has at least one passing test whose name carries its ID, and the trace check of RDM-105 lists any ID of the milestone that no test names. The milestone is not complete until that list is empty. |
 | RDM-101 | **No forward dependency.** A milestone's tests run and pass with every capability the map places in a later milestone absent or switched off. A requirement whose test needs a later capability is moved or split, and the move is recorded under "Open points" until the owner spec agrees. |
-| RDM-102 | **Harness.** The API conformance tests (API-180 to API-182) and the command-line parity test (PLG-902) pass against test-only tools on Windows, macOS and Linux. |
+| RDM-102 | **Harness.** The API conformance tests (API-180 to API-182), the command-line parity test (PLG-902), and the M0 parts of PLG-905, PLG-906 and PLG-912 pass against test-only tools on Windows, macOS and Linux. |
 | RDM-103 | **Crash recovery.** A test kills a worker holding the lease in the middle of a job. Another process takes the lease and finishes the job. At most the unit in progress is lost (STO-166, MST-092). |
-| RDM-104 | **Supply chain.** CI fails on a dependency whose licence is outside the allow-list or that has a known advisory, and the install uses only the hashed lock (SEC-300 to SEC-304). |
+| RDM-104 | **Supply chain.** CI fails on a dependency whose licence is outside the allow-list or that has a known advisory, and the install uses only the hashed lock (SEC-300 to SEC-304). A dependency whose licence is MPL-2.0 fails the scan until the owner's answer to question 24 puts it on the allow-list (open point 8). |
+| RDM-105 | **Trace check.** The M0 plan delivers one command, run with `uv run`, that reads the map of section 11 and the IDs defined in `docs/specs/`, finds the requirement IDs named in test function names, docstrings and the pytest markers under `tests/`, and prints every ID the map places in a given milestone that no test names. It exits non-zero when the list is not empty, and CI runs it for the milestone being completed. A test with the ID in its name that fails is reported by `uv run pytest`, not by this command. |
 
 | Risk | Reduced by |
 |---|---|
@@ -68,16 +69,16 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 **A user can:** install the plugin or CLI, create a corpus, ingest folders and files of the base formats, search with hybrid retrieval at T1 (T0 is built and tested here but cannot be selected until `tier_set` arrives in M2), open and verify citations, subscribe to corpora, export, import, snapshot and restore, approve gated actions at a terminal, read `status` and `doctor`, give feedback, and run a golden-query comparison against the two baselines.
 
-**Delivers.** Spec 01: chunks, file origin, originals, versions, dates, propagation, citations, verification, `open_source`, `verify_citation`. Spec 02: keyword index, embeddings and vector files, table cells, golden and eval tables, `pending_approvals`, `disk_usage`, the `[CAL]` benchmarks. Spec 03: the nine-step pipeline, sync and dry run, folder and file roots, all base formats, code grammars, secret scan, metadata, chunking, hand-off. Spec 04: retriever interface, index text, T0 `scan`, `lexical`, `dense`, `hybrid` with `rrf`, `expand`, embed job. Spec 05: stages at T0 and T1, shape rules, fusion, raw signals logged, packaging, paging, exact-match cache, explain, caller path of answer mode. Spec 07: lifecycle, four subscription layers, project file, profiles, weights and trust, access rules. Spec 09: `EmbeddingProvider`, built-in catalog, hardware detection, timing, download approval, fingerprints. Specs 10, 11, 12: server, the 13 `query` tools and the M1 `admin` tools, elicitation, resources, plugin, hook, four skills, commands, corpus and project layers, `config`. Spec 13: jobs, consent for `free`, `cpu-heavy` and destructive actions, approvals, audit, `status`, `doctor`, export, import, snapshots, originals purge, upgrades. Spec 14: query log, feedback, implicit signals, metrics, golden queries, `golden_run`, `eval_report`, `query_log`. Spec 15: envelope, injection check, secret scan, parser hardening, egress module, permissions, model-file safety, approvals, credentials, export gate.
+**Delivers.** Spec 01: chunks, file origin, originals, versions, dates, propagation, citations, verification, `open_source`, `verify_citation`. Spec 02: keyword index, embeddings and vector files, table cells, golden and eval tables, `pending_approvals`, `disk_usage`, the `[CAL]` benchmarks. Spec 03: the nine-step pipeline, sync and dry run, folder and file roots, all base formats, code grammars, secret scan, metadata, chunking, hand-off. Spec 04: retriever interface, index text, T0 `scan`, `lexical`, `dense`, `hybrid` with `rrf`, `expand`, embed job, and the consent route for `free` and `cpu-heavy` jobs (TIR-007, first part; open point 11). Spec 05: stages at T0 and T1, shape rules, fusion, raw signals logged (keyword and dense fields, QRY-077 first part; open point 12), stand-ins for spec 06's `tier_state` and `escalation_notices` (open point 9), packaging, paging, exact-match cache, explain, caller path of answer mode. Spec 07: lifecycle, four subscription layers, project file, profiles, weights and trust, access rules. Spec 09: `EmbeddingProvider`, built-in catalog, hardware detection, timing, download approval, fingerprints. Specs 10, 11, 12: server, the 13 `query` tools and the M1 `admin` tools, elicitation, resources, plugin, hook, four skills, commands, corpus and project layers, `config`. Spec 13: jobs, consent for `free`, `cpu-heavy` and destructive actions, approvals, audit, `status`, `doctor`, export, import, snapshots, originals purge, upgrades. Spec 14: query log, feedback, implicit signals, metrics, golden queries, `golden_run`, `eval_report`, `query_log`. Spec 15: envelope, injection check, secret scan, parser hardening, egress module, permissions, model-file safety, approvals, credentials, export gate.
 
 **Depends on:** M0.
 
 | ID | Requirement |
 |---|---|
-| RDM-110 | **First use.** On a clean machine of 4 cores, 16 GB and no GPU, for each operating system, a person installs, creates a corpus, ingests a fixture folder holding one file of every base format, and `search` returns attributed evidence inside the envelope as soon as the ingest job has finished, with no further build step (MST-001). |
-| RDM-111 | **Change and recovery.** Editing an ingested file and running `sync` leaves the old text out of results, and `verify_citation` on an old citation returns `stale` (DAT-171). Killing an ingest job and restarting resumes with at most one document lost (ING-291). |
+| RDM-110 | **First use.** For each operating system, on a clean machine of 4 cores, 16 GB and no GPU with `uv` installed, a person installs, creates a corpus and ingests a fixture folder holding one file of every base format. (1) The first server start builds the environment (PLG-036); its time is measured by RDM-114 and is outside the bounds below. On a machine with no `uv`, the launcher prints how to install it and exits (PLG-161). (2) `search` returns attributed evidence inside the envelope within 60 s `[CAL]` after the ingest job has finished, as keyword-only search, because vectors come from the separate embed job (TIR-028, MST-001, MOD-003). (3) The one question that blocks anything is the download approval of the floor embedder (MOD-186); the embed job waits for it and keyword search does not. (4) Within 60 s `[CAL]` after that approval and the download, the embed job finishes and `search` is hybrid. (5) The offer of MOD-077, a second pending download approval for a stronger embedder, blocks nothing: the test leaves it unanswered and (2) to (4) still pass. CI runners stand for the machine class; a runner with more cores is limited to 4, and the same steps are run by hand once on a real 4-core, 16 GB machine per operating system before release (SEC-306). |
+| RDM-111 | **Change and recovery.** Editing an ingested file and running `sync` leaves the old text out of results, and `verify_citation` on an old citation returns `stale` (DAT-273). Killing an ingest job and restarting resumes with at most one document lost (ING-291). |
 | RDM-112 | **Move.** A corpus exported and imported into a fresh data home answers a fixed query set with the same ranked sources (DAT-256). A snapshot restore returns a corpus to its earlier state. |
-| RDM-113 | **Harness in the first release (D-036).** A golden run over a 30-query set writes a report with the two baselines (EVL-150), and every query of RDM-110 to RDM-112 appears in the log with `found_by` set. |
+| RDM-113 | **Harness in the first release (D-036).** A golden run over a set of at least `evaluation.stats.min_queries` (30 `[CAL]`, EVL-094) queries writes a report with the two baselines (EVL-152), and every query of RDM-110 to RDM-112 appears in the log with `found_by` set. |
 | RDM-114 | **Measured, not assumed.** Every `[CAL]` figure of spec 02 has a benchmark result recorded beside it (STO-340), and the first-start build time and the elicitation timeout are measured (spec 10 open point 17, spec 11 open point 5). |
 
 | Risk | Reduced by |
@@ -94,7 +95,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 **A user can:** set a corpus to T0, T1 or T2, get reranked results, see conflicts with the preferred claim and why each loser lost, save rulings, set authority classes, ask `as_of` questions, and read the near-duplicate report.
 
-**Delivers.** Specs 04, 05: T2 `rerank`, caller phrasings, joint rerank, confidence with cold-start firing, deeper steps `sub_queries`, `parent_expand`, `date_aware`, `source_diversity`. Spec 06: `tier_status` (basic) and `tier_set` for T0 to T2. Spec 08: everything except the LLM judge (duplicates, scope, free rules, local detection with `nli`, cascade, dates, authority, trust, rulings and tools). Spec 09: `RerankProvider`, `nli`, timing, strict-provenance policy, gates 1 and 2 at download. Specs 07, 13, 14, 15: stored corpus cards, near-duplicate report, `kind = configs`, `nli` and `rerank` role tests, strict-provenance notice. Specs 10, 11: tools and the `conflict-resolution` skill.
+**Delivers.** Specs 04, 05: T2 `rerank`, caller phrasings, joint rerank, confidence with cold-start firing, deeper steps `sub_queries`, `parent_expand`, `date_aware`, `source_diversity`. Spec 06: `tier_status` (basic) and `tier_set` for T0 to T2, with ESC-184 refusing a tier the build does not offer. Spec 03: authority class at ingestion (ING-180; open point 10). Spec 08: everything except the LLM judge (duplicates, scope, free rules, local detection with `nli`, cascade, dates, authority, trust, rulings and tools). Spec 09: `RerankProvider`, `nli`, timing, strict-provenance policy, gates 1 and 2 at download. Specs 07, 13, 14, 15: stored corpus cards, near-duplicate report, `kind = configs`, `nli` and `rerank` role tests, strict-provenance notice. Specs 10, 11: tools and the `conflict-resolution` skill.
 
 **Depends on:** M1.
 
@@ -102,7 +103,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 |---|---|
 | RDM-120 | **Conflict end to end.** A fixture with a superseded document and its replacement returns conflict `K1` with the newer one preferred and the older one kept, labelled with its reason (CFL-181). A saved ruling applies to the next query and lapses when a member's text changes (CFL-143). |
 | RDM-121 | **T2 proves itself.** `eval_run` with `kind = configs` compares T1 and T2 on a golden set and returns one comparison label (EVL-096). |
-| RDM-122 | **No spend.** A test over every M2 code path records zero provider calls and no ledger entry; `tier_set` to T2 asks approval once (ESC-022). |
+| RDM-122 | **No spend.** The M2 build registers no text-provider adapter (`anthropic`, `openai_compatible`; spec 09 M4) and its registry holds no `spend_ledger` table (spec 02 M4), so no provider call or ledger entry can occur. A job of cost class `paid` enqueued without a `consent_ref` is refused with `OPS_CONSENT_REQUIRED` (OPS-030, OPS-281). `tier_set` to T2 has cost class `free` (ESC-022), and `tier_set` to T3 is refused with `ESC_TIER_INVALID` (ESC-184). |
 
 | Risk | Reduced by |
 |---|---|
@@ -115,15 +116,15 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 **A user can:** read `tier_analyze` reports, pin a tier, let cheap tiers promote and demote on measured benefit, switch the embedding model beside the old index, run a bake-off, scout for models, and read evaluation reports with intervals.
 
-**Delivers.** Spec 06: the engine (state, demand, probe `rerank_headroom`, proof, decision math, T2 trials, demotion, suppression, modes, pin, review job, `tier_analyze`, `tier_pin`, `leave_t0`). Spec 14: shadow comparison, `tier_contribution`, interleaving option, signal validation, kinds `tiers`, `signals`, `check_indexes`, template-drafted golden queries, reduced bake-off. Spec 09: catalog layers, discovery, community catalog, scout, all gates, bake-off, `model_list`, `model_bakeoff`, `model_assign`, adaptive pick, backfill, side-by-side re-embedding. Specs 04, 05: `fusion_calibrate`, `convex`, percentile firing, validation gate (QRY-075), shadow hand-off, semantic cache option. Specs 13, 15: import with `reembed`, catalog signature, custom-code allow-list. Spec 11: tier and model commands, three skills, subagent `model-scout`.
+**Delivers.** Spec 06: the engine (state, demand, probe `rerank_headroom`, proof, decision math, T2 trials, demotion, suppression, modes, pin, review job, `tier_analyze`, `tier_pin`, `leave_t0`). Spec 14: shadow comparison, `tier_contribution`, interleaving option, signal validation, kinds `tiers`, `signals`, `check_indexes`, template-drafted golden queries, reduced bake-off. Spec 09: catalog layers, discovery, community catalog, scout, all gates, bake-off, `model_list`, `model_bakeoff`, `model_assign`, adaptive pick, backfill, side-by-side re-embedding. Spec 02: activate and retire a space, rollback (STO-118, STO-124). Specs 04, 05: `fusion_calibrate`, `convex`, percentile firing, validation gate (QRY-075), shadow hand-off, semantic cache option. Specs 13, 15: import with `reembed` (OPS-135), recommendations in `status` (OPS-224), removal of a retired index (OPS-261), catalog signature, custom-code allow-list. Spec 10: `tier_analyze`, `tier_pin`, the `recommendation` parameter of `tier_set`, `model_list`, `model_bakeoff` (reduced, local), `model_assign`, `eval_run` kinds `tiers`, `signals` and `check_indexes`, `golden_add` with template drafting. Spec 11: tier and model commands, three skills, subagent `model-scout` and its test (PLG-903, first part).
 
 **Depends on:** M2, and M1's query log.
 
 | ID | Requirement |
 |---|---|
-| RDM-130 | **Trial and demotion.** Replaying 100 logged queries on a fixture corpus produces the same promote, keep or demote decision on every run (ESC-061), and a demotion keeps the built assets (ESC-012). |
+| RDM-130 | **Trial and demotion.** Replaying `query.signals.cold_start_queries` (100 `[CAL]`) logged queries on a fixture corpus produces the same promote, keep or demote decision on every run (ESC-061), and a demotion keeps the built assets (ESC-012). |
 | RDM-131 | **Shadow is invisible.** A caller gets a byte-identical package whether or not a shadow comparison ran (EVL-041). |
-| RDM-132 | **Embedder swap.** A swap builds the new index beside the old one, checks it on test queries, and activates only on approval; cancelling before activation removes the new file (MOD-152, MOD-156). |
+| RDM-132 | **Embedder swap.** A swap builds the new index beside the old one, checks it on test queries, and activates only on approval; cancelling before activation changes nothing else and deletes the new vector file on request (MOD-152, MOD-156). |
 | RDM-133 | **Scouted models are drafts.** A scouted draft cannot be assigned until it passes the gates (MOD-113), and a gate failure blocks assignment with a stated reason (MOD-130). |
 
 | Risk | Reduced by |
@@ -139,14 +140,14 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 **A user can:** configure an API provider, enable T3 for a corpus (lazy by default), run host-delegated work through the enrichment subagent, use `deep` queries and answer mode, set spend caps, and answer the first-need cloud question per corpus.
 
-**Delivers.** Spec 09: `anthropic` and `openai_compatible` providers, credentials, Batch API, structured output, estimates, `work_next`, `work_submit`. Spec 13: spend ledger, caps, reservation, per-query ceiling, standing budgets, paid and delegated consent. Spec 15: cloud permission flow and `check_cloud`, `privacy.cloud_policy`. Spec 04: T3 prefixes, `lazy_promotion`, LLM phrasings, `iterative`, query-time LLM cache. Specs 05, 08: paid steps, LLM classifier, synthesis, LLM judge. Spec 06: `context_dependence` probe, pilots, money estimates, break-even, costly demotion. Specs 07, 14: card summary, LLM-drafted golden queries, the judge, role tests for `prefix`, `synthesize`, `judge`. Spec 11: `budget`, `privacy set`, `work` commands, subagents `enrichment-worker` and `eval-judge`.
+**Delivers.** Spec 09: `anthropic` and `openai_compatible` providers, credentials, Batch API, structured output, estimates, `work_next`, `work_submit`. Spec 13: spend ledger, caps, reservation, per-query ceiling, standing budgets, paid and delegated consent. Spec 15: cloud permission flow and `check_cloud`, `privacy.cloud_policy`. Spec 04: T3 prefixes, `lazy_promotion`, LLM phrasings, `iterative`, query-time LLM cache. Specs 05, 08: paid steps, LLM classifier, synthesis, LLM judge. Spec 06: `context_dependence` probe, pilots, money estimates, break-even, costly demotion. Spec 14: LLM-drafted golden queries, the judge, role tests for `prefix`, `synthesize`, `judge`. Spec 10: the cloud-permission prompt (API-099), consent keys without elicitation (API-102), the paid branches of `eval_run`, `golden_add` and `model_bakeoff`, the `pilot` and `drop_assets` options of `tier_set`, `work_next`, `work_submit`. Spec 11: `budget`, `privacy set`, `work` commands, subagents `enrichment-worker` and `eval-judge`. The card summary (COR-087) is not here: it needs the `summarize` role, which spec 09 gives to M6 (open point 14).
 
 **Depends on:** M3 (engine, bake-off, catalog) and M1 (approvals, audit).
 
 | ID | Requirement |
 |---|---|
-| RDM-140 | **No unconsented spend.** A test over every call path shows that no call reaches a provider without a recorded consent or a covering standing budget, and none carries corpus text to a cloud provider unless that corpus's permission is `allow` (SEC-170, OPS-030). |
-| RDM-141 | **Ledger agrees.** For each finished paid job the ledger sum equals the run report's cost within the stated tolerance, and `doctor` flags a difference (OPS-064). |
+| RDM-140 | **No unconsented spend.** Every provider call passes one gate: an adapter call takes a `CloudDecision` and, for a job, a `consent_ref` (SEC-170, OPS-030). A test of that gate shows that a job without a recorded consent or a covering standing budget is refused with `OPS_CONSENT_REQUIRED`, that a text-bearing call is refused unless the corpus's permission is `allow`, and that a query-time step without allowance is refused (OPS-061). A second test lists every call site of a provider adapter in the source and fails if one does not go through the gate. |
+| RDM-141 | **Ledger agrees.** For each finished paid job the ledger sum equals the run report's cost within 0.01 USD `[CAL]` (key `budgets.ledger.tolerance_usd`, to be stated by OPS-064; open point 15), and `doctor` flags a larger difference (OPS-064). |
 | RDM-142 | **Delegated work.** The enrichment subagent processes a fixture batch through `work_next` and `work_submit`; an invalid result is rejected and issued again (MOD-025). |
 | RDM-143 | **Answers cite.** In answer mode a sentence that cites no supplied label is dropped (QRY-167, QRY-168). |
 
@@ -163,7 +164,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 **A user can:** turn on T4 (lazy build in the background), get graph-assisted results for multi-entity questions, see graph diagnostics, and declare linked groups with a preview and helper reports.
 
-**Delivers.** Spec 04: T4 graph build, walk, communities, community pass, diagnostics, `ner` switch rebuild. Spec 02: `graph_nodes`, `graph_edges`, graph generation (STO-154). Spec 05: `graph_walk`, `community_pass`, `search_with_links`, graph lists in `related`. Spec 06: `entity_structure` probe, T4 trials, rung skipping to `T4 (custom)`. Specs 07, 10, 11: linked groups, advisor, `link_groups`, `link` command, `linking` skill. Spec 09: `ner` role.
+**Delivers.** Spec 04: T4 graph build, walk, communities, community pass, diagnostics, `ner` switch rebuild. Spec 02: `graph_nodes`, `graph_edges`, graph generation (STO-154). Spec 05: `graph_walk`, `community_pass`, `search_with_links`, graph lists in `related`. Spec 06: `entity_structure` probe, T4 trials, rung skipping to `T4 (custom)`. Specs 07, 10, 11: linked groups, advisor, `link_groups`, `link` command, `linking` skill. Spec 09: `ner` role. Spec 15: the built-in and installed-package checks of SEC-116 for `spacy-package`.
 
 **Depends on:** M4 (the pass uses `query_assist`) and M3 (trials and proof need the engine).
 
@@ -184,7 +185,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 **A user can:** enable T5 for a corpus after consent, ask corpus-wide questions answered by cited map-reduce, and get follow-up sub-questions for compound queries.
 
-**Delivers.** Spec 04: T5 extraction, merging, relation-aware walk, reports, `global_search`, follow-ups. Spec 05: `global_search`, `follow_ups`. Spec 06: `graph_structure` probe, T5 pilots. Specs 02, 09: graph additions; `extract` and `summarize` roles.
+**Delivers.** Spec 04: T5 extraction, merging, relation-aware walk, reports, `global_search`, follow-ups. Spec 05: `global_search`, `follow_ups`. Spec 06: `graph_structure` probe, T5 pilots. Specs 02, 09: graph additions; `extract` and `summarize` roles. Spec 07: the optional card summary (COR-087), written by the `summarize` role (open point 14).
 
 **Depends on:** M5 (graph), M4 (providers, ledger, consent).
 
@@ -211,9 +212,9 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 | ID | Requirement |
 |---|---|
-| RDM-170 | **Scanned page.** A scanned PDF yields extracted text with page citations that verify (DAT-210). |
+| RDM-170 | **Scanned page.** Without the OCR extra a PDF with no text layer yields no text and the run report names it (DAT-122). With the extra, the page is read (ING-152): its chunks carry page placements with `native.ocr` set, lines below `ingest.ocr.min_confidence` (0.5 `[CAL]`) are flagged `low_ocr_confidence`, and `verify_citation` on a chunk returns `verified`. |
 | RDM-171 | **URL and git.** A declared URL is fetched only through the egress module, a second sync sends a conditional request, and a denied host fails with the network error (ING-076, SEC-147). |
-| RDM-172 | **Scale.** On a corpus of about 1M chunks, exact search latency is recorded against STO-122, and an approximate index passes its recall check before use (STO-132). |
+| RDM-172 | **Scale.** On a corpus of about 1M chunks, median exact-search latency is at most 200 ms `[CAL]` (TIR-056; 81 ms measured `[LIT]`, STO-122), and an approximate index is used only when its recall at 10 reaches `data.ann.min_recall` (0.95 `[CAL]`, STO-132). |
 
 | Risk | Reduced by |
 |---|---|
@@ -223,7 +224,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 ## 11. Requirement map
 
-One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means the owner spec delivers the requirement in parts and the row follows the first part.
+One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means the owner spec delivers the requirement in parts and the row follows the first part. A row that holds a requirement delivered in parts says which one in `What`.
 
 | Prefix | From | To | Milestone | What |
 |---|---|---|---|---|
@@ -253,7 +254,9 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | MST | 066 | 070 | M1 | table summary; tier per corpus |
 | MST | 071 | 072 | M2 | cumulative presets; custom tier |
 | MST | 073 | 073 | M3 | recommender speaks in tiers |
-| MST | 074 | 089 | M1 | tier limits; roles; evidence package |
+| MST | 074 | 082 | M1 | tier limits; roles; evidence package |
+| MST | 083 | 083 | M0 | notice once per session (open point 13) |
+| MST | 084 | 089 | M1 | evidence package (parts: the `dropped` list of `answer` in MST-089 is M4) |
 | MST | 090 | 093 | M0 | job fields, states, checkpoints |
 | MST | 094 | 099 | M1 | transient job |
 | MST | 100 | 101 | M0 | error contract |
@@ -266,7 +269,8 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | MST | 142 | 142 | M4 | LLM text stored as artifacts |
 | MST | 143 | 199 | M0 | no embedding training |
 | MST | 200 | 200 | M2 | `as_of` |
-| MST | 201 | 999 | M1 | notices; scope qualifier; content notice |
+| MST | 201 | 201 | M0 | notice object (open point 13) |
+| MST | 202 | 999 | M1 | scope qualifier; content notice |
 | DAT | 001 | 009 | M0 | data conventions |
 | DAT | 010 | 033 | M1 | chunks; file origin |
 | DAT | 034 | 035 | M7 | URL and git origin |
@@ -280,13 +284,15 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 075 | 075 | M0 | text compression |
 | STO | 076 | 076 | M2 | conflict tables |
 | STO | 077 | 089 | M0 | table rules |
-| STO | 090 | 123 | M1 | keyword index; embeddings; vector files |
+| STO | 090 | 117 | M1 | keyword index; embeddings; vector files |
+| STO | 118 | 118 | M3 | retired space; `reopen_space` |
+| STO | 119 | 123 | M1 | vector files; latency |
 | STO | 124 | 124 | M3 | activate or retire a space |
 | STO | 125 | 129 | M1 | search fallback |
 | STO | 130 | 139 | M7 | approximate index |
 | STO | 140 | 144 | M0 | originals store |
 | STO | 145 | 145 | M7 | figure crops |
-| STO | 146 | 152 | M0 | epoch |
+| STO | 146 | 152 | M0 | epoch (parts: STO-151, the reasons of later features) |
 | STO | 153 | 153 | M1 | processes notice epoch (parts) |
 | STO | 154 | 154 | M5 | graph generation |
 | STO | 155 | 159 | M1 | relocation |
@@ -300,7 +306,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 321 | 999 | M1 | benchmarks |
 | ING | 001 | 003 | M1 | pipeline |
 | ING | 004 | 004 | M7 | cache of model-made outputs |
-| ING | 005 | 069 | M1 | roots; ignore; sync; acquisition |
+| ING | 005 | 069 | M1 | roots; ignore; sync; acquisition (parts: the URL and git behaviour of ING-032, ING-043 and ING-061 is M7) |
 | ING | 070 | 089 | M7 | URL and git sources |
 | ING | 090 | 122 | M1 | secret scan; parsers |
 | ING | 123 | 129 | M7 | layout extra |
@@ -310,11 +316,14 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | ING | 150 | 152 | M7 | figures; OCR |
 | ING | 153 | 153 | M1 | no OCR in base |
 | ING | 154 | 159 | M7 | formulas |
-| ING | 160 | 311 | M1 | metadata; chunking; code; hand-off; jobs |
+| ING | 160 | 179 | M1 | metadata; chunking; code; hand-off; jobs |
+| ING | 180 | 180 | M2 | authority class at ingestion (open point 10) |
+| ING | 181 | 311 | M1 | scope hints; tags; chunking; code; hand-off; jobs |
 | ING | 312 | 329 | M7 | watching; scheduled refresh |
 | ING | 330 | 999 | M1 | limits; tools |
 | TIR | 001 | 005 | M1 | retriever interface |
-| TIR | 006 | 007 | M4 | cloud check; consent route |
+| TIR | 006 | 006 | M4 | cloud check |
+| TIR | 007 | 007 | M1 | consent route (parts: `free` and `cpu-heavy` jobs M1, `paid` and `delegated` M4; open point 11) |
 | TIR | 008 | 008 | M1 | vocabularies |
 | TIR | 009 | 009 | M4 | budget conversion |
 | TIR | 010 | 010 | M1 | no `embed` |
@@ -323,7 +332,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | TIR | 013 | 014 | M5 | no `ner` or `summarize` |
 | TIR | 015 | 015 | M6 | no `extract` |
 | TIR | 016 | 020 | M4 | no `query_assist`; LLM artifact validity |
-| TIR | 021 | 070 | M1 | indexing; T0; keyword; dense; embed job; `rrf` |
+| TIR | 021 | 070 | M1 | indexing; T0; keyword; dense; embed job; `rrf` (parts: TIR-062, the embed job's `fingerprint` for a `building` space is M3) |
 | TIR | 071 | 073 | M3 | `convex`; calibration |
 | TIR | 074 | 089 | M1 | hybrid; parent expansion |
 | TIR | 090 | 100 | M2 | rerank; multi-phrasing (parts) |
@@ -357,7 +366,8 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | QRY | 059 | 072 | M1 | relevance bar; raw signals |
 | QRY | 073 | 074 | M2 | firing rule |
 | QRY | 075 | 075 | M3 | validation gate |
-| QRY | 076 | 077 | M2 | signal corroborates shape |
+| QRY | 076 | 076 | M2 | signal corroborates shape |
+| QRY | 077 | 077 | M1 | where raw values come from (parts: keyword and dense fields M1, rerank fields M2; open point 12) |
 | QRY | 078 | 078 | M1 | confidence level (parts) |
 | QRY | 079 | 079 | M2 | confidence reasons |
 | QRY | 080 | 089 | M1 | signals off at T1 |
@@ -382,7 +392,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | ESC | 020 | 020 | M4 | T3 and T5 consent |
 | ESC | 021 | 021 | M3 | leave T0 |
 | ESC | 022 | 022 | M2 | `tier_set` cost rule |
-| ESC | 023 | 044 | M3 | demand; probes |
+| ESC | 023 | 044 | M3 | demand; probes (parts: the `context_dependence` probe is M4, `entity_structure` M5, `graph_structure` M6) |
 | ESC | 045 | 045 | M5 | graph diagnostics shown |
 | ESC | 046 | 071 | M3 | proof; decision math; rungs |
 | ESC | 072 | 072 | M5 | skipping T3 |
@@ -413,9 +423,9 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | COR | 066 | 066 | M2 | authority rules |
 | COR | 067 | 079 | M1 | other settings |
 | COR | 080 | 083 | M2 | stored cards |
-| COR | 084 | 084 | M1 | live card part |
+| COR | 084 | 084 | M1 | live card part (parts: the first topics and `date_range` are M2) |
 | COR | 085 | 086 | M2 | card text; empty card |
-| COR | 087 | 087 | M4 | card summary |
+| COR | 087 | 087 | M6 | card summary (open point 14) |
 | COR | 088 | 199 | M1 | project file; context; resolver; profiles; weight and trust |
 | COR | 200 | 249 | M5 | linked groups; advisor |
 | COR | 250 | 999 | M1 | access; tools; failure |
@@ -459,20 +469,26 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | API | 010 | 049 | M0 | tool rules; results; errors |
 | API | 050 | 069 | M1 | output size; envelope marks |
 | API | 070 | 070 | M0 | cursor codec |
-| API | 071 | 098 | M1 | paging; jobs; flags; elicitation |
+| API | 071 | 098 | M1 | paging; jobs; flags; elicitation (parts) |
 | API | 099 | 099 | M4 | cloud-permission prompt |
-| API | 100 | 101 | M1 | pending approvals |
+| API | 100 | 101 | M1 | pending approvals (parts) |
 | API | 102 | 102 | M4 | consent keys without elicitation |
 | API | 103 | 110 | M1 | query toolset |
 | API | 111 | 112 | M0 | toolset filter |
 | API | 113 | 179 | M1 | access; resources; instructions; versioning |
-| API | 180 | 182 | M0 | schema, result, error tests |
-| API | 183 | 999 | M1 | remaining conformance; tool blocks |
+| API | 180 | 182 | M0 | schema, result, error tests (parts) |
+| API | 183 | 999 | M1 | remaining conformance; tool blocks (parts) |
 | PLG | 001 | 031 | M1 | principles; manifest; entry |
 | PLG | 032 | 033 | M0 | launcher; runtime lock |
-| PLG | 034 | 084 | M1 | setup prompts; skills; sentences |
+| PLG | 034 | 051 | M1 | setup prompts; skills |
+| PLG | 052 | 053 | M4 | API key and default provider |
+| PLG | 054 | 055 | M1 | toolsets |
+| PLG | 056 | 056 | M4 | manifest options of M4 |
+| PLG | 057 | 084 | M1 | skills; sentences |
 | PLG | 085 | 085 | M2 | strict-provenance sentence |
-| PLG | 086 | 099 | M1 | sentences |
+| PLG | 086 | 087 | M1 | sentences |
+| PLG | 088 | 088 | M2 | `config set` provenance sentence |
+| PLG | 089 | 099 | M1 | sentences |
 | PLG | 100 | 109 | M4 | enrichment worker |
 | PLG | 110 | 119 | M3 | model scout |
 | PLG | 120 | 139 | M4 | evaluation judge |
@@ -497,46 +513,69 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | PLG | 325 | 325 | M0 | help text |
 | PLG | 326 | 901 | M1 | conformance |
 | PLG | 902 | 902 | M0 | parity test |
-| PLG | 903 | 903 | M4 | subagent test |
+| PLG | 903 | 903 | M3 | subagent test (parts: `model-scout` M3, the two work subagents M4) |
 | PLG | 904 | 904 | M1 | hook test |
-| PLG | 905 | 906 | M0 | approval; output tests |
-| PLG | 907 | 999 | M1 | job; worker; removal tests |
+| PLG | 905 | 906 | M0 | approval; output tests (parts: M1 and M4 parts with their commands) |
+| PLG | 907 | 911 | M1 | job; worker; removal tests |
+| PLG | 912 | 912 | M0 | test placement |
+| PLG | 913 | 999 | M1 | skill conduct; later tests |
 | CFG | 001 | 002 | M0 | layers |
 | CFG | 003 | 006 | M1 | corpus, project, per-call layers |
 | CFG | 007 | 014 | M0 | merging; derived default |
 | CFG | 015 | 029 | M1 | settings fingerprint; per-call |
 | CFG | 030 | 034 | M0 | `config.toml` |
 | CFG | 035 | 039 | M1 | corpus and project files |
-| CFG | 040 | 061 | M0 | key syntax; writing; variables; inventory |
+| CFG | 040 | 053 | M0 | key syntax; writing; variables |
+| CFG | 054 | 054 | M1 | `config explain` names the supplying variable |
+| CFG | 055 | 055 | M0 | CLI ignores `CLAUDE_PLUGIN_OPTION_*` |
+| CFG | 056 | 056 | M1 | hook data-home order |
+| CFG | 057 | 061 | M0 | process settings; inventory |
 | CFG | 062 | 099 | M1 | toolset arguments |
 | CFG | 100 | 104 | M0 | validation |
 | CFG | 105 | 105 | M1 | pre-approved tool names |
 | CFG | 106 | 113 | M0 | loading |
 | CFG | 114 | 119 | M1 | project file; loose permissions |
-| CFG | 120 | 122 | M0 | write validation |
+| CFG | 120 | 121 | M0 | write validation |
+| CFG | 122 | 122 | M1 | fixed keys (from the first fixed key) |
 | CFG | 123 | 349 | M1 | secret scan of values; explain; writers; `config` tool |
 | CFG | 350 | 351 | M0 | failure behaviour |
 | CFG | 352 | 352 | M1 | bad corpus setting |
 | CFG | 353 | 899 | M0 | resolver limits; notices |
-| CFG | 900 | 999 | M1 | conformance |
+| CFG | 900 | 901 | M0 | conformance (parts: CFG-900 tests the M1 layers with M1) |
+| CFG | 902 | 902 | M1 | conformance |
+| CFG | 903 | 906 | M0 | conformance (parts: CFG-903 tests the offline file key and CFG-906 the keys of M1 with M1) |
+| CFG | 907 | 910 | M1 | conformance |
+| CFG | 911 | 912 | M0 | conformance |
+| CFG | 913 | 918 | M1 | conformance |
+| CFG | 919 | 919 | M0 | conformance |
+| CFG | 920 | 999 | M1 | conformance |
 | OPS | 001 | 032 | M1 | tables; jobs; consent |
 | OPS | 033 | 033 | M4 | overrun factor |
 | OPS | 034 | 035 | M1 | destructive confirmation; deferral |
 | OPS | 036 | 038 | M4 | standing budgets |
 | OPS | 039 | 039 | M1 | budgets and pre-approval set by a person (parts) |
 | OPS | 040 | 079 | M4 | ledger; caps; per-query ceiling |
-| OPS | 080 | 179 | M1 | approvals; audit; export; import; snapshots |
+| OPS | 080 | 087 | M1 | approvals |
+| OPS | 088 | 089 | M1 | approval kinds and waits (parts: kinds `consent` and `cloud_permission` M4) |
+| OPS | 090 | 134 | M1 | audit; export; import |
+| OPS | 135 | 135 | M3 | import with `embedding = reembed` |
+| OPS | 136 | 179 | M1 | import; snapshots (parts: the `before_drop_asset` reason of OPS-156 is M4) |
 | OPS | 180 | 189 | M2 | near-duplicate report |
 | OPS | 190 | 223 | M1 | originals; disk; `status` |
 | OPS | 224 | 224 | M3 | recommendations in `status` |
-| OPS | 225 | 279 | M1 | `doctor`; upgrades; removal (parts) |
+| OPS | 225 | 260 | M1 | `status`; `doctor`; upgrades; removal |
+| OPS | 261 | 261 | M3 | retired index |
+| OPS | 262 | 279 | M1 | removal |
 | OPS | 280 | 280 | not planned | corpus-wide conflict audit |
 | OPS | 281 | 999 | M1 | no paid operation before M4 |
 | EVL | 001 | 039 | M1 | log; privacy; feedback; implicit signals |
-| EVL | 040 | 059 | M3 | shadow; interleaving |
+| EVL | 040 | 046 | M3 | shadow; source hits |
+| EVL | 047 | 047 | M2 | live query count; signal history |
+| EVL | 048 | 059 | M3 | shadow; interleaving |
 | EVL | 060 | 063 | M1 | golden queries |
 | EVL | 064 | 064 | M3 | seed selection |
-| EVL | 065 | 069 | M4 | LLM drafting |
+| EVL | 065 | 067 | M4 | LLM drafting |
+| EVL | 068 | 069 | M3 | template drafting (unanswerable; gold) |
 | EVL | 070 | 071 | M3 | template drafting |
 | EVL | 072 | 097 | M1 | validity; matching; metrics; intervals |
 | EVL | 098 | 098 | M4 | judge-dependent result |
@@ -555,7 +594,9 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | EVL | 173 | 999 | M4 | cloud use in evaluation |
 | SEC | 001 | 111 | M1 | principles; envelope; injection; secrets; parsers; flagged originals |
 | SEC | 112 | 112 | M1 | custom-code refusal (parts: the allow-list path is M3) |
-| SEC | 113 | 123 | M1 | model files; hashes |
+| SEC | 113 | 115 | M1 | model files; hashes |
+| SEC | 116 | 116 | M1 | language packages (parts: refusal M1, built-in path M5) |
+| SEC | 117 | 123 | M1 | model files; hashes |
 | SEC | 124 | 125 | M3 | catalog signature |
 | SEC | 126 | 169 | M1 | egress; offline |
 | SEC | 170 | 176 | M4 | cloud permission flow |
@@ -581,7 +622,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 
 | ID | Requirement |
 |---|---|
-| RDM-006 | The script below, run from the repository root, reports every defined ID that falls in no range or in more than one, every range with `From` above `To`, every overlap and every gap in the 001 to 999 cover, and then prints the number of requirements per milestone. Run on an unchanged map it reports nothing but the counts. |
+| RDM-006 | **The check of RDM-001.** The script below, run from the repository root, reports every defined ID that falls in no range or in more than one, every range with `From` above `To`, every overlap and every gap in the 001 to 999 cover, and then prints the number of requirements per milestone. Run on an unchanged map it reports nothing but the counts. |
 
 ```powershell
 $defs = @{}
@@ -639,9 +680,9 @@ open point 10). Each needs a decision and a requirement before it can be placed.
 
 | Check | Result |
 |---|---|
-| Spec 06: `tier_set` and basic `tier_status` in M2 | Workable. Only `tier_set` may write `tiers.tier` (COR-060), T2 arrives in M2, the settings transaction (COR-061) and the audit writer exist from M1, and T0 to T2 are `free`. M2 ESC requirements: ESC-003, ESC-004, ESC-022, ESC-180 to ESC-182. The record, `tier_state`, notices and everything else wait for M3. For T3 to T5 the M2 `tier_set` refuses with `ESC_TIER_INVALID` (ESC-184). |
+| Spec 06: `tier_set` and basic `tier_status` in M2 | Workable. Only `tier_set` may write `tiers.tier` (COR-060), T2 arrives in M2, the settings transaction (COR-061) and the audit writer exist from M1, and T0 to T2 are `free`. M2 ESC requirements: ESC-003, ESC-004, ESC-022, ESC-180 to ESC-182, ESC-184. The record, `tier_state`, notices and everything else wait for M3; spec 05 calls `tier_state`, `escalation_notices` and `signal_trust` from M1 and M2, and open point 9 states the stand-in it needs until then. For T3 to T5 the M2 `tier_set` refuses with `ESC_TIER_INVALID` (ESC-184). |
 | Spec 14: minimal harness in M1 (D-036) | Confirmed. M1 holds the log, `found_by`, feedback, implicit signals, metrics, user-written and mined golden queries, `golden_run` with two baselines, `eval_report`, `query_log` (RDM-113). |
-| Spec 13: no paid operation before M4 | Confirmed, and no other spec places one earlier: providers, paid steps, prefixes, the judge, LLM-drafted queries, the card summary and the cloud flow are all M4; vision is M7. `eval_run`, `golden_add` and `model_bakeoff` exist from M1 and M3 with a gated paid branch that cannot run until M4, where OPS-030 refuses a paid job. The `model-scout` subagent (M3) is the agent's own research, not server-issued delegated work. |
+| Spec 13: no paid operation before M4 | Confirmed, and no other spec places one earlier: providers, paid steps, prefixes, the judge, LLM-drafted queries, the card summary and the cloud flow are all M4; vision is M7. The paid branches of `eval_run`, `golden_add` and `model_bakeoff` are absent from the build until M4 (spec 10 section 19); before M4, OPS-030 refuses a paid job. The `model-scout` subagent (M3) is the agent's own research, not server-issued delegated work. |
 | Spec 10 section 19: M1 for spec 01's tools and for `config` | Confirmed. Spec 01 names no milestone; `open_source` and `verify_citation` serve every search result (DAT-210), so they are M1. Spec 12 section 13 puts the `config` tool and `config explain` in M1. |
 | Spec 15 section 22 | Confirmed: envelope, secret scan, egress and offline switch, permissions in M1; model-file safety with the first download in M1 (spec 09 M1 has the first download); the cloud flow in M4. Two readings are listed under Open points. |
 | Specs 07 and 11 | Confirmed: `link_groups` and the `linking` skill in M5 (specs 07, 10, 11 agree); `budget` and `privacy set` in M4 (spec 11; spec 13 ledger and spec 15 flow are M4). |
@@ -652,6 +693,7 @@ open point 10). Each needs a decision and a requirement before it can be placed.
 | Need | From | Met by |
 |---|---|---|
 | Every requirement in exactly one milestone | Brief; D-041 | Section 11, RDM-001, RDM-002, RDM-006 |
+| Every requirement of a milestone has a named test | D-043 | RDM-100, RDM-105 |
 | `tier_set` and basic `tier_status` in M2 | Spec 06 open point 9 | Section 14; map rows `ESC` 003 to 004, 022, 180 to 182 |
 | Minimal harness in M1; nothing paid before M4 | Spec 14, D-036; OPS-281 | Section 14; RDM-113, RDM-140 |
 | Corpus-wide conflict audit as `not planned` | OPS-280 | Section 12; map row `OPS` 280 |
@@ -665,6 +707,13 @@ open point 10). Each needs a decision and a requirement before it can be placed.
 3. **`tier_set` above the milestone's top tier.** Settled: ESC-184 refuses a tier or switch the installed version does not offer with `ESC_TIER_INVALID`.
 4. **T0 cannot be selected in M1.** Spec 04 delivers the T0 retriever in M1, a new corpus is T1 (COR-010) and only `tier_set` (M2) writes `tiers.tier`. The map keeps this: T0 is tested through the engine in M1 and reachable by users in M2. The alternative, a tier parameter on `corpus_create`, would let the first release offer T0. For the project owner (kickoff question 30).
 5. **`RetrievalStats` milestone.** Settled: spec 04 section 15 and TIR-105 deliver the lexical, dense and fused fields in M1 and the rerank fields in M2. TIR-101 (LLM phrasings) is M4 and TIR-231 (community key) M5 in the map, as spec 04 now says.
-6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part: STO-151, STO-153, STO-320, COR-063, COR-084, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-078, ESC-100, ESC-180 to ESC-182, OPS-039, OPS-261, SEC-112, PLG-265. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
+6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part (each map row marked `parts`): STO-151, STO-153, STO-320, ING-032, ING-043, ING-061, COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089, the rows `OPS 136-179`, SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906. OPS-261 is no longer in this list: it is one M3 row. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
 7. **Estimates in M3.** Settled: ESC-100 is delivered in parts. Its time estimate (units and `time_s`, from spec 09's `estimate`, MOD-064) arrives in M3 with `leave_t0` and the `free` and `cpu-heavy` recommendations; its cost fields and ESC-101 to ESC-104 arrive in M4. Spec 06 section 20 says so.
-8. **Owner questions that change milestone content:** 1 (signing key, M3), 11 (noise margin, M3), 12 (interleaving, M3: if removed, EVL-050 to EVL-053 leave the map), 17 (toolset for delegated work, M4), 20 (poisoning flag, not planned until decided), 22 (distribution, M1), 28 (whether T4 waits for consent, M5), 30 (T0 in the first release, M1). The map follows the drafts until the owner decides.
+8. **Owner questions that change milestone content** (numbers are those of `docs/prompts/kickoff-owner-questions.md`). 1: signing key (M3). 9: weak-result signals at T1 (M1; QRY-071, QRY-080). 11: noise margin (EVL-095 in M1; its effect on the embedder swap check, MOD-158, in M3). 12: interleaving (M3; if removed, EVL-050 to EVL-054, the hook included, leave the map). 17: toolset for delegated work (M4). 19: `privacy.cloud_policy` (SEC-178, M4). 20: poisoning flag (not planned until decided). 22: distribution (M1). 24: MPL-2.0 dependencies (the licence gate of RDM-104 at M0, and the installs from M1 of `fastembed` and, with spec 09's SDKs, `httpx`). 26: `resolution = strict` (QRY-128, CFL-160 to CFL-163; M2). 28: whether T4 waits for consent (M5). 30: T0 in the first release (M1). 31: the lease design (STO-190 to STO-196, MST-032; M0). 36: a local bulk run that asks first (M4). 42 (b): the dataset fetch (EVL-121, M2), which needs a command and a manifest file that spec 14 open point 10 names and no spec defines, so EVL-121 cannot be tested until spec 11 defines the command. The map follows the drafts until the owner decides.
+9. **Stand-ins for spec 06 before M3.** Spec 05 calls `tier_state` and `escalation_notices` from M1 and `signal_trust` from M2 (spec 05 section 20), and spec 06 delivers them in M3 (its section 20). Neither spec names a stand-in. The reading followed here, which spec 05 section 19 would state beside its M1 stand-ins for spec 08: until M3, `tier_state` returns the corpus's `tiers.tier`, its label and `effective_switches` from the tier preset (MST-071), `phase` settled, `pinned` false, the default `mode` and `build_progress` from the coverage counts; `escalation_notices` returns an empty list; `signal_trust` reports every signal as trusted. All three values are derived from stored settings, so no engine is needed.
+10. **Authority class at ingestion (ING-180).** Spec 03 section 21 lists authority extraction in M1, but ING-180 calls spec 08's evaluator (CFL-111), delivered in M2 (spec 08 section 17). The map follows the dependency: ING-180 is M2, the class is unset on every source ingested in M1, and the first reclassification pass (CFL-113) fills it. ING-181 stays M1: it stores scope hints and only points to CFL-015, which applies them at query time in M2.
+11. **Consent for `cpu-heavy` jobs in M1 (TIR-007).** Spec 04 section 15 puts TIR-007 in M4, but TIR-061 lets the M1 embed job be `cpu-heavy`, and TIR-007 sends such a job through `request_consent`, which spec 13 delivers for `free` and `cpu-heavy` in M1. The map places TIR-007 in M1 with the `paid` and `delegated` part in M4; TIR-006 stays M4.
+12. **Raw signal sources (QRY-077).** QRY-071 (M1) logs raw values, whose keyword and dense fields QRY-077 defines. The map places QRY-077 at its first part, M1, and QRY-076 alone in M2. Its rerank fields arrive with the joint rerank in M2.
+13. **Notice rules in M0.** API-031 and API-036 and CFG-355 (all M0) use the notice object (MST-201) and the once-per-session rule (MST-083), which the master spec's ranges placed in M1. The master spec has no milestone section; the map moves MST-083 and MST-201 to M0, where spec 10 section 19 already places API-010 to API-036. Their tests need only a test-only tool and a test session.
+14. **Card summary and the `summarize` role (COR-087).** Spec 07 section 17 puts the card summary in M4, needing the `summarize` provider; spec 09 section 19 and spec 14 give the `summarize` role to M6. The map follows the dependency: COR-087 is M6. The alternative, giving `summarize` to M4, changes specs 09 and 14 and is for the project owner to choose.
+15. **Ledger tolerance (RDM-141).** OPS-064 states no tolerance. RDM-141 uses 0.01 USD `[CAL]` under the proposed key `budgets.ledger.tolerance_usd`; spec 13 must state both and spec 12 compile the key.

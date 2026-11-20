@@ -17,9 +17,8 @@ anything.
    spec file follows.
 4. The file under review, in full.
 5. Other spec files only to check a specific cross-reference.
-6. The list "Questions for the project owner" in
-   `docs/prompts/kickoff-finish-specs.md`, so known questions are not reported
-   again.
+6. The questions in `docs/prompts/kickoff-owner-questions.md`, so known
+   questions are not reported again.
 
 Do not edit anything. Report only.
 
