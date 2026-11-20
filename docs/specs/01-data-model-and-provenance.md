@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-16 |
-| Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-037 (provenance parts) |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-037 (provenance parts); D-075, D-077 |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
 
@@ -45,7 +45,7 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | Entity | Field | Type | Meaning |
 |---|---|---|---|
 | source | `source_id`, `corpus_uid` | ids | |
-| | `canonical_uri` | text | Identity of the source: a root-relative `folder:` or `file:` URI, a normalized `https:` URL, or a repository-relative git path (spec 03 normalizes, ING-011). It holds no absolute path, so a corpus keeps its source identifiers when its folders move or it is imported elsewhere. |
+| | `canonical_uri` | text | Identity of the source: a root-relative `folder:` or `file:` URI (NFC-normalized, case-folded under a root whose case rule says so; D-077), a normalized `https:` URL, or a repository-relative git path (spec 03 normalizes, ING-011). It holds no absolute path, so a corpus keeps its source identifiers when its folders move or it is imported elsewhere. |
 | | `uri_kind` | enum | `file`, `url`, `git_file`. |
 | | `title`, `mimetype` | text | Of the current version. |
 | | `authority_class`, `tags` | text, list | Set by spec 08 rules or manually. |
