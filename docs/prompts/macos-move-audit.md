@@ -5,7 +5,7 @@
 | Date | 2026-11-19 |
 | Question | What changes in the specs, roadmap, kickoffs and owner questions now that development moves from the Windows laptop (the reference CPU) to an Apple Silicon Mac |
 | Read | Specs 00 to 16, the decision log, both kickoffs, the review findings, research 03, 04 and 06, `.claude/`, `CLAUDE.md`, the git repository |
-| Status | Process decisions P1 to P4 settled by the owner on 2026-11-19 and carried out (section 3; D-044). Design questions 45 to 49 are in `kickoff-owner-questions.md`, still open. The recommendations of sections 4 and 5 that depend on them are not applied. |
+| Status | Process decisions P1 to P4 settled by the owner on 2026-11-19 and carried out (section 3; D-044). Design questions 45 to 49 were settled on 2026-11-20 (D-048, D-053, D-077, D-052, D-049) and carried into the specs. The technical items of section 4 are for the M0 and M1 plans. |
 
 This machine: Apple Silicon (arm64), 18 cores in two classes, 48 GB unified memory,
 macOS 27, case-insensitive APFS. It is the `apple` profile of MST-052, not the
