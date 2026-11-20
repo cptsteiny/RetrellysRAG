@@ -10,8 +10,8 @@ approved (CLAUDE.md rule 2).
 ## Start here
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` (every file `approved`)
-   and the whole of `docs/decisions/decision-log.md` (D-001 to D-100; the next
-   entry is D-101).
+   and the whole of `docs/decisions/decision-log.md` (D-001 to D-102; the next
+   entry is D-103).
 2. Run `git status`, `git log --oneline -10` and `uv --version`.
 3. Read `docs/specs/16-roadmap.md` section 3 (M0) and the requirement map (section 11): M0 holds
    218 requirement IDs. Read `docs/prompts/macos-move-audit.md` section 4 (items T2
@@ -96,5 +96,5 @@ no duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 218, M1 1,002.
 |---|---|
 | Specification approved | done, 2026-11-20 |
 | M0 plan written | done, 2026-11-20: `docs/plans/2026-11-20-m0-foundation.md` (28 tasks, 218 IDs mapped); four owner points at approval |
-| M0 plan approved by the owner | not started |
+| M0 plan approved by the owner | done, 2026-11-20, with D-101 and D-102; specs 00, 02, 10, 12 back in review for those edits |
 | `kickoff-m0-foundation.md` written | not started |

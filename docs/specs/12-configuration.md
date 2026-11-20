@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | approved |
+| Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070; D-081; D-082; D-092 |
+| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070; D-072 (CFG-057); D-081; D-082; D-092 |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
 | Depends on | 00 to 11, 13, 14, 15; interfaces to 16 |
@@ -180,7 +180,7 @@ The agent's MCP server configuration is where a host sets these. A project file 
 | CFG-054 | `config explain` names the argument or variable that supplies a setting and whether it is set. It never prints the resolved absolute path of the data home or of any configuration file. |
 | CFG-055 | The CLI accepts the same arguments and honours the same `RETRELLYSRAG_*` variables, apart from `--toolsets` and `RETRELLYSRAG_TOOLSETS`, which only the server reads, and `RETRELLYSRAG_FORMAT`, which only the CLI reads. It never reads a `CLAUDE_PLUGIN_OPTION_*` variable: the host does not give them to commands run through the Bash tool (research 06, section 5). Spec 11 gives the syntax. |
 | CFG-056 | The session-start hook reads host variables only (PLG-141). It finds the data home in this order: `CLAUDE_PLUGIN_OPTION_DATA_HOME` (empty counts as unset, CFG-051), the `data.home` redirect in the `config.toml` at the default location (STO-011), the platform default (STO-010). It takes the profile from `CLAUDE_PLUGIN_OPTION_PROFILE` and the project from `CLAUDE_PROJECT_DIR`, and reads no `RETRELLYSRAG_*` variable. |
-| CFG-057 | **Invalid process settings.** `--toolsets` or `RETRELLYSRAG_TOOLSETS` naming a toolset other than `query` or `admin`: exit 2 with `PLG_USAGE`, before the server serves (API-111). `RETRELLYSRAG_FORMAT` outside the formats of PLG-310, or `RETRELLYSRAG_DEFAULT_PROVIDER` outside the values of `models.default_provider`: the variable is ignored, notice `CFG_ENV_INVALID` is raised, and the next source in the chain supplies the value. `RETRELLYSRAG_PROFILE` is passed as text; a profile that does not exist is COR-105's case (notice `COR_PROFILE_NOT_FOUND`), not a configuration error. A notice names the variable and never its value. |
+| CFG-057 | **Invalid process settings.** `--toolsets` or `RETRELLYSRAG_TOOLSETS` naming a toolset other than `query`, `admin` or `work`: exit 2 with `PLG_USAGE`, before the server serves (API-111). `RETRELLYSRAG_FORMAT` outside the formats of PLG-310, or `RETRELLYSRAG_DEFAULT_PROVIDER` outside the values of `models.default_provider`: the variable is ignored, notice `CFG_ENV_INVALID` is raised, and the next source in the chain supplies the value. `RETRELLYSRAG_PROFILE` is passed as text; a profile that does not exist is COR-105's case (notice `COR_PROFILE_NOT_FOUND`), not a configuration error. A notice names the variable and never its value. |
 
 ## 5. The key inventory
 

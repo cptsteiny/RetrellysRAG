@@ -4,10 +4,10 @@
 
 | | |
 |---|---|
-| Status | draft, awaiting owner approval |
+| Status | approved by the owner, 2026-11-20 |
 | Milestone | M0 - Foundation (spec 16 section 3) |
 | Written | 2026-11-20 |
-| Requirement IDs | 218 (spec 16 section 11, rows placed in M0) |
+| Requirement IDs | 219 (spec 16 section 11, rows placed in M0; STO-235 added by D-102) |
 | Exit criteria | RDM-100 to RDM-105 |
 
 **A user can** (a developer): `uv sync`, run `uv run pytest`, start the worker loop from a test or a Python entry point (the `retrellys worker` command is M1), and drive test-only tools through the command line and the MCP layer. Nothing searches yet.
@@ -46,14 +46,14 @@ The inputs below are implied by the specs but no requirement names them. Each ha
 
 ---
 
-## Owner points to settle at approval
+## Owner points settled at approval (2026-11-20)
 
-The plan follows the recommended reading of each point. If the owner chooses otherwise, the named tasks change as stated.
-
-1. **Pending approval in PLG-905 part A.** PLG-905 part A (M0) has a gated command "record a pending approval", but the `pending_approvals` table and OPS-080 are M1 (spec 02 section 21, STO-032). **Recommended:** the engine records through an `ApprovalStore` protocol; M0 ships no production implementation, and the M0 test uses a test-only store that writes a JSON file. The real table arrives with STO-032 in M1. *Alternative:* create the table in the M0 registry migration (a placement change in spec 02 section 21). Tasks 22 and 25.
-2. **Toolset `work`.** API-111 and CFG-057 say a name other than `query` or `admin` exits 2, but D-072 adds the toolset `work` and API-110 and MST-130 list it. **Recommended:** accept `work` from M0 (it lists no tool until M4) and correct the two sentences of API-111 and CFG-057 to "other than `query`, `admin` or `work`", a fix that brings the specs into line with D-072. Tasks 10 and 23.
-3. **Open-file limit (macOS audit T3).** The audit asked for a spec 02 requirement that the server raises its soft open-file limit at start, and none was added. **Recommended:** add STO-235 to spec 02 section 13 (it falls in the M0 range `STO 170-281`, so the map already places it) and test it in Task 20. *Alternative:* no new requirement; the test names MST-050.
-4. **Identifier encoding (MST-061).** The spec says "SHA-256 of A and B" without a byte encoding. This plan fixes one (Task 6): SHA-256 over the UTF-8 bytes of the compact JSON array `[kind, A, B, ...]`. Changing it after M1 would change every stored identifier. The owner may want it recorded as decision D-101.
+| # | Point | Settled |
+|---|---|---|
+| 1 | PLG-905 part A must record a pending approval, but `pending_approvals` was an M1 table | D-102 (a): the table is created in the M0 registry migration; its rules (STO-032) and `retrellys approve` stay M1. Tasks 13, 14, 22, 25 |
+| 2 | API-111 and CFG-057 refused the toolset `work` that D-072 added | Specs 10 and 12 corrected to accept `query`, `admin` and `work`. Tasks 10, 23 |
+| 3 | The macOS open-file limit (audit T3) had no requirement | D-102 (b): STO-235 added to spec 02 section 13 (M0). Task 20 |
+| 4 | The byte encoding of derived identifiers | D-101, stated in master section 5. Task 6 |
 
 ## Choices this plan makes
 
@@ -110,7 +110,7 @@ tools/spec_check.py, tools/trace_check.py, tools/supply_chain/{licence_scan,regi
 supply-chain/policy.toml, supply-chain/register.toml, supply-chain/README.md
 .github/workflows/ci.yml
 NOTICE (IP summary added)
-tests/conftest.py, tests/support/{fixture_tools,cli_entry,worker_entry,procs,approval_store}.py
+tests/conftest.py, tests/support/{fixture_tools,cli_entry,worker_entry,procs,job_kinds,lease_holder}.py
 tests/{model,config,storage,platform,api,cli,plugin,tools,docs}/...
 ```
 
@@ -162,7 +162,7 @@ Tasks run in number order, except these pairs, which touch disjoint files and ma
   - `test_m0_order_of_work__RDM_210`: every spec in `docs/specs/README.md` is `approved`; this plan's header says `approved`; `docs/prompts/kickoff-m0-foundation.md` exists. (This test fails until the plan is approved and the kickoff written, which happens before Task 1 runs.)
 - [ ] **Step 2: Run** `uv run pytest tests/tools tests/docs -v`; expect failures (modules missing).
 - [ ] **Step 3: Implement** `spec_check.py` as the RDM-006 script refactored into `check` and `main` with identical output, and `trace_check.py` with `ast` for names, docstrings and `pytest.mark.req` calls.
-- [ ] **Step 4: Run** the tests (PASS) and `uv run python tools/spec_check.py` (prints `M0: 218`).
+- [ ] **Step 4: Run** the tests (PASS) and `uv run python tools/spec_check.py` (prints `M0: 219`).
 - [ ] **Step 5: Commit.**
 
 ### Task 3: Supply-chain checks
@@ -273,7 +273,7 @@ Tasks run in number order, except these pairs, which touch disjoint files and ma
   def utc_now() -> str                     # "YYYY-MM-DDTHH:MM:SS.sssZ"
   def to_utc_text(dt: datetime) -> str; def parse_utc_text(text: str) -> datetime
   ```
-  The kind tags are `source`, `source_version`, `chunk`, `artifact`, `entity`, `conflict`, `golden`, `work_item` (owner point 4).
+  The kind tags are `source`, `source_version`, `chunk`, `artifact`, `entity`, `conflict`, `golden`, `work_item` (D-101, master section 5).
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_hashes_are_lowercase_sha256_hex__MST_060`: `sha256_hex(b"abc")` equals the known digest, 64 lowercase hex characters.
@@ -476,7 +476,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
                                platform: str | None = None, home: Path | None = None) -> ProcessSettings
   class UsageError(RagError)   # code PLG_USAGE
   ```
-  Toolset names accepted: `query`, `admin`, `work` (owner point 2). An empty variable is unset (CFG-051). `RETRELLYSRAG_OFFLINE`: `1`, `true`, `yes` any case are true; unset, empty, `0`, `false`, `no` no effect; anything else true with `CFG_ENV_INVALID` naming the variable and never the value (CFG-052). `role="cli"` never reads `RETRELLYSRAG_TOOLSETS` and never reads `CLAUDE_PLUGIN_OPTION_*`; `role="server"` never reads `RETRELLYSRAG_FORMAT` (CFG-055).
+  Toolset names accepted: `query`, `admin`, `work` (D-072, API-111). An empty variable is unset (CFG-051). `RETRELLYSRAG_OFFLINE`: `1`, `true`, `yes` any case are true; unset, empty, `0`, `false`, `no` no effect; anything else true with `CFG_ENV_INVALID` naming the variable and never the value (CFG-052). `role="cli"` never reads `RETRELLYSRAG_TOOLSETS` and never reads `CLAUDE_PLUGIN_OPTION_*`; `role="server"` never reads `RETRELLYSRAG_FORMAT` (CFG-055).
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_default_data_home_per_platform__STO_010`: `win32` with `LOCALAPPDATA` gives `<it>\retrellysrag`; `darwin` gives `<home>/Library/Application Support/retrellysrag`; `linux` with `XDG_DATA_HOME` gives `<it>/retrellysrag`, without it `<home>/.local/share/retrellysrag`.
@@ -587,7 +587,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
 - Create: `src/retrellysrag/storage/migrations/corpus/0001_base.sql`, `.../registry/0001_base.sql`, `.../querylog/0001_base.sql`, `storage/querylog.py`, `storage/texts.py`, `tests/storage/test_schema.py`, `tests/storage/test_querylog.py`
 
 **Interfaces:**
-- Produces corpus tables (spec 02 section 5 with spec 01 sections 2 to 4 and 8.1 fields, M0 set of section 21): `corpus_meta`, `index_epoch` (row `id = 1`, `epoch = 1`, `graph_generation = 0`), `sources`, `source_versions`, `extracted_texts` (`text_z` BLOB, `compression` `zlib`), `originals` (`has_secret`; no `ref_count` column), `ledger_events` (with `BEFORE UPDATE` and `BEFORE DELETE` triggers that `RAISE(ABORT, 'ledger_events is append-only')`), `origin_records`, `date_candidates`, `chunks` (`chunk_seq INTEGER PRIMARY KEY AUTOINCREMENT`), `chunk_placements` (without rowid), `chunk_regions`, `derived_artifacts` (`artifact_seq` unique), `derivation_links`, `jobs` (columns of spec 02 section 12), `job_checkpoints`, `run_reports`, `dead_letters`, `schema_migrations`, with every index the catalogue names. Registry: `registry_meta`, `corpora`, `worker_leases`, `schema_migrations`. Query log: `querylog_meta`, `schema_migrations` only (spec 14 owns its tables), created with `auto_vacuum = INCREMENTAL`.
+- Produces corpus tables (spec 02 section 5 with spec 01 sections 2 to 4 and 8.1 fields, M0 set of section 21): `corpus_meta`, `index_epoch` (row `id = 1`, `epoch = 1`, `graph_generation = 0`), `sources`, `source_versions`, `extracted_texts` (`text_z` BLOB, `compression` `zlib`), `originals` (`has_secret`; no `ref_count` column), `ledger_events` (with `BEFORE UPDATE` and `BEFORE DELETE` triggers that `RAISE(ABORT, 'ledger_events is append-only')`), `origin_records`, `date_candidates`, `chunks` (`chunk_seq INTEGER PRIMARY KEY AUTOINCREMENT`), `chunk_placements` (without rowid), `chunk_regions`, `derived_artifacts` (`artifact_seq` unique), `derivation_links`, `jobs` (columns of spec 02 section 12), `job_checkpoints`, `run_reports`, `dead_letters`, `schema_migrations`, with every index the catalogue names. Registry: `registry_meta`, `corpora`, `worker_leases`, `pending_approvals` (columns of spec 02 section 3; D-102), `schema_migrations`. Query log: `querylog_meta`, `schema_migrations` only (spec 14 owns its tables), created with `auto_vacuum = INCREMENTAL`.
 - Produces:
   ```python
   # texts.py
@@ -633,6 +633,8 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
       def set_state(self, corpus_uid: str, state: Literal["active", "deleting", "missing"]) -> None
       def rediscover_corpora(self) -> RediscoverReport             # STO-033
       def corpus_dir(self, corpus_uid: str) -> Path; def readonly(self) -> bool
+      def record_pending_approval(self, *, kind: Literal["tool_call", "consent", "cloud_permission", "download"], tool: str,
+                                  parameters: dict, summary: str, requested_by: str) -> str   # inserts state 'pending', returns new_id("ap"); implements ApprovalStore (Task 22); STO-032's rules arrive in M1
   class SqliteCorpusStore:   # implements CorpusStore
       @classmethod
       def open(cls, record: CorpusRecord, mode: Literal["read", "write"], cfg: ConfigService) -> "SqliteCorpusStore"
@@ -652,7 +654,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
   - `test_missing_path_marks_missing__STO_016`: a registered path removed: `get_corpus` sets `missing` and returns notice `STO_CORPUS_PATH_MISSING`; the row is not removed; a directory named differently from the id opens through the row's path.
   - `test_registry_write_bound_and_json_check__STO_030`: a registry write over 100 ms logs a warning naming the statement; a `body_json` that is not valid JSON raises before commit.
   - `test_rediscover_corpora__STO_033`: delete `registry.db`; `rediscover_corpora` re-registers both home corpora; an external one is listed as lost; a copy of a registered corpus is `duplicate_uid`; a different corpus with a taken id is `id_clash`.
-  - `test_readonly_registry__STO_034`: with `registry.db` read-only (POSIX mode 0444; Windows file attribute read-only), reads work and `create_corpus` raises `STO_REGISTRY_READONLY`.
+  - `test_readonly_registry__STO_034`: with `registry.db` read-only (POSIX mode 0444; Windows file attribute read-only), reads work and `create_corpus` and `record_pending_approval` raise `STO_REGISTRY_READONLY`.
   - `test_change_and_epoch_commit_together__STO_060`: a write transaction inserting a source and calling `bump_epoch`, then raising, leaves neither; without the exception both commit.
   - `test_epoch_starts_at_one_only_increases__STO_150`: a new corpus has epoch 1; ten bumps give 11; there is no API that lowers it; `set_epoch_above(old)` (the primitive spec 13 calls at restore) sets `max(current, old) + 1`.
   - `test_bump_epoch_in_same_transaction__STO_151`: `bump_epoch` inside `write()` updates `changed_at` and `last_reason`; two bumps in one transaction raise it once with the first reason; outside a write transaction it raises `TypeError`; debug log holds `corpus_uid`, epoch and reason.
@@ -857,7 +859,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
   @dataclass(frozen=True) class CopyOptions: empty_tables: tuple[str, ...] = (); reset_runtime_state: bool = False
   @dataclass(frozen=True) class CopyResult: index_epoch: int; size_bytes: int; seconds: float
   def copy_consistent(store: SqliteCorpusStore, dest: Path, options: CopyOptions) -> CopyResult   # VACUUM INTO; dest must not exist
-  def raise_open_file_limit() -> tuple[int, int]     # POSIX: soft limit raised toward the hard limit (macOS: min(hard, OPEN_MAX 10240)); returns (old, new); Windows: no-op
+  def raise_open_file_limit() -> tuple[int, int]     # STO-235. POSIX: soft limit raised to the hard limit, capped by kern.maxfilesperproc on macOS; warning on refusal; returns (old, new); Windows: no-op
   # protocols.py: typing.Protocol classes Registry, CorpusStore, OriginalsStore, JobQueue, WorkerLease, Maintenance, Migrator
   ```
   `retrellysrag.storage` re-exports the Protocols and the default implementations; callers import only from it. `check_corpus` `full` in M0 covers: `quick_check`/`integrity_check`, `application_id`, schema version, `foreign_key_check`, item 1 (placements against text), item 4 (chunks with no retained placement), item 6 (originals rows and files), item 9 (`running` jobs with no live lease); items 2, 3, 5, 7, 8 arrive with their tables (spec 02 section 21).
@@ -873,7 +875,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
   - `test_storage_defaults_satisfy_protocols__MST_040`: each default class is an instance of its `runtime_checkable` Protocol, and each Protocol's contract suite in `tests/storage/contracts/` passes against the default.
   - `test_protocol_returns_are_model_dataclasses__MST_041`: every public method's return annotation in `protocols.py` is a dataclass of `retrellysrag.model` (or a container of them, `None`, or a builtin scalar), never `sqlite3.Row` or a third-party type.
   - `test_protocols_live_in_storage_with_contract_suites__STO_320`: `retrellysrag.storage.__all__` holds the seven M0 Protocols; each has a contract suite module.
-  - `test_open_file_limit_raised__STO_235` (owner point 3; otherwise named `__MST_050`): on POSIX, after `raise_open_file_limit()` the soft limit is at least `min(hard, 4096)`; a soft limit lowered to 256 in a subprocess is raised; on Windows the call returns without error. The worker entry and the CLI entry call it at start.
+  - `test_open_file_limit_raised__STO_235` (D-102): on POSIX, after `raise_open_file_limit()` the soft limit is at least `min(hard, 4096)`; a soft limit lowered to 256 in a subprocess is raised; on Windows the call returns without error. The worker entry and the CLI entry call it at start.
 - [ ] **Step 2: Run, implement, run (PASS), commit.**
 
 ## Phase F - The API layer
@@ -943,7 +945,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
 ### Task 22: Engine facade, result envelope, notices and cursors
 
 **Files:**
-- Create: `src/retrellysrag/engine/facade.py`, `engine/session.py`, `engine/approval.py`, `src/retrellysrag/mcp/envelope.py`, `mcp/cursor.py`, `tests/support/approval_store.py`, `tests/api/test_envelope.py`, `tests/api/test_cursor.py`, `tests/api/test_engine.py`
+- Create: `src/retrellysrag/engine/facade.py`, `engine/session.py`, `engine/approval.py`, `src/retrellysrag/mcp/envelope.py`, `mcp/cursor.py`, `tests/api/test_envelope.py`, `tests/api/test_cursor.py`, `tests/api/test_engine.py`
 
 **Interfaces:**
 - Consumes: Tasks 5, 9, 10, 14, 21.
@@ -952,7 +954,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
   @dataclass
   class Session: session_id: str; notices: NoticeLog         # new_id("ses") at creation (API-005 arrives in M1)
   class ApprovalStore(Protocol):
-      def record_pending(self, *, tool: str, parameters: dict, summary: str, requested_by: str) -> str   # returns an "ap_" id
+      def record_pending_approval(self, *, kind: str, tool: str, parameters: dict, summary: str, requested_by: str) -> str   # SqliteRegistry implements it
   class Confirmer(Protocol):
       def available(self) -> bool
       def confirm(self, screen: str) -> bool
@@ -973,7 +975,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
   def encode_cursor(tool: str, params: Mapping[str, object], position: object) -> str
   def decode_cursor(cursor: str, tool: str, params: Mapping[str, object]) -> object   # API_CURSOR_INVALID on any mismatch
   ```
-  `Engine.call` order: data home known (else `CFG_FILE_INVALID`, CFG-113); tool exists (else `API_INTERNAL_ERROR`, the MCP layer answers unknown tools itself); `validate_params`; corpus resolution for `corpus_ref` parameters through the registry (`COR_CORPUS_NOT_FOUND`); gate: when the tool is gated and the call is not a dry run, ask `confirmer` if `available()` (decline gives `OPS_CONSENT_DECLINED`), else `approvals.record_pending(...)` and fail with `OPS_APPROVAL_NEEDS_TERMINAL` carrying `detail.approval_id` and the hint "run `retrellys approve <id>` in a terminal" (PLG-313; MCP pending results are M1); handler; any other exception gives `API_INTERNAL_ERROR` (retryable false) logged at error. The engine holds no CLI or MCP logic (PLG-001).
+  `Engine.call` order: data home known (else `CFG_FILE_INVALID`, CFG-113); tool exists (else `API_INTERNAL_ERROR`, the MCP layer answers unknown tools itself); `validate_params`; corpus resolution for `corpus_ref` parameters through the registry (`COR_CORPUS_NOT_FOUND`); gate: when the tool is gated and the call is not a dry run, ask `confirmer` if `available()` (decline gives `OPS_CONSENT_DECLINED`), else `approvals.record_pending_approval(kind="tool_call", ..., requested_by=ctx.actor)` (the engine's `approvals` defaults to its registry) and fail with `OPS_APPROVAL_NEEDS_TERMINAL` carrying `detail.approval_id` and the hint "run `retrellys approve <id>` in a terminal" (PLG-313; MCP pending results are M1); handler; any other exception gives `API_INTERNAL_ERROR` (retryable false) logged at error. The engine holds no CLI or MCP logic (PLG-001).
 
   Cursor bytes: `b"\x01" + tool.encode() + b"\x00" + params_hash16.encode() + b"\x00" + canonical_json(position).encode()`, base64url without padding, where `params_hash16 = sha256_hex(canonical_json(params without "cursor"))[:16]`; at most 512 characters.
 
@@ -986,7 +988,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
   - `test_internal_error_keeps_serving__API_033`: `t_fail crash=true` gives `API_INTERNAL_ERROR` and the next call succeeds.
   - `test_notice_key_once_per_session_across_tools__API_036`: `t_echo notice=true corpus=c1` twice and `t_page` emitting the same notice: one appearance; corpus `c2`: another; a synthetic `CFL_RULING_LAPSED` with two different `key_extra` values gives two; `API_DEPRECATED` keyed by item name.
   - `test_cursor_round_trip_and_mismatch__API_070`: encode then decode returns the position; another tool, other parameters, a flipped byte, a wrong version byte or a 513-character string give `API_CURSOR_INVALID`; paging `t_page` with `limit` 10 returns 25 rows exactly once.
-  - `test_gated_call_without_confirmer_records_pending__PLG_313`: with the test `FileApprovalStore`, `t_gate` without a confirmer records one pending entry with `requested_by = "cli"`, writes no `.done` file and fails with `OPS_APPROVAL_NEEDS_TERMINAL` and `detail.approval_id` matching `^ap_`; with a confirmer answering yes it writes the file; answering no gives `OPS_CONSENT_DECLINED`; `dry_run=true` asks nothing and records nothing.
+  - `test_gated_call_without_confirmer_records_pending__PLG_313`: `t_gate` without a confirmer (actor `cli`) inserts one `pending_approvals` row with `kind = 'tool_call'`, `state = 'pending'`, `requested_by = 'cli'`, writes no `.done` file and fails with `OPS_APPROVAL_NEEDS_TERMINAL` and `detail.approval_id` matching `^ap_`; with a confirmer answering yes it writes the file; answering no gives `OPS_CONSENT_DECLINED`; `dry_run=true` asks nothing and records nothing.
   - `test_no_data_home_every_tool_fails__CFG_113`: an engine with `settings.data_home is None` returns `CFG_FILE_INVALID` for every fixture tool.
 - [ ] **Step 2: Run, implement, run (PASS), commit.**
 
@@ -1042,7 +1044,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
   def entry() -> None   # console script: raise_open_file_limit(); sys.exit(main())
   EXIT = {"ok": 0, "error": 1, "usage": 2, "approval": 3, "retryable": 4, "job_failed": 5}
   ```
-  Flags follow PLG-202: `--x` and `--no-x` for booleans (`argparse.BooleanOptionalAction`); list flags repeat or take one comma-separated value; object parameters take `--<name>-file <path>` (`-` reads standard input); enum values are not choices in the parser (the engine checks, PLG-204). Unknown flags, missing positionals and malformed JSON files raise `UsageError` (exit 2). Exit code from an error: `retryable` true gives 4; `OPS_APPROVAL_NEEDS_TERMINAL`, `OPS_CONSENT_DECLINED` give 3; `PLG_USAGE` 2; else 1. `--json` writes exactly one object; human form per "Choices this plan makes". `--help` first line of each tool command is `Tool \`<tool>\` (spec 10 section 12)`; for test tools `Tool \`<tool>\``. Fixture commands: `test echo <text>`, `test page`, `test act <action>`, `test gate <target>`, `test fail <code>`, `test work`. `tests/support/cli_entry.py` calls `main(sys.argv[1:], catalog=FIXTURE_CATALOG, commands=FIXTURE_COMMANDS, approvals=FileApprovalStore(<data home>/tmp/approvals.jsonl))`, where `FileApprovalStore` is the test store of Task 22.
+  Flags follow PLG-202: `--x` and `--no-x` for booleans (`argparse.BooleanOptionalAction`); list flags repeat or take one comma-separated value; object parameters take `--<name>-file <path>` (`-` reads standard input); enum values are not choices in the parser (the engine checks, PLG-204). Unknown flags, missing positionals and malformed JSON files raise `UsageError` (exit 2). Exit code from an error: `retryable` true gives 4; `OPS_APPROVAL_NEEDS_TERMINAL`, `OPS_CONSENT_DECLINED` give 3; `PLG_USAGE` 2; else 1. `--json` writes exactly one object; human form per "Choices this plan makes". `--help` first line of each tool command is `Tool \`<tool>\` (spec 10 section 12)`; for test tools `Tool \`<tool>\``. Fixture commands: `test echo <text>`, `test page`, `test act <action>`, `test gate <target>`, `test fail <code>`, `test work`. `tests/support/cli_entry.py` calls `main(sys.argv[1:], catalog=FIXTURE_CATALOG, commands=FIXTURE_COMMANDS)`; pending approvals go to the data home's registry (D-102).
 
 - [ ] **Step 1: Write the failing tests** (in-process `main(...)` with `FIXTURE_CATALOG` and captured streams, plus one subprocess run through `cli_entry.py` per exit code).
   - `test_command_for_every_tool_and_no_other__PLG_200`: with the production catalog the command table equals the production catalog (both empty in M0); with the fixture catalog the command set equals the tool set.
@@ -1080,7 +1082,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
   The CLI passes a `TerminalConfirmer` to the engine. There is no flag, variable or file that answers yes (PLG-313, SEC-197).
 
 - [ ] **Step 1: Write the failing tests.**
-  - `test_gated_without_terminal_records_pending__PLG_905` (part A): `cli_entry test gate t1` with pipes: exit 3; stderr names `OPS_APPROVAL_NEEDS_TERMINAL`, the `ap_` id and "run `retrellys approve <id>` in a terminal"; the test approval store holds one entry with `requested_by = "cli"`; no `.done` file.
+  - `test_gated_without_terminal_records_pending__PLG_905` (part A): `cli_entry test gate t1` with pipes: exit 3; stderr names `OPS_APPROVAL_NEEDS_TERMINAL`, the `ap_` id and "run `retrellys approve <id>` in a terminal"; `registry.db` holds one `pending_approvals` row for `t_gate` with `requested_by = 'cli'` and `state = 'pending'`; no `.done` file.
   - `test_gated_at_pseudo_terminal_answer_y_runs__PLG_905` (part A): spawn `cli_entry test gate t2` under a pseudo-terminal (`pty.fork` on POSIX; `winpty.PtyProcess` on Windows); read until `Approve? [y/N]`; send `y`; exit 0 and the `.done` file exists. Sending `n` exits 3 with `OPS_CONSENT_DECLINED` and writes nothing.
   - `test_no_yes_flag_and_dry_run_asks_nothing__PLG_313`: `test gate t3 --yes` exits 2; `test gate t3 --dry-run` exits 0 with no prompt and no pending entry; the screen's first line has the API-095 form.
 - [ ] **Step 2: Run, implement, run (PASS), commit.**
@@ -1134,7 +1136,7 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
   - `uv run pytest` (default markers) and `uv run --python 3.12 pytest`
   - `uv run pytest -m completion`
   - `uv run ruff check` and `uv run ruff format --check`
-  - `uv run python tools/spec_check.py` (no problem; `M0: 218`, or 219 with STO-235)
+  - `uv run python tools/spec_check.py` (no problem; `M0: 219`)
   - `uv run python tools/trace_check.py --milestone M0` (`untested: 0`)
   - `uv run python tools/supply_chain/licence_scan.py`, `register_check.py`, `lock_checks.py`
 - [ ] **Step 3: Ask the owner** before each of these, stating time and disk: (a) the real-Mac checks `uv run pytest -m manual --run-manual` (STO-012 on real sync folders, D-052; under a minute, no disk); (b) the APFS commit-cost measurement with and without `checkpoint_fullfsync` (audit T2; about a minute, under 100 MB in `tmp`, removed after); (c) the 30,000-row multi-process run of STO-233 on the Mac (about 15 s, under 50 MB, removed after); (d) the advisory audit (network, package names only).
@@ -1232,6 +1234,7 @@ Every ID the map of spec 16 section 11 places in M0, with the task that implemen
 | STO-231 | 19 | storage/test_worker.py::test_wal_checkpoints__STO_231 |
 | STO-233 | 19 | storage/test_multiprocess.py::test_concurrent_registry_and_job_writers__STO_233 |
 | STO-234 | 11 | storage/test_paths.py::test_unsupported_folders_refused_or_warned__STO_234 |
+| STO-235 | 20 | storage/test_maintenance.py::test_open_file_limit_raised__STO_235 |
 | STO-250 | 12 | storage/test_migrate.py::test_foreign_file_refused_empty_initialized__STO_250 |
 | STO-251 | 12 | storage/test_migrate.py::test_numbered_scripts_and_schema_migrations__STO_251 |
 | STO-252 | 12 | storage/test_migrate.py::test_newer_database_readonly_or_refused__STO_252 |
@@ -1374,7 +1377,7 @@ Every ID the map of spec 16 section 11 places in M0, with the task that implemen
 | Item | Where | Test |
 |---|---|---|
 | T2 durability, `F_FULLFSYNC`, `checkpoint_fullfsync` | Tasks 7, 12, 15; measurement Task 28 (3 b) | `test_full_fsync_on_macos__STO_140`, `test_connection_settings_applied__STO_050` |
-| T3 open-file limit | Task 20 (owner point 3) | `test_open_file_limit_raised__STO_235` |
+| T3 open-file limit | Task 20 (D-102) | `test_open_file_limit_raised__STO_235` |
 | T4 finding `uv` from a minimal PATH | Task 26 | `test_launcher_finds_uv_on_minimal_path__PLG_032` |
 | T5 spaces in paths | Global Constraints, `data_home` fixture | every process test |
 | T6 runner size | Task 4 (logged; D-049) | CI log |
