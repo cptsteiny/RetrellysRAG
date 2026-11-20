@@ -236,7 +236,7 @@ hold what is already known; the re-audit adds to them.
 | 10 | 6 | open | | Spec 13 open point 9. 42 (b) adds a dataset-fetch command to this list; 40 (b) concerns skills as slash commands. |
 | 11 | 9 | open | | EVL-095. The question says M3; spec 16 open point 8 puts the margin in M1 (EVL-095) and its use in M3 (MOD-158). |
 | 12 | 9 | open | | Spec 14 section 4.3. EVL-054 (the interleaving hook for spec 05) was added after the question; related to 35 (c). |
-| 13 | 2 | open | | STO-100. |
+| 13 | 2 | audited | | STO-100. Re-audit 2026-11-20: unchanged; `data.vectors.db_dtype` already lets a user pick `float32`. Research 04 measured only search speed over float16 (convert once; STO-100 does), not retrieval quality; research 10 part A looks for quality evidence. Affects M0 (STO-100) only. |
 | 14 | 1 | carried through | Keep the default, disclose; legal review before commercial use (2026-11-20). D-046. | Spec 09 section 2.1 and open point 1; research 08. Related to 24. Re-audit 2026-11-20: unchanged. The plugin never ships weights (D-034); MOD-172 shows the training-data note at selection and download; the default fails `strict` (MOD-173, MOD-175); spec 16 lists it as a risk. Research 09 section 3 checks what Creative Commons says on weights. |
 | 15 | 3 | open | | Spec 10 open points 1 and 4; re-read API-090 to API-098 as revised on 2026-11-18. |
 | 16 | 3 | open | | Spec 10 open point 6; spec 11 open point 6 (a scout run of 20 drafts asks 20 times). |
@@ -254,7 +254,7 @@ hold what is already known; the re-audit adds to them.
 | 28 | 11 | open | | Master open point 2; spec 06. Related to 7 and 35. |
 | 29 | 8 | open | | Master open point 3. |
 | 30 | 11 | open | | Spec 16 open point 4. Related to 44. |
-| 31 | 2 | open | | Spec 02 open point 11. The lease design is M0. |
+| 31 | 2 | audited | | Spec 02 open point 11. The lease design is M0. Re-audit 2026-11-20: unchanged; `data.worker.max_running_jobs` (1) limits one corpus only. Option (b) changes STO-161 (claim), section 12, the key table and spec 12; MST-032 stays. Implementation note for (b): N slot lock files in the data home, released by the OS when a process dies, avoid the crashed-counter failure the open point names. |
 | 32 | 13 | open | | Spec 04 open point 11. Related to 36. |
 | 33 | 5 | open | | Spec 07 open points 10 and 11. (b) is followed by spec 10 (API-124) until decided. See the note on 6. |
 | 34 | 8 | open | | Spec 05 open points 10 and 12. (d) raising `conflicts.top_n` to 12 has not been applied. |
@@ -271,7 +271,7 @@ hold what is already known; the re-audit adds to them.
 | 45 | 1 | carried through | (a) Apple Silicon only, macOS 14 or later; baseline time bounds on Windows and Linux; on macOS the CI runner plus one by-hand run at `apple`; `cpu` path tested by forcing the profile with 4 threads (2026-11-20). D-048. | From the macOS audit (section 3). MST-050, RDM-102, RDM-110. Related to 49. Re-audit 2026-11-20: unchanged; the minimum macOS depends on wheel tags (research 09 section 5). |
 | 46 | 2b | audited | | From the macOS audit (section 3). MOD-053, spec 09 section 2.1, MOD-252; option (a) needs a log entry on D-004. |
 | 47 | 7 | audited | | From the macOS audit (section 3). ING-011, ING-014; spec 01 `canonical_uri`; spec 13 import. Raised in the review of spec 03 ("Notes") and left open. Related to 4. |
-| 48 | 2 | audited | | From the macOS audit (section 3). STO-013; spec 02 open point 10 (a). |
+| 48 | 2 | audited | | From the macOS audit (section 3). STO-013; spec 02 open point 10 (a). Re-audit 2026-11-20: STO-013 unchanged; D-048 limits macOS to 14 or later. Research 10 part B checks the paths, iCloud detection and type names. |
 | 49 | 1 | carried through | (b) Keep the by-hand run on a rented 4 vCPU, 16 GB cloud machine for Windows and Linux; macOS per question 45 (2026-11-20). D-049. | Follows D-044 (the reference laptop is retired). RDM-110's run by hand. Related to 45. Re-audit 2026-11-20: RDM-110 unchanged; whether hosted runners of a private repository are 4-core, 16 GB (T6) decides whether they can stand for the baseline at all (research 09 section 6). |
 
 ## The questions
