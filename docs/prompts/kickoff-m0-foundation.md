@@ -134,7 +134,7 @@ duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
 |---|---|
 | Plan approved | done, 2026-11-20 (D-101, D-102) |
 | Task 1 Project skeleton | done, 2026-11-20. 43 locked packages; `.venv` 58 MB, uv cache 70 MB; Python 3.12.16 added (3.13.18 was present). `no-build = true` in `[tool.uv]` works (uv still builds the project itself), so CI needs no fallback pair. Deviations: ruff excludes `docs/` (raw research scripts); run 3.12 locally with `uv run --isolated --python 3.12 pytest`, because plain `--python 3.12` rebuilds `.venv` |
-| Task 2 Spec map check and trace check | not started |
+| Task 2 Spec map check and trace check | done, 2026-11-20. `spec_check.py` prints `M0: 219`, `problems: 0`, and a test holds its output identical to the spec 16 section 11.1 script; trace check `untested: 205` with Tasks 1 and 2 in. `conftest.py` registers a `req` marker. Refresh the RDM-201 snapshot (after owner agreement) with `uv run python tests/docs/test_roadmap_rules.py --update-snapshot`. Report: `docs/plans/reports/m0-task-02.md` |
 | Task 3 Supply-chain checks | not started |
 | Task 4 CI workflow (remote and push asked for) | not started |
 | Task 5 Errors and notices | not started |
