@@ -273,6 +273,7 @@ hold what is already known; the re-audit adds to them.
 | 47 | 7 | carried through | (a) Always NFC; a per-root case flag probed at creation and carried in exports (2026-11-20). D-077. | From the macOS audit (section 3). ING-011, ING-014; spec 01 `canonical_uri`; spec 13 import. Raised in the review of spec 03 ("Notes") and left open. Related to 4. Re-audit 2026-11-20: ING-011 still folds case on Windows only and does not normalize Unicode. (a) changes ING-011, ING-014, spec 01 `canonical_uri`, the root record (spec 03 3.1) and spec 13's export of roots. |
 | 48 | 2 | carried through | (a) Resolve symlinks; refuse `~/Library/CloudStorage/`, `~/Library/Mobile Documents/`, `webdav`, `*fuse*` and an evicted database file; warn for `~/Desktop`, `~/Documents` and unknown types (2026-11-20). D-052. | From the macOS audit (section 3). STO-013; spec 02 open point 10 (a). Re-audit 2026-11-20: STO-013 unchanged; D-048 limits macOS to 14 or later. Research 10 part B checks the paths, iCloud detection and type names. |
 | 49 | 1 | carried through | (b) Keep the by-hand run on a rented 4 vCPU, 16 GB cloud machine for Windows and Linux; macOS per question 45 (2026-11-20). D-049. | Follows D-044 (the reference laptop is retired). RDM-110's run by hand. Related to 45. Re-audit 2026-11-20: RDM-110 unchanged; whether hosted runners of a private repository are 4-core, 16 GB (T6) decides whether they can stand for the baseline at all (research 09 section 6). |
+| 50 | 13 | open | | Found in the final sweep, 2026-11-20: spec 11 open point 14 (a CLI run through the Bash tool has no plugin variables, so `retrellys doctor` from the setup skill builds a second environment under `<data home>/cache/`). Not one of questions 1 to 49; filed under question 22's audit as a measurement, but the text asks the owner. |
 
 ## The questions
 
@@ -628,3 +629,10 @@ Questions 45 to 49 come from the audit of the move to macOS
     time. Recommendation: (b). An hour's rental per release is cheap, and it
     catches first-use problems a runner cannot, such as a real host install or
     a host started from the desktop.
+50. **A second environment for the CLI** (spec 11 open point 14). A command an
+    agent runs through the Bash tool gets no plugin variables, so `retrellys doctor`
+    from the setup skill builds a second environment under `<data home>/cache/`, at
+    the cost of its time and disk. Options: (a) accept it and measure at M1; (b) the
+    server records its environment's path in the data home and the launcher reuses
+    it; (c) the skill runs no shell command. Recommendation: (a), then (b) if the
+    measured cost is large.

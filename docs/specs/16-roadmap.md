@@ -131,9 +131,9 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 | Risk | Reduced by |
 |---|---|
 | No published end-to-end validation of escalation rules (research 05, 6.3) | Every bar is `[CAL]`; cold start uses fixed settings until about 100 logged queries; decisions are pure functions that can be replayed |
-| The signing key for the community catalog has no owner (owner question 1) | The online catalog stays off by default (MOD-105); bundled catalog still works |
+| The catalog signing key is held offline by one maintainer (D-065) | A backup key ships beside it (MOD-108); the online catalog stays off by default (MOD-105) and the bundled catalog still works |
 | Agents may rarely call `feedback`, leaving shadow outcomes weak (spec 14 open point 4) | M1 reports the observed rate; reports state the evidence weight |
-| The 0.02 noise margin makes most swaps inconclusive (owner question 11) | Owner decides before the M3 plan; the plan reports the sample size needed |
+| Even at the 0.05 margin (D-082) a small golden set leaves swaps inconclusive | The M3 plan reports the sample size needed; the margin is `[CAL]` |
 
 ## 7. M4 - Contextual tier
 
