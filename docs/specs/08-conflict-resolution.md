@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-013, D-014, D-015 (trust tier half), D-021, D-032 and D-034 (conflict-related parts); observes D-010, D-017, D-018, D-039, D-040; D-081 |
+| Implements decisions | D-013, D-014, D-015 (trust tier half), D-021, D-032 and D-034 (conflict-related parts); observes D-010, D-017, D-018, D-039, D-040; D-081; D-087 to D-090 |
 | Requirement prefix | `CFL` |
 | Depends on | 00 (master), 01 (data model: dates, hashes), 02 (storage), 03 (ingestion: authority and scope hints), 05 (query pipeline), 07 (subscriptions), 09 (models: `nli`, `judge`, catalog), 11 (CLI approval), 13 (audit, budgets, export), 14 (query log), 15 (envelope, privacy) |
 
@@ -260,8 +260,8 @@ A ruling is a stored human decision on a specific conflict. Statuses follow the 
 | CFL-134 | Scope is `user` or `corpus`. User rulings live in the user-level registry and apply to every corpus the user queries; corpus rulings live in that corpus's database (spec 02). |
 | CFL-135 | The narrowest scope wins: when a user ruling and a corpus ruling both match, the user ruling applies and the trace lists the corpus ruling as `overridden`. |
 | CFL-136 | A conflict whose members come from more than one corpus can have only a `user` ruling; saving a `corpus` ruling for it is rejected (`CFL_RULING_SCOPE_INVALID`). |
-| CFL-137 | Corpus-scoped rulings travel with `export_corpus` and `import_corpus` (spec 13). User rulings, conflict observations and pair verdicts are not exported. |
-| CFL-138 | Because a ruling is tied to passage content hashes (MST-062 to MST-064) and not to a source version or position, it survives a re-ingest that leaves the passages unchanged, and lapses when either passage's text changes. D-021 says a ruling expires "when a source changes"; this reading of it is open point 7. |
+| CFL-137 | Corpus-scoped rulings travel with `export_corpus` and `import_corpus` (spec 13); at import they become active only after one confirmation of the whole set (D-090, OPS-134). User rulings, conflict observations and pair verdicts are not exported. |
+| CFL-138 | Because a ruling is tied to passage content hashes (MST-062 to MST-064) and not to a source version or position, it survives a re-ingest that leaves the passages unchanged, and lapses when either passage's text changes. D-021 says a ruling expires "when a source changes"; D-087 reads the hashes as the passages'. |
 
 ### 9.2 Lifecycle
 
@@ -299,11 +299,11 @@ States: `active`, `lapsed`, `revoked`, `superseded`.
 |---|---|---|---|
 | `auto` (default, `conflicts.resolution`) | Runs. | Losing claims stay at their original rank, labelled in the record. | `preferred` set when decided. |
 | `show_all` | Does not run. | All members stay; no preferred. | Roles `contested`; `preferred` is `null`; `reason` says `show_all requested`. |
-| `strict` | Runs. | Only claims with role `preferred`, `contender` or `scoped` appear. | Losing claims are in `withheld`: address, reason code, quote of up to `conflicts.withheld_quote_chars` (200 `[CAL]`), in the untrusted-content envelope. |
+| `strict` | Runs. | Only claims with role `preferred`, `contender` or `scoped` appear, and claims whose loss reason is `lower_trust`, which stay at their original rank labelled as under `auto` (D-088, D-015). | Losing claims are in `withheld`: address, reason code, quote of up to `conflicts.withheld_quote_chars` (200 `[CAL]`), in the untrusted-content envelope. |
 
 | ID | Requirement |
 |---|---|
-| CFL-160 | In `strict`, a losing claim is never absent from the conflict record, including one that lost only on trust tier. |
+| CFL-160 | In `strict`, a losing claim is never absent from the conflict record. A claim whose loss reason is `lower_trust` is not withheld: it stays in the ranked evidence (D-088). |
 | CFL-161 | Withheld claims count against the token budget only by their record entry, and a caller may fetch one with `open_source` by address. |
 | CFL-162 | A conflict that ends with no preferred claim contributes all its survivors to the ranked evidence in every mode. |
 | CFL-163 | The table of 10.1 is a requirement: each `resolution` value runs or skips the cascade, fills the ranked evidence and fills the conflict record as its row states. |
@@ -504,6 +504,6 @@ Known limitations, each with its planned handling.
 4. Paraphrased copies are not near-duplicates by text, so they count as independent sources in corroboration. No handling is planned; corroboration is one policy among several and is off for `unresolved` by default.
 5. Manual authority tags are `source` rules in corpus configuration (CFL-111); the tool catalog has no tool that tags one source. Planned handling: `corpus_configure` (spec 07) adds and removes a `source` rule, so no separate tool is needed.
 6. Research 02, section 9 flags a Google patent family on trust-based search ranking. The IP screening covers it (research 07, item 14: low risk, on condition that a label from a trusted party does not raise a result's ranking score). This spec meets the condition: trust tiers and authority classes are set by the user and used only in conflict resolution, never in ranking (CFL-116). The screening is not legal advice (master section 12).
-7. **Reading of D-021 on when a ruling expires.** D-021 says rulings are "tied to content hashes (expire when a source changes)". CFL-138 reads the hash as the passage's: a ruling lapses when a member passage's text is no longer in the current version of its source, and survives an edit elsewhere in the document. The stricter reading, that any new version of a member's source lapses the ruling, would lapse rulings on every edit of a living document. For the project owner (kickoff question 25).
-8. **`resolution = strict` against D-013 and D-015.** D-013 says every losing claim stays in the results and rejects "resolve and hide losers"; D-015 says a trust tier never removes the lower-trust claim. `strict` (master 8.4; research 02, section 5) takes losing claims out of the ranked evidence and lists each in the record's `withheld` field with its address, reason code and a quote (CFL-160). This spec reads "in the results" as "in the package", and `strict` is never the built-in default: a caller or a configuration layer has to choose it. Alternatives: drop `strict`; or keep in the ranked evidence the claims that lost only on trust tier. For the project owner (kickoff question 26).
-9. **An eighth conflict type.** D-021 lists seven types. `intra_document` (a contradiction inside one source version; research 02, type C7) is an addition that no decision records. Without it such a pair would be typed by the other rules, and recency or authority could never separate two passages of the same document, so it would end as `unresolved` with less to tell the user. For the project owner (kickoff question 27).
+7. **Reading of D-021 on when a ruling expires.** Settled by D-087: passage hashes (CFL-138).
+8. **`resolution = strict` against D-013 and D-015.** Settled by D-088: kept; claims that lost only on trust tier stay ranked (CFL-160).
+9. **An eighth conflict type.** Settled by D-089: `intra_document` is kept.

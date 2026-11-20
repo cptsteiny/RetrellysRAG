@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057; D-068; D-071, D-072, D-074 |
+| Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057; D-068; D-071, D-072, D-074; D-090 |
 | Requirement prefix | `API` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `05-query-pipeline.md`, `06-escalation-and-diagnostics.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 11, 12, 15, 16 |
 
@@ -192,7 +192,7 @@ This file is the external contract of the MCP server: the exact parameters, resu
 | ID | Requirement |
 |---|---|
 | API-090 | `_meta["anthropic/requiresUserInteraction"]` is true on exactly the tools the catalog marks "yes": `corpus_delete`, `document_remove`, `tier_set`, `ruling_save`, `ruling_revoke`, `originals_purge` (MST-131). In Claude Code the flag forces an explicit approval on every call of the tool `[LIT]` (research 06, section 2; Claude Code documentation read 2026-11-14). It is a request to the host and no more (API-098). |
-| API-091 | Tools with a conditional rule (`link_groups` apply, `config` writes, `snapshot` restore and delete, `query_log` purge, `import_corpus` with `on_exists = replace`, `export_corpus` with `overwrite`, the gated actions of `model_assign` (D-056), paid runs of `model_bakeoff`, `eval_run` and `golden_add`, `export_corpus` with flagged originals or with secrets found in text, `corpus_configure` consent keys, `job_cancel` resuming a job that awaits consent) do not set the flag, because the flag is per tool and would also gate their reads (MST-131). Their gated action is confirmed under 9.2 and 9.3. |
+| API-091 | Tools with a conditional rule (`link_groups` apply, `config` writes, `snapshot` restore and delete, `query_log` purge, `import_corpus` with `on_exists = replace` or with a bundle that holds rulings, `export_corpus` with `overwrite`, the gated actions of `model_assign` (D-056), paid runs of `model_bakeoff`, `eval_run` and `golden_add`, `export_corpus` with flagged originals or with secrets found in text, `corpus_configure` consent keys, `job_cancel` resuming a job that awaits consent) do not set the flag, because the flag is per tool and would also gate their reads (MST-131). Their gated action is confirmed under 9.2 and 9.3. |
 | API-092 | `_meta["anthropic/alwaysLoad"]` is true on `search` and on no other tool (MST-132). Claude Code defers every other tool definition and loads the names and the instructions only, and `alwaysLoad` keeps one tool loaded `[LIT]` (research 06, section 2). |
 | API-093 | Each tool sets the MCP annotations of the index in section 10: `readOnlyHint` true where marked `ro`, `destructiveHint` true where marked `d`, both false otherwise. `d` marks a tool that can delete or overwrite stored data or a file in a way a repeated call does not undo (`sync` removes sources; `export_corpus` with `overwrite` replaces a bundle). `ruling_revoke` is not `d`: it sets a state and keeps the row (CFL section 9). `ro` and `d` never both. Both are always sent, because MCP's default for `destructiveHint` is true `[LIT]` (MCP specification 2025-06-18, schema `ToolAnnotations`). `idempotentHint` and `openWorldHint` are not sent. |
 
@@ -265,7 +265,7 @@ A **gated action** is a call of a flagged tool that would act (not a dry run, AP
 | `golden_add` | admin | - | paid drafting | - | write_settings | M1 |
 | `config` | admin | - | `set`, `unset` | - | corpus scope: see; `set`, `unset` write_settings | M1 |
 | `export_corpus` | admin | - | flagged originals; secrets found in text; `overwrite` (D-055) | d | read | M1 |
-| `import_corpus` | admin | - | `on_exists = replace` | d | write_content (existing target) | M1 |
+| `import_corpus` | admin | - | `on_exists = replace`; a bundle that holds rulings (D-090) | d | write_content (existing target) | M1 |
 | `snapshot` | admin | - | `restore`; `delete` (D-055) | d | read; `delete`, `restore` write_content | M1 |
 | `query_log` | admin | - | `purge` | d | see | M1 |
 | `originals_purge` | admin | yes | every call | d | write_content | M1 |
@@ -611,7 +611,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 | `include_rulings`, `include_golden`, `include_vectors` | bool each | no | true each | |
 | `include_query_log`, `include_evaluation_reports`, `redact_origin_paths`, `overwrite`, `dry_run` | bool each | no | false each | |
 
-**`import_corpus`** (`admin`; `replace` gated). Imports a bundle (OPS section 9). Result: `job_id` and `job` (transient), or the inspection; `approval` for `replace`. Errors: `OPS_BUNDLE_INVALID`, `OPS_BUNDLE_CORRUPT`, `OPS_BUNDLE_NEWER`, `OPS_BUNDLE_OLD`, `OPS_CORPUS_EXISTS`, `COR_ID_EXISTS`, `OPS_NO_SPACE`, `OPS_CONSENT_DECLINED`, `COR_CORPUS_READ_ONLY`.
+**`import_corpus`** (`admin`; `replace` gated, and a bundle that holds rulings, D-090). Imports a bundle (OPS section 9). Result: `job_id` and `job` (transient), or the inspection; `approval` for `replace`. Errors: `OPS_BUNDLE_INVALID`, `OPS_BUNDLE_CORRUPT`, `OPS_BUNDLE_NEWER`, `OPS_BUNDLE_OLD`, `OPS_CORPUS_EXISTS`, `COR_ID_EXISTS`, `OPS_NO_SPACE`, `OPS_CONSENT_DECLINED`, `COR_CORPUS_READ_ONLY`.
 | Parameter | Type | Req | Default | Meaning or constraint |
 |---|---|---|---|---|
 | `bundle` | `Path` | yes | - | |
