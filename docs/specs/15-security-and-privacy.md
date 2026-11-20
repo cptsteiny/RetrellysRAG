@@ -429,7 +429,7 @@ New keys of this spec. Spec 12 compiles them. Keys spec 03 already defines (`ing
 | `privacy.cli.envelope` | `auto`, `always` | `auto` | When the CLI wraps document text at a terminal (SEC-023). |
 | `privacy.prompt.query_timeout_s` | int | 45 `[CAL]` | Wait for an in-query cloud-permission prompt. |
 | `privacy.network.offline` | bool | false | Offline switch (SEC-146). |
-| `privacy.network.hosts.model_download`, `.catalog`, `.scout`, `.dataset` | list | from `security/endpoints.toml` | Allow-listed hosts per purpose (SEC-142). `.dataset` is for the fetch of EVL-121. |
+| `privacy.network.hosts.model_download`, `.catalog`, `.scout`, `.dataset` | list | from `security/endpoints.toml` | Allow-listed hosts per purpose (SEC-142). `.dataset` (its datasets listed in `security/datasets.toml`, D-074) is for the fetch of EVL-121. |
 | `privacy.network.provider_locality.<name>` | `auto`, `local`, `cloud` | `auto` | Overrides how a provider is classified (9.1). |
 | `privacy.network.ca_bundle` | text | none | Extra certificate file (SEC-143). |
 | `privacy.injection.exclude_from_llm` | bool | true | Keep flagged chunks out of LLM prompts (SEC-043). |

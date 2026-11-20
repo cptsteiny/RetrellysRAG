@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -553,12 +553,12 @@ spec that owns each tool's behaviour.
 | `snapshot` | admin | 13 | no (restore, delete: yes) |
 | `query_log` | admin | 14 | no (purge: yes) |
 | `originals_purge` | admin | 13 | yes |
-| `work_next` | admin | 09 | no |
-| `work_submit` | admin | 09 | no |
+| `work_next` | work | 09 | no |
+| `work_submit` | work | 09 | no |
 
 | ID | Requirement |
 |---|---|
-| MST-130 | The `query` toolset is the default. The `admin` toolset is enabled per agent configuration. The CLI always offers every operation. |
+| MST-130 | The `query` toolset is the default. The `admin` and `work` toolsets are each enabled per agent configuration; `work` holds only `work_next` and `work_submit`, for host-delegated work (D-072). The CLI always offers every operation. |
 | MST-131 | A **gated action** is a call of a tool marked "yes", or the action named in a parenthesis of the table. Tools marked "yes" set `_meta["anthropic/requiresUserInteraction"]` to `true`. A tool with a parenthesis does not set it: the flag covers the whole tool and would also gate its reads. In both cases the server itself confirms a gated action through MCP elicitation, showing what will happen and any estimate. The flag asks the host to prompt as well; the server cannot see whether the host did, and never counts the flag as approval. This is how the approval-every-call rule of D-026 and D-038 is met for actions inside otherwise free tools (D-055). |
 | MST-132 | `search` sets `_meta["anthropic/alwaysLoad"]` to `true`. No other tool does. |
 | MST-133 | Where the server gets no answer through elicitation (the host does not offer it, or the request is cancelled, times out or fails), a gated action does not run. The command-line tool is in the same position when it has no interactive terminal (SEC-197). The server records the request as a **pending approval** and returns its identifier. The action runs only when a person approves it with `retrellys approve <id>` at a terminal. An agent cannot approve its own request. |

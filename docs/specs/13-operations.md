@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-010 (consent side), D-016 (purge, store size), D-021 (rulings that travel, section 9), D-026, D-039 (cloud permission step and request kind, sections 4 and 6), D-040 (snapshots, audit trail, spend budgets, near-duplicate report), D-041; D-054, D-055, D-057, D-058 |
+| Implements decisions | D-010 (consent side), D-016 (purge, store size), D-021 (rulings that travel, section 9), D-026, D-039 (cloud permission step and request kind, sections 4 and 6), D-040 (snapshots, audit trail, spend budgets, near-duplicate report), D-041; D-054, D-055, D-057, D-058; D-071 |
 | Requirement prefix | `OPS` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 05, 06, 10, 11, 12, 15, 16 |
 
@@ -531,7 +531,7 @@ Each part goes in the earliest milestone that needs it.
 6. **Imported query-log rows.** Settled: they are marked `origin = imported` (EVL-005).
 7. **Sync and purged originals.** Settled: DAT-053 says a sync never stores a purged original again.
 8. **Embedder replacement when the old model is missing.** Settled: MOD-159 lets the user download the model or approve a replacement without the comparison.
-9. **No tools for some operations.** The catalog has no tool for the near-duplicate report, `clean`, `audit`, `budget`, `originals restore` or `uninstall-data`; they are CLI only (section 1). If agents are to run any of them, master section 11 must add a tool, and its approval rule.
+9. **No tools for some operations.** Settled by D-071: these stay CLI-only, with `eval fetch` (D-074).
 10. **Unmeasured figures.** The 50 MB/s export and snapshot rate, the 5 MB/s near-duplicate rate, and the 800-token and 500 ms `status` targets are estimates until the M1 benchmarks run (STO-340 applies). Hard-link behaviour of snapshots on Windows and on file systems without links, and the speed of `copy_consistent` on a multi-gigabyte corpus, were not measured.
 11. **Cancel of a provider batch.** Settled: spec 09 provides `cancel_batch` (MOD-194).
 12. **Imported rulings and D-021.** D-021 says a ruling is saved only with a person's explicit approval, and CFL-137 says corpus-scope rulings travel with an export. OPS-134 imports them as the bundle holds them, active at once, and shows their count. Options: (a) as written, the person's import call stands for them; (b) import them as proposals that each need `ruling_save`; (c) one confirmation of the whole set at import. Recommendation: (c). The owner decides, because it bears on D-021.

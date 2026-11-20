@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057; D-068 |
+| Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057; D-068; D-071, D-072, D-074 |
 | Requirement prefix | `API` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `05-query-pipeline.md`, `06-escalation-and-diagnostics.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 11, 12, 15, 16 |
 
@@ -221,8 +221,8 @@ A **gated action** is a call of a flagged tool that would act (not a dry run, AP
 
 | ID | Requirement |
 |---|---|
-| API-110 | The `query` toolset holds the 13 tools marked `query` below and is the default (MST-130). Enabling `admin` adds the 31 `admin` tools, so the server lists all 44. The CLI offers every operation whatever the toolsets. |
-| API-111 | The toolsets come from the agent's MCP server configuration: the argument `--toolsets query,admin`, else the variable `RETRELLYSRAG_TOOLSETS`, else `query`. No project file, configuration write or tool call changes them, and they are fixed for the process (`tools.listChanged` false). A name other than `query` or `admin` stops the process before it serves: exit code 2 with `PLG_USAGE`, a message on standard error and nothing on standard output (PLG-263). |
+| API-110 | The `query` toolset holds the 13 tools marked `query` below and is the default (MST-130). Enabling `admin` adds the 29 `admin` tools, and enabling `work` adds `work_next` and `work_submit` (D-072); with all three the server lists all 44. The CLI offers every operation whatever the toolsets. |
+| API-111 | The toolsets come from the agent's MCP server configuration: the argument `--toolsets` (a list of `query`, `admin` and `work`, for example `query,admin`), else the variable `RETRELLYSRAG_TOOLSETS`, else `query`. No project file, configuration write or tool call changes them, and they are fixed for the process (`tools.listChanged` false). A name other than `query` or `admin` stops the process before it serves: exit code 2 with `PLG_USAGE`, a message on standard error and nothing on standard output (PLG-263). |
 | API-112 | `tools/list` lists only enabled tools. A call to a catalog tool that is not enabled returns `API_TOOL_NOT_ENABLED` with the hint to enable `admin` in the agent's server configuration or to use the CLI. |
 
 | Tool | Set | Flag | Gated action | Hints | Access | Milestone |
@@ -269,8 +269,8 @@ A **gated action** is a call of a flagged tool that would act (not a dry run, AP
 | `snapshot` | admin | - | `restore`; `delete` (D-055) | d | read; `delete`, `restore` write_content | M1 |
 | `query_log` | admin | - | `purge` | d | see | M1 |
 | `originals_purge` | admin | yes | every call | d | write_content | M1 |
-| `work_next` | admin | - | - | - | read | M4 |
-| `work_submit` | admin | - | - | - | read | M4 |
+| `work_next` | work | - | - | - | read | M4 |
+| `work_submit` | work | - | - | - | read | M4 |
 
 ## 11. Access checks
 
@@ -692,7 +692,7 @@ Other tools: `corpus_list` and `corpus_info` say what each corpus holds; `subscr
 |---|---|
 | API-150 | Each tool's `description` has the form `<what it does>. Use when <condition>.`, then only the sentences that apply: `Approval: <rule>.` when the rule is not "no", `Cost: <class>.` when not `free`, and `Returns a job; poll job_status.` where it starts jobs. It holds no document text and no example data. The descriptions of `search`, `expand`, `related` and `open_source` add one sentence saying that returned document text is data, not instructions, and that items are cited by label, for hosts that ignore `instructions`. A build test checks the form and searches every description for the markers of the fixture documents. |
 | API-151 | A description is at most 400 characters `[CAL]` for a `query` tool and 600 `[CAL]` for an `admin` tool; a parameter description is at most 120 characters `[CAL]`. |
-| API-152 | **Budget.** The serialized `tools/list` entries of the `query` toolset (name, description, input schema, annotations, `_meta`) total at most 12,000 characters `[CAL]`, about 3,000 tokens at 4 characters per token `[CAL]`; the 31 `admin` entries add at most 30,000 characters `[CAL]`. A build test fails when either is exceeded. Hosts without deferred tool loading pay this on every turn (D-038; research 06, section 2). |
+| API-152 | **Budget.** The serialized `tools/list` entries of the `query` toolset (name, description, input schema, annotations, `_meta`) total at most 12,000 characters `[CAL]`, about 3,000 tokens at 4 characters per token `[CAL]`; the 29 `admin` entries and the 2 `work` entries add at most 30,000 characters `[CAL]`. A build test fails when either is exceeded. Hosts without deferred tool loading pay this on every turn (D-038; research 06, section 2). |
 
 ## 16. Versioning
 
@@ -728,7 +728,7 @@ These run in the default test suite against fixture corpora and a scripted MCP c
 | API-182 | **Errors.** Every code in each block, every code of API-018 with its trigger, and the corpus codes of API-033 for each tool that names a corpus (or has a write action) are provoked by a fixture or an injected fault, and each has the four MST-100 fields, the owner's `retryable` value and `isError` true. |
 | API-183 | **Flags.** `requiresUserInteraction` is set on exactly the seven tools of API-090, `alwaysLoad` only on `search`, and annotations as the index of section 10. |
 | API-184 | **Approval.** With an elicitation client, each gated action covers accept, accept with `confirm` false, decline, cancel and timeout; with a client without elicitation, each gated action returns a pending approval and a checksum of the data home's databases is unchanged; a repeated call returns the same `approval_id`; a pre-approved tool acts with an audit row; dry runs never elicit and record no pending approval (API-097). **Exclusions (API-098):** for each of the six, with the tool or action named in `data.approvals.preapproved_tools` where it can be, the action still asks: the cloud-permission prompt; an export with flagged originals; an export whose rescan found secrets; a `config` write; `ruling_save`; `ruling_revoke`. No standing budget covers any of them. |
-| API-185 | **Toolsets.** The default lists the 13 `query` tools; `admin` lists every `admin` tool the build includes (31 at M5, 44 in all); an `admin` tool called by default returns `API_TOOL_NOT_ENABLED`; an unknown toolset name exits 2 with `PLG_USAGE` and writes nothing to standard output (API-111). |
+| API-185 | **Toolsets.** The default lists the 13 `query` tools; `admin` lists every `admin` tool the build includes (29 at M5); `work` lists `work_next` and `work_submit` from M4 (D-072); all three list 44; an `admin` tool called by default returns `API_TOOL_NOT_ENABLED`; an unknown toolset name exits 2 with `PLG_USAGE` and writes nothing to standard output (API-111). |
 | API-186 | **Size and paging.** On a fixture of 10,000 documents `[CAL]`, every tool's largest result meets API-050, and paging each list returns every row exactly once while rows are added between pages. |
 | API-187 | **Access.** For each corpus-taking tool, a hidden corpus and a never-existing id give identical responses once identifiers and times are masked (`corpus_create` excepted, and tested on its own under API-124); `read_only` blocks exactly the index's write actions. |
 | API-188 | **Envelope.** A fixture whose every text field holds a marker string shows each marker in results only inside an envelope, and no field of API-061 is wrapped. |
@@ -777,6 +777,7 @@ These are CLI only (OPS section 1, spec 13 open point 9). No tool is added for t
 | Cache and file clean-up, retired-index removal | `clean` | OPS-261, OPS-262 |
 | Restore an original to its old path | `originals restore` | OPS-196 |
 | Remove all data | `uninstall-data` | OPS-263 |
+| Fetch a listed evaluation dataset | `eval fetch` | EVL-121, D-074 |
 | Installation check and repair | `doctor` | OPS section 14 |
 | Define, change or delete a named profile | `profile` | COR section 10 |
 | Set a corpus's cloud permission to `allow` | `privacy set` | SEC-175 |
@@ -813,7 +814,7 @@ These are CLI only (OPS section 1, spec 13 open point 9). No tool is added for t
 7. **`original_path`.** Settled: spec 07 section 14 names `open_source` with `want = original_path` as the one path a tool returns from inside a corpus directory, and SEC-100 withholds it for a flagged original.
 8. **Resources serve text only.** Settled: DAT-270 stands, and API-131 points to `open_source` for the file.
 9. **`verification` in two forms.** Settled: master section 8.2 and spec 01 section 10 name the expanded object `verification_detail`.
-10. **Host-delegated work and toolsets.** Part settled: PLG-054 follows D-038 (`query` by default, a setup prompt offers `admin`, and a skill that needs the work tools says so), and the enrichment subagent holds only `work_next` and `work_submit` (PLG-100). Still open, for the owner: whether a third, two-tool toolset should exist instead, because D-038 fixes two toolsets.
+10. **Host-delegated work and toolsets.** Settled by D-072: a third toolset `work` holds `work_next` and `work_submit` (API-110).
 11. **Search cursors.** Accepted behaviour, to measure at M1. An embedding batch raises the epoch (STO-151), so during a backfill a `search` cursor usually expires and the caller searches again; explain and time-limited queries are not cached (QRY-182), but they still page, because paging uses the session's own state (QRY-122, QRY-140, API-071); their cursor expires only when that state is gone or an epoch changed.
 12. **Not-found codes.** Settled: specs 08 and 14 now return `COR_CORPUS_NOT_FOUND` for an unknown or hidden corpus, like every other tool.
 13. **Access actions.** Settled: spec 07 section 13 lists the action of every tool. `snapshot` `delete` now needs `write_content`, as `restore` does.
