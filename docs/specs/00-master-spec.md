@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-20 |
 | Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |

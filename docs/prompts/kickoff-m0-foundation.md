@@ -1,0 +1,155 @@
+# Kickoff: implement milestone M0 (Foundation)
+
+Use this prompt to start a new session. The specification is approved (17 files),
+and the M0 plan was approved by the owner on 2026-11-20 together with decisions
+D-101 and D-102. This session, and the ones after it, implement the plan task by
+task, test first, until every M0 requirement has a passing test (CLAUDE.md rules 2
+and 3). The state table at the end says where work stands. Update it after every
+task.
+
+## Start here
+
+1. Read `CLAUDE.md`, `docs/README.md` and the whole of
+   `docs/decisions/decision-log.md` (D-001 to D-102; the next entry is D-103).
+2. Read the plan, `docs/plans/2026-11-20-m0-foundation.md`, in full: its global
+   constraints, choices, dependency table, file structure and execution order
+   bind every task.
+3. Run `git status`, `git log --oneline -10`, `uv --version`, and, once Task 1 is
+   done, `uv run pytest -q` and `uv run python tools/trace_check.py --milestone M0
+   --report-only`.
+4. Find the first task in the state table that is not `done`, and tell the owner
+   in a few lines what it delivers and what it needs approved, if anything.
+
+## What M0 delivers
+
+**A user can** (a developer): `uv sync`, run `uv run pytest`, start the worker loop
+from a test or a Python entry point (the `retrellys worker` command is M1), and
+drive test-only tools through the command line and the MCP layer. Nothing searches
+yet.
+
+The plan's 28 tasks build: the project and its repository checks (spec map, trace,
+licences, advisories, lock, CI); errors, notices and identifiers; the OS lock and
+platform probes; configuration (key registry, user layer, process settings); storage
+(paths, SQLite connections and migrations, base schemas, registry and corpus store,
+epoch, originals, jobs, the worker lease, `cpu-heavy` slots, the worker loop,
+maintenance and copy, the Protocols); the MCP tool layer and its conformance
+harness on test-only tools; the CLI skeleton with terminal approval; the plugin
+launcher and `runtime/` lock. M0 holds 219 requirement IDs, each mapped to a task
+and a named test in the plan's "Requirement map". The exit tests are RDM-100 to
+RDM-105.
+
+## Specs to read per task
+
+Each task names its requirement IDs. Look each one up in `docs/specs/` before
+writing its test. The owner sections are:
+
+| Area | Spec sections |
+|---|---|
+| Shared definitions, identifiers (D-101 encoding), jobs, errors, catalog | 00: 3, 5, 9, 11, 12, 13 |
+| Conventions | 01: DAT-001 to DAT-004; sections 2 to 4 and 8.1 for the base table fields |
+| Storage | 02: 1 to 5, 10 to 18, 20, 21 |
+| Tool layer | 10: 3, 4, 7, 10, 18, 19 |
+| CLI and launcher | 11: 3, 4, 11, 12, 13 |
+| Configuration | 12: 2 to 6, 11 to 13 |
+| Supply chain | 15: 19 (SEC-300 to SEC-305), 22 |
+| Placement and exit criteria | 16: 3, 11 |
+
+## Decisions of the planning session
+
+| Decision | Effect on M0 |
+|---|---|
+| D-101 | Derived identifiers: SHA-256 over the UTF-8 compact JSON array `[kind, fields...]` (master section 5; plan Task 6). The golden values in Task 6's test fix it for good |
+| D-102 (a) | The registry table `pending_approvals` is created in M0; a gated CLI command without a terminal inserts a real row (PLG-905 part A). STO-032's rules and `retrellys approve` stay M1 |
+| D-102 (b) | STO-235: the server, worker loop and CLI raise their open-file soft limit at start (plan Task 20) |
+| D-072 in API-111 and CFG-057 | The toolsets `query`, `admin` and `work` are accepted; `work` lists no tool until M4 |
+
+## How to work
+
+- **Dispatch.** Use the `implementer` agent for one task at a time, giving it the
+  plan file and the task number. At most two agents in flight, only for the pairs
+  the plan's "Execution order" names. Task 7 runs before every other storage task.
+  A small task may be implemented directly.
+- **Test first.** Every test name carries its requirement IDs (`__STO_166`); the
+  trace check reads them. A test the plan marks `xfail(strict=True)` waiting for a
+  later task is unmarked by that task.
+- **After each task:** `uv run pytest`, `uv run ruff check`, `uv run ruff format
+  --check`, then commit locally with the message `M0 task N: <name>`. Update the
+  state table below in the same commit.
+- **Stop and report** when a task contradicts a spec or the decision log, needs a
+  dependency the plan does not name, or a dependency fails the licence scan. A
+  conflict with the log goes to the owner through the `change-decision` skill.
+- **Sub-agent output.** Every agent writes its output to a file in the repository
+  and returns a short summary.
+
+## Ask the owner first (CLAUDE.md rule 8)
+
+| When | Item | Size or effect |
+|---|---|---|
+| Task 1 | `uv python install 3.12`; `uv lock` (PyPI metadata); `uv sync` | About 100 MB; about 80 MB in `.venv` plus uv's cache (report the measured figure) |
+| Task 3 | Running `advisory_audit.py` live | Sends locked package names and versions to `api.osv.dev` |
+| Task 4 | `gh auth login`, creating the private remote, every push (D-044) | None |
+| Task 26 | The end-to-end launcher test outside CI | Builds a second environment in a temporary directory, about the size of `.venv` |
+| Task 28 | Real-Mac sync-folder checks; APFS `checkpoint_fullfsync` measurement; 30,000-row STO-233 run | Each about a minute or less, under 100 MB, removed after |
+
+No model, dataset or benchmark beyond these is needed in M0.
+
+## Rules that bite hardest
+
+- Decisions are binding (rule 1). The plan follows them; if code needs otherwise,
+  stop.
+- No dependency the plan does not name; the licence scan of Task 3 is the gate.
+  MPL-2.0 passes only for `certifi` and `tqdm` (D-045).
+- Every process test uses the `data_home` fixture, whose path has a space and a
+  non-ASCII character (macOS audit T5).
+- No personal names, email addresses or local user paths in committed files.
+- Commit locally; never push, force, reset or delete branches without asking.
+
+## Reporting progress
+
+At the end of each session, tell the owner: tasks finished, requirement IDs now
+covered by passing tests (the trace check's count), anything blocked and why, and
+the next task. When Task 28 is done, report every M0 ID with its test, and mark M0
+complete in `docs/specs/16-roadmap.md` (start-milestone step 5.4).
+
+## The spec checks
+
+After any change to a spec, save the script of spec 16 section 11.1 to a scratch
+file and run it from the repository root with
+`uv run --no-project --python 3.13 <file>` (from Task 2 on, `uv run python
+tools/spec_check.py` prints the same). Last result, 2026-11-20: 1,871 IDs, no
+duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
+
+## State
+
+| Step | Status |
+|---|---|
+| Plan approved | done, 2026-11-20 (D-101, D-102) |
+| Task 1 Project skeleton | not started |
+| Task 2 Spec map check and trace check | not started |
+| Task 3 Supply-chain checks | not started |
+| Task 4 CI workflow (remote and push asked for) | not started |
+| Task 5 Errors and notices | not started |
+| Task 6 Identifiers, hashes and timestamps | not started |
+| Task 7 OS lock, durable writes, platform probes | not started |
+| Task 8 Key syntax and key registry | not started |
+| Task 9 User layer, resolver and writes | not started |
+| Task 10 Process settings and the data home | not started |
+| Task 11 Path checks, cache directory, private creation | not started |
+| Task 12 SQLite connections and migration runner | not started |
+| Task 13 Base schemas and query-log rules | not started |
+| Task 14 Registry, corpus store and index epoch | not started |
+| Task 15 Originals store | not started |
+| Task 16 Job queue | not started |
+| Task 17 Worker lease | not started |
+| Task 18 `cpu-heavy` slots | not started |
+| Task 19 Worker loop and multi-process rules | not started |
+| Task 20 Maintenance, copy, Protocols, open-file limit | not started |
+| Task 21 Tool specs, schemas, validation | not started |
+| Task 22 Engine facade, envelope, notices, cursors | not started |
+| Task 23 MCP server, toolsets, conformance harness | not started |
+| Task 24 CLI skeleton, output, exit codes | not started |
+| Task 25 Approval at a terminal | not started |
+| Task 26 Plugin launcher and `runtime/` lock | not started |
+| Task 27 Policy, placement and harness checks | not started |
+| Task 28 Completion checks (RDM-100 to RDM-105) | not started |
+| M0 complete | not started |

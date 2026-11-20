@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-20 |
 | Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070; D-072 (CFG-057); D-081; D-082; D-092 |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
