@@ -231,8 +231,8 @@ hold what is already known; the re-audit adds to them.
 | 5 | 5 | carried through | (a) Keep the cap (COR-122) (2026-11-20). D-066. | COR-122. Re-audit 2026-11-20: unchanged (COR-122, spec 07 open point 7); cap applies to `high` only and never removes a claim. |
 | 6 | 5 | carried through | Confirmed: access rules only via `config` or the CLI; old name kept as alias; at most one linked group (2026-11-20). D-067. | Says the cloud permission resets to `unset` on import; question 33 (c) says an import that replaces a corpus keeps it. Check COR-064, OPS-134 and spec 15 section 9 and make the two agree before asking. Re-audit 2026-11-20: the import part is stale. COR-064 and OPS-134 now agree with 33 (c): an import that creates a corpus starts `unset`, one that replaces keeps the stored value; SEC-177's last sentence reads too broadly and is aligned when 33 (c) is carried through. Still to confirm: access rules changed only through `config` or the CLI, a renamed corpus keeps its old name as an alias, a corpus in at most one linked group. |
 | 7 | 11 | open | | Spec 06 open point 6. Related to 28 and 35. |
-| 8 | 8 | open | | Spec 05 open point 5. Related to 34 (b) and 9. |
-| 9 | 8 | open | | Spec 05 open point 6. Related to 34 (c). Spec 16 open point 8 places it in M1 (QRY-071, QRY-080). |
+| 8 | 8 | audited | | Spec 05 open point 5. Related to 34 (b) and 9. Re-audit 2026-11-20: unchanged (spec 05 open point 5, QRY-097: a caller can name steps). |
+| 9 | 8 | audited | | Spec 05 open point 6. Related to 34 (c). Spec 16 open point 8 places it in M1 (QRY-071, QRY-080). Re-audit 2026-11-20: unchanged (spec 05 open point 6; QRY-071 logs raw values, QRY-080 confidence `strong` or `none`). |
 | 10 | 6 | carried through | (a) Keep CLI-only (2026-11-20). D-071. | Spec 13 open point 9. 42 (b) adds a dataset-fetch command to this list; 40 (b) concerns skills as slash commands. Re-audit 2026-11-20: spec 13 open point 9 lists the near-duplicate report, `clean`, `audit`, `budget`, `originals restore`, `uninstall-data`; spec 07 section 10 adds defining a named profile; 42 (b) would add a dataset fetch. In Claude Code an agent can run the read-only ones through the Bash tool (`bin/` on its PATH; PLG-323 wraps output); gated ones refuse there. |
 | 11 | 9 | open | | EVL-095. The question says M3; spec 16 open point 8 puts the margin in M1 (EVL-095) and its use in M3 (MOD-158). |
 | 12 | 9 | open | | Spec 14 section 4.3. EVL-054 (the interleaving hook for spec 05) was added after the question; related to 35 (c). |
@@ -252,12 +252,12 @@ hold what is already known; the re-audit adds to them.
 | 26 | 10 | open | | Spec 08 open point 8. Related to 43 (b), a project file loosening `strict`. |
 | 27 | 10 | open | | Master open point 1; spec 08 open point 9. |
 | 28 | 11 | open | | Master open point 2; spec 06. Related to 7 and 35. |
-| 29 | 8 | open | | Master open point 3. |
+| 29 | 8 | audited | | Master open point 3. Re-audit 2026-11-20: unchanged (master open point 3; QRY-124, MST-085). |
 | 30 | 11 | open | | Spec 16 open point 4. Related to 44. |
 | 31 | 2 | carried through | (b) Per-corpus leases plus a machine-wide cap `data.worker.max_cpu_heavy_jobs` (default 1), slot lock files; refines D-029 (2026-11-20). D-050. | Spec 02 open point 11. The lease design is M0. Re-audit 2026-11-20: unchanged; `data.worker.max_running_jobs` (1) limits one corpus only. Option (b) changes STO-161 (claim), section 12, the key table and spec 12; MST-032 stays. Implementation note for (b): N slot lock files in the data home, released by the OS when a process dies, avoid the crashed-counter failure the open point names. |
 | 32 | 13 | open | | Spec 04 open point 11. Related to 36. |
 | 33 | 5 | carried through | Confirmed (a), (b), (c) (2026-11-20). D-068. | Spec 07 open points 10 and 11. (b) is followed by spec 10 (API-124) until decided. See the note on 6. Re-audit 2026-11-20: unchanged (spec 07 open points 10 and 11; API-124 follows (b)); (c) matches COR-064 and OPS-134. |
-| 34 | 8 | open | | Spec 05 open points 10 and 12. (d) raising `conflicts.top_n` to 12 has not been applied. |
+| 34 | 8 | audited | | Spec 05 open points 10 and 12. (d) raising `conflicts.top_n` to 12 has not been applied. Re-audit 2026-11-20: (a) spec 05 open point 10 (QRY-055), (b) open point 12 (QRY-045, CFL-043), (c) QRY-080, (d) `conflicts.top_n` still 10 (CFL-001, spec 08 and 12 key tables) while the first page analyses `result_size` 8 plus slack 4; `pair_cap` 20 bounds the extra work. |
 | 35 | 11 and 9 | open | | Spec 06 open points 13 and 14. (a) and (b) in group 11; (c), trial evidence at 5 % sampling, in group 9 with 11, 12 and 42. |
 | 36 | 13 | open | | Spec 09 open point 5. Option (b) needs a master spec change (section 6.3). |
 | 37 | 12 | open | | Spec 09 open points 6 and 7. |
