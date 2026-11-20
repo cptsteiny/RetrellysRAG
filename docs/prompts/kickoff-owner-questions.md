@@ -268,11 +268,11 @@ hold what is already known; the re-audit adds to them.
 | 42 | 9 and 6 | open | | Spec 14 open points 10 to 12. (a) and (c) in group 9; (b) in group 6 with 10. Spec 16 notes EVL-121 (M2) cannot be tested until (b) is settled. |
 | 43 | 4 and 5 | open | | Spec 12 open points 15 to 17. (a) and (c) in group 4; (b) and (d) in group 5. (a) departs from MST-102. |
 | 44 | 11 | open | | Spec 16 open points 9, 10 and 14. Related to 30. |
-| 45 | 1 | audited | | From the macOS audit (section 3). MST-050, RDM-102, RDM-110. Related to 49. Re-audit 2026-11-20: unchanged; the minimum macOS depends on wheel tags (research 09 section 5). |
+| 45 | 1 | answered | (a) Apple Silicon only, macOS 14 or later; baseline time bounds on Windows and Linux; on macOS the CI runner plus one by-hand run at `apple`; `cpu` path tested by forcing the profile with 4 threads (2026-11-20). | From the macOS audit (section 3). MST-050, RDM-102, RDM-110. Related to 49. Re-audit 2026-11-20: unchanged; the minimum macOS depends on wheel tags (research 09 section 5). |
 | 46 | 2b | audited | | From the macOS audit (section 3). MOD-053, spec 09 section 2.1, MOD-252; option (a) needs a log entry on D-004. |
 | 47 | 7 | audited | | From the macOS audit (section 3). ING-011, ING-014; spec 01 `canonical_uri`; spec 13 import. Raised in the review of spec 03 ("Notes") and left open. Related to 4. |
 | 48 | 2 | audited | | From the macOS audit (section 3). STO-013; spec 02 open point 10 (a). |
-| 49 | 1 | audited | | Follows D-044 (the reference laptop is retired). RDM-110's run by hand. Related to 45. Re-audit 2026-11-20: RDM-110 unchanged; whether hosted runners of a private repository are 4-core, 16 GB (T6) decides whether they can stand for the baseline at all (research 09 section 6). |
+| 49 | 1 | answered | (b) Keep the by-hand run on a rented 4 vCPU, 16 GB cloud machine for Windows and Linux; macOS per question 45 (2026-11-20). | Follows D-044 (the reference laptop is retired). RDM-110's run by hand. Related to 45. Re-audit 2026-11-20: RDM-110 unchanged; whether hosted runners of a private repository are 4-core, 16 GB (T6) decides whether they can stand for the baseline at all (research 09 section 6). |
 
 ## The questions
 
