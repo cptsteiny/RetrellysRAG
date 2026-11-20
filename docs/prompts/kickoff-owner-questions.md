@@ -225,7 +225,7 @@ hold what is already known; the re-audit adds to them.
 | Q | Group | Status | Answer and decision | Audit notes |
 |---|---|---|---|---|
 | 1 | 4 | open | | Spec 15 open point 6 and spec 09 open point 4. Needed before the online catalog ships (M3). |
-| 2 | 1 | open | | The line sits in `NOTICE` at the repository root ("The RetrellysRAG authors"). No spec text depends on it. |
+| 2 | 1 | carried through | Keep "The RetrellysRAG authors" (2026-11-20). A fact, no log entry; `NOTICE` already says it. | The line sits in `NOTICE` at the repository root ("The RetrellysRAG authors"). No spec text depends on it. Re-audit 2026-11-20: unchanged; `LICENSE` is the plain Apache-2.0 text. A personal name would conflict with CLAUDE.md rule 10 unless the owner allows it. |
 | 3 | 12 | open | | Written early. `query_assist` now exists in master section 7; MOD-034 says it cannot go to host-delegated work. Check what is still undecided. |
 | 4 | 7 | open | | ING-011, ING-014. Check whether spec 03 still lists it as open. |
 | 5 | 5 | open | | COR-122. |
@@ -237,7 +237,7 @@ hold what is already known; the re-audit adds to them.
 | 11 | 9 | open | | EVL-095. The question says M3; spec 16 open point 8 puts the margin in M1 (EVL-095) and its use in M3 (MOD-158). |
 | 12 | 9 | open | | Spec 14 section 4.3. EVL-054 (the interleaving hook for spec 05) was added after the question; related to 35 (c). |
 | 13 | 2 | open | | STO-100. |
-| 14 | 1 | open | | Spec 09 section 2.1 and open point 1; research 08. Related to 24. |
+| 14 | 1 | audited | | Spec 09 section 2.1 and open point 1; research 08. Related to 24. Re-audit 2026-11-20: unchanged. The plugin never ships weights (D-034); MOD-172 shows the training-data note at selection and download; the default fails `strict` (MOD-173, MOD-175); spec 16 lists it as a risk. Research 09 section 3 checks what Creative Commons says on weights. |
 | 15 | 3 | open | | Spec 10 open points 1 and 4; re-read API-090 to API-098 as revised on 2026-11-18. |
 | 16 | 3 | open | | Spec 10 open point 6; spec 11 open point 6 (a scout run of 20 drafts asks 20 times). |
 | 17 | 6 | open | | Spec 10 open point 10; spec 11 open point 3. |
@@ -245,9 +245,9 @@ hold what is already known; the re-audit adds to them.
 | 19 | 4 | open | | Spec 15 open point 2. `privacy.cloud_policy` (SEC-178) is M4 in spec 16. |
 | 20 | 4 | open | | Spec 15 open point 10. Not planned in spec 16 until decided. |
 | 21 | 3 | open | | Written before the review. MST-134 now lists more that a pre-approval never covers (the cloud permission, exports of flagged originals or of text with secrets, `config` writes, `ruling_save`, `ruling_revoke`); re-read MST-134, OPS-087, SEC-198 and CFG-204 and restate the question. |
-| 22 | 1 | open | | Spec 11 open points 5, 8 and 14 (first-start build, distribution, a second environment for the CLI). Needed before M1 ships. |
+| 22 | 1 | audited | | Spec 11 open points 5, 8 and 14 (first-start build, distribution, a second environment for the CLI). Needed before M1 ships. Re-audit 2026-11-20: PLG-160 already names the package `retrellysrag`; PLG-161 already says the plugin does not install uv; PLG-162 gives `uv tool install`. Open: the index, the marketplace, and that D-044's remote is private, so a public home for the plugin is needed at release. Names `retrellysrag`, `retrellys`, `retrellys-rag` free on PyPI (JSON API 404, 2026-11-20). Open points 5 and 14 are measurements for M1, not owner choices. |
 | 23 | 7 | open | | Spec 03 open point 3. |
-| 24 | 1 | open | | Spec 03 open point 1, spec 15 open point 13, MOD-252. Covers `certifi` (required by `httpx`) and `tqdm` (required by `fastembed`, MPL-2.0 and MIT, checked 2026-11-18). Blocks the M0 licence gate (RDM-104) as written. |
+| 24 | 1 | audited | | Spec 03 open point 1, spec 15 open point 13, MOD-252. Covers `certifi` (required by `httpx`) and `tqdm` (required by `fastembed`, MPL-2.0 and MIT, checked 2026-11-18). Blocks the M0 licence gate (RDM-104) as written. Re-audit 2026-11-20: also touches ING-018 (in-house gitignore matcher because `pathspec` is MPL-2.0) and ING-122 (`pathspec`, `ocrmypdf`, `pikepdf` never bundled), ING-121, SEC-301, MST-022, D-009. The plugin installs from the lock (PLG-032) and redistributes no package. Research 09 sections 1 and 2 check MPL obligations and the whole transitive tree. |
 | 25 | 10 | open | | Spec 08 open point 7. |
 | 26 | 10 | open | | Spec 08 open point 8. Related to 43 (b), a project file loosening `strict`. |
 | 27 | 10 | open | | Master open point 1; spec 08 open point 9. |
@@ -268,11 +268,11 @@ hold what is already known; the re-audit adds to them.
 | 42 | 9 and 6 | open | | Spec 14 open points 10 to 12. (a) and (c) in group 9; (b) in group 6 with 10. Spec 16 notes EVL-121 (M2) cannot be tested until (b) is settled. |
 | 43 | 4 and 5 | open | | Spec 12 open points 15 to 17. (a) and (c) in group 4; (b) and (d) in group 5. (a) departs from MST-102. |
 | 44 | 11 | open | | Spec 16 open points 9, 10 and 14. Related to 30. |
-| 45 | 1 | audited | | From the macOS audit (section 3). MST-050, RDM-102, RDM-110. Related to 49. |
+| 45 | 1 | audited | | From the macOS audit (section 3). MST-050, RDM-102, RDM-110. Related to 49. Re-audit 2026-11-20: unchanged; the minimum macOS depends on wheel tags (research 09 section 5). |
 | 46 | 2b | audited | | From the macOS audit (section 3). MOD-053, spec 09 section 2.1, MOD-252; option (a) needs a log entry on D-004. |
 | 47 | 7 | audited | | From the macOS audit (section 3). ING-011, ING-014; spec 01 `canonical_uri`; spec 13 import. Raised in the review of spec 03 ("Notes") and left open. Related to 4. |
 | 48 | 2 | audited | | From the macOS audit (section 3). STO-013; spec 02 open point 10 (a). |
-| 49 | 1 | open | | Follows D-044 (the reference laptop is retired). RDM-110's run by hand. Related to 45. |
+| 49 | 1 | audited | | Follows D-044 (the reference laptop is retired). RDM-110's run by hand. Related to 45. Re-audit 2026-11-20: RDM-110 unchanged; whether hosted runners of a private repository are 4-core, 16 GB (T6) decides whether they can stand for the baseline at all (research 09 section 6). |
 
 ## The questions
 
