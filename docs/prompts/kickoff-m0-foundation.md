@@ -138,7 +138,7 @@ duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
 | Task 3 Supply-chain checks | done, 2026-11-20. Licence scan 39 distributions, 0 failures; register 0 problems; lock checks 0 problems (macOS minimum 11.0); live advisory audit 42 packages, 0 advisories. Follow-ups: (1) every `register.toml` entry has `release_history_checked = false`; the review is owed before the M1 plan is approved (SEC-302); (2) closed by Task 4: the Windows CI scan passes them. Report: `docs/plans/reports/m0-task-03.md` |
 | Task 4 CI workflow (remote and push asked for) | done, 2026-11-20. Private remote `origin` created with `gh` (already logged in); first run green on all six test jobs and the supply-chain job. Runners: Linux and Windows 2 CPUs, 8 GB; macOS 5 CPUs, 15 GB (function only, D-049). Windows installs and licence-scans `pywin32`, `pywinpty`, `colorama` (closes Task 3 follow-up 2). Deviations: `setup-uv` pinned to v10.3.3 (v10.4.0 younger than 7 days); a per-system licence scan in each test job |
 | Task 5 Errors and notices | not started |
-| Task 6 Identifiers, hashes and timestamps | not started |
+| Task 6 Identifiers, hashes and timestamps | done, 2026-11-20. D-101 encoding with fixed goldens (non-ASCII and heading-path cases); `src_` golden re-computed independently by the coordinator. `uuid7` monotonic and thread-safe. Report: `docs/plans/reports/m0-task-06.md` |
 | Task 7 OS lock, durable writes, platform probes | not started |
 | Task 8 Key syntax and key registry | not started |
 | Task 9 User layer, resolver and writes | not started |
