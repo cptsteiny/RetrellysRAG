@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-007, D-036, D-041, D-043, D-044, D-045, D-047, D-048, D-049 |
+| Implements decisions | D-007, D-036, D-041, D-043, D-044, D-045, D-047, D-048, D-049, D-053 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
 
@@ -116,7 +116,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 **A user can:** read `tier_analyze` reports, pin a tier, let cheap tiers promote and demote on measured benefit, switch the embedding model beside the old index, run a bake-off, scout for models, and read evaluation reports with intervals.
 
-**Delivers.** Spec 06: the engine (state, demand, probe `rerank_headroom`, proof, decision math, T2 trials, demotion, suppression, modes, pin, review job, `tier_analyze`, `tier_pin`, `leave_t0`). Spec 14: shadow comparison, `tier_contribution`, interleaving option, signal validation, kinds `tiers`, `signals`, `check_indexes`, template-drafted golden queries, reduced bake-off. Spec 09: catalog layers, discovery, community catalog, scout, all gates, bake-off, `model_list`, `model_bakeoff`, `model_assign`, adaptive pick, backfill, side-by-side re-embedding. Spec 02: activate and retire a space, rollback (STO-118, STO-124). Specs 04, 05: `fusion_calibrate`, `convex`, percentile firing, validation gate (QRY-075), shadow hand-off, semantic cache option. Specs 13, 15: import with `reembed` (OPS-135), recommendations in `status` (OPS-224), removal of a retired index (OPS-261), catalog signature, custom-code allow-list. Spec 10: `tier_analyze`, `tier_pin`, the `recommendation` parameter of `tier_set`, `model_list`, `model_bakeoff` (reduced, local), `model_assign`, `eval_run` kinds `tiers`, `signals` and `check_indexes`, `golden_add` with template drafting. Spec 11: tier and model commands, three skills, subagent `model-scout` and its test (PLG-903, first part).
+**Delivers.** Spec 06: the engine (state, demand, probe `rerank_headroom`, proof, decision math, T2 trials, demotion, suppression, modes, pin, review job, `tier_analyze`, `tier_pin`, `leave_t0`). Spec 14: shadow comparison, `tier_contribution`, interleaving option, signal validation, kinds `tiers`, `signals`, `check_indexes`, template-drafted golden queries, reduced bake-off. Spec 09: catalog layers, discovery, community catalog, scout, all gates, bake-off, `model_list`, `model_bakeoff`, `model_assign`, adaptive pick, backfill, side-by-side re-embedding, Apple GPU acceleration through the `torch` extra (MOD-055, D-053). Spec 02: activate and retire a space, rollback (STO-118, STO-124). Specs 04, 05: `fusion_calibrate`, `convex`, percentile firing, validation gate (QRY-075), shadow hand-off, semantic cache option. Specs 13, 15: import with `reembed` (OPS-135), recommendations in `status` (OPS-224), removal of a retired index (OPS-261), catalog signature, custom-code allow-list. Spec 10: `tier_analyze`, `tier_pin`, the `recommendation` parameter of `tier_set`, `model_list`, `model_bakeoff` (reduced, local), `model_assign`, `eval_run` kinds `tiers`, `signals` and `check_indexes`, `golden_add` with template drafting. Spec 11: tier and model commands, three skills, subagent `model-scout` and its test (PLG-903, first part).
 
 **Depends on:** M2, and M1's query log.
 
@@ -126,6 +126,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 | RDM-131 | **Shadow is invisible.** A caller gets a byte-identical package whether or not a shadow comparison ran (EVL-041). |
 | RDM-132 | **Embedder swap.** A swap builds the new index beside the old one, checks it on test queries, and activates only on approval; cancelling before activation changes nothing else and deletes the new vector file on request (MOD-152, MOD-156). |
 | RDM-133 | **Scouted models are drafts.** A scouted draft cannot be assigned until it passes the gates (MOD-113), and a gate failure blocks assignment with a stated reason (MOD-130). |
+| RDM-134 | **Apple GPU acceleration (D-053).** On the macOS runner with the `torch` extra installed, the timing run records ONNX-on-CPU and Apple-GPU results for the `embed` candidates, names the runtime of each, and the adaptive pick uses the faster (MOD-055); without the extra, the `apple` profile runs on ONNX Runtime on the CPU (MOD-053). |
 
 | Risk | Reduced by |
 |---|---|
@@ -443,7 +444,9 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | MOD | 014 | 014 | M1 | embedding prefixes |
 | MOD | 015 | 015 | M2 | local rerank |
 | MOD | 016 | 049 | M4 | work items; credentials |
-| MOD | 050 | 062 | M1 | detection; timing |
+| MOD | 050 | 054 | M1 | detection; timing |
+| MOD | 055 | 055 | M3 | Apple GPU acceleration (D-053) |
+| MOD | 056 | 062 | M1 | detection; timing |
 | MOD | 063 | 063 | M2 | `nli` timing |
 | MOD | 064 | 071 | M1 | estimates; embedder pick floor |
 | MOD | 072 | 072 | M3 | pick records |

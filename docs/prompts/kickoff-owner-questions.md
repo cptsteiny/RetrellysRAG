@@ -15,7 +15,7 @@ history.
 ## Start here
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md`, and the whole of
-   `docs/decisions/decision-log.md` (D-001 to D-052; the next entry is D-053). Run
+   `docs/decisions/decision-log.md` (D-001 to D-053; the next entry is D-054). Run
    `git status` and `git log --oneline -10`, and `uv --version` (uv runs the checks
    below). Development moved to an Apple Silicon Mac on 2026-11-19:
    `docs/prompts/macos-move-audit.md` records what that changes, and questions 45 to
@@ -186,8 +186,8 @@ write a map range as `API 103-110`.
 the ranges of each prefix cover 001 to 999. It must report `problems: 0`, then the
 count per milestone.
 
-Last result, 2026-11-20, after group 2: 1,861 IDs, no duplicates, `undefined: 0`;
-389 ranges, `problems: 0`. The PowerShell scripts used until then
+Last result, 2026-11-20, after group 2b: 1,863 IDs, no duplicates, `undefined: 0`;
+391 ranges, `problems: 0`. The PowerShell scripts used until then
 gave the same result.
 
 ## Group plan
@@ -269,7 +269,7 @@ hold what is already known; the re-audit adds to them.
 | 43 | 4 and 5 | open | | Spec 12 open points 15 to 17. (a) and (c) in group 4; (b) and (d) in group 5. (a) departs from MST-102. |
 | 44 | 11 | open | | Spec 16 open points 9, 10 and 14. Related to 30. |
 | 45 | 1 | carried through | (a) Apple Silicon only, macOS 14 or later; baseline time bounds on Windows and Linux; on macOS the CI runner plus one by-hand run at `apple`; `cpu` path tested by forcing the profile with 4 threads (2026-11-20). D-048. | From the macOS audit (section 3). MST-050, RDM-102, RDM-110. Related to 49. Re-audit 2026-11-20: unchanged; the minimum macOS depends on wheel tags (research 09 section 5). |
-| 46 | 2b | answered | (a) ONNX Runtime on the CPU for `apple` in M1; Apple GPU acceleration deferred, but placed explicitly in a milestone with its own requirement so it is not forgotten (2026-11-20). | From the macOS audit (section 3). MOD-053, spec 09 section 2.1, MOD-252; option (a) needs a log entry on D-004. Re-audit 2026-11-20: unchanged. The same gap exists for the GPU profiles (MOD-053 names no runtime there either; `torch` is an extra), outside this question. Research 11 checks ONNX builds of the Qwen3 models and the Apple runtimes. |
+| 46 | 2b | carried through | (a) ONNX Runtime on the CPU for `apple` in M1; Apple GPU acceleration deferred, but placed explicitly in a milestone with its own requirement so it is not forgotten (2026-11-20). D-053; MOD-055 and RDM-134 in M3. | From the macOS audit (section 3). MOD-053, spec 09 section 2.1, MOD-252; option (a) needs a log entry on D-004. Re-audit 2026-11-20: unchanged. The same gap exists for the GPU profiles (MOD-053 names no runtime there either; `torch` is an extra), outside this question. Research 11 checks ONNX builds of the Qwen3 models and the Apple runtimes. |
 | 47 | 7 | audited | | From the macOS audit (section 3). ING-011, ING-014; spec 01 `canonical_uri`; spec 13 import. Raised in the review of spec 03 ("Notes") and left open. Related to 4. |
 | 48 | 2 | carried through | (a) Resolve symlinks; refuse `~/Library/CloudStorage/`, `~/Library/Mobile Documents/`, `webdav`, `*fuse*` and an evicted database file; warn for `~/Desktop`, `~/Documents` and unknown types (2026-11-20). D-052. | From the macOS audit (section 3). STO-013; spec 02 open point 10 (a). Re-audit 2026-11-20: STO-013 unchanged; D-048 limits macOS to 14 or later. Research 10 part B checks the paths, iCloud detection and type names. |
 | 49 | 1 | carried through | (b) Keep the by-hand run on a rented 4 vCPU, 16 GB cloud machine for Windows and Linux; macOS per question 45 (2026-11-20). D-049. | Follows D-044 (the reference laptop is retired). RDM-110's run by hand. Related to 45. Re-audit 2026-11-20: RDM-110 unchanged; whether hosted runners of a private repository are 4-core, 16 GB (T6) decides whether they can stand for the baseline at all (research 09 section 6). |
