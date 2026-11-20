@@ -95,6 +95,6 @@ no duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 218, M1 1,002.
 | Step | Status |
 |---|---|
 | Specification approved | done, 2026-11-20 |
-| M0 plan written | not started |
+| M0 plan written | done, 2026-11-20: `docs/plans/2026-11-20-m0-foundation.md` (28 tasks, 218 IDs mapped); four owner points at approval |
 | M0 plan approved by the owner | not started |
 | `kickoff-m0-foundation.md` written | not started |
