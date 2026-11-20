@@ -83,6 +83,15 @@ writing its test. The owner sections are:
 
 ## Ask the owner first (CLAUDE.md rule 8)
 
+**Standing approval, 2026-11-20.** The owner approved every step this kickoff and
+the plan already lay out, so the items in the table below no longer need a
+separate question; run them and report what ran (time, disk, network). Deviations
+from the plan are approved too when they are logical, not inherently risky and in
+the spirit of M0; record each one in the state table. Still stop for: a conflict
+with the decision log or a spec, a dependency the plan does not name or one that
+fails the licence scan, anything destructive, and steps that need the owner's own
+hands (`gh auth login`).
+
 | When | Item | Size or effect |
 |---|---|---|
 | Task 1 | `uv python install 3.12`; `uv lock` (PyPI metadata); `uv sync` | About 100 MB; about 80 MB in `.venv` plus uv's cache (report the measured figure) |
@@ -124,7 +133,7 @@ duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
 | Step | Status |
 |---|---|
 | Plan approved | done, 2026-11-20 (D-101, D-102) |
-| Task 1 Project skeleton | not started |
+| Task 1 Project skeleton | done, 2026-11-20. 43 locked packages; `.venv` 58 MB, uv cache 70 MB; Python 3.12.16 added (3.13.18 was present). `no-build = true` in `[tool.uv]` works (uv still builds the project itself), so CI needs no fallback pair. Deviations: ruff excludes `docs/` (raw research scripts); run 3.12 locally with `uv run --isolated --python 3.12 pytest`, because plain `--python 3.12` rebuilds `.venv` |
 | Task 2 Spec map check and trace check | not started |
 | Task 3 Supply-chain checks | not started |
 | Task 4 CI workflow (remote and push asked for) | not started |

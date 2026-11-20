@@ -27,3 +27,7 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Built wheels for the plugin runtime, and local test data homes
+plugin/runtime/wheels/
+.retrellys-test/
