@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | in review |
-| Last changed | 2026-11-19 |
-| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13) |
+| Last changed | 2026-11-20 |
+| Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050 |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
 | Depends on | 00 to 11, 13, 14, 15; interfaces to 16 |
@@ -203,7 +203,7 @@ is not repeated. A default shown without a mark is `[CAL]`; a mark `[LIT]` is th
 | `data.vectors.db_dtype` | enum `float16`, `float32` | `float16` | U | A | n |
 | `data.vectors.headroom_pct`, `.compact_tombstone_pct`, `.search_block_rows`, `.delta_max_rows`, `.rebuild_batch_rows`, `.reuse_grace_hours`, `.sqlite_scan_rows` | int | 10, 20, 65536, 50000, 50000, 24, 20000 | U | A | n |
 | `data.ann.offer_bytes`, `.offer_p95_ms`, `.min_recall`, `.recall_samples` | int, int, number, int | 6442450944, 300, 0.95, 200 | U | A | n |
-| `data.worker.heartbeat_s`, `.lapse_s`, `.election_poll_s`, `.max_running_jobs`, `.max_crash_resumes` | int | 10, 60, 30, 1, 3 | U | A | n |
+| `data.worker.heartbeat_s`, `.lapse_s`, `.election_poll_s`, `.max_running_jobs`, `.max_cpu_heavy_jobs`, `.max_crash_resumes` | int | 10, 60, 30, 1, 1, 3 | U | A | n |
 | `data.jobs.retention_days`, `.status_window_h` | int | 30, 24 | U | A | n |
 | `data.migrations.keep_backups`, `data.check.sample_pct`, `data.querylog.busy_timeout_ms` | int | 2, 5, 250 | U | A | n |
 | `data.approvals.ttl_hours`, `.elicit_timeout_s` | int | 72, 90 | U | A | n |

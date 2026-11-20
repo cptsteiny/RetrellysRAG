@@ -4,7 +4,7 @@
 |---|---|
 | Status | in review |
 | Last changed | 2026-11-20 |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -116,7 +116,7 @@ Ingestion   Retrieval   Query      Escalation  Conflict    Models and  Evaluatio
 |---|---|
 | MST-030 | Each agent host starts its own MCP server process over stdio. The process hosts the engine in-process. |
 | MST-031 | Any number of processes may read a corpus at the same time. All writes to a corpus go through SQLite in WAL mode. |
-| MST-032 | Exactly one process at a time holds the **worker lease** for a corpus and runs its jobs. The lease is a file lock plus a heartbeat row. If the holder exits or its heartbeat lapses, another process takes the lease. |
+| MST-032 | Exactly one process at a time holds the **worker lease** for a corpus and runs its jobs. The lease is a file lock plus a heartbeat row. If the holder exits or its heartbeat lapses, another process takes the lease. Across all corpora of a data home, at most `data.worker.max_cpu_heavy_jobs` `cpu-heavy` jobs run at once (D-050; spec 02, STO-163). |
 | MST-033 | Jobs are rows in a durable queue. A job survives the exit of every process and resumes when a worker next holds the lease. |
 | MST-034 | `retrellys worker` runs a standalone worker for long builds. It competes for the same lease. |
 | MST-035 | No operation that can exceed a few seconds blocks a tool call. It returns a job ID at once (D-026). |
