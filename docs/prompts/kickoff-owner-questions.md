@@ -254,7 +254,7 @@ hold what is already known; the re-audit adds to them.
 | 28 | 11 | open | | Master open point 2; spec 06. Related to 7 and 35. |
 | 29 | 8 | open | | Master open point 3. |
 | 30 | 11 | open | | Spec 16 open point 4. Related to 44. |
-| 31 | 2 | audited | | Spec 02 open point 11. The lease design is M0. Re-audit 2026-11-20: unchanged; `data.worker.max_running_jobs` (1) limits one corpus only. Option (b) changes STO-161 (claim), section 12, the key table and spec 12; MST-032 stays. Implementation note for (b): N slot lock files in the data home, released by the OS when a process dies, avoid the crashed-counter failure the open point names. |
+| 31 | 2 | answered | (b) Per-corpus leases plus a machine-wide cap `data.worker.max_cpu_heavy_jobs` (default 1), slot lock files; refines D-029 (2026-11-20). | Spec 02 open point 11. The lease design is M0. Re-audit 2026-11-20: unchanged; `data.worker.max_running_jobs` (1) limits one corpus only. Option (b) changes STO-161 (claim), section 12, the key table and spec 12; MST-032 stays. Implementation note for (b): N slot lock files in the data home, released by the OS when a process dies, avoid the crashed-counter failure the open point names. |
 | 32 | 13 | open | | Spec 04 open point 11. Related to 36. |
 | 33 | 5 | open | | Spec 07 open points 10 and 11. (b) is followed by spec 10 (API-124) until decided. See the note on 6. |
 | 34 | 8 | open | | Spec 05 open points 10 and 12. (d) raising `conflicts.top_n` to 12 has not been applied. |
