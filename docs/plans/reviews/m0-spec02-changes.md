@@ -68,3 +68,26 @@ Spec 13 (S9 and M2):
 | OPS-015 | "A user `pause` sets `pause_reason = deferred`." | "A user `pause` records `pause_reason = deferred` with the request, and the pause keeps it whenever it is applied (STO-164)." |
 | OPS-163 | (add at the end) | "Before the switch, the restored database's `corpus_meta.lease_generation` is set to the restoring process's own lease generation (STO-197), so a restored file never lowers the corpus fence." |
 | Needs table | (add a row) | "Restore and import `replace` set the corpus fence to the restorer's generation / Spec 02, STO-197 / OPS-163, OPS-168" |
+
+## Third revision (review `m0-spec02-review-2.md`, coordinator decisions)
+
+New ID: STO-199 (M0, range 170 to 281). No ID renumbered.
+
+| Item | Change | Requirement IDs touched |
+|---|---|---|
+| A1 | `### 19.1 Follow-ups from the M0 review (M1)` moved to the end of section 19, after STO-340, so section order is 19, 19.1, 20, 21; the M1 row of section 21 now lists "follow-ups from the M0 review (STO-341 to STO-343)" | STO-341 to STO-343 (placement); section 21 M1 row |
+| A2 | New STO-199 in section 20 with the reviewer's wording and test; it replaces the prose cross-key rule; added to the M0 row | STO-199; section 21 M0 row |
+| A4 | STO-197: restore and import `replace` first take the worker lease (OPS-161 step 4, which applies to import `replace` too) and set the fence to that lease's generation | STO-197 |
+| A5 | A crash between the `seq` writes leaves `seq` odd; at lease start such a file's rebuild is queued (readers use SQLite meanwhile); test kills the writer between the writes | STO-111; acquire step 6 |
+| B1 | `worker_leases.released_at` in section 3 (from M1), in Release and acquire step 4 ("from M1"), and its registry migration in the M1 row | Section 3; STO-342; Release; step 4; section 21 M1 row |
+| B2 | First STO-196 test: "(or resumes it until it frees the lock, STO-195)" | STO-196 |
+| B3 | STO-343: "do not delete, overwrite or append to a file a successor references"; test checks appended too | STO-343 |
+| B4 | STO-341: its own budget, random 50 to 200 ms `[CAL]` delays for up to 5 s `[CAL]` in total; test "succeeds within that budget"; open point 10 (c) says 5 s | STO-341; open point 10 (c) |
+| B5 | `pause_reason` cleared with `control` when a request is dropped, on resume and at any final state; only `paused` jobs are counted or shown by reason | STO-164 |
+| B6 | Claim order: try a slot without waiting; none means `:skip_cpu_heavy = 1`; claim; free the slot if the job is not `cpu-heavy` or nothing was claimed; an empty `:handled_kinds` claims nothing | STO-161 |
+| B7 | Sync-folder components compared without regard to case | STO-013 |
+| B8 | Heartbeat paragraph: the heartbeat thread sets a lost flag and stops; the runner thread rolls back, runs the Release update and frees `worker.lock` before its next write (STO-195) | Heartbeat paragraph |
+
+Left to the coordinator: A3 (spec 12 load rule; STO-199 points to spec 12 for it),
+A4's spec 13 side (OPS-168), B9 (spec 16's M1 "Delivers"), and recording the Windows
+first-open measurement for STO-341 in `m0-platform-measurements.md`.

@@ -66,3 +66,15 @@ system.
 `ntfs` (Windows CI), `ext4` (Linux CI). On the Mac every folder under
 `~/Library/Mobile Documents/` reports `apfs` and is refused by the path rule
 (106 folders; `~/Library/CloudStorage/` was empty).
+
+## First open after a killed process on Windows (spec 02 open point 10 (c), STO-341)
+
+Seen once, in CI on Windows with Python 3.12 (2026-11-21): the first
+`sqlite3.connect` and read of a database right after the test killed the process
+migrating it failed with `sqlite3.OperationalError: disk I/O error`. The same test
+passed on Windows with Python 3.13 and on Linux and macOS. The length of the failure
+was not measured: the test now retries that open every 0.1 s for up to 5 s and has
+passed on every run since, so the failure lasts under 5 s on the CI runners. At the
+time the helper killed only the venv launcher's process, whose child (the real
+interpreter) Windows ends a moment later; the helper now kills the whole process
+tree. STO-341's budget is a `[CAL]` value to confirm in M1.
