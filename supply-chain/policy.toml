@@ -49,3 +49,21 @@ deny = [
 [mpl_approved]
 certifi = "MPL-2.0. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains it carries its notice and a link to its source (MPL-2.0 section 3.2)."
 tqdm = "MPL-2.0 AND MIT. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains it carries its notice and a link to its source (MPL-2.0 section 3.2)."
+
+# Advisory ignore list read by tools/supply_chain/advisory_audit.py (SEC-304, R4-F10 a).
+# An advisory with no severity word and no CVSS v3 score, and a fixed version above the
+# locked one, fails the audit unless an entry here names it. Key: the advisory id. Each entry
+# needs `package` (the locked package it applies to), `reason`, `reviewed` (date) and `expires`
+# (date, last day it applies; after it the advisory fails again). It never covers an advisory
+# that is labelled or scored high or critical. Adding an entry is a human review.
+[advisory_ignore]
+
+# Locked packages that no CI system installs, so no scan reads their licence (SEC-301,
+# R4-F11 a; the rule is in tools/supply_chain/_sc_markers.py). Key: the package name. Each
+# entry needs `reason` and `reviewed` (date); `licence` (an SPDX expression the reviewer read)
+# is optional and, when present, is checked against `allow`. A package the lock names that no
+# CI system installs and that is not listed here fails the scan.
+[licence_unscanned.httpx2-jsfetch]
+reason = "installs only on emscripten (marker sys_platform == 'emscripten' on httpx2); no CI system or supported platform installs it, so the scan cannot read it. Its licence was read from the package index metadata of version 1.0 on 2026-11-21: License-Expression BSD-3-Clause, classifier 'License :: OSI Approved :: BSD License'."
+licence = "BSD-3-Clause"
+reviewed = 2026-11-21

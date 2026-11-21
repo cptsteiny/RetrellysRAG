@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 import tomllib
 from pathlib import Path
@@ -21,7 +22,8 @@ PYPI_FILE_HOSTS = ("files.pythonhosted.org",)
 
 # The one package the runtime lock takes from a local `find-links` directory in M0 (D-047). uv
 # records such a wheel by path only, with no hash, so `--locked` cannot pin its content (R4-F5).
-# M1 replaces it with the PyPI release, which carries hashes. No other package may be local.
+# PLG-168 (M1) replaces it with the PyPI release, which carries hashes, and removes this
+# exception. No other package may be local.
 FIRST_PARTY_PACKAGES = ("retrellysrag",)
 LOCAL_WHEEL_REGISTRY = "wheels"
 
@@ -29,6 +31,32 @@ LOCAL_WHEEL_REGISTRY = "wheels"
 def normalize_name(name: str) -> str:
     """PEP 503 normalisation: lower case, runs of `-`, `_` and `.` become one `-`."""
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+class PolicyError(ValueError):
+    """An entry of `supply-chain/policy.toml` that is incomplete or malformed."""
+
+
+def policy_date(value: Any, where: str, key: str) -> datetime.date:
+    """A TOML date, or an ISO `YYYY-MM-DD` string, from a policy entry; else `PolicyError`."""
+    if isinstance(value, datetime.datetime):
+        raise PolicyError(f"{where}: {key} must be a date, not a date and time")
+    if isinstance(value, datetime.date):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.date.fromisoformat(value)
+        except ValueError:
+            pass
+    raise PolicyError(f"{where}: {key} must be a date such as 2026-11-21, got {value!r}")
+
+
+def policy_text(entry: Any, where: str, key: str) -> str:
+    """A non-empty string field of a policy entry; else `PolicyError`."""
+    value = entry.get(key) if isinstance(entry, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        raise PolicyError(f"{where}: {key} must be a non-empty string")
+    return value
 
 
 def load_toml(path: Path) -> dict[str, Any]:

@@ -648,7 +648,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         for note in unhashed_first_party(lock):
             print(
                 f"note: {note} is the first-party wheel; uv records it by path with no hash, "
-                "so --locked does not pin its content in M0 (owner decision, see README)"
+                "so --locked does not pin its content in M0 (owner decision; PLG-168 removes "
+                "this exception in M1, see README)"
             )
         major, minor = macos_minimum(lock)
         print(

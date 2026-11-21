@@ -288,11 +288,13 @@ def test_advisory_audit_fix_must_be_above_locked_version__SEC_304():
     assert [a.blocking for a in found] == [False]
 
 
-def test_advisory_audit_unscored_is_a_warning_not_a_pass__SEC_304():
+def test_advisory_audit_unscored_with_a_fix_fails__SEC_304():
+    # R4-F10 a (owner, 2026-11-21): an unscored advisory with a fix is a failure, not a warning.
+    # The ignore list and the no-fix case are tested in test_supply_chain_strict.py.
     found, _ = audit_one("osv_unscored.json")
     assert found[0].severity == "UNKNOWN"
-    assert found[0].blocking is False
-    assert "severity unknown" in found[0].line()
+    assert found[0].blocking is True
+    assert "unscored" in found[0].line()
 
 
 def test_advisory_audit_clean_and_batching__SEC_304():

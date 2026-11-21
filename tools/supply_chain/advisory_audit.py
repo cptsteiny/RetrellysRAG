@@ -1,15 +1,20 @@
 """Advisory audit of the locked set against the OSV database (SEC-304).
 
 Sends the name and version of each locked registry package to `api.osv.dev` (nothing else,
-no personal data) and fails on an advisory that is high or critical severity and has a fixed
-version above the locked one. A high advisory with no fix, and an advisory whose severity
-cannot be read, print a warning and do not fail. Run:
+no personal data) and fails on an advisory that has a fixed version above the locked one and
+is either high or critical severity, or unscored (no severity word and no CVSS v3 score; CVSS v4
+is not scored). An unscored advisory passes only when a reviewed, unexpired entry of
+`[advisory_ignore]` in `supply-chain/policy.toml` names it (R4-F10 a). A high advisory with no
+fix, and an advisory whose fix is recorded only as a `versions` list or a `GIT` range (fix
+status unknown), print a warning for a human and do not fail. Run:
 `uv run python tools/supply_chain/advisory_audit.py` (needs network access).
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import datetime
 import json
 import math
 import re
@@ -24,9 +29,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _sc_common import (  # noqa: E402
     DEFAULT_LOCK,
+    DEFAULT_POLICY,
     DEFAULT_RUNTIME_LOCK,
+    PolicyError,
     load_toml,
     normalize_name,
+    policy_date,
+    policy_text,
     registry_packages,
 )
 
@@ -136,17 +145,42 @@ class Advisory:
     severity: str  # CRITICAL, HIGH, MODERATE, LOW or UNKNOWN
     score: float | None
     fixed: str | None  # the lowest fixed version above the locked one
+    fix_unknown: bool = False  # the fix is recorded only as a `versions` list or a GIT range
+    ignored: str | None = None  # the reason of the reviewed ignore entry that covers it
+
+    @property
+    def unscored(self) -> bool:
+        return self.severity == "UNKNOWN"
 
     @property
     def blocking(self) -> bool:
-        return self.severity in BLOCKING and self.fixed is not None
+        if self.fixed is None:
+            return False
+        if self.unscored:
+            return self.ignored is None  # R4-F10 a: an unscored advisory with a fix fails
+        return self.severity in BLOCKING
 
     def line(self) -> str:
         head = f"{self.package}=={self.version} {self.id}"
+        if self.blocking and self.unscored:
+            return (
+                f"FAIL {head} unscored (no severity word, no CVSS v3 score): fixed in "
+                f"{self.fixed}; {self.summary}; upgrade, or add a reviewed [advisory_ignore] entry"
+            )
         if self.blocking:
             return f"FAIL {head} {self.severity}: fixed in {self.fixed}; {self.summary}"
-        if self.severity == "UNKNOWN":
-            return f"WARN {head} severity unknown (not scored): {self.summary}"
+        if self.ignored is not None:
+            return (
+                f"IGNORED {head} unscored: fixed in {self.fixed}; reviewed ignore: "
+                f"{self.ignored}; {self.summary}"
+            )
+        if self.fix_unknown and (self.unscored or self.severity in BLOCKING):
+            return (
+                f"WARN {head} {self.severity}: fix status unknown (fix recorded only as a "
+                f"versions list or a GIT range); {self.summary}"
+            )
+        if self.unscored:
+            return f"WARN {head} severity unknown (not scored), no fix available: {self.summary}"
         if self.severity in BLOCKING:
             return f"WARN {head} {self.severity}: no fix available; {self.summary}"
         return f"INFO {head} {self.severity}: {self.summary}"
@@ -192,6 +226,22 @@ def _fixed_version(vuln: dict[str, Any], package: str, locked: str) -> str | Non
         return candidates[0]
 
 
+def _fix_unknown(vuln: dict[str, Any], package: str) -> bool:
+    """Whether the package's affected entries record a fix only as a `versions` list or a
+    `GIT` range, so no fixed release can be read from them (R4-F10 c)."""
+    seen_other = False
+    for affected in vuln.get("affected") or []:
+        info = affected.get("package") or {}
+        if info.get("ecosystem") != "PyPI" or normalize_name(info.get("name", "")) != package:
+            continue
+        ranges = affected.get("ranges") or []
+        if any(r.get("type") in {"ECOSYSTEM", "SEMVER"} for r in ranges):
+            return False
+        if affected.get("versions") or any(r.get("type") == "GIT" for r in ranges):
+            seen_other = True
+    return seen_other
+
+
 def _query_ids(packages: Sequence[tuple[str, str]], fetch: Fetch) -> list[list[str]]:
     """For each package, the ids of the vulnerabilities OSV reports, following pages."""
     found: list[list[str]] = [[] for _ in packages]
@@ -234,6 +284,7 @@ def audit(packages: Sequence[tuple[str, str]], fetch: Fetch) -> list[Advisory]:
                 details[vuln_id] = fetch(VULN_URL + vuln_id, {})
             vuln = details[vuln_id]
             severity, score = _severity(vuln)
+            fixed = _fixed_version(vuln, normalize_name(name), version)
             advisories.append(
                 Advisory(
                     package=name,
@@ -242,10 +293,65 @@ def audit(packages: Sequence[tuple[str, str]], fetch: Fetch) -> list[Advisory]:
                     summary=str(vuln.get("summary") or vuln.get("details") or "")[:120],
                     severity=severity,
                     score=score,
-                    fixed=_fixed_version(vuln, normalize_name(name), version),
+                    fixed=fixed,
+                    fix_unknown=fixed is None and _fix_unknown(vuln, normalize_name(name)),
                 )
             )
     return advisories
+
+
+@dataclass(frozen=True)
+class Ignore:
+    """A reviewed entry of `[advisory_ignore]`: it covers one unscored advisory of one package."""
+
+    package: str  # PEP 503 normalised
+    reason: str
+    reviewed: datetime.date
+    expires: datetime.date  # the last day the entry applies
+
+    def active(self, today: datetime.date) -> bool:
+        return today <= self.expires
+
+
+def load_ignores(path: Path | None = None) -> dict[str, Ignore]:
+    """The `[advisory_ignore]` table of the policy, keyed by advisory id.
+
+    Raises `PolicyError` when an entry lacks `package`, `reason`, `reviewed` or `expires`.
+    """
+    raw = load_toml(path or DEFAULT_POLICY).get("advisory_ignore", {})
+    if not isinstance(raw, dict):
+        raise PolicyError("advisory_ignore must be a table keyed by advisory id")
+    ignores = {}
+    for vuln_id, entry in raw.items():
+        where = f"advisory_ignore.{vuln_id}"
+        ignores[vuln_id] = Ignore(
+            package=normalize_name(policy_text(entry, where, "package")),
+            reason=policy_text(entry, where, "reason"),
+            reviewed=policy_date(entry.get("reviewed"), where, "reviewed"),
+            expires=policy_date(entry.get("expires"), where, "expires"),
+        )
+    return ignores
+
+
+def apply_ignores(
+    advisories: Sequence[Advisory], ignores: dict[str, Ignore], today: datetime.date
+) -> list[Advisory]:
+    """Mark each unscored advisory that an unexpired entry names, for its own package.
+
+    Only an unscored advisory can be ignored; a high or critical one with a fix always fails.
+    """
+    marked = []
+    for advisory in advisories:
+        entry = ignores.get(advisory.id)
+        if (
+            entry is not None
+            and advisory.unscored
+            and entry.package == normalize_name(advisory.package)
+            and entry.active(today)
+        ):
+            advisory = dataclasses.replace(advisory, ignored=entry.reason)
+        marked.append(advisory)
+    return marked
 
 
 def locked_packages(lock_paths: Sequence[Path] | Path) -> list[tuple[str, str]]:
@@ -261,8 +367,13 @@ def locked_packages(lock_paths: Sequence[Path] | Path) -> list[tuple[str, str]]:
     return sorted(found)
 
 
-def main(argv: Sequence[str] | None = None, fetch: Fetch | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    fetch: Fetch | None = None,
+    today: datetime.date | None = None,
+) -> int:
     parser = argparse.ArgumentParser(description="Audit the locked set against OSV.")
+    parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
     parser.add_argument(
         "--lock",
         type=Path,
@@ -271,9 +382,21 @@ def main(argv: Sequence[str] | None = None, fetch: Fetch | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    today = today or datetime.datetime.now(datetime.UTC).date()
+    try:
+        ignores = load_ignores(args.policy)
+    except PolicyError as error:
+        print(f"advisory audit: policy.toml: {error}")
+        return 2
+    for vuln_id, entry in sorted(ignores.items()):
+        if not entry.active(today):
+            print(
+                f"note: [advisory_ignore] entry {vuln_id} ({entry.package}) expired on "
+                f"{entry.expires} and no longer applies"
+            )
     packages = locked_packages(args.lock or [DEFAULT_LOCK, DEFAULT_RUNTIME_LOCK])
     try:
-        advisories = audit(packages, fetch or default_fetch)
+        advisories = apply_ignores(audit(packages, fetch or default_fetch), ignores, today)
     except OSError as error:  # URLError, timeouts
         print(f"advisory audit: could not reach the advisory database: {error}")
         return 2
@@ -289,7 +412,8 @@ def main(argv: Sequence[str] | None = None, fetch: Fetch | None = None) -> int:
     )
     if any(a.line().startswith("WARN") for a in advisories):
         print(
-            "advisory audit: WARN lines (unscored, or high with no fix) need a human to read them"
+            "advisory audit: WARN lines (high with no fix, fix status unknown, or unscored "
+            "with no fix) need a human to read them"
         )
     return 1 if blocking else 0
 
