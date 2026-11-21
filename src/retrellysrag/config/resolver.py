@@ -5,15 +5,16 @@ immutable: a caller that reads configuration takes one per query or job step (CF
 Merging follows CFG-010 to CFG-014: a scalar or a list of the user layer replaces the
 default whole; a table merges per leaf; a derived default is computed when no layer holds
 a value. A restrictive key whose value cannot be read is held (CFG-116): it takes the
-effective value it had at the last valid user layer the process read, a stated value or the
-default (CFG-118, D-070 (1)), or, with none, its held value (CFG-112, D-062).
+effective value it had in the last snapshot whose user layer the process read validly, as
+that snapshot resolved it (a stated value merged with the default leaves of a table, a
+default, or a derived default computed from that snapshot), never a value recomputed from
+the broken file (CFG-118, D-070 (1)). With no such value it takes its held value (CFG-112,
+D-062).
 """
 
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
-from dataclasses import dataclass, field
 from typing import Literal
 
 from retrellysrag.config.keys import canonical_key, parse_key
@@ -21,36 +22,7 @@ from retrellysrag.config.registry import KeyRegistry, KeySpec, Layer
 from retrellysrag.config.userfile import LoadedLayer
 from retrellysrag.model.errors import make_error
 
-__all__ = ["ConfigSnapshot", "KeptValues"]
-
-
-@dataclass(frozen=True)
-class KeptValues:
-    """What the process last read validly for each key (CFG-118, D-070 (1)).
-
-    ``values`` holds the keys whose last valid value came from the user layer. Once a load has
-    succeeded (``loaded``), every other key's last valid value is its default, except the keys
-    in ``never_valid``, which had an invalid value at every load that succeeded. Before any
-    successful load nothing is kept and a held key takes its held value (CFG-112, D-062).
-    """
-
-    values: Mapping[str, object] = field(default_factory=dict)
-    loaded: bool = False
-    never_valid: frozenset[str] = frozenset()
-
-    def after_load(self, layer: LoadedLayer) -> KeptValues:
-        """The kept values after ``layer`` parsed: its valid values replace the kept ones, a
-        key absent from it is at its default, and an invalid key keeps what it had."""
-        if not layer.parse_ok:
-            return self
-        values = dict(layer.values)
-        never: set[str] = set()
-        for key in {i.key for i in layer.ignored if i.reason != "unknown"}:
-            if key in self.values:
-                values[key] = self.values[key]
-            elif not self.loaded or key in self.never_valid:
-                never.add(key)
-        return KeptValues(values, True, frozenset(never))
+__all__ = ["ConfigSnapshot"]
 
 
 class ConfigSnapshot:
@@ -60,12 +32,27 @@ class ConfigSnapshot:
         self,
         registry: KeyRegistry,
         user: LoadedLayer,
-        kept: KeptValues | None = None,
+        kept: ConfigSnapshot | None = None,
     ) -> None:
+        """``kept`` is the last snapshot whose user layer parsed, the one a held key reads its
+        last effective value from (CFG-118, D-070 (1)); ``None`` before any such load."""
         self._registry = registry
         self._user = user
-        self._kept = kept if kept is not None else KeptValues()
         self._invalid = frozenset(i.key for i in user.ignored if i.reason != "unknown")
+        if kept is not None and not kept._user.parse_ok:
+            kept = kept._kept
+        self._kept: ConfigSnapshot | None = None
+        self._kept_values: dict[str, tuple[object, Layer | Literal["derived"]]] = {}
+        if not user.parse_ok:
+            # Every restrictive key is held, patterns included: resolve each through ``kept``.
+            self._kept = kept
+            return
+        # Only the invalid restrictive keys are held. Their values are fixed now, so a parsed
+        # snapshot never holds a reference to an older one and the chain stays short.
+        for key in self._invalid:
+            spec = registry.lookup(key)
+            if spec is not None and spec.restrictive:
+                self._kept_values[key] = _held(kept, key, spec)
 
     @property
     def user_layer(self) -> LoadedLayer:
@@ -95,14 +82,12 @@ class ConfigSnapshot:
 
     def _resolve(self, key: str) -> tuple[object, Layer | Literal["derived"]]:
         canonical, spec = self._spec(key)
-        held = self._is_held(canonical, spec)
-        if held and canonical in self._kept.values:
-            return copy.deepcopy(self._kept.values[canonical]), "user"
-        if held and (not self._kept.loaded or canonical in self._kept.never_valid):
-            return copy.deepcopy(spec.held_value), "default"
+        if self._is_held(canonical, spec):
+            if canonical in self._kept_values:
+                value, source = self._kept_values[canonical]
+                return copy.deepcopy(value), source
+            return _held(self._kept, canonical, spec)
         default, source = self._registry.default_for(canonical, self)
-        if held:  # the default was its last valid value
-            return copy.deepcopy(default), source
         if canonical in self._user.values:
             value = self._user.values[canonical]
             if spec.type == "table" and isinstance(default, dict) and isinstance(value, dict):
@@ -117,3 +102,13 @@ class ConfigSnapshot:
     def source(self, key: str) -> Layer | Literal["derived"]:
         """The layer that supplied the value; ``derived`` for a derived default (CFG-014)."""
         return self._resolve(key)[1]
+
+
+def _held(
+    kept: ConfigSnapshot | None, key: str, spec: KeySpec
+) -> tuple[object, Layer | Literal["derived"]]:
+    """A held key's value: its effective value in ``kept``, or its held value when the process
+    has no valid value for it (CFG-118; CFG-112, D-062)."""
+    if kept is None:
+        return copy.deepcopy(spec.held_value), "default"
+    return kept._resolve(key)

@@ -140,7 +140,10 @@ def _spec_12_rows() -> dict[str, dict[str, object]]:
 def _spec_02_rows() -> dict[str, tuple[str, str, bool]]:
     rows: dict[str, tuple[str, str, bool]] = {}
     for cells in table_rows(section_lines(STORAGE_SPEC, "## 20. ")):
-        key = code_names(cells[0])[0]
+        names = code_names(cells[0])
+        if not names:  # the section's requirement rows (STO-199), not key rows
+            continue
+        key = names[0]
         default, lit = _parse_default(cells[2])
         rows[key] = (cells[1], default, lit)
     return rows

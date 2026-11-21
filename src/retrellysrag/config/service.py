@@ -30,7 +30,7 @@ from tomlkit.exceptions import TOMLKitError
 
 from retrellysrag.config.keys import canonical_key, parse_key
 from retrellysrag.config.registry import KeyRegistry, KeySpec, Layer
-from retrellysrag.config.resolver import ConfigSnapshot, KeptValues
+from retrellysrag.config.resolver import ConfigSnapshot
 from retrellysrag.config.userfile import BOM, EMPTY, LoadedLayer, load_user_file, parse_user_bytes
 from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.notices import Notice, NoticeLog, make_notice
@@ -108,7 +108,7 @@ class ConfigService:
         self._mutex = threading.Lock()
         self._sig: object = None
         self._snapshot: ConfigSnapshot | None = None
-        self._kept = KeptValues()
+        self._kept: ConfigSnapshot | None = None  # last snapshot whose layer parsed
         self._pending: list[Notice] = []
 
     # --- Reading ----------------------------------------------------------------------------
@@ -142,8 +142,9 @@ class ConfigService:
             if self._path is None
             else load_user_file(self._path, self._registry, wrong_layer_keys=self._wrong_layer)
         )
-        self._kept = self._kept.after_load(layer)  # CFG-118, D-070 (1)
-        snap = ConfigSnapshot(self._registry, layer, self._kept)
+        snap = ConfigSnapshot(self._registry, layer, self._kept)  # CFG-118, D-070 (1)
+        if layer.parse_ok:
+            self._kept = snap
         self._snapshot, self._sig = snap, sig
         self._log_and_notify(layer)
         return snap

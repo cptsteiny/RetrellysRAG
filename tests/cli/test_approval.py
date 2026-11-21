@@ -274,7 +274,11 @@ class _Stream(io.StringIO):
         return self._tty
 
 
-def test_available_needs_both_streams_to_be_terminals__PLG_313() -> None:
+def test_available_needs_both_streams_to_be_terminals__PLG_313(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A terminal device opens, so the screen can be shown (SEC-194); the streams decide.
+    monkeypatch.setattr("retrellysrag.cli.terminal._open_device", _Device().open)
     assert TerminalConfirmer(_Stream(tty=True), _Stream(tty=True)).available()
     assert not TerminalConfirmer(_Stream(tty=False), _Stream(tty=True)).available()
     assert not TerminalConfirmer(_Stream(tty=True), _Stream(tty=False)).available()
@@ -447,6 +451,7 @@ def test_windows_needs_a_console_handle__PLG_313__SEC_197(monkeypatch: pytest.Mo
         def fileno(self) -> int:
             return 0
 
+    monkeypatch.setattr(terminal, "_open_device", _Device().open)  # the screen can be shown
     monkeypatch.setattr(terminal, "_WINDOWS", True)
     monkeypatch.setattr(terminal, "_is_console", lambda fd: False)  # NUL: no console mode
     assert not TerminalConfirmer(_FdStream(tty=True), _FdStream(tty=True)).available()
@@ -455,6 +460,83 @@ def test_windows_needs_a_console_handle__PLG_313__SEC_197(monkeypatch: pytest.Mo
     # A stream with no descriptor is trusted on its own answer.
     monkeypatch.setattr(terminal, "_is_console", lambda fd: False)
     assert TerminalConfirmer(_Stream(tty=True), _Stream(tty=True)).available()
+
+
+# --- Re-review fix (FIXAPI-F3) ------------------------------------------------------------------
+
+
+def test_no_device_and_screen_not_on_answer_terminal_does_not_ask__SEC_194__PLG_313(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No device opens, the answer would come from the terminal on standard input, but standard
+    # error (where the screen would go) is a log file: the person would answer an unseen screen.
+    monkeypatch.setattr("retrellysrag.cli.terminal._open_device", lambda: None)
+    stdin, stdout, stderr = _Stream("y\n", tty=True), _Stream(tty=True), _Stream(tty=False)
+    confirmer = TerminalConfirmer(stdin, stdout, stderr)
+    assert confirmer.available() is False
+    # Even if asked, it neither shows the screen nor reads an answer, and never approves.
+    assert confirmer.confirm("THE SCREEN") is False
+    assert stderr.getvalue() == "" and stdout.getvalue() == ""
+    assert stdin.read() == "y\n"
+
+
+def test_no_device_and_screen_not_on_answer_terminal_records_pending__SEC_194__PLG_313(
+    monkeypatch: pytest.MonkeyPatch, data_home: Path
+) -> None:
+    from retrellysrag.cli.main import main
+    from tests.support.fixture_tools import FIXTURE_COMMANDS
+
+    monkeypatch.setattr("retrellysrag.cli.terminal._open_device", lambda: None)
+    out, err = _Stream(tty=True), _Stream(tty=False)
+    code = main(
+        ["test", "gate", "t9"],
+        catalog=FIXTURE_CATALOG,
+        commands=FIXTURE_COMMANDS,
+        env={"RETRELLYSRAG_HOME": str(data_home)},
+        stdin=_Stream("y\n", tty=True),
+        stdout=out,
+        stderr=err,
+    )
+    assert code == 3
+    assert "OPS_APPROVAL_NEEDS_TERMINAL" in err.getvalue()
+    assert FIRST_LINE not in err.getvalue() + out.getvalue()
+    assert PROMPT not in err.getvalue() + out.getvalue()
+    assert _pending_rows(data_home) == [("t_gate", "cli", "pending")]
+    assert not _done_file(data_home, "t9").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pseudo-terminals")
+def test_no_device_and_screen_on_another_terminal_does_not_ask__SEC_194__PLG_313(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Standard input and standard error are both terminals, but different ones.
+    monkeypatch.setattr("retrellysrag.cli.terminal._open_device", lambda: None)
+    fds = [*os.openpty(), *os.openpty()]
+    try:
+        with (
+            open(fds[1], encoding="utf-8", closefd=False) as stdin,
+            open(fds[1], "w", encoding="utf-8", closefd=False) as stdout,
+            open(fds[3], "w", encoding="utf-8", closefd=False) as other,
+            open(fds[1], "w", encoding="utf-8", closefd=False) as same,
+        ):
+            assert TerminalConfirmer(stdin, stdout, other).available() is False
+            assert TerminalConfirmer(stdin, stdout, same).available() is True
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def test_device_shows_screen_whatever_standard_error_is__SEC_194__PLG_313(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With a terminal device, screen, prompt and answer share it: standard error does not count.
+    device = _Device("y\n")
+    monkeypatch.setattr("retrellysrag.cli.terminal._open_device", device.open)
+    stderr = _Stream(tty=False)
+    confirmer = TerminalConfirmer(_Stream(tty=True), _Stream(tty=True), stderr)
+    assert confirmer.available() is True
+    assert confirmer.confirm("THE SCREEN") is True
+    assert "THE SCREEN" in device.writer.getvalue() and stderr.getvalue() == ""
 
 
 @pytest.mark.parametrize("flag", ["--dry-run", "--estimate-only", "--inspect-only"])

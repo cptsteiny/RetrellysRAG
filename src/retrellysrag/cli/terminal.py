@@ -9,7 +9,9 @@ decline.
 The screen and the prompt go to the terminal device the answer is read from, so the person who
 answers sees what they approve and standard output keeps only the result (PLG-310, SEC-194).
 When no device opens, the answer is read from standard input and the screen and the prompt go
-to standard error, never to standard output.
+to standard error, never to standard output, and only when standard error is the same terminal
+as standard input. Otherwise the person could answer a screen they never saw, so the confirmer
+is not available and the engine records a pending approval (SEC-194, PLG-313).
 """
 
 from __future__ import annotations
@@ -63,6 +65,21 @@ def _is_tty(stream: object) -> bool:
     return _is_console(fd)
 
 
+def _same_terminal(a: object, b: object) -> bool:
+    """Whether two terminal streams are the same terminal. Windows: a process has one console.
+    A stream with no descriptor is trusted on its own ``isatty`` answer, as in ``_is_tty``."""
+    if _WINDOWS:
+        return True
+    try:
+        fa, fb = a.fileno(), b.fileno()  # type: ignore[attr-defined]
+    except (AttributeError, OSError, ValueError):
+        return True
+    try:
+        return os.path.samestat(os.fstat(fa), os.fstat(fb))
+    except OSError:
+        return False
+
+
 def _open_device() -> tuple[IO[str], IO[str]] | None:
     """The terminal device for reading and writing, or None when the process has none."""
     reader_name, writer_name = ("CONIN$", "CONOUT$") if os.name == "nt" else ("/dev/tty",) * 2
@@ -86,18 +103,38 @@ class TerminalConfirmer:
         self._stdout = stdout
         self._stderr = stderr
 
+    def _fallback_writer(self) -> IO[str] | None:
+        """Where the screen goes when no device opens: standard error, only when it is the
+        terminal the answer is read from (SEC-194); otherwise None."""
+        writer = self._stderr if self._stderr is not None else sys.stderr
+        if _is_tty(writer) and _same_terminal(self._stdin, writer):
+            return writer
+        return None
+
     def available(self) -> bool:
-        """True only when both input and output are a terminal."""
-        return _is_tty(self._stdin) and _is_tty(self._stdout)
+        """True only when input and output are a terminal and the screen can be shown on the
+        terminal the answer comes from: a terminal device opens, or standard error is the same
+        terminal as standard input."""
+        if not (_is_tty(self._stdin) and _is_tty(self._stdout)):
+            return False
+        device = _open_device()
+        if device is not None:
+            for stream in device:
+                with suppress(OSError):
+                    stream.close()
+            return True
+        return self._fallback_writer() is not None
 
     def confirm(self, screen: str) -> bool:
         """Show the screen and ask on the terminal device; True only for ``y`` or ``yes``.
 
         Ctrl-C and end of input at the prompt decline (PLG-300 exit 3, not a traceback)."""
         device = _open_device()
-        if device is None:  # no controlling terminal; both streams were checked to be one
-            reader = self._stdin
-            writer = self._stderr if self._stderr is not None else sys.stderr
+        if device is None:  # no controlling terminal: standard input, and standard error
+            fallback = self._fallback_writer()
+            if fallback is None:  # the screen could not be seen where the answer is typed
+                return False
+            reader, writer = self._stdin, fallback
         else:
             reader, writer = device
         answer = ""

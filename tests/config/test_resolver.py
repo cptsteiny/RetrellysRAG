@@ -414,3 +414,68 @@ def test_unreadable_file_in_running_process_keeps_last_valid__CFG_351__CFG_118(
     assert snap.held("test.restrictive") and snap.get("test.restrictive") is False
     assert snap.get("test.scalar") == 5
     assert [n.code for n in svc.pending_notices()] == ["CFG_FILE_INVALID"]
+
+
+# --- Re-review fixes (FIXAPI-F1, FIXAPI-F2) ------------------------------------------------------
+
+
+def test_held_table_key_keeps_its_effective_leaves__CFG_118__D_070(data_home: Path) -> None:
+    # The valid file sets one leaf; the effective value merges it with the default leaves.
+    write_config(data_home, "[test.caps]\na = 5\n")
+    svc = _svc(data_home)
+    assert svc.snapshot().get("test.caps") == {"a": 5, "b": 0}
+    # The file breaks: the key keeps its whole effective value, leaf ``b`` included.
+    write_config(data_home, "[test.caps\na = 5\n")
+    snap = svc.snapshot()
+    assert snap.held("test.caps")
+    assert snap.get("test.caps") == {"a": 5, "b": 0}
+    assert snap.source("test.caps") == "user"
+
+
+def test_held_derived_key_keeps_its_effective_value__CFG_118__CFG_112__D_070(
+    data_home: Path,
+) -> None:
+    # The valid file sets the key that is not restrictive, so the derived default is strict.
+    write_config(data_home, "[test]\nbase = true\n")
+    svc = _svc(data_home)
+    assert svc.snapshot().get("test.strict") is True
+    # The file breaks: ``test.base`` is absent (CFG-112), but the restrictive key keeps its
+    # last effective value rather than a default recomputed from the broken file.
+    write_config(data_home, "[test\nbase = true\n")
+    snap = svc.snapshot()
+    assert snap.get("test.base") is False
+    assert snap.held("test.strict") and snap.get("test.strict") is True
+    assert snap.source("test.strict") == "derived"
+
+
+def test_held_derived_key_invalid_in_parsed_file_keeps_last_value__CFG_118__D_070(
+    data_home: Path,
+) -> None:
+    write_config(data_home, "[test]\nbase = true\n")
+    svc = _svc(data_home)
+    assert svc.snapshot().get("test.strict") is True
+    # A file that parses, drops ``test.base`` and gives the restrictive key an invalid value:
+    # the key keeps its last effective value, not a default recomputed from this file.
+    write_config(data_home, '[test]\nstrict = "no"\n')
+    snap = svc.snapshot()
+    assert snap.held("test.strict") and snap.get("test.strict") is True
+    # Then the file breaks: still the last effective value.
+    write_config(data_home, "[test\n")
+    assert svc.snapshot().get("test.strict") is True
+
+
+def test_value_removed_from_valid_file_is_not_kept__CFG_118__D_070(data_home: Path) -> None:
+    # Set loose, then removed in a valid file (back to the default), then broken: the value
+    # kept is the default, never the loose value an earlier file stated.
+    write_config(data_home, "[test]\nrestrictive = true\n[test.caps]\na = 99\nb = 99\n")
+    svc = _svc(data_home)
+    snap = svc.snapshot()
+    assert snap.get("test.restrictive") is True and snap.get("test.caps") == {"a": 99, "b": 99}
+    write_config(data_home, "[test]\nscalar = 6\n")
+    snap = svc.snapshot()
+    assert snap.get("test.restrictive") is False and snap.get("test.caps") == {"a": 0, "b": 0}
+    write_config(data_home, "[test\nbroken\n")
+    snap = svc.snapshot()
+    assert snap.held("test.restrictive") and snap.held("test.caps")
+    assert snap.get("test.restrictive") is False
+    assert snap.get("test.caps") == {"a": 0, "b": 0}
