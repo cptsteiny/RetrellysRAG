@@ -1,4 +1,5 @@
-"""Tool-layer error codes (spec 10: API-006, API-012, API-013, API-033, API-070, API-112)."""
+"""Tool-layer error codes (spec 10: API-006, API-012, API-013, API-033, API-070, API-112,
+API-163)."""
 
 from __future__ import annotations
 
@@ -40,5 +41,12 @@ CODES: tuple[ErrorDef, ...] = (
         False,
         "Repeat the first call without a cursor",
         "The cursor is not valid for this tool and these parameters.",
+    ),
+    ErrorDef(
+        "API_DEPRECATED",
+        "notice",
+        False,
+        "Switch to the replacement named in the message",
+        "The {item} is deprecated; use {replacement} instead.",
     ),
 )

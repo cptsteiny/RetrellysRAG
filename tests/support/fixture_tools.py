@@ -87,6 +87,16 @@ def _work(params: dict, ctx: object) -> dict:
     return {}
 
 
+def _obj(properties: dict) -> dict:
+    """The JSON Schema of a tool's own result fields (API-181); reserved fields come on top."""
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": sorted(properties),
+        "additionalProperties": False,
+    }
+
+
 _ECHO = ToolSpec(
     "t_echo",
     "query",
@@ -109,6 +119,7 @@ _ECHO = ToolSpec(
     _echo,
     read_only=True,
     names_corpus=True,
+    result_schema=_obj({"echo": {"type": "object"}}),
 )
 
 _PAGE = ToolSpec(
@@ -123,6 +134,14 @@ _PAGE = ToolSpec(
     read_only=True,
     paged=True,
     error_codes=("API_CURSOR_INVALID",),
+    result_schema=_obj(
+        {
+            "rows": {
+                "type": "array",
+                "items": _obj({"n": {"type": "integer"}}),
+            }
+        }
+    ),
 )
 
 _ACT = ToolSpec(
@@ -134,6 +153,7 @@ _ACT = ToolSpec(
         ParamSpec("value", "string", "per action", actions=("put",)),
     ),
     _act,
+    result_schema=_obj({"action": {"type": "string"}, "value": {"type": ["string", "null"]}}),
 )
 
 _GATE = ToolSpec(
@@ -147,6 +167,7 @@ _GATE = ToolSpec(
     _gate,
     gate="every_call",
     summary=_gate_summary,
+    result_schema=_obj({"target": {"type": "string"}, "done": {"type": "boolean"}}),
 )
 
 _FAIL = ToolSpec(
