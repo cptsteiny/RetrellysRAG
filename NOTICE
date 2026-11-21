@@ -7,3 +7,27 @@ RetrellysRAG re-implements retrieval methods described in published research.
 Those works are cited in docs/research/ and in the specification. A screening of
 intellectual-property risk for these methods is in
 docs/research/07-ip-and-patent-screening.md. It is not legal advice.
+
+Intellectual-property notice
+
+The screening rated 13 of 17 techniques low risk. It rated one combination as
+elevated risk: a knowledge graph with pre-built community summaries, queried in
+several modes. The reason is a pending Microsoft patent application,
+US20250131289A1, which was not granted as of 2026-11-14. The screening rated the
+budgeted LLM relevance-test pass over communities, query routing and semantic
+caching as medium risk. The project owner chose to keep these capabilities as
+designed (decision D-042).
+
+Each of the three capabilities that touch the elevated combination can be turned
+off on its own, so a build or a deployment can leave them out:
+
+- `summaries.community_reports`
+- `query.global_search`
+- `query.community_pass`
+
+Feature names in the project are descriptive. Published methods are named only as
+references in documentation.
+
+The screening cannot see applications filed after about May 2025. It is not legal
+advice, and a pending application is not an enforceable patent. Anyone who
+distributes RetrellysRAG commercially should obtain legal review first.
