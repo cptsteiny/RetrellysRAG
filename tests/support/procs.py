@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import psutil
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -39,6 +41,27 @@ def run_py(
         env=child_env,
         cwd=str(REPO_ROOT),
     )
+
+
+def _process_tree(pid: int) -> list[psutil.Process]:
+    root = psutil.Process(pid)
+    return [root, *root.children(recursive=True)]
+
+
+def suspend_tree(pid: int) -> None:
+    """Suspend a child and every process under it.
+
+    On Windows `sys.executable` of a uv virtual environment is a launcher that runs the real
+    interpreter as its own child, so suspending only the launcher's pid leaves the code running.
+    """
+    for process in _process_tree(pid):
+        process.suspend()
+
+
+def resume_tree(pid: int) -> None:
+    """Resume a child and every process under it (the inverse of `suspend_tree`)."""
+    for process in reversed(_process_tree(pid)):
+        process.resume()
 
 
 def read_line(proc: subprocess.Popen[str]) -> str:
