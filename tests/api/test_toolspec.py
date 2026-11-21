@@ -62,9 +62,7 @@ def test_catalog_lookup_and_toolsets__API_010() -> None:
 
 
 def test_fixture_commands_name_fixture_tools__API_010() -> None:
-    assert {tool for tool, _positional in FIXTURE_COMMANDS.values()} == {
-        t.name for t in FIXTURE_CATALOG.all()
-    }
+    assert {command.tool for command in FIXTURE_COMMANDS} == {t.name for t in FIXTURE_CATALOG.all()}
 
 
 def test_input_schema_generated_from_table__API_011() -> None:

@@ -5,13 +5,14 @@ production catalog is empty in M0. Handlers take ``(params, ctx)``. Only two use
 only through the attributes the plan's ``HandlerContext`` names: ``ctx.notices`` (a list) for
 ``t_echo`` and ``ctx.engine.settings.data_home`` for ``t_gate``.
 
-``FIXTURE_COMMANDS`` maps a CLI command path to ``(tool name, positional parameter or None)``.
+``FIXTURE_COMMANDS`` is the CLI command table of the test tools (``CommandSpec`` of Task 24).
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from retrellysrag.cli.commands import CommandSpec
 from retrellysrag.mcp.toolspec import Catalog, ConfigDefault, ParamSpec, ToolSpec
 from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.notices import make_notice
@@ -185,11 +186,11 @@ _WORK = ToolSpec("t_work", "work", _OWNER, (), _work)
 
 FIXTURE_CATALOG: Catalog = Catalog((_ECHO, _PAGE, _ACT, _GATE, _FAIL, _WORK))
 
-FIXTURE_COMMANDS: dict[tuple[str, ...], tuple[str, str | None]] = {
-    ("test", "echo"): ("t_echo", "text"),
-    ("test", "page"): ("t_page", None),
-    ("test", "act"): ("t_act", "action"),
-    ("test", "gate"): ("t_gate", "target"),
-    ("test", "fail"): ("t_fail", "code"),
-    ("test", "work"): ("t_work", None),
-}
+FIXTURE_COMMANDS: tuple[CommandSpec, ...] = (
+    CommandSpec("t_echo", ("test", "echo"), ("text",)),
+    CommandSpec("t_page", ("test", "page")),
+    CommandSpec("t_act", ("test", "act"), ("action",)),
+    CommandSpec("t_gate", ("test", "gate"), ("target",)),
+    CommandSpec("t_fail", ("test", "fail"), ("code",)),
+    CommandSpec("t_work", ("test", "work")),
+)

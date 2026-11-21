@@ -502,11 +502,10 @@ def test_data_home_script_is_stdlib_only__STO_011() -> None:
 
 @pytest.mark.slow
 @pytest.mark.network
-@pytest.mark.xfail(strict=True, reason="Task 24: needs the CLI entry point")
 def test_launcher_end_to_end__PLG_032__PLG_033(tmp_path: Path) -> None:
     """The real uv builds the real environment under ``RETRELLYSRAG_PLUGIN_DATA/venv``.
 
-    Needs the command-line entry of Task 24, a network and the disk of one environment (about
+    Needs the command-line entry (Task 24), a network and the disk of one environment (about
     the size of the root ``.venv``). Run in CI, or locally after asking the owner. The package
     is a wheel of this checkout, built into the git-ignored ``plugin/runtime/wheels`` first (the
     M0 fallback: uv refuses a path source under ``--no-build``).
