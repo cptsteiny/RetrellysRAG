@@ -164,8 +164,7 @@ def test_lock_released_when_holder_dies__STO_193(data_home: Path) -> None:
     try:
         assert read_line(holder) == "held"
         assert lock_for(path).try_acquire() is False
-        holder.kill()
-        holder.wait(timeout=30)
+        stop(holder)  # the whole tree: on Windows the venv launcher's child holds the lock
         start = time.monotonic()
         acquired = False
         while time.monotonic() - start < 1.0:

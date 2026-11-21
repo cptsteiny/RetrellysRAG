@@ -59,8 +59,7 @@ def test_killed_holder_frees_the_slot__STO_163(
     procs.append(proc)
     slots = CpuHeavySlots(data_home, cfg)
     assert slots.try_take() is None
-    proc.kill()
-    proc.wait(timeout=30)
+    stop(proc)  # the whole tree: on Windows the venv launcher's child holds the slot
     assert slots.try_take() == 0
     slots.release(0)
 
