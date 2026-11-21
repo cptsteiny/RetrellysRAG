@@ -96,7 +96,7 @@ def test_concurrent_registry_and_job_writers__STO_233(
     for reader in readers:
         close_stdin(reader)
     reads = [last_json(finish(r, timeout=60)[0]) for r in readers]
-    print(f"STO-233: 3 writers and 3 readers, 900 rows in {elapsed:.1f} s, "
+    print(f"STO-233: 3 writers and 3 readers, {3 * 3 * per_kind} rows in {elapsed:.1f} s, "
           f"reader reads {[r['reads'] for r in reads]}")  # fmt: skip
     assert [r["errors"] for r in results] == [0, 0, 0]
     assert [r["rows"] for r in results] == [3 * per_kind] * 3

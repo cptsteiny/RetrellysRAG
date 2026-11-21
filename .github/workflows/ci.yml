@@ -93,7 +93,6 @@ jobs:
       - name: Spec check
         run: uv run python tools/spec_check.py
 
-      # While M0 is in progress the trace check reports without failing; Task 28 removes
-      # --report-only (RDM-105).
+      # Every M0 requirement must have a passing test (RDM-100, RDM-105).
       - name: Trace check
-        run: uv run python tools/trace_check.py --milestone M0 --report-only
+        run: uv run python tools/trace_check.py --milestone M0
