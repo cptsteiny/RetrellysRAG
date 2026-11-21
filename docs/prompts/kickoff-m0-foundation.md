@@ -155,7 +155,7 @@ duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
 | Task 18 `cpu-heavy` slots | done, 2026-11-21. `CpuHeavySlots` over `locks/cpu-heavy-<n>.lock` (`try_take`, `release`, `available`); `SqliteJobQueue(..., slots=)` adds `STO_CPU_HEAVY_WAIT` in `get`. The two-worker test is `xfail(strict=True, reason="Task 19")`. For Task 19: one `CpuHeavySlots` per process passed as `slots=`; `try_take()` before claiming, `claim_next(token, skip_cpu_heavy=True)` when None, release at once if the claim is not `cpu-heavy`, and when the job leaves `running`; supply `tests/support/worker_entry.py` (`--data-home --corpus --idle-exit`) and the `count_units` kind. Report: `docs/plans/reports/m0-task-18.md` |
 | Task 19 Worker loop and multi-process rules | not started |
 | Task 20 Maintenance, copy, Protocols, open-file limit | not started |
-| Task 21 Tool specs, schemas, validation | not started |
+| Task 21 Tool specs, schemas, validation | done, 2026-11-21. `HandlerContext` is a string annotation for Task 22. `validate_schema` and `check_owner_params` are exported so Task 22 can resolve corpora between them (API-017 order: unknown/invalid parameters, then access, then owner checks). For Task 22: supply `mcp/cursor.py` (`encode_cursor`, `decode_cursor`; `fixture_tools._page` imports them lazily), `HandlerContext`, the gate, `corpus_ref` resolution, and `result_schema` for fixture tools if API-181 needs it (empty now). `FIXTURE_COMMANDS` maps a command path to (tool, positional); Task 24 may reshape it. Report: `docs/plans/reports/m0-task-21.md` |
 | Task 22 Engine facade, envelope, notices, cursors | not started |
 | Task 23 MCP server, toolsets, conformance harness | not started |
 | Task 24 CLI skeleton, output, exit codes | not started |
