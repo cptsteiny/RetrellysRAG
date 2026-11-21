@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | approved |
+| Status | in review |
 | Last changed | 2026-11-21 |
 | Implements decisions | D-010 (consent side), D-016 (purge, store size), D-021 (rulings that travel, section 9), D-026, D-039 (cloud permission step and request kind, sections 4 and 6), D-040 (snapshots, audit trail, spend budgets, near-duplicate report), D-041; D-054, D-055, D-057, D-058; D-071; D-077; D-085; D-090; D-092; D-098, D-099 |
 | Requirement prefix | `OPS` |

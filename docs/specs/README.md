@@ -21,11 +21,11 @@ Subsystem specs refer to those definitions and do not redefine them.
 | `09-models-and-providers.md` | Roles, providers, catalog, discovery, scout, switching | `MOD` | approved |
 | `10-mcp-api.md` | Tools, resources, toolsets, server instructions | `API` | approved |
 | `11-plugin-and-cli.md` | Claude Code plugin wrapper and the command-line interface | `PLG` | approved |
-| `12-configuration.md` | Layers, keys, defaults, explain | `CFG` | approved |
-| `13-operations.md` | Jobs, export and import, snapshots, audit trail, budgets, housekeeping | `OPS` | approved |
+| `12-configuration.md` | Layers, keys, defaults, explain | `CFG` | in review |
+| `13-operations.md` | Jobs, export and import, snapshots, audit trail, budgets, housekeeping | `OPS` | in review |
 | `14-evaluation-and-telemetry.md` | Query log, quality signals, golden-query harness, bake-off tests | `EVL` | approved |
 | `15-security-and-privacy.md` | Threats, untrusted content, secrets, model safety, cloud privacy | `SEC` | approved |
-| `16-roadmap.md` | Milestones M0–M7 and what each delivers | `RDM` | approved |
+| `16-roadmap.md` | Milestones M0–M7 and what each delivers | `RDM` | in review |
 
 Status values: `not started`, `draft`, `in review`, `approved`.
 
