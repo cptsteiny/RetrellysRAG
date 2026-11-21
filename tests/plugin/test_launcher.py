@@ -526,6 +526,10 @@ def test_launcher_end_to_end__PLG_032__PLG_033(tmp_path: Path) -> None:
         for name, value in os.environ.items()
         if not name.startswith(("RETRELLYSRAG_", "CLAUDE_", "UV_PROJECT"))
     }
+    # A fresh uv cache: the version stays 0.1.0.dev0 through M0, and a shared cache (kept between
+    # CI runs) may hold a wheel of an older checkout under that version. `uv cache clean` cannot
+    # be used: the `uv run` that started pytest holds the shared cache's lock.
+    env["UV_CACHE_DIR"] = str(tmp_path / "uv cache")
     env["RETRELLYSRAG_PLUGIN_DATA"] = str(plugin_data)
     env["RETRELLYSRAG_HOME"] = str(tmp_path / "data home é")
     result = subprocess.run(
