@@ -261,6 +261,7 @@ def test_known_local_list_matches_spec__STO_012() -> None:
     }  # fmt: skip
 
 
+@pytest.mark.probe
 def test_this_system_temp_is_known_local__STO_012(tmp_path: Path) -> None:
     name = fs_type(tmp_path)
     print(f"fs_type of this system's temp directory: {name!r} (platform {sys.platform})")
