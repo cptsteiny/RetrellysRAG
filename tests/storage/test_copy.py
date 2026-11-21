@@ -10,7 +10,7 @@ import pytest
 
 from retrellysrag.storage.copy import CopyOptions, CopyResult, copy_consistent
 from tests.support.maint_fixtures import make_env, seed_document, write_file
-from tests.support.procs import read_line, run_py
+from tests.support.procs import finish, read_line, run_py
 
 NOW = "2026-11-20T10:00:00.000Z"
 
@@ -45,10 +45,9 @@ def test_copy_consistent__STO_300(data_home: Path, tmp_path: Path) -> None:
         result = copy_consistent(store, dest, CopyOptions())
         time.sleep(0.2)
     finally:
-        assert writer.stdin is not None
-        writer.stdin.close()
-        out, err = writer.communicate(timeout=60)
-    assert writer.returncode == 0, err
+        # `finish` closes standard input, reads the output and requires exit 0. Calling
+        # `communicate()` after closing standard input by hand fails on Python 3.12.
+        out, _err = finish(writer)
     assert int(out.strip().splitlines()[-1]) > 0  # it did write while the copy ran
 
     assert isinstance(result, CopyResult)
