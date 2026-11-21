@@ -63,7 +63,8 @@ def _isolated(tmp_path: Path) -> tuple[Path, Path]:
 def _write_redirect(default_home: Path, target: object, extra: str = "") -> None:
     default_home.mkdir(parents=True)
     (default_home / "config.toml").write_text(
-        f'[data]\nhome = "{target}"\n{extra}', encoding="utf-8"
+        # A TOML literal string: Windows backslashes are not escapes there.
+        f"[data]\nhome = '{target}'\n{extra}", encoding="utf-8"
     )
 
 

@@ -30,7 +30,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from retrellysrag.config.registry import default_registry
@@ -129,8 +129,9 @@ def default_data_home(platform: str, env: Mapping[str, str], home: Path) -> Path
     if platform == "darwin":
         return home / "Library" / "Application Support" / _DATA_DIR_NAME
     xdg = env.get("XDG_DATA_HOME")
-    # The XDG rule: a relative path in the variable is invalid and ignored.
-    if xdg and Path(xdg).is_absolute():
+    # The XDG rule: a relative path in the variable is invalid and ignored. Absoluteness is
+    # judged by POSIX rules, the platform the variable belongs to, whatever the host is.
+    if xdg and PurePosixPath(xdg).is_absolute():
         return Path(xdg) / _DATA_DIR_NAME
     return home / ".local" / "share" / _DATA_DIR_NAME
 
