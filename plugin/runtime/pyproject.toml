@@ -1,0 +1,22 @@
+[project]
+name = "retrellysrag-runtime"
+version = "0.0.0"
+description = "The locked runtime environment of the RetrellysRAG plugin (PLG-032). Not published."
+requires-python = ">=3.12,<3.14"
+dependencies = ["retrellysrag==0.1.0.dev0"]
+
+# The package's extras, one for one (PLG-032). The package has none in M0.
+[project.optional-dependencies]
+
+[tool.uv]
+package = false
+python-preference = "only-managed"
+# The same date as the root project (SEC-303).
+exclude-newer = "2026-11-13T00:00:00Z"
+no-build = true
+
+# M0: `retrellysrag` comes from a wheel built with
+# `uv build --wheel --out-dir plugin/runtime/wheels` (git-ignored). uv refuses a path source
+# under --no-build, because installing it means building it. M1 replaces this with the PyPI
+# release (D-047) and drops `find-links`.
+find-links = ["wheels"]

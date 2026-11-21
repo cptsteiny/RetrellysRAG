@@ -1,0 +1,65 @@
+#!/bin/sh
+# The RetrellysRAG launcher (PLG-032, PLG-033). POSIX shell: it needs no Python.
+#
+# 1. Find uv. A host started from the Dock or a desktop shortcut may not have uv's install
+#    directory on its PATH, so uv's standard locations are tried after PATH (audit T4).
+# 2. Choose the Python environment directory: $RETRELLYSRAG_PLUGIN_DATA/venv, else
+#    $CLAUDE_PLUGIN_DATA/venv (an empty variable counts as unset), else <data home>/cache/venv
+#    (STO-019). The environment record of PLG-037 arrives in M1.
+# 3. Run the command with uv from the locked runtime project: managed Python only, wheels
+#    only (--no-build), and the lock must match (--locked).
+
+uv_install_url="https://docs.astral.sh/uv/"
+
+# Where uv may be installed besides PATH. Homebrew first on Apple silicon, then Intel and Linux.
+system_dirs="/opt/homebrew/bin /usr/local/bin"
+
+find_uv() {
+    found=$(command -v uv 2>/dev/null) || found=""
+    if [ -n "$found" ] && [ -f "$found" ] && [ -x "$found" ]; then
+        printf '%s\n' "$found"
+        return 0
+    fi
+    for dir in "${XDG_BIN_HOME:-}" "${HOME:+$HOME/.local/bin}" "${HOME:+$HOME/.cargo/bin}" \
+        $system_dirs; do
+        [ -n "$dir" ] || continue
+        for name in uv uv.exe; do
+            if [ -f "$dir/$name" ] && [ -x "$dir/$name" ]; then
+                printf '%s\n' "$dir/$name"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+uv=$(find_uv) || {
+    echo "RetrellysRAG needs uv, which was not found: install it from $uv_install_url and run this again." >&2
+    exit 1
+}
+
+case $0 in
+    */*) here=${0%/*} ;;
+    *) here=. ;;
+esac
+here=$(cd "$here" && pwd) || exit 1
+if command -v cygpath >/dev/null 2>&1; then
+    here=$(cygpath -m "$here") || exit 1 # Git Bash: hand uv a Windows path
+fi
+plugin=${here%/*}
+
+if [ -n "${RETRELLYSRAG_PLUGIN_DATA:-}" ]; then
+    venv="$RETRELLYSRAG_PLUGIN_DATA/venv"
+elif [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
+    venv="$CLAUDE_PLUGIN_DATA/venv"
+else
+    # _data_home.py prints its own one-line message when the data home is unknown (CFG-113).
+    data_home=$("$uv" run --no-project --managed-python --python ">=3.12,<3.14" \
+        python -I "$here/_data_home.py") || exit 1
+    [ -n "$data_home" ] || exit 1
+    venv="$data_home/cache/venv"
+fi
+
+UV_PROJECT_ENVIRONMENT=$venv
+export UV_PROJECT_ENVIRONMENT
+exec "$uv" run --locked --managed-python --no-build --project "$plugin/runtime" retrellys "$@"

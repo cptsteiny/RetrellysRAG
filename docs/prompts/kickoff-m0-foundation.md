@@ -160,7 +160,7 @@ duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
 | Task 23 MCP server, toolsets, conformance harness | not started |
 | Task 24 CLI skeleton, output, exit codes | not started |
 | Task 25 Approval at a terminal | not started |
-| Task 26 Plugin launcher and `runtime/` lock | not started |
+| Task 26 Plugin launcher and `runtime/` lock | done, 2026-11-21 (ran in the four-agent wave). The plan's fallback was needed: uv locks the path source but refuses to build it under `--no-build`, so `plugin/runtime` finds our wheel through `find-links = ["wheels"]` (built by `uv build --wheel --out-dir plugin/runtime/wheels`, git-ignored; recorded by path, no hash; third-party packages keep hashes). `_data_home.py` agrees with `resolve_process_settings(role="cli")` on 13 cases. The end-to-end test is written and deselected; run it after Task 24 (CLI entry). M1 caveat: `uv lock --check` of the runtime needs the wheel built first. Report: `docs/plans/reports/m0-task-26.md` |
 | Task 27 Policy, placement and harness checks | not started |
 | Task 28 Completion checks (RDM-100 to RDM-105) | not started |
 | M0 complete | not started |
