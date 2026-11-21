@@ -1,0 +1,391 @@
+"""The storage protocols and where storage code may live (Task 20).
+
+MST-040, MST-041, STO-004, STO-320.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import inspect
+import subprocess
+import sys
+import typing
+from collections.abc import Iterable, Iterator
+from contextlib import AbstractContextManager
+from pathlib import Path
+from types import UnionType
+
+import pytest
+
+import retrellysrag
+import retrellysrag.storage as storage
+from retrellysrag.storage import protocols
+from retrellysrag.storage.corpus import SqliteCorpusStore, set_lease_verifier
+from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
+from retrellysrag.storage.lease import WorkerLease as LeaseImpl
+from retrellysrag.storage.maintenance import Maintenance as MaintenanceImpl
+from retrellysrag.storage.migrate import Migrator as MigratorImpl
+from retrellysrag.storage.originals import DirOriginalsStore
+from retrellysrag.storage.registry import SqliteRegistry
+from tests.storage.contracts.corpus_store_contract import CorpusStoreContract
+from tests.storage.contracts.job_queue_contract import JobQueueContract
+from tests.storage.contracts.maintenance_contract import MaintenanceContract
+from tests.storage.contracts.migrator_contract import MigratorContract
+from tests.storage.contracts.originals_store_contract import OriginalsStoreContract
+from tests.storage.contracts.registry_contract import RegistryContract
+from tests.storage.contracts.worker_lease_contract import WorkerLeaseContract
+from tests.support.maint_fixtures import Token, make_env
+from tests.support.procs import REPO_ROOT
+from tests.support.store_fixtures import make_registry
+
+SRC = Path(retrellysrag.__file__).resolve().parent
+CONTRACTS = Path(__file__).resolve().parent / "contracts"
+
+PROTOCOL_NAMES = (
+    "Registry",
+    "CorpusStore",
+    "OriginalsStore",
+    "JobQueue",
+    "WorkerLease",
+    "Maintenance",
+    "Migrator",
+)
+
+
+# --- the default implementations pass every contract suite (MST-040) ---------------------------
+
+
+@pytest.fixture
+def accepting_verifier() -> Iterator[None]:
+    """A lease verifier that accepts every token, for suites that test what a held lease allows."""
+    set_lease_verifier(lambda token: True)
+    yield
+    set_lease_verifier(None)
+
+
+class TestRegistryDefault(RegistryContract):
+    @pytest.fixture
+    def registry(self, data_home: Path) -> SqliteRegistry:
+        return make_registry(data_home)[0]
+
+
+class TestCorpusStoreDefault(CorpusStoreContract):
+    @pytest.fixture
+    def store(self, data_home: Path) -> Iterator[SqliteCorpusStore]:
+        _, _, _, store = make_env(data_home)
+        yield store
+        store.close()
+
+
+class TestOriginalsDefault(OriginalsStoreContract):
+    @pytest.fixture(autouse=True)
+    def _verifier(self, accepting_verifier: None) -> None:
+        return None
+
+    @pytest.fixture
+    def originals(self, data_home: Path) -> Iterator[DirOriginalsStore]:
+        _, _, record, store = make_env(data_home)
+        yield DirOriginalsStore(store, record.path)
+        store.close()
+
+    @pytest.fixture
+    def lease_token(self) -> Token:
+        return Token()
+
+
+class TestJobQueueDefault(JobQueueContract):
+    @pytest.fixture(autouse=True)
+    def _verifier(self, accepting_verifier: None) -> None:
+        return None
+
+    @pytest.fixture
+    def queue(self, data_home: Path) -> Iterator[SqliteJobQueue]:
+        _, cfg, record, store = make_env(data_home)
+        self.uid = record.corpus_uid
+        yield SqliteJobQueue(store, cfg)
+        store.close()
+
+    @pytest.fixture
+    def lease_token(self, queue: SqliteJobQueue) -> LeaseToken:
+        return LeaseToken(self.uid, "wk_contract", 1)
+
+
+class TestWorkerLeaseDefault(WorkerLeaseContract):
+    @pytest.fixture
+    def worker_lease(self, data_home: Path) -> Iterator[LeaseImpl]:
+        registry, cfg = make_registry(data_home)
+        self.uid = registry.create_corpus("alpha").corpus_uid
+        yield LeaseImpl(registry, cfg, holder_kind="worker")
+        set_lease_verifier(None)
+
+    @pytest.fixture
+    def corpus_uid(self, worker_lease: LeaseImpl) -> str:
+        return self.uid
+
+
+class TestMaintenanceDefault(MaintenanceContract):
+    @pytest.fixture
+    def maintenance(self, data_home: Path) -> MaintenanceImpl:
+        registry, cfg = make_registry(data_home)
+        self.uid = registry.create_corpus("alpha").corpus_uid
+        return MaintenanceImpl(registry, cfg)
+
+    @pytest.fixture
+    def corpus_uid(self, maintenance: MaintenanceImpl) -> str:
+        return self.uid
+
+
+class TestMigratorDefault(MigratorContract):
+    @pytest.fixture
+    def migrator(self) -> MigratorImpl:
+        return MigratorImpl("registry")
+
+    @pytest.fixture
+    def database_path(self, data_home: Path) -> Path:
+        make_registry(data_home)
+        return data_home / "registry.db"
+
+    @pytest.fixture
+    def missing_path(self, data_home: Path) -> Path:
+        return data_home / "nothing.db"
+
+
+def test_storage_defaults_satisfy_protocols__MST_040(data_home: Path) -> None:
+    registry, cfg, record, store = make_env(data_home)
+    try:
+        defaults = {
+            "Registry": registry,
+            "CorpusStore": store,
+            "OriginalsStore": DirOriginalsStore(store, record.path),
+            "JobQueue": SqliteJobQueue(store, cfg),
+            "WorkerLease": LeaseImpl(registry, cfg, holder_kind="worker"),
+            "Maintenance": MaintenanceImpl(registry, cfg),
+            "Migrator": MigratorImpl("corpus"),
+        }
+        assert set(defaults) == set(PROTOCOL_NAMES)
+        for name, instance in defaults.items():
+            protocol = getattr(storage, name)
+            assert getattr(protocols, name) is protocol
+            assert isinstance(instance, protocol), name
+            assert not isinstance(object(), protocol), name  # the check is not vacuous
+    finally:
+        store.close()
+        set_lease_verifier(None)
+
+
+def test_every_contract_suite_is_bound_to_a_default__MST_040() -> None:
+    """A contract module with no `Test...Default` class here would test nothing."""
+    bound = {
+        base.__name__
+        for cls in globals().values()
+        if isinstance(cls, type) and cls.__name__.startswith("Test")
+        for base in cls.__bases__
+        if base.__name__.endswith("Contract")
+    }
+    assert bound == {f"{n}Contract" for n in PROTOCOL_NAMES}
+
+
+# --- the shape of the protocols (MST-041, STO-320) ---------------------------------------------
+
+# Dataclasses the storage modules define for results, and the two transaction handles of
+# `CorpusStore`. Naming them here means a new return type is added to this list on purpose.
+STORAGE_RESULT_TYPES = frozenset(
+    {
+        "JobRecord",
+        "PutResult",
+        "OriginalRecord",
+        "PurgeReport",
+        "AcquireResult",
+        "LeaseStatus",
+        "CheckReport",
+        "CollectReport",
+        "Migration",
+    }
+)
+TRANSACTION_HANDLES = frozenset({"ReadTxn", "WriteTxn"})
+SCALARS = (str, int, float, bool, bytes, Path, typing.BinaryIO, type(None))
+CONTAINERS = (list, set, frozenset, tuple, dict, Iterable, AbstractContextManager)
+
+
+def _allowed(tp: object) -> bool:
+    if tp in SCALARS or tp is Ellipsis:
+        return True
+    origin = typing.get_origin(tp)
+    if origin is typing.Literal:
+        return True
+    if origin is typing.Union or origin is UnionType or origin in CONTAINERS:
+        return all(_allowed(arg) for arg in typing.get_args(tp))
+    if isinstance(tp, type):
+        if tp.__name__ in TRANSACTION_HANDLES:
+            return True
+        if dataclasses.is_dataclass(tp):
+            if tp.__module__.startswith("retrellysrag.model."):
+                return True
+            return tp.__module__.startswith("retrellysrag.storage.") and (
+                tp.__name__ in STORAGE_RESULT_TYPES
+            )
+    return False
+
+
+def _public_methods(protocol: type) -> Iterator[tuple[str, typing.Callable]]:
+    for name, member in vars(protocol).items():
+        if not name.startswith("_") and inspect.isfunction(member):
+            yield name, member
+
+
+def test_protocol_returns_are_model_dataclasses__MST_041() -> None:
+    checked = 0
+    for protocol_name in PROTOCOL_NAMES:
+        protocol = getattr(protocols, protocol_name)
+        for name, method in _public_methods(protocol):
+            hints = typing.get_type_hints(method)
+            assert "return" in hints, f"{protocol_name}.{name} has no return annotation"
+            assert _allowed(hints["return"]), f"{protocol_name}.{name} returns {hints['return']}"
+            checked += 1
+    assert checked > 40
+    # the check itself refuses what it should
+    import sqlite3
+
+    assert not _allowed(sqlite3.Row)
+    assert not _allowed(sqlite3.Connection)
+    assert not _allowed(list[sqlite3.Row])
+    assert not _allowed(typing.Any)
+
+
+def test_protocols_live_in_storage_with_contract_suites__STO_320() -> None:
+    assert set(PROTOCOL_NAMES) <= set(storage.__all__)
+    for name in PROTOCOL_NAMES:
+        protocol = getattr(storage, name)
+        assert protocol.__module__ == "retrellysrag.storage.protocols"
+        assert getattr(protocol, "_is_runtime_protocol", False), f"{name} is not runtime_checkable"
+        module = CONTRACTS / f"{_snake(name)}_contract.py"
+        assert module.is_file(), f"no contract suite for {name}"
+        assert f"class {name}Contract" in module.read_text(encoding="utf-8")
+    # every name in `__all__` resolves (the lazy table has no typo)
+    for exported in storage.__all__:
+        assert getattr(storage, exported) is not None
+
+
+def _snake(name: str) -> str:
+    out = ""
+    for char in name:
+        out += ("_" if char.isupper() and out else "") + char.lower()
+    return out
+
+
+def test_importing_storage_is_cheap_and_cycle_free__MST_040() -> None:
+    """Nothing opens or loads until a name is used, and any submodule imports first."""
+    cheap = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, retrellysrag.storage as s;"
+            "assert 'sqlite3' not in sys.modules, 'sqlite3 loaded';"
+            "assert 'retrellysrag.storage.registry' not in sys.modules;"
+            "s.Registry; assert 'retrellysrag.storage.protocols' in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        timeout=60,
+    )
+    assert cheap.returncode == 0, cheap.stderr
+    for module in (
+        "protocols",
+        "registry",
+        "corpus",
+        "originals",
+        "jobs",
+        "lease",
+        "maintenance",
+        "migrate",
+        "copy",
+        "limits",
+        "codes",
+    ):
+        first = subprocess.run(
+            [sys.executable, "-c", f"import retrellysrag.storage.{module}"],
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+            timeout=60,
+        )
+        assert first.returncode == 0, f"{module}: {first.stderr}"
+
+
+# --- only storage opens databases (STO-004) ----------------------------------------------------
+
+BANNED_MODULES = frozenset({"sqlite3", "_sqlite3", "mmap", "apsw", "aiosqlite"})
+PROTECTED_PARTS = frozenset({"corpora", "originals", "corpus.db"})
+OPENERS = frozenset(
+    {
+        "open", "read_bytes", "read_text", "write_bytes", "write_text", "iterdir", "glob",
+        "rglob", "scandir", "listdir", "unlink", "rmtree", "join", "mkdir", "touch", "stat",
+    }
+)  # fmt: skip
+
+
+def _protected_constants(node: ast.AST) -> bool:
+    return any(
+        isinstance(n, ast.Constant)
+        and isinstance(n.value, str)
+        and any(part == n.value or n.value.startswith(part + "/") for part in PROTECTED_PARTS)
+        for n in ast.walk(node)
+    )
+
+
+def scan_source(source: str) -> list[str]:
+    """What STO-004 forbids outside `storage`: a database or mapping module imported, or a path
+    under `corpora/` or `originals/` built or opened."""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in BANNED_MODULES or alias.name == "numpy.memmap":
+                    found.append(f"import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".")[0]
+            if root in BANNED_MODULES:
+                found.append(f"from {node.module} import ...")
+            if root == "numpy" and any(a.name == "memmap" for a in node.names):
+                found.append("from numpy import memmap")
+        elif isinstance(node, ast.Attribute) and node.attr == "memmap":
+            found.append("numpy memmap")
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            if _protected_constants(node):
+                found.append("path built under a storage directory")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if name in OPENERS and _protected_constants(node):
+                found.append(f"{name}() on a storage path")
+    return found
+
+
+def test_only_storage_opens_databases__STO_004() -> None:
+    offenders: dict[str, list[str]] = {}
+    scanned = 0
+    for path in sorted(SRC.rglob("*.py")):
+        relative = path.relative_to(SRC)
+        if relative.parts[0] == "storage":
+            continue
+        scanned += 1
+        found = scan_source(path.read_text(encoding="utf-8"))
+        if found:
+            offenders[relative.as_posix()] = found
+    assert scanned > 10
+    assert offenders == {}, "only retrellysrag.storage may open databases or storage paths"
+
+
+def test_the_storage_scan_finds_what_it_forbids__STO_004() -> None:
+    assert scan_source("import sqlite3") == ["import sqlite3"]
+    assert scan_source("from mmap import mmap")
+    assert scan_source("import numpy as np\nx = np.memmap('f')")
+    assert scan_source("from numpy import memmap")
+    assert scan_source("p = home / 'corpora' / cid")
+    assert scan_source("open(os.path.join(home, 'corpora', cid, 'corpus.db'))")
+    assert scan_source("Path(x).joinpath('a').read_bytes() if 0 else (d / 'originals/ab')")
+    assert scan_source("import json\nvalue = 'corpora are listed here'") == []
+    assert scan_source("p = home / 'config.toml'") == []
