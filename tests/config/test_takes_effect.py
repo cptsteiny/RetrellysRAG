@@ -41,17 +41,62 @@ def test_takes_effect_connection__CFG_919(data_home: Path) -> None:
     first.close()
 
 
-@pytest.mark.xfail(strict=True, reason="Task 19: needs storage.worker.run_worker")
+@pytest.mark.slow
+@pytest.mark.timeout(90)
 def test_takes_effect_restart_worker__CFG_919(data_home: Path) -> None:
-    from retrellysrag.storage.worker import run_worker  # type: ignore[import-not-found]
+    """`data.worker.heartbeat_s` is read once when a worker loop starts: a later write is not
+    used by the running loop (its lease keeps beating every second), a new loop would use it."""
+    import sqlite3
+    import threading
+    import time
 
-    svc = _svc(data_home)
-    seen: list[object] = []
-    svc.write_user("data.worker.heartbeat_s", 7, actor="t")
-    started = svc.snapshot().get("data.worker.heartbeat_s")
-    # A worker loop reads data.worker.* once at its start; a later write is not used by it.
-    assert run_worker is not None
-    svc.write_user("data.worker.heartbeat_s", 3, actor="t")
-    seen.append(started)
-    assert seen == [7]
-    raise AssertionError("worker loop not yet available (Task 19)")
+    from retrellysrag.storage.corpus import SqliteCorpusStore
+    from retrellysrag.storage.jobs import SqliteJobQueue
+    from retrellysrag.storage.worker import run_worker
+    from tests.support.job_kinds import make_kinds
+    from tests.support.store_fixtures import make_registry, settings_for
+
+    registry, cfg = make_registry(data_home, data__worker__heartbeat_s=1, data__worker__lapse_s=30)
+    record = registry.create_corpus("alpha")
+    with SqliteCorpusStore.open(record, "write", cfg) as store:
+        SqliteJobQueue(store, cfg).enqueue("count_units", {"units": 1, "sleep_s": 0}, "free")
+    stop = threading.Event()
+    done: list[object] = []
+    thread = threading.Thread(
+        target=lambda: done.append(
+            run_worker(
+                settings_for(data_home), kinds=make_kinds(data_home), idle_exit_s=None, stop=stop
+            )
+        ),
+        name="test-worker",
+    )
+
+    def beat() -> str | None:
+        conn = sqlite3.connect(
+            f"file:{(data_home / 'registry.db').as_posix()}?mode=ro", uri=True, timeout=30
+        )
+        try:
+            row = conn.execute("SELECT heartbeat_at FROM worker_leases").fetchone()
+        finally:
+            conn.close()
+        return None if row is None else row[0]
+
+    thread.start()
+    try:
+        deadline = time.monotonic() + 30
+        while beat() is None:
+            assert time.monotonic() < deadline, "the worker never took the lease"
+            time.sleep(0.1)
+        cfg.write_user("data.worker.heartbeat_s", 60, actor="t")  # while the loop runs
+        assert cfg.snapshot().get("data.worker.heartbeat_s") == 60
+        seen = {beat()}
+        end = time.monotonic() + 4.5
+        while time.monotonic() < end:
+            seen.add(beat())
+            time.sleep(0.1)
+        # With the old value (1 s) the lease beats about four times in 4.5 s; with 60 s, never.
+        assert len(seen) >= 3
+    finally:
+        stop.set()
+        thread.join(30)
+    assert not thread.is_alive()

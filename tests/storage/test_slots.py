@@ -191,10 +191,9 @@ def test_queue_without_slots_never_adds_the_notice__STO_163(
     assert plain.get(heavy.job_id).notices == ()
 
 
-# --- two corpora, two worker processes (Task 19 removes the xfail) ----------------------------
+# --- two corpora, two worker processes (the entry is tests/support/worker_entry.py) -----------
 
 
-@pytest.mark.xfail(strict=True, reason="Task 19")
 def test_cpu_heavy_limit_across_corpora__STO_163(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
@@ -228,11 +227,14 @@ def test_cpu_heavy_limit_across_corpora__STO_163(
                 )
             )
 
+        killed: list[subprocess.Popen[str]] = []
+
         def poll(predicate, timeout: float):  # type: ignore[no-untyped-def]
             deadline = time.monotonic() + timeout
             while True:
                 for proc in procs:
-                    assert proc.poll() is None, "a worker process ended early"
+                    if proc not in killed:
+                        assert proc.poll() is None, "a worker process ended early"
                 states = {n: queues[n].get(heavy[n]) for n in queues}
                 if predicate(states) or time.monotonic() > deadline:
                     return states
@@ -258,8 +260,8 @@ def test_cpu_heavy_limit_across_corpora__STO_163(
         assert queues[running[0]].get(heavy[running[0]]).state == "running"
         # Kill the process that runs the heavy job: the other job starts within election_poll_s.
         index = 0 if running[0] == "alpha" else 1
-        procs[index].kill()
-        procs[index].wait(timeout=30)
+        killed.append(procs[index])
+        stop(procs[index])
         started = time.monotonic()
         states = poll(lambda s: s[other].state == "running", 10)
         assert states[other].state == "running"
