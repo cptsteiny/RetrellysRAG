@@ -111,7 +111,8 @@ decision changes, add a new entry that supersedes the old one rather than editin
 
 ## Working agreements
 
-- At most two sub-agents in flight at a time; sub-agents run on Opus, Sonnet, or Haiku.
+- At most four sub-agents in flight at a time (raised from two by the owner on 2026-11-20), when
+  dependencies allow the work to run in parallel; sub-agents run on Opus, Sonnet, or Haiku.
 - Research reports are written to `docs/research/` so they survive session limits.
 - Development machine from 2026-11-19: an Apple Silicon Mac (arm64, 18 cores, 48 GB
   unified memory), which is the `apple` profile. It is never used to calibrate a value

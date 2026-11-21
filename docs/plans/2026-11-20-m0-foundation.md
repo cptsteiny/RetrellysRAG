@@ -1,6 +1,6 @@
 # M0 Foundation Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. In this repository the `implementer` agent runs one task; at most two are in flight (CLAUDE.md).
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. In this repository the `implementer` agent runs one task; at most four are in flight (CLAUDE.md; raised from two by the owner on 2026-11-20).
 
 | | |
 |---|---|
@@ -117,6 +117,8 @@ tests/{model,config,storage,platform,api,cli,plugin,tools,docs}/...
 ## Execution order
 
 Tasks run in number order, except these pairs, which touch disjoint files and may run as two implementers at once: (2, 3), (5, 6), (8, 11), (15, 16), and (23, 24) once 22 is done. Task 7 runs before any other storage task (spec 16 section 3, risk 1).
+
+**Owner, 2026-11-20:** up to four implementers may run at once, for tasks whose inputs are done and whose files do not overlap. From Task 18 on the waves are: (18, 20, 21, 26) once 17 is done; then (19, 22) once 18 and 21 are; then (23, 24) once 22 is; then 25 once 24 is; then 27; then 28. Task 19 removes the `xfail` marks of Tasks 9 and 18 as before.
 
 ---
 

@@ -55,7 +55,9 @@ Current status: check `docs/specs/README.md` for spec status and
 
 ## Sub-agents
 
-- At most two in flight. Use Opus, Sonnet or Haiku, matched to the task.
+- At most four in flight, when the work's dependencies allow running them in
+  parallel (tasks whose inputs are done and whose files do not overlap). Use Opus,
+  Sonnet or Haiku, matched to the task.
 - Research briefs are web-only and give a time target.
 - Every sub-agent writes its output to a file in the repo and returns a short
   summary, so work survives a session limit.

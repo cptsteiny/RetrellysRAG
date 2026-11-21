@@ -21,7 +21,7 @@ prompt written, implementation. Do not skip a step.
    milestone must have status `approved`.
 2. If any is still `draft` or `in review`, list them and ask the user whether to
    review them now. To review, dispatch the `spec-reviewer` agent on each file
-   (at most two at a time), fix the must-fix findings, and ask the user to
+   (at most four at a time), fix the must-fix findings, and ask the user to
    approve.
 3. Do not continue until the user has approved the specs.
 
@@ -43,7 +43,7 @@ prompt written, implementation. Do not skip a step.
 Save `docs/prompts/kickoff-m<N>-<slug>.md`. It must let a fresh session start
 cold: what the milestone delivers, the plan file to follow, the spec files to
 read, the rules in `CLAUDE.md` that bite hardest, how to dispatch tasks (the
-`implementer` agent, at most two in flight), and how to report progress.
+`implementer` agent, at most four in flight where dependencies allow), and how to report progress.
 
 ## 5. Implement
 

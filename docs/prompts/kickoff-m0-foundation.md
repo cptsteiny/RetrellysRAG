@@ -66,8 +66,10 @@ writing its test. The owner sections are:
 ## How to work
 
 - **Dispatch.** Use the `implementer` agent for one task at a time, giving it the
-  plan file and the task number. At most two agents in flight, only for the pairs
-  the plan's "Execution order" names. Task 7 runs before every other storage task.
+  plan file and the task number. At most four agents in flight (owner, 2026-11-20),
+  for tasks whose dependencies are done and whose files do not overlap; the plan's
+  "Execution order" gives the dependency waves. Task 7 runs before every other
+  storage task.
   A small task may be implemented directly.
 - **Test first.** Every test name carries its requirement IDs (`__STO_166`); the
   trace check reads them. A test the plan marks `xfail(strict=True)` waiting for a
