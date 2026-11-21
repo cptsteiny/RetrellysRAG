@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-20 |
+| Last changed | 2026-11-21 |
 | Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057; D-068; D-071, D-072, D-074; D-090 |
 | Requirement prefix | `API` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `05-query-pipeline.md`, `06-escalation-and-diagnostics.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 11, 12, 15, 16 |
@@ -31,7 +31,7 @@ This file is the external contract of the MCP server: the exact parameters, resu
 |---|---|
 | API-010 | Tool names are the catalog names exactly. Parameter and result field names are lower-case ASCII `snake_case`. Enumerated values use the master spelling (sections 6.2, 6.3, 7, 8.4). |
 | API-011 | Each tool's `inputSchema` is a JSON Schema object generated from its parameter table in section 12, with `additionalProperties` false. The tables are the schema; no other source defines a parameter. |
-| API-012 | A parameter not in the tool's table returns `API_UNKNOWN_PARAMETER` naming it. The tool does nothing. |
+| API-012 | A parameter not in the tool's table returns `API_UNKNOWN_PARAMETER` naming it. The tool does nothing. A name that holds a path separator (`/` or `\`) is given only in `detail.parameter`, never in `message`, so the message keeps API-034's rule. |
 | API-013 | A missing required parameter, a wrong JSON type, a value outside a stated range or enumeration, or a breach of a "one of" group returns `API_INVALID_PARAMETER` with `detail.parameter` and `detail.expected`. The exception is a parameter listed in API-018: its owner spec names its own code for a bad value, so the schema types it loosely and the owner's code is returned. |
 | API-014 | An absent parameter and a `null` one are the same. Defaults are applied by the server. A default named by a configuration key is that key's effective value at call time (master section 10 layers). |
 | API-015 | A `/` between parameter names (in a name, type or Req cell) forms a group. Req `one of`: exactly one of the group is given, or none when the row states a default. Req `no` with a default: at most one is given, giving two is `API_INVALID_PARAMETER`, and none means the default. "Per action" means required by the `action` values named in the row and refused for the others. A group listed in API-018 returns the owner's code instead. |
