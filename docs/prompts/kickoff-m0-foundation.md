@@ -82,6 +82,13 @@ writing its test. The owner sections are:
   conflict with the log goes to the owner through the `change-decision` skill.
 - **Sub-agent output.** Every agent writes its output to a file in the repository
   and returns a short summary.
+- **Review (owner, 2026-11-21).** M0's tasks were built before the review cycle of
+  CLAUDE.md rule 11 existed, so M0 gets one adversarial review at the end, in four
+  parts (R1 storage concurrency, R2 API/approval/config, R3 test quality, R4
+  supply chain and launcher), written to `docs/plans/reviews/m0-r*.md`. The
+  coordinator audits each finding and records the outcome in the review file and
+  in the state table below. From M1 on, each review unit is reviewed before the
+  next connected unit starts (the `start-milestone` skill, section 5).
 
 ## Ask the owner first (CLAUDE.md rule 8)
 
@@ -163,4 +170,18 @@ duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
 | Task 26 Plugin launcher and `runtime/` lock | done, 2026-11-21 (ran in the four-agent wave). The plan's fallback was needed: uv locks the path source but refuses to build it under `--no-build`, so `plugin/runtime` finds our wheel through `find-links = ["wheels"]` (built by `uv build --wheel --out-dir plugin/runtime/wheels`, git-ignored; recorded by path, no hash; third-party packages keep hashes). `_data_home.py` agrees with `resolve_process_settings(role="cli")` on 13 cases. The end-to-end test is written and deselected; run it after Task 24 (CLI entry). M1 caveat: `uv lock --check` of the runtime needs the wheel built first. Report: `docs/plans/reports/m0-task-26.md` |
 | Task 27 Policy, placement and harness checks | done, 2026-11-21. NOTICE carries the master section 12 IP summary. Name scans cover production and fixture tools, codes, keys, test-only job kinds (no production kind in M0) and Protocol names; each scan fails on a planted name. Nothing under `tests/api/conformance` or `tests/cli` skips on any system (CI Windows skips are elsewhere: directory fsync, open-file limit, executable bit, CFG-351). Trace check `untested: 0`. Report: `docs/plans/reports/m0-task-27.md` |
 | Task 28 Completion checks (RDM-100 to RDM-105) | steps 1 to 4 done, 2026-11-21. Local: full suite on 3.12 and 3.13 (822 passed each), completion test, ruff, spec check (`M0: 219`, `problems: 0`), trace check `untested: 0`, licence, register and lock checks all exit 0. Pre-approved runs: real-Mac sync folders (106 under `Mobile Documents` refused, `CloudStorage` empty); live advisory audit (42 packages, 0 advisories); STO-233 at 30,000 rows per writer (3 writers, 90,000 rows, 3 readers, 77.6 s, zero errors); APFS `checkpoint_fullfsync` (WAL checkpoint p50 about 8.5 ms on versus 0.7 ms off; commit times unchanged; 16 MB in scratch, removed). CI without `--report-only` green on all six test jobs and the supply-chain job (run after 7bd105b). Step 5 (spec notes) waits for the owner; step 6 (mark M0 complete) after it. |
+| Review R1 storage concurrency (Opus, extra-high effort) | running, 2026-11-21 |
+| Review R2 API, approval, CLI, configuration (Opus, high) | running, 2026-11-21 |
+| Review R3 test quality (Opus, high) | running, 2026-11-21 |
+| Review R4 supply chain, launcher, CI (Sonnet, high) | running, 2026-11-21 |
+| Audit of review findings | not started |
+| Task 28 step 5: spec notes (ten items, owner agreement) | waiting for the owner, after the review |
 | M0 complete | not started |
+
+### Deferred findings
+
+Findings deferred to the end of M0 or to a later milestone, with their outcome.
+
+| Finding | Outcome |
+|---|---|
+| (none yet) | |

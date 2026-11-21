@@ -31,3 +31,6 @@ Thumbs.db
 # Built wheels for the plugin runtime, and local test data homes
 plugin/runtime/wheels/
 .retrellys-test/
+
+# Reviewers' temporary probe tests (deleted after each review)
+tests/_review_*/

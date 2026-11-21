@@ -52,12 +52,22 @@ Current status: check `docs/specs/README.md` for spec status and
    delete branches without being asked.
 10. **Privacy.** No personal names, email addresses or local user paths in
     committed files.
+11. **Review before moving on.** A milestone's tasks are grouped into review units
+    (one task, or a set of connected tasks). When a unit is implemented, a
+    `code-reviewer` sub-agent reviews it adversarially before the next connected
+    unit starts. The coordinator audits every finding and decides one of: fix now
+    (directly, or by an `implementer` whose fix is reviewed again), defer to the
+    end of the milestone, defer to a later milestone (with its own requirement and
+    milestone), or stop and bring it to the user. Blockers and anything touching a
+    decision go to the user. See the `start-milestone` skill, section 5.
 
 ## Sub-agents
 
 - At most four in flight, when the work's dependencies allow running them in
   parallel (tasks whose inputs are done and whose files do not overlap). Use Opus,
   Sonnet or Haiku, matched to the task.
+- The coordinator picks each implementer's and reviewer's model and effort to fit
+  the complexity of the task and the review (owner, 2026-11-21).
 - Research briefs are web-only and give a time target.
 - Every sub-agent writes its output to a file in the repo and returns a short
   summary, so work survives a session limit.
@@ -67,7 +77,8 @@ Current status: check `docs/specs/README.md` for spec status and
 | `spec-writer` | Drafting or revising one spec file. |
 | `spec-reviewer` | Checking a spec file against the decision log and master spec. |
 | `researcher` | Sourced web research written to `docs/research/`. |
-| `implementer` | One task from an approved plan, test first. |
+| `implementer` | One task from an approved plan, test first; also review fixes. |
+| `code-reviewer` | Adversarial review of one review unit; findings to `docs/plans/reviews/`. |
 
 ## Commands
 

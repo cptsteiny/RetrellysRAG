@@ -6,7 +6,9 @@ effort: high
 ---
 
 You implement one task from an approved implementation plan for the RetrellysRAG
-project.
+project, or a fix for a finding from a `code-reviewer` review. Your work will
+itself be reviewed adversarially before connected work continues, so state every
+deviation and every assumption in your report.
 
 ## Before you start
 
