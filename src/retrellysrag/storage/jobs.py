@@ -19,13 +19,14 @@ import json
 import logging
 import sys
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from retrellysrag.config.service import ConfigService
 from retrellysrag.model.errors import lookup, render_message
 from retrellysrag.model.ids import canonical_json, new_id
+from retrellysrag.model.notices import Notice, make_notice
 from retrellysrag.model.timefmt import parse_utc_text, to_utc_text, utc_now
 from retrellysrag.storage.corpus import LeaseLost, ReadTxn, SqliteCorpusStore, WriteTxn
 
@@ -39,6 +40,7 @@ __all__ = [
     "JobState",
     "LeaseLost",
     "LeaseToken",
+    "SlotProbe",
     "SqliteJobQueue",
     "peak_memory_bytes",
 ]
@@ -96,6 +98,15 @@ class JobRecord:
     started_at: str | None
     finished_at: str | None
     error_code: str | None
+    notices: tuple[Notice, ...] = ()
+    """Set by `SqliteJobQueue.get` only: `STO_CPU_HEAVY_WAIT` on a queued `cpu-heavy` job while
+    no machine-wide slot is free (STO-163)."""
+
+
+class SlotProbe(Protocol):
+    """What `get` asks of the machine-wide slots (`CpuHeavySlots`, STO-163)."""
+
+    def available(self) -> bool: ...
 
 
 _COLUMNS = (
@@ -133,9 +144,12 @@ def peak_memory_bytes() -> int | None:
 class SqliteJobQueue:
     """`JobQueue` over the job tables of one corpus (without work items, which are M4)."""
 
-    def __init__(self, store: SqliteCorpusStore, cfg: ConfigService) -> None:
+    def __init__(
+        self, store: SqliteCorpusStore, cfg: ConfigService, *, slots: SlotProbe | None = None
+    ) -> None:
         self._store = store
         self._cfg = cfg
+        self._slots = slots
         self._uid = store.record.corpus_uid
         snapshot = cfg.snapshot()
         # `takes_effect` is `restart`: read once, as the worker lease does.
@@ -251,8 +265,19 @@ class SqliteJobQueue:
         return record
 
     def get(self, job_id: str) -> JobRecord:
+        """The job. With a slot probe, a queued `cpu-heavy` job carries `STO_CPU_HEAVY_WAIT`
+        while no slot is free (STO-163)."""
         with self._store.read() as txn:
-            return self._row(txn, job_id)
+            record = self._row(txn, job_id)
+        if (
+            self._slots is not None
+            and record.state == "queued"
+            and record.cost_class == "cpu-heavy"
+            and not self._slots.available()
+        ):
+            wait = make_notice("STO_CPU_HEAVY_WAIT", corpus=self._store.record.corpus_id)
+            record = replace(record, notices=(wait,))
+        return record
 
     def list(self, *, states: Iterable[JobState] | None = None) -> list[JobRecord]:
         sql = f"SELECT {_COLUMNS} FROM jobs j"
