@@ -103,7 +103,20 @@ def stop(*procs: subprocess.Popen[str]) -> None:
     """Kill and reap children that are still running, and close their pipes."""
     for proc in procs:
         if proc.poll() is None:
+            # Kill the processes under it too and wait for each: on Windows the real interpreter
+            # is a child of the venv launcher, and it may still hold files and locks after the
+            # launcher has gone.
+            try:
+                descendants = psutil.Process(proc.pid).children(recursive=True)
+            except psutil.Error:
+                descendants = []
             proc.kill()
+            for child in descendants:
+                try:
+                    child.kill()
+                except psutil.Error:
+                    pass
+            psutil.wait_procs(descendants, timeout=30)
         try:
             proc.wait(timeout=30)
         finally:
