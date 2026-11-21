@@ -5,8 +5,9 @@ the engine as actor ``cli`` and prints the outcome. It holds no tool logic: the 
 gates and runs (PLG-001). The CLI ignores ``--toolsets`` and every ``CLAUDE_PLUGIN_OPTION_*``
 variable (PLG-201, CFG-055): ``resolve_process_settings(role="cli")`` never reads them.
 
-Approval at a terminal (Task 25) arrives through ``confirmer``. With none the engine records a
-pending approval and answers ``OPS_APPROVAL_NEEDS_TERMINAL`` (exit 3, PLG-313).
+Approval is asked at a terminal by a ``TerminalConfirmer`` on this process's streams unless a
+``confirmer`` is passed. Without a terminal the engine records a pending approval and answers
+``OPS_APPROVAL_NEEDS_TERMINAL`` (exit 3, PLG-313); no flag or variable answers yes (SEC-197).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from typing import IO
 from retrellysrag.cli.commands import PRODUCTION_COMMANDS, CommandSpec
 from retrellysrag.cli.output import EXIT, render_outcome, render_usage_error
 from retrellysrag.cli.parser import build_parser, collect_params, global_arguments
+from retrellysrag.cli.terminal import TerminalConfirmer
 from retrellysrag.config.process import UsageError, resolve_process_settings
 from retrellysrag.engine.approval import ApprovalStore, Confirmer
 from retrellysrag.engine.facade import CallContext, Engine
@@ -104,7 +106,8 @@ def main(
     with _debug_logging(err, bool(parsed.debug)):
         engine = Engine(catalog, settings, approvals=approvals)
         session = Session()
-        outcome = engine.call(tool.name, params, CallContext(session, "cli", confirmer))
+        asker = confirmer if confirmer is not None else TerminalConfirmer(inp, out)
+        outcome = engine.call(tool.name, params, CallContext(session, "cli", asker))
     return render_outcome(
         outcome,
         session,
