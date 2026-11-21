@@ -175,9 +175,10 @@ duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
 | Review R3 test quality (Opus, high) | done, 2026-11-21: 72 IDs sampled, 8 major, 12 minor (`m0-r3-test-quality.md`) |
 | Review R4 supply chain, launcher, CI (Sonnet, high) | done, 2026-11-21: 1 blocker, 7 major, 6 minor (`m0-r4-supply-chain-launcher.md`) |
 | Audit of review findings | done, 2026-11-21 (`docs/plans/reviews/m0-audit.md`). Owner decisions: corpus-side lease fence; D-103; spec notes agreed. Spec 02 revision (spec-writer, Opus) running, then spec review and owner re-approval |
-| Fix unit: API, CLI, configuration (implementer, Opus) | running, 2026-11-21; re-review after |
-| Fix unit: tooling, launcher, CI, plan map (implementer, Sonnet) | running, 2026-11-21; re-review after |
-| Fix unit: storage (after spec 02) | not started; re-review after |
+| Fix unit: API, CLI, configuration (implementer, Opus) | done, 9f46be3 (12 of 13 reproduced; R2-F9 Windows-only, CI green). Re-review (Opus): 0 blocker, 1 major (FIXAPI-F1, latent: restrictive table and derived keys), 4 minor (`m0-fix-api-review.md`). FIXAPI-F1 to F3 fixes running (implementer, Opus); F4 (API-112 text vs D-072) and F5 (PLG-300 exit 130) go to the owner |
+| Fix unit: tooling, launcher, CI, plan map (implementer, Sonnet) | done, b2c26c7; re-review (Sonnet): 0 blocker, 1 major, 4 minor (`m0-fix-tooling-review.md`); all six fixed in f5b025d. R4-F5 (first-party wheel without a hash), R4-F10, R4-F11 go to the owner |
+| Spec 02 revision | aedde06, spec review: 6 must-fix, 15 should-fix (`m0-spec02-review.md`); second revision fac236b with specs 12, 13, 16 carried along and STO-341 to STO-343 (M1 follow-ups); specs 02, 12, 13, 16 in review. Second-pass spec review running (Sonnet) |
+| Fix unit: storage (after the owner re-approves the specs) | not started; brief: R1-F1 to F12, R3-F1 to F3, F8, F11, F15, STO-197, STO-198 with plan-map rows, `storage/codes.py` hint of `STO_SCHEMA_TOO_NEW` (STO-287); re-review after |
 | Task 28 step 5: spec notes (ten items, owner agreement) | agreed by the owner, 2026-11-21; carried into spec 02 by the revision above |
 | M0 complete | not started |
 
