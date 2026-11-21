@@ -43,6 +43,15 @@ SUPPLY_CHAIN_JOB_RUNS = [
 ]
 OPERATING_SYSTEMS = ["ubuntu-latest", "windows-latest", "macos-latest"]
 PYTHONS = ["3.12", "3.13"]
+# FT-F1: the only keys the workflow may hold. `shell`, `env`, `working-directory`, `needs`,
+# `container`, `timeout-minutes` and the trigger filters can each switch a gate off while the
+# `run` lines stay as they are, so any key outside these sets fails the check.
+TOP_KEYS = {"name", "on", "permissions", "defaults", "env", "jobs"}
+TRIGGERS = {"push", "pull_request", "workflow_dispatch"}
+JOB_KEYS = {"name", "runs-on", "strategy", "env", "steps"}
+STEP_KEYS = {"name", "uses", "run", "with"}
+TOP_ENV = {"UV_PYTHON_PREFERENCE": "only-managed", "PYTHONUTF8": "1"}
+JOB_ENV = {"test": {"UV_PYTHON": "${{ matrix.python }}"}, "supply-chain": {"UV_PYTHON": "3.13"}}
 BYPASSES = ("||", "--report-only", "exit 0", "set +e", "continue-on-error", "; true")
 
 
@@ -152,6 +161,13 @@ def _sequence(lines: list[tuple[int, str]], start: int, indent: int) -> tuple[li
 # --- the checks ---------------------------------------------------------------------------------
 
 
+def _unknown_keys(where: str, mapping: Any, allowed: set[str]) -> list[str]:
+    """Fail closed: a key outside the fixed set is a problem, whatever it does (FT-F1)."""
+    if not isinstance(mapping, dict):
+        return [f"{where} is not a mapping"]
+    return [f"{where} has the key {key!r}" for key in mapping if key not in allowed]
+
+
 def workflow_problems(text: str) -> list[str]:
     """Every way `text` fails to be the CI workflow RDM-104 asks for; empty when it is sound."""
     problems: list[str] = []
@@ -159,27 +175,56 @@ def workflow_problems(text: str) -> list[str]:
         workflow = parse_yaml(text)
     except AssertionError as error:
         return [f"ci.yml cannot be read: {error}"]
+    problems += _unknown_keys("the workflow", workflow, TOP_KEYS)
     triggers = workflow.get("on")
     if not isinstance(triggers, dict) or not {"push", "pull_request"} <= set(triggers):
         problems.append("the workflow must run on push and pull_request")
+    else:
+        problems += _unknown_keys("on", triggers, TRIGGERS)
+        for trigger, value in triggers.items():
+            if value is not None:  # a filter (branches, types, paths, inputs) narrows the run
+                problems.append(f"on.{trigger} must be empty, it holds {value}")
+    if workflow.get("permissions") != {"contents": "read"}:
+        problems.append(f"permissions are {workflow.get('permissions')}, expected contents: read")
+    if workflow.get("defaults") != {"run": {"shell": "bash"}}:
+        problems.append(f"defaults are {workflow.get('defaults')}, expected run.shell: bash")
+    if workflow.get("env") != TOP_ENV:
+        problems.append(f"the workflow env is {workflow.get('env')}, expected {TOP_ENV}")
     jobs = workflow.get("jobs") or {}
     if set(jobs) != {"test", "supply-chain"}:
         problems.append(f"jobs are {sorted(jobs)}, expected test and supply-chain")
 
     for name, expected in (("test", TEST_JOB_RUNS), ("supply-chain", SUPPLY_CHAIN_JOB_RUNS)):
         job = jobs.get(name) or {}
+        problems += _unknown_keys(f"job {name}", job, JOB_KEYS)
         for forbidden in ("if", "continue-on-error"):
             if forbidden in job:
                 problems.append(f"job {name} has {forbidden}")
         if "continue-on-error" in (job.get("strategy") or {}):
             problems.append(f"job {name} has strategy.continue-on-error")
+        if job.get("env") != JOB_ENV[name]:
+            problems.append(f"job {name} env is {job.get('env')}, expected {JOB_ENV[name]}")
+        if name == "supply-chain":
+            if "strategy" in job:
+                problems.append("job supply-chain has a strategy")
+            if job.get("runs-on") != "ubuntu-latest":
+                problems.append("job supply-chain must run on ubuntu-latest")
+        else:
+            problems += _unknown_keys(
+                "job test strategy", job.get("strategy"), {"fail-fast", "matrix"}
+            )
+            if (job.get("strategy") or {}).get("fail-fast") is not False:
+                problems.append("job test must set strategy.fail-fast: false")
         steps = job.get("steps") or []
         runs = []
         for step in steps:
             label = step.get("name", step.get("uses", step.get("run", "?")))
+            problems += _unknown_keys(f"job {name}, step {label!r}", step, STEP_KEYS)
             for forbidden in ("if", "continue-on-error"):
                 if forbidden in step:
                     problems.append(f"job {name}, step {label!r} has {forbidden}")
+            if "with" in step and "uses" not in step:
+                problems.append(f"job {name}, step {label!r} has `with` on a run step")
             if "run" in step:
                 runs.append(step["run"])
                 for bypass in BYPASSES:
@@ -235,6 +280,76 @@ def test_ci_parser_reads_the_workflow_structure__RDM_104():
     assert workflow["env"]["PYTHONUTF8"] == "1"  # a quoted scalar loses its quotes
 
 
+def _key_mutations(text: str) -> dict[str, str]:
+    """FT-F1: edits that leave every `run` line intact and still switch a gate off."""
+    audit = (
+        "      - name: Advisory audit\n"
+        "        run: uv run python tools/supply_chain/advisory_audit.py\n"
+    )
+    tests = '      - name: Tests\n        run: uv run pytest -m "not manual"\n'
+    steps_test = "    steps:\n      - name: Check out\n"
+    job_env = "    env:\n      UV_PYTHON: ${{ matrix.python }}\n"
+    top_env = "env:\n  UV_PYTHON_PREFERENCE: only-managed\n"
+    for needle in (audit, tests, steps_test, job_env, top_env):
+        assert needle in text, needle
+    return {
+        "step shell echo": text.replace(audit, audit + "        shell: echo {0}\n"),
+        "step shell bash": text.replace(audit, audit + "        shell: bash\n"),
+        "step env PYTEST_ADDOPTS": text.replace(
+            tests, tests + "        env:\n          PYTEST_ADDOPTS: --collect-only\n"
+        ),
+        "step working directory": text.replace(tests, tests + "        working-directory: docs\n"),
+        "job env PYTEST_ADDOPTS": text.replace(
+            job_env, job_env + "      PYTEST_ADDOPTS: -k nomatch --co\n"
+        ),
+        "job env unknown name": text.replace(job_env, job_env + "      UV_NO_SYNC: 1\n"),
+        "job env UV_PYTHON removed": text.replace(job_env, "    env:\n      PYTHONUTF8: 1\n"),
+        "top env PYTEST_ADDOPTS": text.replace(
+            top_env, top_env + "  PYTEST_ADDOPTS: --collect-only\n"
+        ),
+        "push branches filter": text.replace("  push:\n", "  push:\n    branches: [never-used]\n"),
+        "pull_request types filter": text.replace(
+            "  pull_request:\n", "  pull_request:\n    types: [closed]\n"
+        ),
+        "push paths filter": text.replace("  push:\n", "  push:\n    paths: [nothing]\n"),
+        "workflow_dispatch filter": text.replace(
+            "  workflow_dispatch:\n", "  workflow_dispatch:\n    inputs:\n      x:\n"
+        ),
+        "extra trigger": text.replace(
+            "  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n"
+        ),
+        "job timeout": text.replace(
+            "  supply-chain:\n", "  supply-chain:\n    timeout-minutes: 1\n"
+        ),
+        "job needs": text.replace("  supply-chain:\n", "  supply-chain:\n    needs: test\n"),
+        "job container": text.replace(
+            "  supply-chain:\n", "  supply-chain:\n    container: busybox\n"
+        ),
+        "job self-hosted": text.replace(
+            "    runs-on: ubuntu-latest\n", "    runs-on: [self-hosted]\n"
+        ),
+        "job permissions": text.replace(
+            "  supply-chain:\n", "  supply-chain:\n    permissions: write-all\n"
+        ),
+        "defaults shell": text.replace("    shell: bash\n", "    shell: echo {0}\n"),
+        "defaults working directory": text.replace(
+            "    shell: bash\n", "    shell: bash\n    working-directory: docs\n"
+        ),
+        "top-level unknown key": text.replace(
+            "permissions:\n", "concurrency: x\npermissions:\n", 1
+        ),
+        "permissions widened": text.replace("  contents: read\n", "  contents: write\n"),
+        "strategy max-parallel": text.replace(
+            "      fail-fast: false\n", "      fail-fast: false\n      max-parallel: 1\n"
+        ),
+        "strategy fail-fast removed": text.replace("      fail-fast: false\n", ""),
+        "setup with unknown key": text.replace(
+            "      - name: Set up uv\n", "      - name: Set up uv\n        id: x\n", 1
+        ),
+        "step with on a run": text.replace(tests, tests + "        with:\n          x: y\n"),
+    }
+
+
 def _mutations() -> dict[str, str]:
     text = _text()
     advisory = "        run: uv run python tools/supply_chain/advisory_audit.py\n"
@@ -273,6 +388,7 @@ def _mutations() -> dict[str, str]:
         "unpinned action": text.replace(
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v7", 1
         ),
+        **_key_mutations(text),
         "gate removed": text.replace(
             "      - name: Review register\n        run: uv run python "
             "tools/supply_chain/register_check.py\n\n",

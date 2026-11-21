@@ -6,7 +6,6 @@ agreed to a change, run `uv run python tests/docs/test_roadmap_rules.py --update
 and say so in the commit message.
 """
 
-import ast
 import hashlib
 import json
 import re
@@ -19,6 +18,7 @@ ROADMAP = ROOT / "docs/specs/16-roadmap.md"
 sys.path.insert(0, str(ROOT / "tools"))
 
 import spec_check  # noqa: E402
+from trace_check import collectable_tests, pytest_files  # noqa: E402
 
 _MILESTONE_HEADING = re.compile(r"^## (\d+)\. (M\d) - ", re.M)
 
@@ -204,14 +204,14 @@ def map_row_problems(plan_text: str, tests_root: Path) -> list[str]:
         if not path.is_file():
             problems.append(f"{requirement}: no file {relative}")
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        functions = {
-            node.name
-            for node in ast.walk(tree)
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-        }
-        if name not in functions:
-            problems.append(f"{requirement}: no test {name} in {relative}")
+        tests = collectable_tests(path) if path in pytest_files(tests_root) else []
+        matching = [skipped for test, skipped in tests if test == name]
+        if not matching:
+            problems.append(f"{requirement}: no collectable test {name} in {relative}")
+        elif len(matching) > 1:
+            problems.append(f"{requirement}: {name} is defined more than once in {relative}")
+        elif matching[0]:
+            problems.append(f"{requirement}: {name} is skipped or expected to fail")
         elif requirement.replace("-", "_") not in name:
             problems.append(f"{requirement}: {name} does not carry the ID in its name")
     return problems
@@ -225,7 +225,36 @@ def test_m0_plan_map_rows_name_real_tests_with_their_id__RDM_203():
 def test_map_row_check_finds_planted_errors__RDM_203(tmp_path):
     tests = tmp_path / "tests"
     (tests / "x").mkdir(parents=True)
-    (tests / "x" / "test_a.py").write_text("def test_a__MST_001():\n    pass\n", encoding="utf-8")
+    (tests / "x" / "test_a.py").write_text(
+        "import pytest\n"
+        "\n\n"
+        "def test_a__MST_001():\n    pass\n"
+        "\n\n"
+        "@pytest.mark.skip(reason='x')\n"
+        "def test_skipped__MST_004():\n    pass\n"
+        "\n\n"
+        "@pytest.mark.xfail\n"
+        "def test_xfail__MST_005():\n    pass\n"
+        "\n\n"
+        "def test_runtime_skip__MST_006():\n    pytest.skip('x')\n"
+        "\n\n"
+        "def test_nests__MST_007():\n    def inner__MST_002():\n        pass\n"
+        "\n\n"
+        "def helper__MST_003():\n    pass\n"
+        "\n\n"
+        "class TestK:\n    def test_m__MST_008(self):\n        pass\n"
+        "\n    def helper__MST_009(self):\n        pass\n"
+        "\n\n"
+        "def test_twice__MST_010():\n    pass\n"
+        "\n\n"
+        "def test_twice__MST_010():\n    pass\n",
+        encoding="utf-8",
+    )
+    (tests / "x" / "test_whole.py").write_text(
+        "import pytest\n\npytestmark = pytest.mark.skip\n\n\ndef test_w__MST_011():\n    pass\n",
+        encoding="utf-8",
+    )
+    (tests / "x" / "helpers.py").write_text("def test_h__MST_012():\n    pass\n", encoding="utf-8")
     table = "\n## Requirement map\n\n| ID | Task | Test |\n|---|---|---|\n{}\n## Next\n"
     rows = {
         "ok": ("| MST-001 | 1 | x/test_a.py::test_a__MST_001 |", True),
@@ -233,6 +262,17 @@ def test_map_row_check_finds_planted_errors__RDM_203(tmp_path):
         "no test": ("| MST-001 | 1 | x/test_a.py::test_gone__MST_001 |", False),
         "wrong id": ("| MST-002 | 1 | x/test_a.py::test_a__MST_001 |", False),
         "no separator": ("| MST-001 | 1 | something |", False),
+        # FT-F5: a name must be a collectable test that is not skipped
+        "skipped": ("| MST-004 | 1 | x/test_a.py::test_skipped__MST_004 |", False),
+        "xfail": ("| MST-005 | 1 | x/test_a.py::test_xfail__MST_005 |", False),
+        "skipped at run time": ("| MST-006 | 1 | x/test_a.py::test_runtime_skip__MST_006 |", False),
+        "nested function": ("| MST-002 | 1 | x/test_a.py::inner__MST_002 |", False),
+        "helper": ("| MST-003 | 1 | x/test_a.py::helper__MST_003 |", False),
+        "method of a test class": ("| MST-008 | 1 | x/test_a.py::TestK::test_m__MST_008 |", True),
+        "method helper": ("| MST-009 | 1 | x/test_a.py::TestK::helper__MST_009 |", False),
+        "defined twice": ("| MST-010 | 1 | x/test_a.py::test_twice__MST_010 |", False),
+        "module skipped": ("| MST-011 | 1 | x/test_whole.py::test_w__MST_011 |", False),
+        "file pytest does not collect": ("| MST-012 | 1 | x/helpers.py::test_h__MST_012 |", False),
     }
     for label, (row, ok) in rows.items():
         assert (map_row_problems(table.format(row), tests) == []) is ok, label

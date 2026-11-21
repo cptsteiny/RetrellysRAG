@@ -36,11 +36,33 @@ def load_toml(path: Path) -> dict[str, Any]:
         return tomllib.load(handle)
 
 
+_LOCAL_WHEEL_FILE = re.compile(r"[A-Za-z0-9_.+!-]+\.whl")
+
+
 def is_first_party_wheel(package: dict[str, Any]) -> bool:
-    """True for the named first-party package recorded with `registry = "wheels"` (M0)."""
+    """True for the named first-party package recorded as a local `find-links` wheel (M0).
+
+    The exemption is structural (FT-F2): the source is the relative `wheels` find-links
+    directory, there is no sdist, and every wheel is a bare file name under it, recorded by
+    `path` alone (no `url`, no `hash`, no `/`, `\\` or `..`). Anything else is checked as an
+    ordinary package, and so fails.
+    """
+    if normalize_name(package.get("name", "")) not in FIRST_PARTY_PACKAGES:
+        return False
+    if package.get("source") != {"registry": LOCAL_WHEEL_REGISTRY} or "sdist" in package:
+        return False
+    wheels = package.get("wheels")
     return (
-        package.get("source", {}).get("registry") == LOCAL_WHEEL_REGISTRY
-        and normalize_name(package.get("name", "")) in FIRST_PARTY_PACKAGES
+        isinstance(wheels, list)
+        and bool(wheels)
+        and all(
+            isinstance(w, dict)
+            and set(w) == {"path"}
+            and isinstance(w["path"], str)
+            and _LOCAL_WHEEL_FILE.fullmatch(w["path"]) is not None
+            and ".." not in w["path"]
+            for w in wheels
+        )
     )
 
 

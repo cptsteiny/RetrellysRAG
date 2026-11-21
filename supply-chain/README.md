@@ -59,9 +59,18 @@ in the same commit as the lock.
 Limit of the runtime lock in M0 (owner decision pending): the first-party wheel
 `retrellysrag` is found through `find-links = ["wheels"]` and uv records it by path only, with
 no hash. `--locked` therefore does not pin its content. `lock_checks.py` names that one package
-as the exception and refuses any other unhashed or non-PyPI package. M1 replaces the wheel with
-the PyPI release (D-047), which carries hashes, and the exception is then removed from
-`FIRST_PARTY_PACKAGES` in `tools/supply_chain/_sc_common.py`.
+as the exception and refuses any other unhashed or non-PyPI package. The exception is
+structural: the entry must have `source = { registry = "wheels" }`, no sdist, and wheels recorded
+as `{ path = "<file name>.whl" }` only (no URL, no hash, no directory part, no `..`); any other
+form is checked as an ordinary package and fails. M1 replaces the wheel with the PyPI release
+(D-047), which carries hashes, and the exception is then removed from `FIRST_PARTY_PACKAGES` in
+`tools/supply_chain/_sc_common.py`.
+
+Two more facts about this wheel. `plugin/runtime/wheels/` is git-ignored, so a clean checkout has
+no wheel until `uv build --wheel --out-dir plugin/runtime/wheels` is run, and `--locked` fails
+until then. The package version stays `0.1.0.dev0` between builds, so a persistent runtime
+environment keeps the wheel it first installed until the version changes: after rebuilding the
+wheel, bump the version (and refresh both locks) or remove the environment.
 
 The install is wheels-only: `[tool.uv] no-build = true` makes uv refuse a source build
 (SEC-300, PLG-032), and `lock_checks.py` fails when a package has no wheel.

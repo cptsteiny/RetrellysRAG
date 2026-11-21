@@ -460,20 +460,62 @@ def string_tokens(node: ast.AST) -> set[str]:
 
 
 _PATH_LOADERS = {"spec_from_file_location", "exec_module", "load_module", "SourceFileLoader"}
+_BUILTIN_EXEC = {"exec", "eval", "__import__"}
 
 
-def _loads_code_from_path(call: ast.Call, name: str | None) -> bool:
-    """`runpy.*`, importlib's file loaders, and `sys.path.insert/append` with a computed path."""
-    func = call.func
-    base = func.value if isinstance(func, ast.Attribute) else None
-    if name in _PATH_LOADERS:
+def import_aliases(tree: ast.AST) -> dict[str, str]:
+    """Local name -> dotted origin: `import a.b as c`, `import a.b`, `from m import n as k`."""
+    aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    aliases[alias.asname] = alias.name
+                else:
+                    root = alias.name.split(".")[0]
+                    aliases[root] = root
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for alias in node.names:
+                aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return aliases
+
+
+def qualified(node: ast.AST, aliases: dict[str, str]) -> str | None:
+    """The dotted name an expression refers to, with import aliases resolved (FT-F4)."""
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id, node.id)
+    if isinstance(node, ast.Attribute):
+        base = qualified(node.value, aliases)
+        return f"{base}.{node.attr}" if base else None
+    return None
+
+
+def _literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
         return True
-    if name in {"run_path", "run_module"}:
-        return isinstance(base, ast.Name) and base.id == "runpy"
-    if name in {"insert", "append"} and isinstance(base, ast.Attribute) and base.attr == "path":
-        owner = base.value
-        if isinstance(owner, ast.Name) and owner.id == "sys" and call.args:
-            return not isinstance(call.args[-1], ast.Constant)
+    if isinstance(node, ast.List | ast.Tuple):
+        return all(_literal(item) for item in node.elts)
+    return False
+
+
+def _changes_sys_path(node: ast.AST, aliases: dict[str, str]) -> bool:
+    """`sys.path` changed to something computed: a method call, `+=`, a slice or a plain assign."""
+    if isinstance(node, ast.Call):
+        target = qualified(node.func, aliases) or ""
+        if target.startswith("sys.path.") and target.rsplit(".", 1)[-1] in {
+            "insert",
+            "append",
+            "extend",
+        }:
+            return bool(node.args) and not _literal(node.args[-1])
+        return False
+    if isinstance(node, ast.AugAssign):
+        return qualified(node.target, aliases) == "sys.path" and not _literal(node.value)
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            inner = target.value if isinstance(target, ast.Subscript) else target
+            if qualified(inner, aliases) == "sys.path" and not _literal(node.value):
+                return True
     return False
 
 
@@ -483,30 +525,38 @@ def scan_runtime_code_loading(root: Path) -> list[str]:
     for path in python_files(root):
         in_engine = "engine" in path.relative_to(root).parts[:1]
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        aliases = import_aliases(tree)
         for node in ast.walk(tree):
+            where = f"{path.name}:{getattr(node, 'lineno', 0)}"
+            if isinstance(node, ast.Import | ast.ImportFrom) and "runpy" in imported_modules(node):
+                problems.append(f"{where}: imports runpy")
+            if _changes_sys_path(node, aliases):
+                problems.append(f"{where}: changes sys.path to a computed path")
             if not isinstance(node, ast.Call):
                 continue
-            where = f"{path.name}:{node.lineno}"
-            name = called_name(node)
-            func = node.func
-            if isinstance(func, ast.Name) and func.id in {"exec", "eval", "__import__"}:
-                problems.append(f"{where}: calls {func.id}")
-            if isinstance(func, ast.Name) and func.id == "compile":
+            target = qualified(node.func, aliases) or ""
+            name = target.rsplit(".", 1)[-1] if target else called_name(node)
+            builtin = target.removeprefix("builtins.")
+            if builtin in _BUILTIN_EXEC and target in {builtin, f"builtins.{builtin}"}:
+                problems.append(f"{where}: calls {builtin}")
+            if target in {"compile", "builtins.compile"}:
                 first = node.args[0] if node.args else None
                 if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
                     problems.append(f"{where}: compile of non-literal text")
-            if _loads_code_from_path(node, name):
+            if name in _PATH_LOADERS or (
+                target.startswith("runpy.") and name in {"run_path", "run_module"}
+            ):
                 problems.append(f"{where}: {name} runs or imports code from a path")
+            if target.startswith("site.") and name == "addsitedir":
+                problems.append(f"{where}: site.addsitedir adds a code directory")
             if name == "import_module" and not in_engine:
                 problems.append(f"{where}: import_module outside engine/")
             if (
                 name in SUBPROCESS_FUNCS
-                and isinstance(func, ast.Attribute)
-                and isinstance(func.value, ast.Name)
-                and func.value.id in {"subprocess", "os"}
+                and target.split(".")[0] in {"subprocess", "os"}
                 and string_tokens(node) & INSTALL_TOKENS
             ):
-                problems.append(f"{where}: {func.value.id}.{name} with pip or install")
+                problems.append(f"{where}: {target} with pip or install")
             for keyword in node.keywords:
                 if (
                     keyword.arg == "trust_remote_code"
@@ -584,6 +634,36 @@ def test_runtime_never_installs_or_execs_fetched_code__SEC_305(tmp_path):
         ),
         "syspath_insert.py": "import sys\nsys.path.insert(0, str(home))\nimport plugin\n",
         "syspath_append.py": "import sys\nsys.path.append(home)\n",
+        # FT-F4: the variants of the same constructs
+        "runpy_from.py": "from runpy import run_path\nrun_path(home / 'plugin.py')\n",
+        "runpy_from_alias.py": "from runpy import run_module as rm\nrm(name)\n",
+        "runpy_import_alias.py": "import runpy as r\nr.run_path(home)\n",
+        "runpy_import_only.py": "import runpy\n",
+        "importlib_alias.py": "import importlib as il\nmod = il.import_module(name)\n",
+        "import_module_alias.py": ("from importlib import import_module as im\nmod = im(name)\n"),
+        "import_module_from.py": "from importlib import import_module\nmod = import_module(n)\n",
+        "loader_alias.py": (
+            "from importlib.machinery import SourceFileLoader as L\n"
+            "L('m', str(home)).load_module()\n"
+        ),
+        "spec_alias.py": (
+            "from importlib.util import spec_from_file_location as sff\nsff('m', home)\n"
+        ),
+        "syspath_extend.py": "import sys\nsys.path.extend([str(home)])\n",
+        "syspath_augassign.py": "import sys\nsys.path += [str(home)]\n",
+        "syspath_slice.py": "import sys\nsys.path[0:0] = [str(home)]\n",
+        "syspath_slice_all.py": "import sys\nsys.path[:] = [home, *sys.path]\n",
+        "syspath_assign.py": "import sys\nsys.path = [str(home)] + sys.path\n",
+        "syspath_alias.py": "import sys as s\ns.path.insert(0, home)\n",
+        "syspath_from.py": "from sys import path\npath.append(home)\n",
+        "addsitedir.py": "import site\nsite.addsitedir(home)\n",
+        "addsitedir_from.py": "from site import addsitedir as add\nadd(home)\n",
+        "builtins_exec.py": "import builtins\nbuiltins.exec(source)\n",
+        "builtins_import.py": "import builtins\nbuiltins.__import__(name)\n",
+        "subprocess_alias.py": ("import subprocess as sp\nsp.run(['uv', 'pip', 'install', 'x'])\n"),
+        "subprocess_from.py": (
+            "from subprocess import check_call\ncheck_call(['pip', 'install', 'x'])\n"
+        ),
     }
     for filename, source in violations.items():
         write_module(tmp_path, filename, source)
@@ -598,6 +678,12 @@ def test_runtime_scan_allows_legitimate_code__SEC_305(tmp_path):
     write_module(tmp_path, "sub.py", "import subprocess\nsubprocess.run(['git', 'pipeline'])\n")
     write_module(tmp_path, "safe.py", "load(path, trust_remote_code=False)\n")
     write_module(tmp_path, "syspath_literal.py", "import sys\nsys.path.insert(0, 'vendor')\n")
+    write_module(
+        tmp_path, "syspath_literals.py", "import sys\nsys.path += ['a']\nsys.path.extend(['b'])\n"
+    )
+    write_module(tmp_path, "read_path.py", "import sys\nfirst = sys.path[0]\nn = len(sys.path)\n")
+    write_module(tmp_path, "re_alias.py", "import re as r\nx = r.compile('a')\nmodel.eval()\n")
+    write_module(tmp_path, "sub_alias.py", "import subprocess as sp\nsp.run(['git', 'status'])\n")
     write_module(tmp_path, "other_run.py", "result = pool.run_path(x)\nobj.exec_module_x(1)\n")
     write_module(tmp_path, "engine/entry.py", "import importlib\nm = importlib.import_module(n)\n")
     assert scan_runtime_code_loading(tmp_path) == []

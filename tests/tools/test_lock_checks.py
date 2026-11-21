@@ -401,6 +401,73 @@ def test_first_party_wheel_has_no_hash_and_is_a_named_exception__SEC_300(runtime
     assert lock_checks.check_hashes(other)
 
 
+def _first_party(lock: dict) -> dict:
+    return next(p for p in lock["package"] if p["name"] == "retrellysrag")
+
+
+_EVIL_WHEELS = {
+    "off-host url": {
+        "wheels": [{"url": "https://evil.example/retrellysrag-0.1.0.dev0-py3-none-any.whl"}]
+    },
+    "off-host url with hash": {
+        "wheels": [
+            {
+                "url": "https://evil.example/retrellysrag-0.1.0.dev0-py3-none-any.whl",
+                "hash": "sha256:" + "0" * 64,
+            }
+        ]
+    },
+    "path outside wheels": {
+        "wheels": [{"path": "../../../tmp/retrellysrag-0.1.0.dev0-py3-none-any.whl"}]
+    },
+    "absolute path": {"wheels": [{"path": "/tmp/retrellysrag-0.1.0.dev0-py3-none-any.whl"}]},
+    "subdirectory path": {"wheels": [{"path": "sub/retrellysrag-0.1.0.dev0-py3-none-any.whl"}]},
+    "windows path": {"wheels": [{"path": "..\\retrellysrag-0.1.0.dev0-py3-none-any.whl"}]},
+    "not a wheel file": {"wheels": [{"path": "retrellysrag-0.1.0.dev0.tar.gz"}]},
+    "no wheels": {"wheels": []},
+    "a path wheel and an url wheel": {
+        "wheels": [
+            {"path": "retrellysrag-0.1.0.dev0-py3-none-any.whl"},
+            {"url": "https://evil.example/retrellysrag-0.1.0.dev0-py3-none-any.whl"},
+        ]
+    },
+    "sdist with an off-host url": {
+        "sdist": {"url": "https://evil.example/retrellysrag-0.1.0.dev0.tar.gz"}
+    },
+    "sdist by path": {"sdist": {"path": "retrellysrag-0.1.0.dev0.tar.gz"}},
+}
+
+
+@pytest.mark.parametrize("name", sorted(_EVIL_WHEELS))
+def test_first_party_exemption_needs_a_relative_wheels_path_and_no_sdist__SEC_300__PLG_032(
+    name, lock, pyproject, runtime_lock, runtime_pyproject
+):
+    # FT-F2: the exemption used to cover any artifact of the named package.
+    mutated = copy.deepcopy(runtime_lock)
+    _first_party(mutated).update(_EVIL_WHEELS[name])
+    assert not lock_checks.is_first_party_wheel(_first_party(mutated))
+    everything = (
+        lock_checks.check_hashes(mutated)
+        + lock_checks.check_sources(mutated)
+        + lock_checks.check_runtime_matches_root(lock, mutated)
+    )
+    assert everything, name
+
+
+def test_first_party_exemption_refuses_another_registry_or_name__SEC_300(runtime_lock):
+    package = copy.deepcopy(_first_party(runtime_lock))
+    assert lock_checks.is_first_party_wheel(package)
+    other = copy.deepcopy(package)
+    other["source"] = {"registry": "https://evil.example/simple"}
+    assert not lock_checks.is_first_party_wheel(other)
+    other = copy.deepcopy(package)
+    other["source"] = {"registry": "../elsewhere"}
+    assert not lock_checks.is_first_party_wheel(other)
+    other = copy.deepcopy(package)
+    other["name"] = "filelock"
+    assert not lock_checks.is_first_party_wheel(other)
+
+
 def test_only_pypi_is_an_accepted_source__SEC_300(lock, runtime_lock, small):
     # R4-F7: a package from another index (dependency confusion) is refused, with a valid hash.
     assert lock_checks.check_sources(lock) == []

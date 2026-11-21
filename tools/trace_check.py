@@ -16,6 +16,7 @@ import argparse
 import ast
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -117,29 +118,52 @@ def _function_ids(function: _FUNCTIONS, inherited: set[str]) -> set[str]:
     return ids | (_from_text(doc) if doc else set())
 
 
+def _tests(tree: ast.Module) -> Iterator[tuple[str, set[str], bool]]:
+    """(name, requirement IDs, skipped) of each test pytest collects in a module.
+
+    A test is a module-level `test*` function or a `test*` method of a `Test*` class. A nested
+    function or a helper is not one. `skipped` is true for `skip`, an unconditional `xfail`, a
+    skipping `pytestmark` and a body that starts with `pytest.skip(...)`.
+    """
+    module_skipped = _module_skips(tree)
+    for node in tree.body:
+        if isinstance(node, _FUNCTIONS) and node.name.startswith("test"):
+            skip = _skips(node.decorator_list) or _skips_first(node)
+            yield node.name, _function_ids(node, set()), skip or module_skipped
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            class_skip = _skips(node.decorator_list)
+            doc = ast.get_docstring(node, clean=False)
+            shared = _req_ids(node.decorator_list) | (_from_text(doc) if doc else set())
+            for item in node.body:
+                if isinstance(item, _FUNCTIONS) and item.name.startswith("test"):
+                    method_skip = _skips(item.decorator_list) or _skips_first(item)
+                    yield (
+                        f"{node.name}::{item.name}",
+                        _function_ids(item, shared),
+                        class_skip or method_skip or module_skipped,
+                    )
+
+
+def pytest_files(tests_dir: Path) -> list[Path]:
+    """The files pytest collects: `test_*.py` and `*_test.py`."""
+    return sorted({*tests_dir.rglob("test_*.py"), *tests_dir.rglob("*_test.py")})
+
+
+def collectable_tests(path: Path) -> list[tuple[str, bool]]:
+    """(name, skipped) of each test in one file; `Class::method` for a method. A name defined
+    twice appears twice."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return [(name, skip) for name, _ids, skip in _tests(tree)]
+
+
 def _collect(tests_dir: Path) -> tuple[set[str], set[str]]:
     """(IDs named by a test that runs, IDs named by skipped tests)."""
     runs: set[str] = set()
     skipped: set[str] = set()
-    paths = sorted({*tests_dir.rglob("test_*.py"), *tests_dir.rglob("*_test.py")})
-    for path in paths:
+    for path in pytest_files(tests_dir):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        module_skipped = _module_skips(tree)
-
-        def add(ids: set[str], skip: bool, whole_module: bool = module_skipped) -> None:
-            (skipped if skip or whole_module else runs).update(ids)
-
-        for node in tree.body:
-            if isinstance(node, _FUNCTIONS) and node.name.startswith("test"):
-                add(_function_ids(node, set()), _skips(node.decorator_list) or _skips_first(node))
-            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-                class_skip = _skips(node.decorator_list)
-                doc = ast.get_docstring(node, clean=False)
-                shared = _req_ids(node.decorator_list) | (_from_text(doc) if doc else set())
-                for item in node.body:
-                    if isinstance(item, _FUNCTIONS) and item.name.startswith("test"):
-                        method_skip = _skips(item.decorator_list) or _skips_first(item)
-                        add(_function_ids(item, shared), class_skip or method_skip)
+        for _name, ids, skip in _tests(tree):
+            (skipped if skip else runs).update(ids)
     return runs, skipped - runs
 
 
