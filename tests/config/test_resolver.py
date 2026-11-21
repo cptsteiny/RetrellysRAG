@@ -313,3 +313,104 @@ def test_other_process_sees_change__CFG_007(data_home: Path) -> None:
     assert b.snapshot().get("data.tmp.max_age_hours") == 3
     a.write_user("data.tmp.max_age_hours", 4, actor="t")
     assert b.snapshot().get("data.tmp.max_age_hours") == 4
+
+
+# --- Review fixes (M0 review R2-F2, R3-F16) ------------------------------------------------------
+
+
+def test_running_process_keeps_default_of_unset_restrictive_key__CFG_118__D_070(
+    data_home: Path,
+) -> None:
+    # A valid file that never sets the key: its effective value is the default, false.
+    write_config(data_home, "[test]\nscalar = 7\n")
+    svc = _svc(data_home)
+    assert svc.snapshot().get("test.restrictive") is False
+    # The file breaks: the key is held at its last valid value, the default, not the held value.
+    write_config(data_home, "[test\nscalar = 7\n")
+    snap = svc.snapshot()
+    assert snap.held("test.restrictive") and snap.get("test.restrictive") is False
+    assert snap.get("test.scalar") == 5
+    # A process that starts with the broken file has no valid value: the held value (D-062).
+    fresh = _svc(data_home).snapshot()
+    assert fresh.held("test.restrictive") and fresh.get("test.restrictive") is True
+
+
+def test_last_valid_value_survives_invalid_then_broken__CFG_118__D_070(data_home: Path) -> None:
+    write_config(data_home, "[test]\nscalar = 7\n")
+    svc = _svc(data_home)
+    assert svc.snapshot().get("test.restrictive") is False
+    # An invalid value in a file that parses: still the last valid value, the default.
+    write_config(data_home, '[test]\nrestrictive = "no"\n')
+    snap = svc.snapshot()
+    assert snap.held("test.restrictive") and snap.get("test.restrictive") is False
+    write_config(data_home, "this is [ not toml")
+    assert svc.snapshot().get("test.restrictive") is False
+    # A valid explicit value replaces it, and is kept in turn.
+    write_config(data_home, "[test]\nrestrictive = true\n")
+    assert svc.snapshot().get("test.restrictive") is True
+    write_config(data_home, "this is [ not toml either")
+    assert svc.snapshot().get("test.restrictive") is True
+
+
+def test_key_never_valid_keeps_held_value__CFG_116__CFG_118(data_home: Path) -> None:
+    # At start the key's value is invalid: no valid value exists, so the held value applies,
+    # and it stays so while no load gives the key a valid value.
+    write_config(data_home, '[test]\nrestrictive = "no"\n')
+    svc = _svc(data_home)
+    assert svc.snapshot().get("test.restrictive") is True
+    write_config(data_home, '[test]\nrestrictive = "still no"\nscalar = 6\n')
+    assert svc.snapshot().get("test.restrictive") is True
+    write_config(data_home, "[test\n")
+    assert svc.snapshot().get("test.restrictive") is True
+    # Once a load leaves the key out, its default is the last valid value.
+    write_config(data_home, "[test]\nscalar = 6\n")
+    assert svc.snapshot().get("test.restrictive") is False
+    write_config(data_home, "[test\nbroken again\n")
+    assert svc.snapshot().get("test.restrictive") is False
+
+
+def _unreadable(monkeypatch: pytest.MonkeyPatch, path: Path, error: OSError) -> None:
+    """Make reading ``path`` raise ``error``, as a permission or sharing fault would."""
+    real = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if os.path.normcase(str(self)) == os.path.normcase(str(path)):
+            raise error
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+
+_UNREADABLE = [
+    PermissionError(13, "Permission denied"),
+    # Windows: a sharing violation (winerror 32) while an editor holds the file.
+    OSError(13, "The process cannot access the file", None, 32),
+]
+
+
+@pytest.mark.parametrize("error", _UNREADABLE, ids=["permission", "sharing-violation"])
+def test_unreadable_file_at_start_is_held__CFG_351__D_062(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    path = write_config(data_home, "[test]\nrestrictive = false\nscalar = 7\n")
+    _unreadable(monkeypatch, path, error)
+    svc = _svc(data_home)
+    snap = svc.snapshot()
+    assert snap.held("test.restrictive") and snap.get("test.restrictive") is True
+    assert snap.get("test.scalar") == 5
+    assert [n.code for n in svc.pending_notices()] == ["CFG_FILE_INVALID"]
+
+
+@pytest.mark.parametrize("error", _UNREADABLE, ids=["permission", "sharing-violation"])
+def test_unreadable_file_in_running_process_keeps_last_valid__CFG_351__CFG_118(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    write_config(data_home, "[test]\nscalar = 7\n")
+    svc = _svc(data_home)
+    assert svc.snapshot().get("test.restrictive") is False
+    path = write_config(data_home, "[test]\nscalar = 8\n# changed\n")
+    _unreadable(monkeypatch, path, error)
+    snap = svc.snapshot()
+    assert snap.held("test.restrictive") and snap.get("test.restrictive") is False
+    assert snap.get("test.scalar") == 5
+    assert [n.code for n in svc.pending_notices()] == ["CFG_FILE_INVALID"]

@@ -86,6 +86,7 @@ def test_input_schema_generated_from_table__API_011() -> None:
             "slug": {"type": "string"},
             "corpus": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"},
             "notice": {"type": "boolean", "default": False},
+            "ratio": {"type": "number", "minimum": 0, "maximum": 1},
         },
         "required": ["text"],
         "additionalProperties": False,

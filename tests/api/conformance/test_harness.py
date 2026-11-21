@@ -96,6 +96,7 @@ def test_schema_conformance__API_180(data_home: Path) -> None:
             "day": "2026-11-20",
             "slug": "good-slug",
             "notice": False,
+            "ratio": 0.5,
         }.items():
             failed, body, _ = await call(client, "t_echo", {"text": "x", "left": "l", param: value})
             assert not failed, (param, body)
@@ -105,8 +106,9 @@ def test_schema_conformance__API_180(data_home: Path) -> None:
         assert not failed and len(body["rows"]) == 5
         failed, body, _ = await call(client, "t_act", {"action": "put", "value": "v"})
         assert not failed and body["value"] == "v"
-        failed, body, _ = await call(client, "t_gate", {"target": "t", "dry_run": True})
-        assert not failed and body["done"] is False
+        for flag in ("dry_run", "estimate_only", "inspect_only"):
+            failed, body, _ = await call(client, "t_gate", {"target": "t", flag: True})
+            assert not failed and body["done"] is False, flag
         # An unknown parameter and a wrong type, for every tool.
         for name in listed:
             failed, body, _ = await call(client, name, {**_valid_params(name), "bogus": 1})

@@ -27,6 +27,7 @@ EXPECTED_INPUT_SCHEMAS: dict[str, dict] = {
             "slug": {"type": "string"},
             "corpus": {"type": "string", "pattern": _SLUG_PATTERN},
             "notice": {"type": "boolean", "default": False},
+            "ratio": {"type": "number", "minimum": 0, "maximum": 1},
         },
         "required": ["text"],
         "additionalProperties": False,
@@ -53,6 +54,8 @@ EXPECTED_INPUT_SCHEMAS: dict[str, dict] = {
         "properties": {
             "target": _STRING,
             "dry_run": {"type": "boolean", "default": False},
+            "estimate_only": {"type": "boolean"},
+            "inspect_only": {"type": "boolean"},
         },
         "required": ["target"],
         "additionalProperties": False,

@@ -204,9 +204,15 @@ class Engine:
 
     @staticmethod
     def _checked(tool: ToolSpec, result: object) -> dict:
-        """The handler's result as an object that serialises; the engine owns ``notices``."""
-        if not isinstance(result, dict) or "notices" in result:
-            raise TypeError("result is not an object, or sets the reserved field notices")
+        """The handler's result as an object that serialises. The engine owns the reserved
+        fields of API-031 and API-062: a handler sets none of them, except ``next_cursor`` in a
+        paged tool. ``approval`` comes only from the gate (MST-133, API-098); ``job_id``, ``job``
+        and ``content_notice`` get their engine path when job-starting tools and evidence arrive."""
+        if not isinstance(result, dict):
+            raise TypeError("result is not an object")
+        allowed = {"next_cursor"} if tool.paged else set()
+        if (RESERVED_FIELDS - allowed) & result.keys():
+            raise TypeError("result sets a reserved field")
         try:
             json.dumps(result, ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError) as exc:

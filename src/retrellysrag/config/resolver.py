@@ -5,14 +5,15 @@ immutable: a caller that reads configuration takes one per query or job step (CF
 Merging follows CFG-010 to CFG-014: a scalar or a list of the user layer replaces the
 default whole; a table merges per leaf; a derived default is computed when no layer holds
 a value. A restrictive key whose value cannot be read is held (CFG-116): it takes the
-value of the last valid user layer the process read (CFG-118, D-070) or, with none, its
-held value (CFG-112).
+effective value it had at the last valid user layer the process read, a stated value or the
+default (CFG-118, D-070 (1)), or, with none, its held value (CFG-112, D-062).
 """
 
 from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Literal
 
 from retrellysrag.config.keys import canonical_key, parse_key
@@ -20,7 +21,36 @@ from retrellysrag.config.registry import KeyRegistry, KeySpec, Layer
 from retrellysrag.config.userfile import LoadedLayer
 from retrellysrag.model.errors import make_error
 
-__all__ = ["ConfigSnapshot"]
+__all__ = ["ConfigSnapshot", "KeptValues"]
+
+
+@dataclass(frozen=True)
+class KeptValues:
+    """What the process last read validly for each key (CFG-118, D-070 (1)).
+
+    ``values`` holds the keys whose last valid value came from the user layer. Once a load has
+    succeeded (``loaded``), every other key's last valid value is its default, except the keys
+    in ``never_valid``, which had an invalid value at every load that succeeded. Before any
+    successful load nothing is kept and a held key takes its held value (CFG-112, D-062).
+    """
+
+    values: Mapping[str, object] = field(default_factory=dict)
+    loaded: bool = False
+    never_valid: frozenset[str] = frozenset()
+
+    def after_load(self, layer: LoadedLayer) -> KeptValues:
+        """The kept values after ``layer`` parsed: its valid values replace the kept ones, a
+        key absent from it is at its default, and an invalid key keeps what it had."""
+        if not layer.parse_ok:
+            return self
+        values = dict(layer.values)
+        never: set[str] = set()
+        for key in {i.key for i in layer.ignored if i.reason != "unknown"}:
+            if key in self.values:
+                values[key] = self.values[key]
+            elif not self.loaded or key in self.never_valid:
+                never.add(key)
+        return KeptValues(values, True, frozenset(never))
 
 
 class ConfigSnapshot:
@@ -30,11 +60,11 @@ class ConfigSnapshot:
         self,
         registry: KeyRegistry,
         user: LoadedLayer,
-        kept: Mapping[str, object] | None = None,
+        kept: KeptValues | None = None,
     ) -> None:
         self._registry = registry
         self._user = user
-        self._kept: Mapping[str, object] = kept or {}
+        self._kept = kept if kept is not None else KeptValues()
         self._invalid = frozenset(i.key for i in user.ignored if i.reason != "unknown")
 
     @property
@@ -65,11 +95,14 @@ class ConfigSnapshot:
 
     def _resolve(self, key: str) -> tuple[object, Layer | Literal["derived"]]:
         canonical, spec = self._spec(key)
-        if self._is_held(canonical, spec):
-            if canonical in self._kept:
-                return copy.deepcopy(self._kept[canonical]), "user"
+        held = self._is_held(canonical, spec)
+        if held and canonical in self._kept.values:
+            return copy.deepcopy(self._kept.values[canonical]), "user"
+        if held and (not self._kept.loaded or canonical in self._kept.never_valid):
             return copy.deepcopy(spec.held_value), "default"
         default, source = self._registry.default_for(canonical, self)
+        if held:  # the default was its last valid value
+            return copy.deepcopy(default), source
         if canonical in self._user.values:
             value = self._user.values[canonical]
             if spec.type == "table" and isinstance(default, dict) and isinstance(value, dict):

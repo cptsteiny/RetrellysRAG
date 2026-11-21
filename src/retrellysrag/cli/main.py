@@ -106,7 +106,7 @@ def main(
     with _debug_logging(err, bool(parsed.debug)):
         engine = Engine(catalog, settings, approvals=approvals)
         session = Session()
-        asker = confirmer if confirmer is not None else TerminalConfirmer(inp, out)
+        asker = confirmer if confirmer is not None else TerminalConfirmer(inp, out, err)
         outcome = engine.call(tool.name, params, CallContext(session, "cli", asker))
     return render_outcome(
         outcome,
@@ -125,4 +125,8 @@ def entry() -> None:
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")  # a Windows console is not UTF-8
     raise_open_file_limit()
-    sys.exit(main())
+    try:
+        code = main()
+    except KeyboardInterrupt:  # no traceback: it holds install paths (PLG-311)
+        code = 130  # the shell's code for an interrupt; at the approval prompt it is 3
+    sys.exit(code)

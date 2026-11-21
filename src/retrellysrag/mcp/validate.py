@@ -29,6 +29,7 @@ from retrellysrag.model.timefmt import parse_utc_text
 __all__ = ["check_owner_params", "validate_params", "validate_schema"]
 
 _MAX_NAME_IN_MESSAGE = 100
+_PATH_NAME = "named in detail.parameter"  # stands in for a name with a path separator
 _SLUG = re.compile(SLUG_PATTERN)
 _DATE = re.compile(r"\d{4}-\d\d-\d\d")
 
@@ -110,10 +111,15 @@ def _check(p: ParamSpec, value: object) -> object:
                 raise _Invalid(_expected(p))
             return number
     elif t == "number":
-        if (_is_int(value) or isinstance(value, float)) and math.isfinite(value):  # type: ignore[arg-type]
-            if not loose and not _in_range(p, value):  # type: ignore[arg-type]
-                raise _Invalid(_expected(p))
-            return value
+        if _is_int(value) or isinstance(value, float):
+            try:
+                finite = math.isfinite(float(value))  # type: ignore[arg-type]
+            except OverflowError:  # an integer beyond the range of a float
+                finite = False
+            if finite:
+                if not loose and not _in_range(p, value):  # type: ignore[arg-type]
+                    raise _Invalid(_expected(p))
+                return value
     elif t == "list":
         if isinstance(value, list):
             if not loose and len(value) > (p.max_items or DEFAULT_MAX_ITEMS):
@@ -209,7 +215,9 @@ def validate_schema(
         if key not in names:
             shown = str(key)
             shown = shown if len(shown) <= _MAX_NAME_IN_MESSAGE else shown[:100] + "..."
-            raise make_error("API_UNKNOWN_PARAMETER", detail={"parameter": shown}, parameter=shown)
+            # A name that holds a path separator stays out of the message (API-012, API-034).
+            named = _PATH_NAME if "/" in shown or "\\" in shown else shown
+            raise make_error("API_UNKNOWN_PARAMETER", detail={"parameter": shown}, parameter=named)
     given = {k: v for k, v in raw.items() if v is not None}
 
     values: dict[str, object] = {}

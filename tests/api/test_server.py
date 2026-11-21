@@ -160,3 +160,47 @@ def test_production_server_answers_tools_list_with_empty_catalog__API_111(
     assert (
         asyncio.run(_list_over_stdio("retrellysrag.mcp", data_home, "--toolsets", "query")) == set()
     )
+
+
+# --- Review fixes (M0 review R2-F4, R2-F5) -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--bogus", "/Users/someone/Private Notes/query about salaries"],
+        ["--data-hme", "/Users/someone/Private/notes"],
+        ["/Users/someone/Private/notes"],
+        ["--toolsets"],
+    ],
+)
+def test_usage_error_does_not_echo_the_command_line__API_034__PLG_311(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(argv, env={}) == 2
+    out = capsys.readouterr()
+    assert out.out == "" and "PLG_USAGE" in out.err
+    assert "someone" not in out.err and "Private" not in out.err and "salaries" not in out.err
+
+
+def test_tool_not_enabled_names_the_toolset_that_enables_it__API_112__D_072(
+    data_home: Path,
+) -> None:
+    engine = make_engine(data_home)
+
+    async def script(client: Client) -> None:
+        failed, body, _ = await call(client, "t_work", {})
+        assert failed and body["error"]["code"] == "API_TOOL_NOT_ENABLED"
+        assert "`work`" in body["error"]["hint"] and "`admin`" not in body["error"]["hint"]
+        failed, body, _ = await call(client, "t_act", {"action": "get"})
+        assert failed and body["error"]["code"] == "API_TOOL_NOT_ENABLED"
+        assert "`admin`" in body["error"]["hint"] and "`work`" not in body["error"]["hint"]
+
+    scripted(engine, {"query"}, script, session=Session())
+
+
+def test_abbreviated_flag_is_a_usage_error__API_111(capsys: pytest.CaptureFixture[str]) -> None:
+    # `--data-hom` must not be read as `--data-home`: only the flags spec 11 names are accepted.
+    assert main(["--data-hom", "x"], env={}) == 2
+    out = capsys.readouterr()
+    assert out.out == "" and "PLG_USAGE" in out.err

@@ -295,3 +295,48 @@ def test_owner_checked_parameters__API_018() -> None:
     # A wrong JSON type is still a schema error.
     err = _fail("t_echo", {"text": "x", "left": "l", "slug": 5})
     assert (err.code, err.detail["parameter"]) == ("API_INVALID_PARAMETER", "slug")
+
+
+# --- Review fixes (M0 review R2-F3, R3-F14) -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["/home/someone/secret.txt", "C:\\Users\\someone\\notes.txt", "a/b", "a\\b"],
+)
+def test_unknown_parameter_with_path_separator_only_in_detail__API_012__API_034(
+    name: str,
+) -> None:
+    err = _fail("t_echo", {"text": "x", "left": "l", name: 1})
+    assert err.code == "API_UNKNOWN_PARAMETER"
+    assert err.detail["parameter"] == name
+    assert "/" not in err.message and "\\" not in err.message
+    assert "someone" not in err.message and "secret" not in err.message
+
+
+@pytest.mark.parametrize("value", [10**400, -(10**400), 10**309], ids=["e400", "-e400", "e309"])
+def test_huge_integer_for_a_number_is_invalid_parameter__API_013(value: int) -> None:
+    err = _fail("t_echo", {"text": "x", "left": "l", "ratio": value})
+    assert err.code == "API_INVALID_PARAMETER"
+    assert err.detail == {"parameter": "ratio", "expected": "a number from 0 to 1"}
+
+
+def test_number_parameter_accepts_int_and_float_in_range__API_013() -> None:
+    tool = _tool("t_echo")
+    for value in (0, 1, 0.5):
+        assert (
+            validate_params(tool, {"text": "x", "left": "l", "ratio": value}, None)["ratio"]
+            == value
+        )
+    for bad in (1.5, -0.1, float("inf"), float("nan"), "0.5", True):
+        assert _fail("t_echo", {"text": "x", "left": "l", "ratio": bad}).code == (
+            "API_INVALID_PARAMETER"
+        ), bad
+
+
+def test_huge_integer_for_an_unbounded_number_is_invalid__API_013() -> None:
+    tool = ToolSpec("t_num", "query", "tests", (ParamSpec("x", "number", "no"),), lambda p, c: {})
+    with pytest.raises(RagError) as exc:
+        validate_params(tool, {"x": 10**400}, None)
+    assert exc.value.code == "API_INVALID_PARAMETER"
+    assert validate_params(tool, {"x": 10**20}, None)["x"] == 10**20

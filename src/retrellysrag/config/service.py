@@ -30,7 +30,7 @@ from tomlkit.exceptions import TOMLKitError
 
 from retrellysrag.config.keys import canonical_key, parse_key
 from retrellysrag.config.registry import KeyRegistry, KeySpec, Layer
-from retrellysrag.config.resolver import ConfigSnapshot
+from retrellysrag.config.resolver import ConfigSnapshot, KeptValues
 from retrellysrag.config.userfile import BOM, EMPTY, LoadedLayer, load_user_file, parse_user_bytes
 from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.notices import Notice, NoticeLog, make_notice
@@ -108,7 +108,7 @@ class ConfigService:
         self._mutex = threading.Lock()
         self._sig: object = None
         self._snapshot: ConfigSnapshot | None = None
-        self._kept: Mapping[str, object] = {}
+        self._kept = KeptValues()
         self._pending: list[Notice] = []
 
     # --- Reading ----------------------------------------------------------------------------
@@ -142,11 +142,7 @@ class ConfigService:
             if self._path is None
             else load_user_file(self._path, self._registry, wrong_layer_keys=self._wrong_layer)
         )
-        if layer.parse_ok:
-            kept = dict(layer.values)
-            invalid = {i.key for i in layer.ignored if i.reason != "unknown"}
-            kept.update({k: v for k, v in self._kept.items() if k in invalid})
-            self._kept = kept
+        self._kept = self._kept.after_load(layer)  # CFG-118, D-070 (1)
         snap = ConfigSnapshot(self._registry, layer, self._kept)
         self._snapshot, self._sig = snap, sig
         self._log_and_notify(layer)
@@ -214,7 +210,9 @@ class ConfigService:
             owner = _CLI_ONLY[spec.klass]
         elif spec.klass in _NEVER_HERE and not (spec.klass == "P" and unset and actor == "cli"):
             owner = _NEVER_HERE[spec.klass]
-        elif "user" not in spec.layers:
+        elif "user" not in spec.layers or shown in self._wrong_layer:
+            # A key this file may not hold, such as `data.home` in a redirected data home,
+            # would be ignored at every load (CFG-053), so it is not written (CFG-251).
             reason = "layer"
             owner = ""
         if owner is None:

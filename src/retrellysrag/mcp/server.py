@@ -84,6 +84,11 @@ def build_server(engine: Engine, toolsets: frozenset[str], session: Session) -> 
             raise MCPError(types.INVALID_PARAMS, "Unknown tool")  # API-035
         if name not in enabled:
             error = make_error("API_TOOL_NOT_ENABLED", tool=name)
+            # The toolset that enables this tool: `work` tools are not enabled by `admin` (D-072).
+            error.hint = (
+                f"Enable the `{tool.toolset}` toolset in the agent's server configuration, "
+                "or use the CLI"
+            )
             return _result(*outcome_to_wire(Outcome(False, None, error, ()), session))
         outcome = engine.call(name, params.arguments, context)
         return _result(*outcome_to_wire(outcome, session))
@@ -105,14 +110,16 @@ class _UsageParser(argparse.ArgumentParser):
     """An argument parser whose errors are ``UsageError`` (exit 2 with ``PLG_USAGE``)."""
 
     def error(self, message: str) -> None:  # type: ignore[override]
-        raise UsageError(detail={"argument": message[:200]})
+        # The argparse message can hold what the host passed (a path), so it is not carried:
+        # the usage line is (API-034, PLG-311; as `cli.parser.CliParser.error`).
+        raise UsageError(detail={"usage": " ".join(self.format_usage().split())})
 
     def exit(self, status: int = 0, message: str | None = None) -> None:  # type: ignore[override]
         raise SystemExit(status)
 
 
 def _parse(argv: Sequence[str]) -> dict[str, object]:
-    parser = _UsageParser(prog="python -m retrellysrag.mcp", add_help=True)
+    parser = _UsageParser(prog="python -m retrellysrag.mcp", add_help=True, allow_abbrev=False)
     parser.add_argument("--toolsets", default=None, help="query, admin, work (comma separated)")
     parser.add_argument("--data-home", dest="data_home", default=None)
     return {k: v for k, v in vars(parser.parse_args(list(argv))).items() if v is not None}

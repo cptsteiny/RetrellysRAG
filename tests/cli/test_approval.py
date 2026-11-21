@@ -7,6 +7,7 @@ The pseudo-terminal tests start ``tests.support.cli_entry`` under a pseudo-termi
 from __future__ import annotations
 
 import io
+import json
 import os
 import queue
 import sqlite3
@@ -300,10 +301,168 @@ def test_available_needs_both_streams_to_be_terminals__PLG_313() -> None:
 def test_only_y_or_yes_approves__PLG_313(
     monkeypatch: pytest.MonkeyPatch, answer: str, expected: bool
 ) -> None:
-    # No controlling terminal is assumed: the confirmer falls back to its own streams.
+    # No controlling terminal is assumed: the confirmer reads standard input and shows the
+    # screen and the prompt on standard error, never on standard output (PLG-310).
     monkeypatch.setattr("retrellysrag.cli.terminal._open_device", lambda: None)
     stdin = _Stream(answer, tty=True)
     stdout = _Stream(tty=True)
-    assert TerminalConfirmer(stdin, stdout).confirm("THE SCREEN") is expected
-    assert "THE SCREEN" in stdout.getvalue()
-    assert PROMPT in stdout.getvalue()
+    stderr = _Stream(tty=True)
+    assert TerminalConfirmer(stdin, stdout, stderr).confirm("THE SCREEN") is expected
+    assert "THE SCREEN" in stderr.getvalue()
+    assert PROMPT in stderr.getvalue()
+    assert stdout.getvalue() == ""
+
+
+# --- Review fixes (M0 review R2-F1, R2-F8, R2-F9, R3-F10) -----------------------------------------
+
+
+class _Device:
+    """A fake terminal device: ``reader`` answers, ``writer`` collects what the person sees."""
+
+    def __init__(self, answer: str = "y\n", *, raises: type[BaseException] | None = None) -> None:
+        self.reader = _Stream(answer, tty=True)
+        self.writer = _Stream(tty=True)
+        self.writer.close = lambda: None  # type: ignore[method-assign]  # keep it readable
+        self.reader.close = lambda: None  # type: ignore[method-assign]
+        if raises is not None:
+
+            def readline(*_args: object) -> str:
+                raise raises()
+
+            self.reader.readline = readline  # type: ignore[method-assign]
+
+    def open(self) -> tuple[_Stream, _Stream]:
+        return self.reader, self.writer
+
+
+def _run_at_fake_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    data_home: Path,
+    device: _Device | None,
+    stdin_text: str = "",
+) -> tuple[int, str, str]:
+    from retrellysrag.cli.main import main
+    from tests.support.fixture_tools import FIXTURE_COMMANDS
+
+    monkeypatch.setattr(
+        "retrellysrag.cli.terminal._open_device", device.open if device else (lambda: None)
+    )
+    out, err = _Stream(tty=True), _Stream(tty=True)
+    code = main(
+        argv,
+        catalog=FIXTURE_CATALOG,
+        commands=FIXTURE_COMMANDS,
+        env={"RETRELLYSRAG_HOME": str(data_home)},
+        stdin=_Stream(stdin_text, tty=True),
+        stdout=out,
+        stderr=err,
+    )
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_json_at_terminal_writes_one_object__PLG_310__PLG_313(
+    monkeypatch: pytest.MonkeyPatch, data_home: Path
+) -> None:
+    device = _Device("y\n")
+    code, out, _err = _run_at_fake_terminal(
+        monkeypatch, ["--json", "test", "gate", "t1"], data_home, device
+    )
+    assert code == 0
+    assert json.loads(out) == {"target": "t1", "done": True, "notices": []}
+    assert FIRST_LINE not in out and PROMPT not in out
+    # The person who answers sees the screen, then the prompt, on the same device (SEC-194).
+    seen = device.writer.getvalue()
+    assert seen.index(FIRST_LINE) < seen.index("Write the marker for t1") < seen.index(PROMPT)
+
+
+def test_screen_never_goes_to_standard_output__PLG_310__PLG_313(
+    monkeypatch: pytest.MonkeyPatch, data_home: Path
+) -> None:
+    device = _Device("n\n")
+    code, out, err = _run_at_fake_terminal(monkeypatch, ["test", "gate", "t1n"], data_home, device)
+    assert code == 3 and "OPS_CONSENT_DECLINED" in err
+    assert out == "" and FIRST_LINE in device.writer.getvalue()
+    # No device opens: the answer is read from standard input, and the screen and the prompt go
+    # to standard error, never to standard output.
+    code, out, err = _run_at_fake_terminal(
+        monkeypatch, ["--json", "test", "gate", "t1f"], data_home, None, "y\n"
+    )
+    assert code == 0
+    assert json.loads(out) == {"target": "t1f", "done": True, "notices": []}
+    assert err.index(FIRST_LINE) < err.index(PROMPT)
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, EOFError])
+@pytest.mark.parametrize("with_device", [True, False], ids=["device", "streams"])
+def test_interrupt_or_eof_at_prompt_declines__PLG_300__PLG_313(
+    monkeypatch: pytest.MonkeyPatch,
+    data_home: Path,
+    interrupt: type[BaseException],
+    with_device: bool,
+) -> None:
+    target = f"t9{interrupt.__name__}{with_device}"
+    device = _Device(raises=interrupt)
+    if not with_device:
+        # The fallback reads standard input; make it raise as the device would.
+        monkeypatch.setattr(_Stream, "readline", device.reader.readline, raising=False)
+    code, out, err = _run_at_fake_terminal(
+        monkeypatch, ["test", "gate", target], data_home, device if with_device else None
+    )
+    assert code == 3
+    assert "error OPS_CONSENT_DECLINED:" in err and "Traceback" not in err + out
+    assert not _done_file(data_home, target).exists()
+    assert _pending_rows(data_home) == []
+
+
+def test_interrupt_outside_the_prompt_prints_no_traceback__PLG_311(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from retrellysrag.cli import main as cli_main
+
+    def interrupted(*_args: object, **_kwargs: object) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli_main, "main", interrupted)
+    with pytest.raises(SystemExit) as stop:
+        cli_main.entry()
+    assert stop.value.code == 130
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err
+
+
+def test_null_device_is_not_a_terminal__PLG_313__SEC_197() -> None:
+    # On Windows the C runtime may call NUL a terminal; it must not count as one (R2-F9).
+    with (
+        open(os.devnull, encoding="utf-8") as stdin,
+        open(os.devnull, "w", encoding="utf-8") as out,
+    ):
+        assert TerminalConfirmer(stdin, out, out).available() is False
+
+
+def test_windows_needs_a_console_handle__PLG_313__SEC_197(monkeypatch: pytest.MonkeyPatch) -> None:
+    from retrellysrag.cli import terminal
+
+    class _FdStream(_Stream):
+        def fileno(self) -> int:
+            return 0
+
+    monkeypatch.setattr(terminal, "_WINDOWS", True)
+    monkeypatch.setattr(terminal, "_is_console", lambda fd: False)  # NUL: no console mode
+    assert not TerminalConfirmer(_FdStream(tty=True), _FdStream(tty=True)).available()
+    monkeypatch.setattr(terminal, "_is_console", lambda fd: True)  # a console
+    assert TerminalConfirmer(_FdStream(tty=True), _FdStream(tty=True)).available()
+    # A stream with no descriptor is trusted on its own answer.
+    monkeypatch.setattr(terminal, "_is_console", lambda fd: False)
+    assert TerminalConfirmer(_Stream(tty=True), _Stream(tty=True)).available()
+
+
+@pytest.mark.parametrize("flag", ["--dry-run", "--estimate-only", "--inspect-only"])
+def test_dry_flags_ask_nothing_at_a_terminal__PLG_313__API_097(data_home: Path, flag: str) -> None:
+    target = "t3" + flag.strip("-").replace("-", "")
+    child = PtyChild(["test", "gate", target, flag], data_home)
+    assert child.finish() == 0, child.output
+    assert "Approve?" not in child.output and FIRST_LINE not in child.output
+    assert '"done": false' in child.output
+    assert _pending_rows(data_home) == []
+    assert not _done_file(data_home, target).exists()

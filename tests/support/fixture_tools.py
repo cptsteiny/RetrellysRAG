@@ -63,9 +63,12 @@ def _act(params: dict, ctx: object) -> dict:
     return {"action": params["action"], "value": params.get("value")}
 
 
+_DRY_FLAGS = ("dry_run", "estimate_only", "inspect_only")  # API-097
+
+
 def _gate(params: dict, ctx: object) -> dict:
     done = False
-    if not params.get("dry_run"):
+    if not any(params.get(flag) for flag in _DRY_FLAGS):
         data_home = ctx.engine.settings.data_home  # type: ignore[attr-defined]
         folder = Path(data_home) / "tmp"
         folder.mkdir(parents=True, exist_ok=True)
@@ -116,6 +119,7 @@ _ECHO = ToolSpec(
         ParamSpec("slug", "string", "no", owner_code="COR_ID_INVALID", owner_check=_slug_ok),
         ParamSpec("corpus", "corpus_ref", "no"),
         ParamSpec("notice", "boolean", "no", default=False),
+        ParamSpec("ratio", "number", "no", minimum=0, maximum=1),
     ),
     _echo,
     read_only=True,
@@ -164,6 +168,9 @@ _GATE = ToolSpec(
     (
         ParamSpec("target", "string", "yes"),
         ParamSpec("dry_run", "boolean", "no", default=False),
+        # No default: a call that leaves them out keeps the parameters other tests compare.
+        ParamSpec("estimate_only", "boolean", "no"),
+        ParamSpec("inspect_only", "boolean", "no"),
     ),
     _gate,
     gate="every_call",

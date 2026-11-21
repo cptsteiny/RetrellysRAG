@@ -285,3 +285,33 @@ def test_file_writes_conformance__CFG_911(data_home: Path) -> None:
     assert fresh.get("data.tmp.max_age_hours") == 6
     assert "# keep me" in path.read_text(encoding="utf-8")
     assert os.path.exists(data_home / "config.toml.lock")
+
+
+# --- Review fixes (M0 review R2-F6, R3-F17) ------------------------------------------------------
+
+_SECRET_NAME = re.compile(r"token|secret|password|passphrase|api_?key|credential", re.IGNORECASE)
+
+
+def test_no_key_can_hold_a_credential_value__CFG_032() -> None:
+    from retrellysrag.config.registry import default_registry
+
+    # M0 has no reference type for a credential (`credential_ref` arrives with MOD-040), so no
+    # key whose name says it holds a credential may exist in either registry.
+    for registry in (default_registry(), config_test_registry()):
+        named = [s.key for s in registry.keys() if _SECRET_NAME.search(s.key)]
+        assert named == []
+
+
+def test_data_home_not_writable_in_redirected_home__CFG_053__CFG_251(data_home: Path) -> None:
+    svc = _svc(data_home, wrong_layer_keys={"data.home"})
+    for write in (
+        lambda: svc.write_user("data.home", "elsewhere", actor="cli"),
+        lambda: svc.unset_user("data.home", actor="cli"),
+    ):
+        with pytest.raises(RagError) as exc:
+            write()
+        assert exc.value.code == "CFG_KEY_NOT_WRITABLE"
+        assert exc.value.detail == {"reason": "layer"}
+    assert not (data_home / "config.toml").exists()
+    # At the default location (no wrong-layer keys) the CLI may write it.
+    assert _svc(data_home).write_user("data.home", "elsewhere", actor="cli").new == "elsewhere"

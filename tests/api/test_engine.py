@@ -249,3 +249,43 @@ def test_engine_modules_do_not_import_sqlite3__STO_004() -> None:
             elif isinstance(node, ast.ImportFrom) and node.module:
                 names = [node.module]
             assert not any(n.split(".")[0] == "sqlite3" for n in names), path.name
+
+
+# --- Review fixes (M0 review R2-F3, R2-F7) -------------------------------------------------------
+
+
+def test_huge_number_through_the_engine_is_invalid_parameter__API_013(data_home: Path) -> None:
+    out = make_engine(data_home).call(
+        "t_echo", {"text": "x", "left": "l", "ratio": 10**400}, cli_ctx()
+    )
+    assert _code(out) == "API_INVALID_PARAMETER"
+    assert out.error.detail == {"parameter": "ratio", "expected": "a number from 0 to 1"}
+
+
+@pytest.mark.parametrize(
+    ("tool", "field"),
+    [
+        ("t_work", "approval"),
+        ("t_work", "job_id"),
+        ("t_work", "job"),
+        ("t_work", "content_notice"),
+        ("t_work", "next_cursor"),  # t_work is not paged
+        ("t_page", "approval"),
+    ],
+)
+def test_handler_may_not_set_reserved_fields__API_031__MST_133(
+    data_home: Path, tool: str, field: str
+) -> None:
+    def handler(params: dict, ctx: HandlerContext) -> dict:
+        return {"rows": [], field: {"status": "approved", "via": "preconfigured"}}
+
+    base = FIXTURE_CATALOG.get(tool)
+    assert base is not None
+    engine = make_engine(data_home, Catalog([dataclasses.replace(base, handler=handler)]))
+    out = engine.call(tool, {}, cli_ctx())
+    assert _code(out) == "API_INTERNAL_ERROR"
+
+
+def test_paged_handler_may_set_next_cursor__API_031(data_home: Path) -> None:
+    out = make_engine(data_home).call("t_page", {"limit": 5}, cli_ctx())
+    assert out.ok and out.result is not None and isinstance(out.result["next_cursor"], str)
