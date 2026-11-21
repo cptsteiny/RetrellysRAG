@@ -313,6 +313,10 @@ class Ignore:
         return today <= self.expires
 
 
+# The longest an [advisory_ignore] entry may stand before it is reviewed again [CAL].
+IGNORE_MAX_DAYS = 365
+
+
 def load_ignores(path: Path | None = None) -> dict[str, Ignore]:
     """The `[advisory_ignore]` table of the policy, keyed by advisory id.
 
@@ -324,11 +328,21 @@ def load_ignores(path: Path | None = None) -> dict[str, Ignore]:
     ignores = {}
     for vuln_id, entry in raw.items():
         where = f"advisory_ignore.{vuln_id}"
+        reviewed = policy_date(entry.get("reviewed"), where, "reviewed")
+        expires = policy_date(entry.get("expires"), where, "expires")
+        # An entry is reviewed already and expires after its review, within the review's
+        # lifetime (review strict-F3).
+        if reviewed > datetime.date.today():
+            raise PolicyError(f"{where}: reviewed is in the future")
+        if not reviewed < expires <= reviewed + datetime.timedelta(days=IGNORE_MAX_DAYS):
+            raise PolicyError(
+                f"{where}: expires must fall after reviewed and within {IGNORE_MAX_DAYS} days of it"
+            )
         ignores[vuln_id] = Ignore(
             package=normalize_name(policy_text(entry, where, "package")),
             reason=policy_text(entry, where, "reason"),
-            reviewed=policy_date(entry.get("reviewed"), where, "reviewed"),
-            expires=policy_date(entry.get("expires"), where, "expires"),
+            reviewed=reviewed,
+            expires=expires,
         )
     return ignores
 

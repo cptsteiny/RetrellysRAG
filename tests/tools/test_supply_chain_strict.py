@@ -101,11 +101,13 @@ def _write_policy(path: Path, ignores: str = "") -> Path:
     return path
 
 
-def _ignore(vuln_id="PYSEC-demo-1", package="demo-pkg", expires="2027-01-31") -> str:
+def _ignore(
+    vuln_id="PYSEC-demo-1", package="demo-pkg", expires="2027-01-31", reviewed="2026-11-21"
+) -> str:
     return (
         f'[advisory_ignore."{vuln_id}"]\npackage = "{package}"\n'
         'reason = "only reachable through a code path this project never runs"\n'
-        f"reviewed = 2026-11-21\nexpires = {expires}\n"
+        f"reviewed = {reviewed}\nexpires = {expires}\n"
     )
 
 
@@ -150,13 +152,17 @@ def test_reviewed_ignore_lets_an_unscored_advisory_pass__SEC_304(tmp_path, capsy
 
 def test_expired_ignore_no_longer_applies__SEC_304(tmp_path, capsys):
     lock = _write_lock(tmp_path / "uv.lock")
-    expired = _write_policy(tmp_path / "p.toml", _ignore(expires="2026-11-20"))
+    expired = _write_policy(
+        tmp_path / "p.toml", _ignore(expires="2026-11-20", reviewed="2026-06-01")
+    )
     argv = ["--lock", str(lock), "--policy", str(expired)]
     assert advisory_audit.main(argv, fetch=_fetch(_vuln()), today=TODAY) == 1
     out = capsys.readouterr().out
     assert "FAIL" in out and "expired" in out
     # the last day named is still inside the entry
-    last_day = _write_policy(tmp_path / "q.toml", _ignore(expires="2026-11-21"))
+    last_day = _write_policy(
+        tmp_path / "q.toml", _ignore(expires="2026-11-21", reviewed="2026-06-01")
+    )
     argv = ["--lock", str(lock), "--policy", str(last_day)]
     assert advisory_audit.main(argv, fetch=_fetch(_vuln()), today=TODAY) == 0
 
@@ -583,3 +589,65 @@ def test_readme_names_plg_168_and_the_new_lists__SEC_300__PLG_168():
     assert "PLG-168" in text
     for needle in ("[advisory_ignore]", "[licence_unscanned]", "expires", "reviewed"):
         assert needle in text
+
+
+# --- review strict-F1 to F3 (coordinator, 2026-11-21) -------------------------------------------
+
+
+def test_runtime_lock_reach_does_not_count_as_ci_installed__SEC_301(tmp_path):
+    # strict-F1: CI installs only the first (root) lock; a package that only the runtime lock
+    # names is installed by no CI system and needs a reviewed entry.
+    root = tmp_path / "root.lock"
+    root.write_text(
+        'version = 1\n[[package]]\nname = "root"\nversion = "0"\nsource = { virtual = "." }\n'
+        'dependencies = [{ name = "a" }]\n\n' + _pkg("a"),
+        encoding="utf-8",
+    )
+    runtime = tmp_path / "runtime.lock"
+    runtime.write_text(
+        'version = 1\n[[package]]\nname = "rt"\nversion = "0"\nsource = { virtual = "." }\n'
+        'dependencies = [{ name = "a" }, { name = "only-runtime" }]\n\n'
+        + _pkg("a")
+        + _pkg("only-runtime"),
+        encoding="utf-8",
+    )
+    names, _ = licence_scan.installed_by_no_ci_system([root, runtime])
+    assert "only-runtime" in names and "a" not in names
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Eclipse Public License 2.0",
+        "EPL-2.0",
+        "EUPL-1.2",
+        "European Union Public Licence",
+        "CDDL-1.0",
+        "Elastic License 2.0",
+        "Creative Commons Attribution-NonCommercial",
+        "Artistic License 2.0",
+    ],
+)
+def test_more_licence_families_contradict_an_mit_classifier__SEC_301(policy, text):
+    # strict-F2: texts outside the first family list were not compared.
+    verdict = licence_scan.evaluate(None, [MIT_CLASSIFIER], "foo", policy, licence_text=text)
+    assert verdict.ok is False and verdict.reason.startswith("unknown")
+
+
+@pytest.mark.parametrize(
+    ("reviewed", "expires"),
+    [
+        ("2026-11-21", "2026-11-20"),  # expires before it was reviewed
+        ("2999-01-01", "2999-02-01"),  # reviewed in the future
+        ("2026-11-21", "9999-12-31"),  # never really expires
+    ],
+)
+def test_ignore_entry_dates_are_checked__SEC_304(tmp_path, reviewed, expires):
+    # strict-F3: an entry must be reviewed already and expire within a year of its review.
+    policy = _write_policy(
+        tmp_path / "policy.toml",
+        '[advisory_ignore."PYSEC-demo-1"]\npackage = "demo-pkg"\nreason = "r"\n'
+        f"reviewed = {reviewed}\nexpires = {expires}\n",
+    )
+    with pytest.raises(advisory_audit.PolicyError):
+        advisory_audit.load_ignores(policy)

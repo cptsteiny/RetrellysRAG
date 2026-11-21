@@ -262,6 +262,12 @@ _FAMILIES: dict[str, re.Pattern[str]] = {
     "cc0": re.compile(r"\bCC0\b"),
     "proprietary": re.compile(r"proprietary|non-?commercial|commercial use", re.I),
     "source-available": re.compile(r"\bSSPL\b|\bBUSL\b|Business Source|Commons Clause", re.I),
+    "epl": re.compile(r"\bEPL\b|Eclipse Public", re.I),
+    "eupl": re.compile(r"\bEUPL\b|European Union Public", re.I),
+    "cddl": re.compile(r"\bCDDL\b|Common Development and Distribution", re.I),
+    "elastic": re.compile(r"Elastic License|\bELv?2\b", re.I),
+    "creative-commons": re.compile(r"Creative Commons|\bCC[- ]BY", re.I),
+    "artistic": re.compile(r"\bArtistic\b", re.I),
 }
 
 
@@ -409,18 +415,21 @@ def locked_names(lock_path: Path) -> list[str]:
 def installed_by_no_ci_system(lock_paths: Sequence[Path]) -> tuple[list[str], list[str]]:
     """`(names, unreadable markers)`: locked registry packages that no CI system installs.
 
-    A package counts as installed when any lock reaches it on any CI system (`_sc_markers`).
+    A package counts as installed when the FIRST lock (the project CI syncs) reaches it on any CI
+    system (`_sc_markers`). Other locks, such as the plugin's runtime lock, which no CI test job
+    installs, add the packages they name but reach nothing (review strict-F1).
     """
     reached: set[str] = set()
     unreadable: list[str] = []
     locked: set[str] = set()
-    for path in lock_paths:
+    for index, path in enumerate(lock_paths):
         if not path.exists():
             continue
         lock = load_toml(path)
-        names, bad = ci_installed(lock)
-        reached |= names
-        unreadable += [m for m in bad if m not in unreadable]
+        if index == 0:
+            names, bad = ci_installed(lock)
+            reached |= names
+            unreadable += [m for m in bad if m not in unreadable]
         locked |= {normalize_name(p["name"]) for p in registry_packages(lock)}
     return sorted(locked - reached), unreadable
 
