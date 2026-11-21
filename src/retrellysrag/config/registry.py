@@ -28,6 +28,7 @@ __all__ = [
     "CONFLICT_TYPES",
     "ROLES",
     "SWITCHES",
+    "CrossKeyRule",
     "Derived",
     "EffectiveView",
     "KeyRegistry",
@@ -121,6 +122,22 @@ class Derived:
     compute: Callable[[ResolveContext], object]
 
 
+@dataclass(frozen=True, eq=False)
+class CrossKeyRule:
+    """A rule of an owner over several keys, checked on effective values (CFG-103).
+
+    ``holds`` is true when the values satisfy the rule; ``expected`` states the relation (for
+    ``detail.expected``). The spec of every key in ``keys`` carries the same rule object. A
+    write that breaks the rule is refused; at load, when a layer's effective values break it,
+    every key of the rule that layer sets is ignored (CFG-103, CFG-110).
+    """
+
+    keys: tuple[str, ...]
+    holds: Callable[[EffectiveView], bool]
+    expected: str
+    owner: str
+
+
 @dataclass(frozen=True)
 class KeySpec:
     """What the registry records per key or key pattern (CFG-100)."""
@@ -141,11 +158,15 @@ class KeySpec:
     restrictive: bool = False
     held_value: object | None = None
     validator: Callable[[object, EffectiveView], str | None] | None = None
+    rules: tuple[CrossKeyRule, ...] = ()
     owner: str = ""  # the requirement or spec section that names the key
 
     def __post_init__(self) -> None:
         if "default" not in self.layers:
             raise ValueError(f"{self.key}: layers must include 'default'")
+        for rule in self.rules:
+            if self.key not in rule.keys:
+                raise ValueError(f"{self.key}: carries a cross-key rule that does not name it")
         if self.type == "enum" and not self.enum:
             raise ValueError(f"{self.key}: an enum key needs its values")
         if self.restrictive and self.held_value is None:
@@ -248,6 +269,16 @@ class KeyRegistry:
                 raise ValueError(f"duplicate key {spec.key!r}")
             seen.add(spec.key)
             self._specs.append(spec)
+        self._rules: list[CrossKeyRule] = []
+        for spec in self._specs:
+            for rule in spec.rules:
+                if any(rule is have for have in self._rules):
+                    continue
+                for name in rule.keys:
+                    other = self.lookup(name)
+                    if other is None or not any(r is rule for r in other.rules):
+                        raise ValueError(f"{spec.key}: rule key {name!r} does not carry the rule")
+                self._rules.append(rule)
         for spec in self._specs:
             if not isinstance(spec.default, Derived):
                 try:
@@ -259,6 +290,10 @@ class KeyRegistry:
 
     def keys(self) -> list[KeySpec]:
         return list(self._specs)
+
+    def rules(self) -> list[CrossKeyRule]:
+        """The cross-key rules of the keys, each once (CFG-103)."""
+        return list(self._rules)
 
     def lookup(self, key: str) -> KeySpec | None:
         """The spec of ``key`` (text in TOML key syntax), matching patterns; ``None`` for an
@@ -298,14 +333,21 @@ class KeyRegistry:
         return spec.default, "default"
 
     def validate(
-        self, key: str, value: object, layer: Layer, view: EffectiveView | None = None
+        self,
+        key: str,
+        value: object,
+        layer: Layer,
+        view: EffectiveView | None = None,
+        *,
+        cross_key: bool = True,
     ) -> object:
         """Check a write of ``value`` to ``key`` in ``layer`` and return the normalized value.
 
-        ``view`` gives the effective values of the other keys for the cross-key rule of
-        CFG-103; the registry's defaults stand in when it is ``None``. Raises ``RagError``
-        ``CFG_KEY_UNKNOWN``, ``CFG_KEY_NOT_WRITABLE`` or ``CFG_VALUE_INVALID`` (CFG-121).
-        Nothing is stored.
+        ``view`` gives the effective values of the other keys for the cross-key rules of
+        CFG-103; the registry's defaults stand in when it is ``None``. ``cross_key=False`` skips
+        the ``CrossKeyRule`` checks, for a load, which applies them to the layer as a whole.
+        Raises ``RagError`` ``CFG_KEY_UNKNOWN``, ``CFG_KEY_NOT_WRITABLE`` or
+        ``CFG_VALUE_INVALID`` (CFG-121). Nothing is stored.
         """
         try:
             segments = parse_key(key)
@@ -344,7 +386,29 @@ class KeyRegistry:
             problem = spec.validator(normalized, overlay)
             if problem:
                 raise invalid(problem)
+        if cross_key:
+            for rule in spec.rules:
+                if not rule.holds(_Overlay(view or _DefaultsView(self), segments, normalized)):
+                    raise invalid(rule.expected)
         return normalized
+
+    def check_rules(self, key: str, value: object, view: EffectiveView | None = None) -> None:
+        """Check only the cross-key rules of ``key`` taking ``value`` (CFG-103).
+
+        For an unset, whose key falls to the layer below: every writer validates (CFG-120).
+        Raises ``CFG_VALUE_INVALID`` when a rule breaks; nothing is stored.
+        """
+        segments = parse_key(key)
+        spec = self._lookup_segments(segments)
+        if spec is None:
+            return
+        for rule in spec.rules:
+            if not rule.holds(_Overlay(view or _DefaultsView(self), segments, value)):
+                raise make_error(
+                    "CFG_VALUE_INVALID",
+                    key=_shorten(canonical_key(segments)),
+                    detail={"expected": rule.expected},
+                )
 
     def _normalize(self, spec: KeySpec, value: object) -> object:
         out = from_json_value(value, spec.type)

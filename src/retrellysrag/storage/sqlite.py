@@ -123,6 +123,29 @@ def _is_corrupt(exc: BaseException) -> bool:
     return False
 
 
+def is_disk_full(exc: BaseException) -> bool:
+    """True for `SQLITE_FULL` or an operating-system out-of-space error (STO-288)."""
+    return _is_full(exc)
+
+
+def quick_check_ok(path: Path) -> bool:
+    """`PRAGMA quick_check` of `path` reads `ok` (STO-253 step 3). Nothing is written.
+
+    A file SQLite cannot read as a database fails the check. A busy database does not: a lock
+    says nothing about damage.
+    """
+    try:
+        conn = sqlite3.connect(long_path(Path(path)), isolation_level=None)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            rows = conn.execute("PRAGMA quick_check").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return _is_busy(exc)
+    return rows == [("ok",)]
+
+
 _LOG_LEVEL = {
     "STO_DB_BUSY": logging.WARNING,
     "STO_DB_CORRUPT": logging.ERROR,

@@ -77,8 +77,8 @@ CODES: tuple[ErrorDef, ...] = (
         "STO_SCHEMA_TOO_NEW",
         "error",
         False,
-        "Update the plugin",
-        "The database was written by a newer version and cannot be opened.",
+        "Update the plugin, or reopen the database for writing so its migrations run (STO-056)",
+        "The database schema version does not match this version of the plugin.",
     ),
     ErrorDef(
         "STO_SCHEMA_NEWER_READONLY",

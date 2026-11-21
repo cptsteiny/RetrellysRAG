@@ -9,8 +9,11 @@ converted line endings still matches.
 
 What a script file must provide, so that the runner stays free of schema knowledge:
 
-* the first comment lines hold `-- additive: true|false` (default false: not additive) and, for
-  a script that mentions `chunk_fts`, `-- rebuilds: chunk_fts|none` (STO-255);
+* the first comment lines hold `-- additive: true|false` (default false: not additive), for
+  a script that mentions `chunk_fts`, `-- rebuilds: chunk_fts|none` (STO-255), and, for a
+  script that rebuilds a table other tables reference, `-- foreign_keys: off` (STO-251): the
+  runner then turns foreign keys off around the script's transaction and runs
+  `PRAGMA foreign_key_check` before it commits (STO-253 step 4);
 * the first script of a database creates `schema_migrations(version, name, script_sha256,
   applied_at, app_version)` and `<kind>_meta(key, value)`. The runner writes to them after the
   script body, inside the same transaction.
@@ -20,13 +23,16 @@ Only `.sql` scripts are supported in M0 (STO-251 also allows `.py`).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
+import random
 import re
 import shutil
 import sqlite3
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,7 +42,13 @@ from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.notices import Notice, make_notice
 from retrellysrag.model.timefmt import utc_now
 from retrellysrag.security.files import private_dir, private_file
-from retrellysrag.storage.durable import fsync_dir, fsync_file, replace_with_retry
+from retrellysrag.storage.durable import (
+    REPLACE_DELAY_RANGE_S,
+    REPLACE_RETRIES,
+    fsync_dir,
+    fsync_file,
+    replace_with_retry,
+)
 from retrellysrag.storage.oslock import lock_for, long_path
 from retrellysrag.storage.sqlite import (
     APPLICATION_ID,
@@ -44,6 +56,8 @@ from retrellysrag.storage.sqlite import (
     DbState,
     connect,
     inspect_database,
+    is_disk_full,
+    quick_check_ok,
     storage_error,
     translate,
 )
@@ -56,8 +70,19 @@ SPACE_FACTOR = 1.2  # STO-253 step 2 [CAL]
 _NAME_RE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 _ADDITIVE_RE = re.compile(r"^--\s*additive:\s*(true|false)\s*$", re.IGNORECASE)
 _REBUILDS_RE = re.compile(r"^--\s*rebuilds:\s*(chunk_fts|none)\s*$", re.IGNORECASE)
+_FK_OFF_RE = re.compile(r"^--\s*foreign_keys:\s*off\s*$", re.IGNORECASE)
 _TOUCHES_FTS_RE = re.compile(r"\bchunk_fts", re.IGNORECASE)
 _IGNORED_FILES = frozenset({"__init__.py", "__pycache__"})
+
+# Seams the tests replace: the backup copy, a file removal and the retry delay (STO-140).
+_unlink = os.unlink
+_sleep = time.sleep
+
+
+def _copy_database(source: sqlite3.Connection, target: sqlite3.Connection) -> None:
+    """The SQLite backup interface (STO-253 step 3)."""
+    source.backup(target)
+
 
 _thread_locks: dict[str, threading.Lock] = {}
 _thread_locks_mutex = threading.Lock()
@@ -87,6 +112,7 @@ class Migration:
     sha256: str
     additive: bool
     rebuilds_fts: bool | None  # None: the script does not touch chunk_fts
+    foreign_keys_off: bool = False  # `-- foreign_keys: off` (STO-251)
 
 
 def _script_hash(raw: bytes) -> str:
@@ -109,6 +135,7 @@ def _parse_script(path: Path) -> Migration:
     text = raw.decode("utf-8").replace("\r\n", "\n")
     additive = False
     rebuilds: bool | None = None
+    fk_off = False
     for line in text.split("\n"):
         stripped = line.strip()
         if not stripped:
@@ -121,6 +148,8 @@ def _parse_script(path: Path) -> Migration:
         m = _REBUILDS_RE.match(stripped)
         if m:
             rebuilds = m.group(1).lower() == "chunk_fts"
+        if _FK_OFF_RE.match(stripped):
+            fk_off = True
     if rebuilds is None and _TOUCHES_FTS_RE.search(text):
         raise _bad_script(path.name, "touches chunk_fts without a '-- rebuilds:' header")
     return Migration(
@@ -130,6 +159,7 @@ def _parse_script(path: Path) -> Migration:
         sha256=_script_hash(raw),
         additive=additive,
         rebuilds_fts=rebuilds,
+        foreign_keys_off=fk_off,
     )
 
 
@@ -339,7 +369,7 @@ class Migrator:
                 if migration.rebuilds_fts:
                     self.pending_rebuilds.append(migration)
         except BaseException:
-            conn.close()
+            _close_after_failure(conn)
             raise
         log.info(
             "%s database migrated from version %d to %d (%d scripts)",
@@ -372,7 +402,13 @@ class Migrator:
             conn.close()
 
     def _apply_script(self, conn: sqlite3.Connection, migration: Migration) -> None:
-        """Run one script and its bookkeeping in one transaction (STO-253 step 4)."""
+        """Run one script and its bookkeeping in one transaction (STO-253 step 4).
+
+        For a script that declares `-- foreign_keys: off` the pragma is set before `BEGIN`
+        (it has no effect inside a transaction), `PRAGMA foreign_key_check` runs before
+        `COMMIT` and any violation rolls the script back, and foreign keys are on again
+        afterwards, whatever the outcome.
+        """
         body = migration.path.read_bytes().decode("utf-8").replace("\r\n", "\n")
         meta = f"{self.kind}_meta"
         min_compat = (
@@ -393,44 +429,84 @@ class Migrator:
             f"('schema_version', '{migration.version}');\n"
             f"{min_compat}\n"
             f"PRAGMA user_version = {migration.version};\n"
-            "COMMIT;"
         )
+        if not migration.foreign_keys_off:
+            self._run_script(conn, migration, script + "COMMIT;")
+            return
+        try:
+            conn.execute("PRAGMA foreign_keys = OFF").fetchall()
+            self._run_script(conn, migration, script)  # the transaction stays open
+            try:
+                violation = conn.execute("PRAGMA foreign_key_check").fetchone()
+            except sqlite3.Error as exc:
+                raise _script_error(conn, migration, exc) from exc
+            if violation is not None:
+                _rollback_quietly(conn)
+                table, rowid, parent = str(violation[0]), violation[1], str(violation[2])
+                raise storage_error(
+                    "STO_MIGRATION_FAILED",
+                    logger=log,
+                    script=(
+                        f"{migration.path.name} (foreign key violation: {table} row {rowid} "
+                        f"references a missing {parent} row)"
+                    ),
+                    detail={
+                        "script": migration.path.name,
+                        "reason": "foreign key violation",
+                        "violation": {"table": table, "rowid": rowid, "parent": parent},
+                    },
+                )
+            # `executescript` would commit the open transaction before running anything, so
+            # the commit is a plain statement.
+            try:
+                conn.execute("COMMIT")
+            except sqlite3.Error as exc:
+                raise _script_error(conn, migration, exc) from exc
+        finally:
+            _rollback_quietly(conn)
+            conn.execute("PRAGMA foreign_keys = ON").fetchall()
+
+    def _run_script(self, conn: sqlite3.Connection, migration: Migration, script: str) -> None:
         try:
             conn.executescript(script)
         except sqlite3.Error as exc:
-            if conn.in_transaction:
-                try:
-                    conn.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-            err = translate(exc, busy=False)
-            if err is not None and err.code == "STO_DISK_FULL":
-                raise err from exc
-            raise _bad_script(migration.path.name, type(exc).__name__) from exc
+            raise _script_error(conn, migration, exc) from exc
 
     # --- the copy before migrating (STO-253 step 3 and 5) ----------------------------------
 
     def _backup(self, path: Path, backup_dir: Path, from_version: int) -> Path:
-        """Copy the database with the SQLite backup interface to `<name>.v<from>.bak`."""
+        """Copy the database with the SQLite backup interface to `<name>.v<from>.bak`.
+
+        The copy goes to `<final>.tmp`, which is first removed if an earlier attempt left it
+        (a killed copy leaves a partial file), and is then synced and renamed (STO-253 step 3).
+        An error is `STO_MIGRATION_NO_SPACE` on a full disk, `STO_DB_CORRUPT` only when a
+        `quick_check` of the source then fails, and otherwise `STO_MIGRATION_FAILED` naming the
+        backup file. The source is never changed, and a failed copy is not kept.
+        """
         private_dir(backup_dir)
         final = backup_dir / f"{path.name}.v{from_version}.bak"
         temp = backup_dir / f"{final.name}.tmp"
-        private_file(temp)
-        source = sqlite3.connect(long_path(path), isolation_level=None)
-        target = sqlite3.connect(long_path(temp), isolation_level=None)
+        for leftover in _temp_files(temp):
+            _remove_leftover(leftover)
         try:
-            source.backup(target)
-        except sqlite3.Error as exc:
-            err = translate(exc)
-            if err is not None:
-                raise err from exc
-            raise
-        finally:
-            target.close()
-            source.close()
-        _flush_file(temp)
-        replace_with_retry(temp, final)
-        fsync_dir(backup_dir)
+            private_file(temp)
+            source = sqlite3.connect(long_path(path), isolation_level=None)
+            try:
+                target = sqlite3.connect(long_path(temp), isolation_level=None)
+                try:
+                    _copy_database(source, target)
+                finally:
+                    target.close()
+            finally:
+                source.close()
+            _flush_file(temp)
+            replace_with_retry(temp, final)
+            fsync_dir(backup_dir)
+        except (sqlite3.Error, OSError) as exc:
+            for partial in _temp_files(temp):
+                with contextlib.suppress(OSError):
+                    _unlink(partial)
+            raise _backup_error(exc, path, final.name) from exc
         return final
 
     def _rotate_backups(self, path: Path, backup_dir: Path, cfg: ConfigSnapshot) -> None:
@@ -457,3 +533,70 @@ def _flush_file(path: Path) -> None:
         fsync_file(fd)
     finally:
         os.close(fd)
+
+
+def _close_after_failure(conn: sqlite3.Connection) -> None:
+    """Close the migration connection after a failed script or check (a seam for tests)."""
+    conn.close()
+
+
+def _script_error(conn: sqlite3.Connection, migration: Migration, exc: sqlite3.Error) -> RagError:
+    """Roll a failed script back: `STO_DISK_FULL` on a full disk, else `STO_MIGRATION_FAILED`."""
+    _rollback_quietly(conn)
+    err = translate(exc, busy=False)
+    if err is not None and err.code == "STO_DISK_FULL":
+        return err
+    return _bad_script(migration.path.name, type(exc).__name__)
+
+
+def _rollback_quietly(conn: sqlite3.Connection) -> None:
+    if conn.in_transaction:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass  # SQLite already ended the transaction after a severe error
+
+
+def _temp_files(temp: Path) -> list[Path]:
+    """The temporary copy and the journal SQLite may leave beside it."""
+    return [temp, temp.with_name(temp.name + "-journal")]
+
+
+def _backup_failed(name: str, reason: str) -> RagError:
+    return storage_error(
+        "STO_MIGRATION_FAILED",
+        logger=log,
+        script=f"backup to {name}",
+        detail={"backup": name, "reason": reason},
+    )
+
+
+def _backup_error(exc: BaseException, source: Path, name: str) -> RagError:
+    """STO-253 step 3: SQLite's backup errors do not say which side failed."""
+    if is_disk_full(exc):
+        return storage_error("STO_MIGRATION_NO_SPACE", logger=log)
+    if not quick_check_ok(source):
+        return storage_error("STO_DB_CORRUPT", logger=log)
+    return _backup_failed(name, type(exc).__name__)
+
+
+def _remove_leftover(path: Path) -> None:
+    """Remove a file an earlier attempt left, with the file retry rule (STO-140).
+
+    A file that still cannot be removed is `STO_MIGRATION_FAILED` naming it.
+    """
+    for attempt in range(REPLACE_RETRIES + 1):
+        try:
+            _unlink(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if attempt < REPLACE_RETRIES:
+                _sleep(random.uniform(*REPLACE_DELAY_RANGE_S))
+                continue
+        except OSError:
+            pass
+        break
+    log.warning("a leftover temporary migration copy could not be removed")
+    raise _backup_failed(path.name, "a leftover temporary file could not be removed")

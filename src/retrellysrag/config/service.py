@@ -237,6 +237,12 @@ class ConfigService:
         normalized: object = None
         if not unset:
             normalized = self._registry.validate(key, value, "user", view=self.snapshot())
+        else:
+            # The key falls to the layer below (the default in M0); the pair rules must still
+            # hold (CFG-120: every writer validates).
+            view = self.snapshot()
+            below, _source = self._registry.default_for(canonical, view)
+            self._registry.check_rules(key, below, view=view)
         if self._path is None:
             raise make_error("CFG_WRITE_FAILED")
         path = self._path
@@ -315,6 +321,16 @@ class ConfigService:
         except tomllib.TOMLDecodeError as exc:
             raise make_error("CFG_FILE_INVALID") from exc
         check = parse_user_bytes(out.encode("utf-8"), self._registry)
+        if not unset and canonical not in check.values:
+            # The file the write would produce breaks a cross-key rule of the key, so the written
+            # value would be ignored at load: the write is refused as an invalid value (CFG-103).
+            spec = self._registry.lookup(canonical)
+            dropped = any(i.key == canonical and i.reason == "invalid_value" for i in check.ignored)
+            if dropped and spec is not None and spec.rules:
+                expected = "; ".join(rule.expected for rule in spec.rules)
+                raise make_error(
+                    "CFG_VALUE_INVALID", key=_short(canonical), detail={"expected": expected}
+                )
         if unset:
             ok = canonical not in check.values
         else:

@@ -6,7 +6,11 @@ in `tests/storage/fixtures/`.
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import logging
+import math
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -393,3 +397,299 @@ def test_registry_and_querylog_use_the_same_runner__STO_251(
         assert value == "3"
     finally:
         conn.close()
+
+
+# --- Review fixes (M0 review R1-F2, R1-F9, R3-F8) ------------------------------------------------
+
+
+def _kind_paths(data_home: Path, kind: DbKind) -> tuple[Path, Path]:
+    """Where storage keeps a database of `kind` and its migration copies (spec 02 section 2)."""
+    if kind == "corpus":
+        return _paths(data_home)
+    data_home.mkdir(parents=True, exist_ok=True)
+    return data_home / "registry.db", data_home / "backups"
+
+
+def _kind_at_v1(tmp_path: Path, data_home: Path, kind: DbKind) -> tuple[Path, Path]:
+    path, backups = _kind_paths(data_home, kind)
+    Migrator(kind, scripts(tmp_path, "migrations_basic", "0001")).open_for_write(
+        path, snapshot(data_home), backup_dir=backups
+    ).close()
+    return path, backups
+
+
+def _integrity(path: Path) -> str:
+    return str(_rows(path, "PRAGMA integrity_check")[0][0])
+
+
+@pytest.mark.parametrize("kind", ["corpus", "registry"])
+@pytest.mark.parametrize("leftover", ["partial", "random"])
+def test_leftover_partial_backup_is_replaced__STO_253(
+    tmp_path: Path, data_home: Path, kind: DbKind, leftover: str
+) -> None:
+    """R1-F2: a killed copy leaves `<final>.tmp`; the next write-open removes it and migrates."""
+    path, backups = _kind_at_v1(tmp_path, data_home, kind)
+    backups.mkdir(parents=True, exist_ok=True)
+    temp = backups / f"{path.name}.v1.bak.tmp"
+    raw = path.read_bytes()
+    temp.write_bytes(
+        raw[: len(raw) // 2] + b"\x00" * 100 if leftover == "partial" else os.urandom(9000)
+    )
+    migrator = Migrator(kind, scripts(tmp_path, "migrations_basic"))
+    migrator.open_for_write(path, snapshot(data_home), backup_dir=backups).close()
+    assert [m.version for m in migrator.applied] == [2, 3]
+    assert _version(path) == 3
+    final = backups / f"{path.name}.v1.bak"
+    assert _version(final) == 1 and _integrity(final) == "ok"
+    assert not temp.exists()
+
+
+def _fail_copy(monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> None:
+    def copy(_source: sqlite3.Connection, _target: sqlite3.Connection) -> None:
+        raise exc
+
+    monkeypatch.setattr(migrate, "_copy_database", copy)
+
+
+@pytest.mark.parametrize("kind", ["corpus", "registry"])
+def test_backup_copy_errors_name_the_backup__STO_253(
+    tmp_path: Path, data_home: Path, monkeypatch: pytest.MonkeyPatch, kind: DbKind
+) -> None:
+    """R1-F2: a copy error is `STO_MIGRATION_NO_SPACE` on a full disk, else
+    `STO_MIGRATION_FAILED` naming the backup file, never `STO_DB_CORRUPT` for a healthy source.
+    The source is unchanged and no partial copy is kept."""
+    path, backups = _kind_at_v1(tmp_path, data_home, kind)
+    folder = scripts(tmp_path, "migrations_basic")
+    cfg = snapshot(data_home)
+    before = path.read_bytes()
+    cases: list[tuple[BaseException, str]] = [
+        (sqlite3.OperationalError("database or disk is full"), "STO_MIGRATION_NO_SPACE"),
+        (OSError(errno.ENOSPC, "No space left on device"), "STO_MIGRATION_NO_SPACE"),
+        # SQLite's message for a bad target is the one it gives for a bad source.
+        (sqlite3.DatabaseError("file is not a database"), "STO_MIGRATION_FAILED"),
+        (sqlite3.OperationalError("disk I/O error"), "STO_MIGRATION_FAILED"),
+    ]
+    for exc, code in cases:
+        _fail_copy(monkeypatch, exc)
+        with pytest.raises(RagError) as info:
+            Migrator(kind, folder).open_for_write(path, cfg, backup_dir=backups)
+        assert info.value.code == code, exc
+        if code == "STO_MIGRATION_FAILED":
+            assert f"{path.name}.v1.bak" in info.value.message
+            assert info.value.retryable is False
+        else:
+            assert info.value.retryable is True
+        assert path.read_bytes() == before and _version(path) == 1
+        assert sorted(p.name for p in backups.iterdir()) == []
+        monkeypatch.undo()
+    # With the fault gone the same database migrates.
+    Migrator(kind, folder).open_for_write(path, cfg, backup_dir=backups).close()
+    assert _version(path) == 3
+
+
+def test_backup_copy_error_on_corrupt_source_is_db_corrupt__STO_253(
+    tmp_path: Path, data_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1-F2: only when `quick_check` of the source then fails is the error `STO_DB_CORRUPT`."""
+    path, backups = _at_version(tmp_path, data_home, "migrations_basic", "0001")
+    raw = sqlite3.connect(path)
+    raw.executemany("INSERT INTO t (body) VALUES (?)", [("x" * 300,) for _ in range(400)])
+    raw.commit()
+    raw.close()
+    data = bytearray(path.read_bytes())
+    page = 4096
+    assert len(data) > 8 * page
+    data[3 * page : len(data) - page] = b"\xa5" * (len(data) - 4 * page)  # pages 4 onward
+    path.write_bytes(bytes(data))
+    _fail_copy(monkeypatch, sqlite3.DatabaseError("database disk image is malformed"))
+    with pytest.raises(RagError) as info:
+        Migrator("corpus", scripts(tmp_path, "migrations_basic")).open_for_write(
+            path, snapshot(data_home), backup_dir=backups
+        )
+    assert info.value.code == "STO_DB_CORRUPT"
+    assert path.read_bytes() == bytes(data)
+
+
+def test_leftover_temp_that_cannot_be_removed__STO_253(
+    tmp_path: Path,
+    data_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """R1-F2: removal follows the file retry rule (STO-140); a leftover temporary file that
+    still cannot be removed is `STO_MIGRATION_FAILED` naming it, and the source is unchanged."""
+    path, backups = _at_version(tmp_path, data_home, "migrations_basic", "0001")
+    backups.mkdir(parents=True, exist_ok=True)
+    temp = backups / "corpus.db.v1.bak.tmp"
+    temp.write_bytes(b"partial")
+    before = path.read_bytes()
+    folder = scripts(tmp_path, "migrations_basic")
+    cfg = snapshot(data_home)
+    real_unlink = migrate._unlink
+    calls: list[str] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(migrate, "_sleep", sleeps.append)
+
+    def held(target: object) -> None:
+        if Path(str(target)).name == temp.name:
+            calls.append(temp.name)
+            raise PermissionError(13, "The process cannot access the file")
+        real_unlink(target)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(migrate, "_unlink", held)
+    caplog.set_level(logging.WARNING, logger="retrellysrag.storage.migrate")
+    with pytest.raises(RagError) as info:
+        Migrator("corpus", folder).open_for_write(path, cfg, backup_dir=backups)
+    assert info.value.code == "STO_MIGRATION_FAILED"
+    assert "corpus.db.v1.bak.tmp" in info.value.message
+    assert len(calls) == 6 and len(sleeps) == 5  # one try and 5 retries [CAL]
+    assert all(0.05 <= s <= 0.2 for s in sleeps)
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+    assert path.read_bytes() == before and _version(path) == 1
+    assert temp.exists()
+    # A sharing error that clears within the retries does not stop the migration.
+    calls.clear()
+
+    def flaky(target: object) -> None:
+        if Path(str(target)).name == temp.name and len(calls) < 2:
+            calls.append(temp.name)
+            raise PermissionError(13, "The process cannot access the file")
+        real_unlink(target)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(migrate, "_unlink", flaky)
+    Migrator("corpus", folder).open_for_write(path, cfg, backup_dir=backups).close()
+    assert _version(path) == 3 and not temp.exists()
+
+
+def _fk_db(tmp_path: Path, data_home: Path, fixture: str) -> tuple[Path, Path, Path]:
+    """A corpus database at version 1 of `fixture`, with parents 1 and 2 and their children."""
+    path, backups = _at_version(tmp_path, data_home, fixture, "0001")
+    raw = sqlite3.connect(path)
+    raw.execute("PRAGMA foreign_keys = ON")
+    raw.executemany("INSERT INTO parent (id, state) VALUES (?, ?)", [(1, "a"), (2, "b")])
+    raw.executemany(
+        "INSERT INTO child (id, parent_id, note) VALUES (?, ?, ?)",
+        [(10, 1, "one"), (20, 2, "two"), (21, 2, "two bis")],
+    )
+    raw.commit()
+    raw.close()
+    return path, backups, scripts(tmp_path, fixture)
+
+
+def test_foreign_keys_off_rebuild_keeps_children__STO_251__STO_253(
+    tmp_path: Path, data_home: Path
+) -> None:
+    """R1-F9, STO-257: a script declaring `-- foreign_keys: off` rebuilds a referenced table;
+    the child rows are kept, the check passes and foreign keys are on again afterwards."""
+    path, backups, folder = _fk_db(tmp_path, data_home, "migrations_fk_rebuild")
+    migrator = Migrator("corpus", folder)
+    assert [m.foreign_keys_off for m in migrator.known()] == [False, True]
+    conn = migrator.open_for_write(path, snapshot(data_home), backup_dir=backups)
+    try:
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("SELECT id, parent_id, note FROM child ORDER BY id").fetchall() == [
+            (10, 1, "one"),
+            (20, 2, "two"),
+            (21, 2, "two bis"),
+        ]
+        conn.execute("INSERT INTO parent (id, state) VALUES (3, 'c')")  # the widened CHECK
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        # The foreign key still binds the rebuilt table.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO child (id, parent_id) VALUES (99, 42)")
+    finally:
+        conn.close()
+
+
+def test_foreign_keys_on_by_default_refuses_rebuild__STO_251(
+    tmp_path: Path, data_home: Path
+) -> None:
+    """Without the header the same rebuild runs with foreign keys on and fails (R1-F9 probe)."""
+    path, backups, folder = _fk_db(tmp_path, data_home, "migrations_fk_rebuild")
+    script = folder / "0002_widen_parent.sql"
+    script.write_text(
+        script.read_text(encoding="utf-8").replace("-- foreign_keys: off\n", ""),
+        encoding="utf-8",
+    )
+    assert [m.foreign_keys_off for m in Migrator("corpus", folder).known()] == [False, False]
+    with pytest.raises(RagError) as info:
+        Migrator("corpus", folder).open_for_write(path, snapshot(data_home), backup_dir=backups)
+    assert info.value.code == "STO_MIGRATION_FAILED"
+    assert _version(path) == 1
+
+
+def test_foreign_keys_off_dangling_reference_refused__STO_253(
+    tmp_path: Path, data_home: Path
+) -> None:
+    """R1-F9: `PRAGMA foreign_key_check` before `COMMIT` refuses a dangling reference; the
+    script rolls back, naming the first violation, and the database stays at version 1."""
+    path, backups, folder = _fk_db(tmp_path, data_home, "migrations_fk_dangling")
+    with pytest.raises(RagError) as info:
+        Migrator("corpus", folder).open_for_write(path, snapshot(data_home), backup_dir=backups)
+    err = info.value
+    assert err.code == "STO_MIGRATION_FAILED" and err.retryable is False
+    assert "0002_drop_parent_rows.sql" in err.message
+    assert "child" in err.message and "parent" in err.message
+    violation = (err.detail or {})["violation"]
+    assert violation == {"table": "child", "rowid": 20, "parent": "parent"}
+    assert _version(path) == 1
+    assert _rows(path, "SELECT id FROM parent ORDER BY id") == [(1,), (2,)]
+    assert _rows(path, "SELECT count(*) FROM child") == [(3,)]
+    assert _rows(path, "SELECT name FROM sqlite_master WHERE name = 'parent_new'") == []
+    # A later write-open runs with foreign keys on: the connection does not keep them off.
+    conn = Migrator("corpus", scripts(tmp_path, "migrations_fk_dangling", "0001")).open_for_write(
+        path, snapshot(data_home), backup_dir=backups
+    )
+    try:
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_foreign_keys_back_on_after_failed_script__STO_253(
+    tmp_path: Path, data_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner turns foreign keys on again on the same connection after a rollback."""
+    path, backups, folder = _fk_db(tmp_path, data_home, "migrations_fk_dangling")
+    seen: list[int] = []
+    real_close = migrate._close_after_failure
+
+    def watch(conn: sqlite3.Connection) -> None:
+        seen.append(int(conn.execute("PRAGMA foreign_keys").fetchone()[0]))
+        real_close(conn)
+
+    monkeypatch.setattr(migrate, "_close_after_failure", watch)
+    with pytest.raises(RagError):
+        Migrator("corpus", folder).open_for_write(path, snapshot(data_home), backup_dir=backups)
+    assert seen == [1]
+
+
+def test_migration_logs_counts_and_space_factor_pinned__STO_253(
+    tmp_path: Path,
+    data_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """R3-F8: free space of exactly 1.2 times the size passes, 1.19 times is
+    `STO_MIGRATION_NO_SPACE`; a migration logs its counts at info, with no path."""
+    path, backups = _at_version(tmp_path, data_home, "migrations_basic", "0001")
+    assert not Path(str(path) + "-wal").exists()
+    size = path.stat().st_size
+    folder = scripts(tmp_path, "migrations_basic")
+    cfg = snapshot(data_home)
+    monkeypatch.setattr(migrate, "free_bytes", lambda _d: math.ceil(size * 1.19))
+    with pytest.raises(RagError) as info:
+        Migrator("corpus", folder).open_for_write(path, cfg, backup_dir=backups)
+    assert info.value.code == "STO_MIGRATION_NO_SPACE"
+    monkeypatch.setattr(migrate, "free_bytes", lambda _d: math.ceil(size * 1.2))
+    caplog.set_level(logging.INFO, logger="retrellysrag.storage.migrate")
+    Migrator("corpus", folder).open_for_write(path, cfg, backup_dir=backups).close()
+    assert _version(path) == 3
+    infos = [r for r in caplog.records if r.levelno == logging.INFO]
+    assert len(infos) == 1
+    text = infos[0].getMessage()
+    assert "from version 1 to 3" in text and "(2 scripts)" in text
+    for part in (str(data_home), str(path), path.name, "c é1"):
+        assert part not in text

@@ -269,7 +269,8 @@ def test_file_writes_conformance__CFG_911(data_home: Path) -> None:
 
     # (c) two processes writing different keys at once both land.
     n = 15
-    a = run_py("config_proc", "many", str(path), "data.worker.lapse_s", str(n))
+    # `election_poll_s`: no cross-key rule (writing `lapse_s` 1..n would break STO-199).
+    a = run_py("config_proc", "many", str(path), "data.worker.election_poll_s", str(n))
     b = run_py("config_proc", "many", str(path), "data.jobs.retention_days", str(n))
     try:
         assert read_line(a) == "ready" and read_line(b) == "ready"
@@ -280,7 +281,7 @@ def test_file_writes_conformance__CFG_911(data_home: Path) -> None:
     finally:
         stop(a, b)
     fresh = _svc(data_home).snapshot()
-    assert fresh.get("data.worker.lapse_s") == n
+    assert fresh.get("data.worker.election_poll_s") == n
     assert fresh.get("data.jobs.retention_days") == n
     assert fresh.get("data.tmp.max_age_hours") == 6
     assert "# keep me" in path.read_text(encoding="utf-8")

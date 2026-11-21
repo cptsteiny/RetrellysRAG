@@ -9,10 +9,32 @@ A key enters the registry in the milestone of the subsystem that reads it (spec 
 from __future__ import annotations
 
 from retrellysrag.config.keys import KeyType
-from retrellysrag.config.registry import Derived, KeySpec, TakesEffect
+from retrellysrag.config.registry import CrossKeyRule, Derived, EffectiveView, KeySpec, TakesEffect
 
 _USER = frozenset({"default", "user"})
 _SPEC_02 = "spec 02 section 20; spec 12 section 5.1"
+
+LAPSE_HEARTBEAT_FACTOR = 3  # STO-199 [CAL]
+
+
+def _lapse_covers_heartbeats(view: EffectiveView) -> bool:
+    """STO-199: `data.worker.lapse_s` is at least 3 times `data.worker.heartbeat_s`."""
+    heartbeat = view.get("data.worker.heartbeat_s")
+    lapse = view.get("data.worker.lapse_s")
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (heartbeat, lapse)):
+        return True  # a value that is not a count is refused by its own key's check
+    return lapse >= LAPSE_HEARTBEAT_FACTOR * heartbeat  # type: ignore[operator]
+
+
+LAPSE_RULE = CrossKeyRule(
+    keys=("data.worker.heartbeat_s", "data.worker.lapse_s"),
+    holds=_lapse_covers_heartbeats,
+    expected=(
+        f"data.worker.lapse_s at least {LAPSE_HEARTBEAT_FACTOR} times "
+        "data.worker.heartbeat_s (STO-199)"
+    ),
+    owner="STO-199",
+)
 
 
 def _key(
@@ -83,8 +105,8 @@ M0_SPECS: tuple[KeySpec, ...] = (
         maximum=9,
     ),
     _count("data.tmp.max_age_hours", 24),
-    _count("data.worker.heartbeat_s", 10, takes_effect="restart"),
-    _count("data.worker.lapse_s", 60, takes_effect="restart"),
+    _count("data.worker.heartbeat_s", 10, takes_effect="restart", rules=(LAPSE_RULE,)),
+    _count("data.worker.lapse_s", 60, takes_effect="restart", rules=(LAPSE_RULE,)),
     _count("data.worker.election_poll_s", 30, takes_effect="restart"),
     _count("data.worker.max_running_jobs", 1, takes_effect="restart"),
     _count("data.worker.max_cpu_heavy_jobs", 1, takes_effect="restart"),

@@ -61,6 +61,50 @@ def test_sqlite_version_and_features_checked__STO_002(monkeypatch: pytest.Monkey
     assert err.hint == "Use the uv-managed Python (STO-002)"  # the MST-051 hint of the spec
 
 
+class _ProbeConn:
+    """A stand-in for the in-memory probe connection: refuses statements containing `refuse`."""
+
+    def __init__(self, refuse: str) -> None:
+        self.refuse = refuse
+        self.seen: list[str] = []
+
+    def execute(self, sql: str) -> _ProbeConn:
+        self.seen.append(sql)
+        if self.refuse and self.refuse in sql.lower():
+            raise sqlite3.OperationalError(f"no such feature: {self.refuse}")
+        return self
+
+    def fetchall(self) -> list[object]:
+        return []
+
+    def close(self) -> None:
+        pass
+
+
+def test_sqlite_features_checked_not_only_version__STO_002(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-F2: a new enough SQLite without FTS5 or `RETURNING` is refused too."""
+    # The managed interpreter's SQLite has both features.
+    assert sq._features_present.__wrapped__() is True
+    # A build lacking either feature fails the probe.
+    for refuse in ("fts5", "returning"):
+        probe = _ProbeConn(refuse)
+        fake = type("FakeSqlite3", (), {"connect": staticmethod(lambda _n, p=probe: p)})
+        fake.Error = sqlite3.Error  # type: ignore[attr-defined]
+        monkeypatch.setattr(sq, "sqlite3", fake)
+        assert sq._features_present.__wrapped__() is False, refuse
+        assert any(refuse in s.lower() for s in probe.seen)
+        monkeypatch.undo()
+    # And `check_sqlite` refuses a recent version when the probe fails.
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 50, 0))
+    monkeypatch.setattr(sq, "_features_present", lambda: False)
+    with pytest.raises(RagError) as info:
+        check_sqlite()
+    assert info.value.code == "STO_SQLITE_UNSUITABLE"
+    assert "3.50.0" in info.value.message
+
+
 def test_connect_refuses_unsuitable_sqlite__STO_002(
     data_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -123,7 +123,8 @@ def parse_user_bytes(
             ignored.append(IgnoredKey(key, "user", "wrong_layer"))
             continue
         try:
-            values[key] = registry.validate(key, value, "user")
+            # Cross-key rules are checked below, on the layer's values as a whole (CFG-103).
+            values[key] = registry.validate(key, value, "user", cross_key=False)
         except RagError as exc:
             reason: Reason = (
                 "wrong_layer" if exc.code == "CFG_KEY_NOT_WRITABLE" else "invalid_value"
@@ -135,8 +136,17 @@ def parse_user_bytes(
         spec = registry.lookup(key)
         if spec is not None and spec.validator is not None:
             try:
-                registry.validate(key, values[key], "user", view=view)
+                registry.validate(key, values[key], "user", view=view, cross_key=False)
             except RagError:
+                del values[key]
+                ignored.append(IgnoredKey(key, "user", "invalid_value"))
+    # A rule over several keys that the effective values break: this layer is the highest that
+    # sets any of them, so each of its keys that the layer sets is ignored and the layer below
+    # supplies it (CFG-103, CFG-110; STO-199).
+    for rule in registry.rules():
+        present = [k for k in rule.keys if k in values]
+        if present and not rule.holds(_View(registry, values)):
+            for key in present:
                 del values[key]
                 ignored.append(IgnoredKey(key, "user", "invalid_value"))
     return LoadedLayer(values, tuple(ignored), unknown, True)

@@ -56,7 +56,8 @@ def test_takes_effect_restart_worker__CFG_919(data_home: Path) -> None:
     from tests.support.job_kinds import make_kinds
     from tests.support.store_fixtures import make_registry, settings_for
 
-    registry, cfg = make_registry(data_home, data__worker__heartbeat_s=1, data__worker__lapse_s=30)
+    # A lapse time of 180 lets the heartbeat be raised to 60 under STO-199 (lapse >= 3 x beat).
+    registry, cfg = make_registry(data_home, data__worker__heartbeat_s=1, data__worker__lapse_s=180)
     record = registry.create_corpus("alpha")
     with SqliteCorpusStore.open(record, "write", cfg) as store:
         SqliteJobQueue(store, cfg).enqueue("count_units", {"units": 1, "sleep_s": 0}, "free")
