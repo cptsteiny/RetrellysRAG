@@ -24,3 +24,47 @@ spec 16's map).
 New open points: 12 (above), 13 (`data.check.sample_pct` has no user), 14 (a
 stalled holder's purge can still delete an object a successor's new version
 references; the fence then keeps the row, which `check_corpus` reports).
+
+## Second revision (review `m0-spec02-review.md`, coordinator decisions)
+
+No ID added or renumbered in this revision.
+
+| Item | Change | Requirement IDs touched |
+|---|---|---|
+| M1 | `LeaseLost` by any route: roll back, stop heartbeat, run the Release registry update, free `worker.lock`, log at warning, no new unit; test that a stale holder meeting the fence frees the lock | STO-195; Heartbeat paragraph; step 6 |
+| M2 | Restore and import `replace` set the fence to the restoring process's generation before the switch; tested with restore in M1 (section 21 rule) | STO-197 |
+| M3 | Lease-carrying writes now include every runner change to `state`, `progress_json`, `pause_reason` or `control` (pauses for `disk`, `budget`, `consent`, `access`) and a retried `finish` | STO-197 |
+| M4 | STO-195 test (b) reworded as proposed | STO-195 |
+| M5 | First STO-196 test kills A (or resumes it until it frees the lock) before C acquires | STO-196 |
+| M6 | STO-198 age is UTC wall clock minus the `heartbeat_at` this process last wrote; wall-clock-jump test | STO-198 |
+| S1 | Base migration inserts the fence row with 0; step 6 inserts a missing row at the highest `jobs.lease_generation` before the raise | STO-197; step 6 |
+| S2 | STO-198 and STO-143 "narrow, but do not close"; checks run outside any write transaction; STO-113 and STO-116 file work added; open point 14 widened to vector files | STO-143, STO-198; open point 14 |
+| S3 | Claim SQL gains `cpu-heavy` skip and `kind IN (:handled_kinds)`; preemption only for a job the next claim could take | STO-161, STO-165 |
+| S4 | Steps 3 and 5: corpus values unreadable, so release the lock (step 3), write nothing, return the error | Acquire steps 3, 5 |
+| S5 | Backup copy errors: `STO_MIGRATION_NO_SPACE` or `STO_MIGRATION_FAILED` naming the backup; `STO_DB_CORRUPT` only if a `quick_check` of the source then fails; an unremovable leftover `.tmp` is `STO_MIGRATION_FAILED` | STO-253 |
+| S6 | Empty fan-out directories removed after the purge commit | STO-143 |
+| S7 | One code kept; hint now "Update the plugin, or reopen the database for writing so its migrations run (STO-056)" | STO-287 error table |
+| S8 | A pause request records its `pause_reason` (`deferred` for a user pause); recovery keeps it; any final state resets `control` to `none` | STO-164, STO-166 |
+| S10 | `[LIT]` figures now cite `docs/research/benchmarks/m0-platform-measurements.md` (counter probe, now 0.4 to 2.4 %; `checkpoint_fullfsync`; STO-233 Mac run; file-system names) | STO-013, STO-111, STO-233; section 4 table; open points 6, 10 |
+| S11 | Not done as asked: no free M1 number has a fitting description. M1 ranges with free numbers are STO 303-319 ("disk usage; counts") and 321-339, 341-999 ("benchmarks"); 282-284 are all used. The three deferrals stay open points with their M1 design and test written out: 10 (c) Windows retry after a crash; 12 with the `released_at` fix adopted (judged sound, reasoning in the open point); 14 widened per S2. Each needs a fitting M1 range in spec 16's map (for example a new M1 range, or a widened description of 321-999) before it gets an ID | Open points 10 (c), 12, 14 |
+| S12 | Prefix match only for `OneDrive`, `Dropbox`, `Google Drive`; exact match for `iCloudDrive`, `Mobile Documents`, `Box`, `Box Sync` | STO-013; open point 10 (a) |
+| S13 | New header field `seq` at offset 160; three-write publication; reader accepts counters only between two equal even `seq` reads, else retries up to 100 `[CAL]` times, then SQLite; test with the counter probe | STO-111 (header table); open point 6 |
+| S14 | Section 20 cross-key rule: `data.worker.lapse_s` at least 3 `[CAL]` times `data.worker.heartbeat_s`, else `CFG_VALUE_INVALID` (CFG-103, CFG-121) | Section 20 |
+| S15 | `LeaseLost` is internal, never a catalogue code or tool result; a fence refusal logs at warning with both generations | STO-195, STO-197, STO-289 |
+
+### Wording the coordinator must apply elsewhere
+
+Spec 12 (S14): add the cross-key rule "`data.worker.lapse_s` is at least 3 `[CAL]`
+times `data.worker.heartbeat_s`; a write or layer that breaks it is refused with
+`CFG_VALUE_INVALID`" to the rows of both keys or to the owner's cross-key rules
+(CFG-103).
+
+Spec 13 (S9 and M2):
+
+| Where | Now | Replace with |
+|---|---|---|
+| Section 2, first paragraph after the heading (line 38) | "(STO-160 to STO-168, STO-190 to STO-195)" | "(STO-160 to STO-168, STO-190 to STO-198)" |
+| OPS-015 | "A `queued` job changes state at once;" | "A `queued` job changes state at once, and a `paused` job is cancelled at once (D-058, STO-164);" |
+| OPS-015 | "A user `pause` sets `pause_reason = deferred`." | "A user `pause` records `pause_reason = deferred` with the request, and the pause keeps it whenever it is applied (STO-164)." |
+| OPS-163 | (add at the end) | "Before the switch, the restored database's `corpus_meta.lease_generation` is set to the restoring process's own lease generation (STO-197), so a restored file never lowers the corpus fence." |
+| Needs table | (add a row) | "Restore and import `replace` set the corpus fence to the restorer's generation / Spec 02, STO-197 / OPS-163, OPS-168" |

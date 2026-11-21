@@ -304,7 +304,9 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 285 | 300 | M0 | repair; copy primitive |
 | STO | 301 | 319 | M1 | disk usage; counts |
 | STO | 320 | 320 | M0 | Protocols (parts) |
-| STO | 321 | 999 | M1 | benchmarks |
+| STO | 321 | 340 | M1 | benchmarks |
+| STO | 341 | 349 | M1 | follow-ups from the M0 review: reopen after a crash on Windows; lease after a takeover from a stalled holder; file writes of a superseded holder |
+| STO | 350 | 999 | M1 | benchmarks |
 | ING | 001 | 003 | M1 | pipeline |
 | ING | 004 | 004 | M7 | cache of model-made outputs |
 | ING | 005 | 069 | M1 | roots; ignore; sync; acquisition (parts: the URL and git behaviour of ING-032, ING-043 and ING-061 is M7) |
