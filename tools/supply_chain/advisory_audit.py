@@ -22,7 +22,13 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _sc_common import DEFAULT_LOCK, load_toml, normalize_name  # noqa: E402
+from _sc_common import (  # noqa: E402
+    DEFAULT_LOCK,
+    DEFAULT_RUNTIME_LOCK,
+    load_toml,
+    normalize_name,
+    registry_packages,
+)
 
 OSV_BASE = "https://api.osv.dev"
 QUERY_BATCH_URL = f"{OSV_BASE}/v1/querybatch"
@@ -146,6 +152,9 @@ class Advisory:
         return f"INFO {head} {self.severity}: {self.summary}"
 
 
+_RANK = {"LOW": 0, "MODERATE": 1, "HIGH": 2, "CRITICAL": 3}
+
+
 def _severity(vuln: dict[str, Any]) -> tuple[str, float | None]:
     label = str((vuln.get("database_specific") or {}).get("severity", "")).upper()
     if label == "MEDIUM":
@@ -156,11 +165,10 @@ def _severity(vuln: dict[str, Any]) -> tuple[str, float | None]:
             score = cvss3_score(str(entry.get("score", "")))
             if score is not None:
                 break
-    if label in {"CRITICAL", "HIGH", "MODERATE", "LOW"}:
-        return label, score
-    if score is not None:
-        return severity_of_score(score), score
-    return "UNKNOWN", None
+    scored = severity_of_score(score) if score is not None else None
+    labelled = label if label in _RANK else None
+    best = max((x for x in (labelled, scored) if x), key=_RANK.__getitem__, default=None)
+    return (best, score) if best else ("UNKNOWN", None)
 
 
 def _fixed_version(vuln: dict[str, Any], package: str, locked: str) -> str | None:
@@ -196,7 +204,13 @@ def _query_ids(packages: Sequence[tuple[str, str]], fetch: Fetch) -> list[list[s
         for start in range(0, len(pending), BATCH_SIZE):
             chunk = pending[start : start + BATCH_SIZE]
             reply = fetch(QUERY_BATCH_URL, {"queries": [query for _, query in chunk]})
-            for (index, query), result in zip(chunk, reply.get("results", []), strict=False):
+            results = reply.get("results") if isinstance(reply, dict) else None
+            if not isinstance(results, list) or len(results) != len(chunk):
+                raise ValueError(
+                    f"the advisory database sent {len(chunk)} queries' worth of results "
+                    f"as {str(reply)[:80]!r}: expected a 'results' list of {len(chunk)}"
+                )
+            for (index, query), result in zip(chunk, results, strict=True):
                 found[index].extend(v["id"] for v in result.get("vulns") or [])
                 token = result.get("next_page_token")
                 if token:
@@ -234,25 +248,37 @@ def audit(packages: Sequence[tuple[str, str]], fetch: Fetch) -> list[Advisory]:
     return advisories
 
 
-def locked_packages(lock_path: Path) -> list[tuple[str, str]]:
-    lock = load_toml(lock_path)
-    return sorted(
-        (p["name"], p["version"])
-        for p in lock.get("package", [])
-        if "registry" in p.get("source", {})
-    )
+def locked_packages(lock_paths: Sequence[Path] | Path) -> list[tuple[str, str]]:
+    """`(name, version)` of every registry package of the locks, each pair once.
+
+    The first-party wheel of the runtime lock is not a PyPI release and is not queried.
+    """
+    if isinstance(lock_paths, Path):
+        lock_paths = [lock_paths]
+    found = {
+        (p["name"], p["version"]) for path in lock_paths for p in registry_packages(load_toml(path))
+    }
+    return sorted(found)
 
 
 def main(argv: Sequence[str] | None = None, fetch: Fetch | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit the locked set against OSV.")
-    parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
+    parser.add_argument(
+        "--lock",
+        type=Path,
+        action="append",
+        help="a lock to audit; repeat for several (default: the root lock and the runtime lock)",
+    )
     args = parser.parse_args(argv)
 
-    packages = locked_packages(args.lock)
+    packages = locked_packages(args.lock or [DEFAULT_LOCK, DEFAULT_RUNTIME_LOCK])
     try:
         advisories = audit(packages, fetch or default_fetch)
     except OSError as error:  # URLError, timeouts
         print(f"advisory audit: could not reach the advisory database: {error}")
+        return 2
+    except ValueError as error:  # a reply of the wrong shape must not read as "no advisories"
+        print(f"advisory audit: unexpected reply from the advisory database: {error}")
         return 2
     for advisory in advisories:
         print(advisory.line())
@@ -261,6 +287,10 @@ def main(argv: Sequence[str] | None = None, fetch: Fetch | None = None) -> int:
         f"advisory audit: queried {len(packages)} packages, "
         f"{len(advisories)} advisories, {blocking} blocking"
     )
+    if any(a.line().startswith("WARN") for a in advisories):
+        print(
+            "advisory audit: WARN lines (unscored, or high with no fix) need a human to read them"
+        )
     return 1 if blocking else 0
 
 

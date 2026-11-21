@@ -459,6 +459,24 @@ def string_tokens(node: ast.AST) -> set[str]:
     return tokens
 
 
+_PATH_LOADERS = {"spec_from_file_location", "exec_module", "load_module", "SourceFileLoader"}
+
+
+def _loads_code_from_path(call: ast.Call, name: str | None) -> bool:
+    """`runpy.*`, importlib's file loaders, and `sys.path.insert/append` with a computed path."""
+    func = call.func
+    base = func.value if isinstance(func, ast.Attribute) else None
+    if name in _PATH_LOADERS:
+        return True
+    if name in {"run_path", "run_module"}:
+        return isinstance(base, ast.Name) and base.id == "runpy"
+    if name in {"insert", "append"} and isinstance(base, ast.Attribute) and base.attr == "path":
+        owner = base.value
+        if isinstance(owner, ast.Name) and owner.id == "sys" and call.args:
+            return not isinstance(call.args[-1], ast.Constant)
+    return False
+
+
 def scan_runtime_code_loading(root: Path) -> list[str]:
     """SEC-305: nothing in src/ installs, execs or imports fetched code."""
     problems = []
@@ -477,6 +495,8 @@ def scan_runtime_code_loading(root: Path) -> list[str]:
                 first = node.args[0] if node.args else None
                 if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
                     problems.append(f"{where}: compile of non-literal text")
+            if _loads_code_from_path(node, name):
+                problems.append(f"{where}: {name} runs or imports code from a path")
             if name == "import_module" and not in_engine:
                 problems.append(f"{where}: import_module outside engine/")
             if (
@@ -549,6 +569,21 @@ def test_runtime_never_installs_or_execs_fetched_code__SEC_305(tmp_path):
         "install.py": "import subprocess\nsubprocess.check_call(['uv', 'pip', 'install', 'x'])\n",
         "ossystem.py": "import os\nos.system('pip install x')\n",
         "remote.py": "load(path, trust_remote_code=True)\n",
+        # R3-F13: other ways to run code from a path
+        "runpy_path.py": "import runpy\nrunpy.run_path(home / 'plugin.py')\n",
+        "runpy_module.py": "import runpy\nrunpy.run_module(name)\n",
+        "spec.py": (
+            "import importlib.util\n"
+            "spec = importlib.util.spec_from_file_location('m', home / 'plugin.py')\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(module)\n"
+        ),
+        "loader.py": (
+            "from importlib.machinery import SourceFileLoader\n"
+            "SourceFileLoader('m', str(home)).load_module()\n"
+        ),
+        "syspath_insert.py": "import sys\nsys.path.insert(0, str(home))\nimport plugin\n",
+        "syspath_append.py": "import sys\nsys.path.append(home)\n",
     }
     for filename, source in violations.items():
         write_module(tmp_path, filename, source)
@@ -562,8 +597,139 @@ def test_runtime_scan_allows_legitimate_code__SEC_305(tmp_path):
     write_module(tmp_path, "literal.py", "code = compile('1 + 1', '<lit>', 'eval')\n")
     write_module(tmp_path, "sub.py", "import subprocess\nsubprocess.run(['git', 'pipeline'])\n")
     write_module(tmp_path, "safe.py", "load(path, trust_remote_code=False)\n")
+    write_module(tmp_path, "syspath_literal.py", "import sys\nsys.path.insert(0, 'vendor')\n")
+    write_module(tmp_path, "other_run.py", "result = pool.run_path(x)\nobj.exec_module_x(1)\n")
     write_module(tmp_path, "engine/entry.py", "import importlib\nm = importlib.import_module(n)\n")
     assert scan_runtime_code_loading(tmp_path) == []
     # import_module is refused in any other package, including one named like engine
     write_module(tmp_path, "mcp/engine.py", "m = import_module(n)\n")
     assert len(scan_runtime_code_loading(tmp_path)) == 1
+
+
+# --- review fixes: advisory audit, licence scan and register (R4-F4, F9 to F12) --------------
+
+RUNTIME_LOCK = REPO / "plugin" / "runtime" / "uv.lock"
+
+
+def _cvss_vuln(label: str | None, vector: str | None) -> dict:
+    vuln: dict = {"id": "GHSA-x", "summary": "s"}
+    if label:
+        vuln["database_specific"] = {"severity": label}
+    if vector:
+        vuln["severity"] = [{"type": "CVSS_V3", "score": vector}]
+    return vuln
+
+
+def test_advisory_audit_covers_both_locks_without_the_local_wheel__SEC_304():
+    # R4-F4: the runtime lock is what users install; the first-party wheel is not a PyPI release.
+    both = advisory_audit.locked_packages([REPO / "uv.lock", RUNTIME_LOCK])
+    root = advisory_audit.locked_packages([REPO / "uv.lock"])
+    assert set(root) <= set(both)
+    assert "retrellysrag" not in {name for name, _ in both}
+    assert len(both) == len(set(both))
+    runtime_only = advisory_audit.locked_packages([RUNTIME_LOCK])
+    assert runtime_only and "retrellysrag" not in {name for name, _ in runtime_only}
+    fetch = make_fetch({}, {})
+    assert advisory_audit.main([], fetch=fetch) == 0
+    queried = [
+        q["package"]["name"] for url, payload in fetch.calls for q in payload.get("queries", [])
+    ]
+    assert sorted(queried) == sorted(name for name, _ in both)
+
+
+def test_advisory_audit_refuses_a_reply_of_the_wrong_shape__SEC_304(capsys):
+    # R4-F9: HTTP 200 with a body that pairs with no package must not read as "no advisories".
+    packages = [("pyyaml", "5.3"), ("x", "1")]
+    for body in ({}, {"results": []}, {"code": 3, "message": "bad"}):
+        with pytest.raises(ValueError, match="results"):
+            advisory_audit.audit(packages, lambda url, payload, body=body: body)
+        code = advisory_audit.main([], fetch=lambda url, payload, body=body: body)
+        assert code == 2, body
+    assert "advisory audit" in capsys.readouterr().out
+
+
+def test_advisory_audit_network_failure_exits_2__SEC_304(capsys):
+    def down(url: str, payload: dict) -> dict:
+        raise OSError("no route to host")
+
+    assert advisory_audit.main([], fetch=down) == 2
+    assert "could not reach" in capsys.readouterr().out
+
+
+def test_advisory_severity_is_the_higher_of_label_and_score__SEC_304():
+    critical_vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"  # 9.8
+    assert advisory_audit._severity(_cvss_vuln("LOW", critical_vector))[0] == "CRITICAL"
+    assert advisory_audit._severity(_cvss_vuln("CRITICAL", None)) == ("CRITICAL", None)
+    assert advisory_audit._severity(_cvss_vuln("HIGH", critical_vector))[0] == "CRITICAL"
+    assert advisory_audit._severity(_cvss_vuln("MODERATE", None)) == ("MODERATE", None)
+    assert advisory_audit._severity(_cvss_vuln(None, None)) == ("UNKNOWN", None)
+
+
+def test_licence_scan_reports_a_distribution_without_a_name__SEC_301(policy, monkeypatch):
+    # R4-F11 (b): a distribution with no Name was skipped without a word; the same name twice
+    # hid the second one.
+    class FakeMetadata(dict):
+        def get_all(self, key, default=None):
+            return self.get(key, default)
+
+    def dist(**fields):
+        class FakeDist:
+            version = "1.0"
+            metadata = FakeMetadata(fields)
+
+        return FakeDist()
+
+    ok = {"Name": "foo", "License-Expression": "MIT"}
+    bad_twin = {"Name": "foo", "License-Expression": "GPL-3.0-only"}
+    monkeypatch.setattr(
+        licence_scan.importlib.metadata,
+        "distributions",
+        lambda: [dist(**ok), dist(**bad_twin), dist(License="MIT")],
+    )
+    findings = licence_scan.scan_environment(policy)
+    assert [f.ok for f in findings] == [False, False]
+    assert {f.name for f in findings} == {"foo", "<no name 1>"}
+    assert any("no Name" in f.reason for f in findings)
+
+
+def test_licence_scan_locked_names_cover_both_locks__SEC_301():
+    # R4-F4: the runtime lock's packages are named too; the local first-party wheel is not.
+    names = licence_scan.locked_names(REPO / "uv.lock")
+    assert names
+    runtime = licence_scan.locked_names(RUNTIME_LOCK)
+    assert runtime and "retrellysrag" not in runtime
+    assert licence_scan.main([]) == 0
+
+
+def test_register_prints_each_unreviewed_release_history__SEC_302(tmp_path, capsys):
+    # R4-F12: `release_history_checked = false` keeps CI green (the owner review is owed before
+    # the M1 plan) but is never silent: every such entry is printed.
+    register = tmp_path / "register.toml"
+    register.write_text(
+        (FIXTURES / "register_small.toml").read_text(encoding="utf-8")
+        + '\n[foo]\nlicence = "MIT"\nmaintainer = "Example"\nrelease_history_checked = false\n'
+        "runs_code_at_install = false\nsize_bytes = 1\nreviewed = 2026-11-20\n",
+        encoding="utf-8",
+    )
+    code = register_check.main(
+        ["--pyproject", str(FIXTURES / "pyproject_two_deps.toml"), "--register", str(register)]
+    )
+    out = capsys.readouterr().out
+    registered = tomllib.loads(register.read_text(encoding="utf-8"))
+    unreviewed = sorted(n for n, e in registered.items() if not e["release_history_checked"])
+    assert unreviewed, "the fixture must hold an entry that is not reviewed"
+    for name in unreviewed:
+        assert f"unreviewed release history: {name}" in out
+    assert f"{len(unreviewed)} release histories not yet reviewed" in out
+    assert code == 0
+
+
+def test_register_on_the_repository_lists_unreviewed_entries__SEC_302(capsys):
+    assert register_check.main([]) == 0
+    out = capsys.readouterr().out
+    registered = tomllib.loads(
+        (REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8")
+    )
+    for name, entry in registered.items():
+        line = f"unreviewed release history: {name}"
+        assert (line in out) is (not entry["release_history_checked"]), name

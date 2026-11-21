@@ -1,8 +1,12 @@
 """Trace check (RDM-105): list the requirement IDs of a milestone that no test names.
 
-An ID counts as named when it appears in a function name under `tests/` as `XXX_NNN`,
-in a docstring as `XXX-NNN`, or as a string argument of `pytest.mark.req(...)`. An ID
-that appears only in a comment does not count.
+An ID counts as named when a test that pytest collects and does not skip carries it: in the
+test's function name as `XXX_NNN`, in its docstring (or its `Test*` class's docstring) as
+`XXX-NNN`, or as a string argument of `pytest.mark.req(...)` on the test or its class. Tests
+are the `test*` functions at module level and in `Test*` classes of `test_*.py` and `*_test.py`
+files. A test does not count when it carries `skip` or an unconditional `xfail`, when its
+module sets `pytestmark` to one of those, or when its first statement is `pytest.skip(...)`.
+Helper functions, nested functions, module docstrings and comments do not count.
 
 Run from the repository root:
 `uv run python tools/trace_check.py --milestone M0 [--report-only]`.
@@ -22,6 +26,8 @@ _PREFIXES = "MST|DAT|STO|ING|TIR|QRY|ESC|COR|CFL|MOD|API|PLG|CFG|OPS|EVL|SEC|RDM
 _NAME_RX = re.compile(rf"(?<![A-Za-z0-9])({_PREFIXES})_(\d{{3}})(?!\d)")
 _TEXT_RX = re.compile(rf"\b({_PREFIXES})-(\d{{3}})\b")
 
+_FUNCTIONS = ast.FunctionDef | ast.AsyncFunctionDef
+
 
 def _from_name(name: str) -> set[str]:
     return {f"{m[1]}-{m[2]}" for m in _NAME_RX.finditer(name)}
@@ -31,32 +37,120 @@ def _from_text(text: str) -> set[str]:
     return {f"{m[1]}-{m[2]}" for m in _TEXT_RX.finditer(text)}
 
 
-def _is_req_marker(call: ast.Call) -> bool:
-    f = call.func
+def _mark_name(node: ast.expr) -> str | None:
+    """`skip` for `pytest.mark.skip`, `pytest.mark.skip(...)` or `mark.skip`; else None."""
+    if isinstance(node, ast.Call):
+        node = node.func
+    if isinstance(node, ast.Attribute):
+        base = node.value
+        if (isinstance(base, ast.Attribute) and base.attr == "mark") or (
+            isinstance(base, ast.Name) and base.id == "mark"
+        ):
+            return node.attr
+    return None
+
+
+def _is_unconditional_xfail(node: ast.expr) -> bool:
+    """`xfail` with no condition, or with the literal condition `True`."""
+    if not isinstance(node, ast.Call):
+        return True
+    if not node.args:
+        return not any(k.arg == "condition" for k in node.keywords)
+    first = node.args[0]
+    return isinstance(first, ast.Constant) and first.value is True
+
+
+def _skips(decorators: list[ast.expr]) -> bool:
+    for decorator in decorators:
+        name = _mark_name(decorator)
+        if name == "skip" or (name == "xfail" and _is_unconditional_xfail(decorator)):
+            return True
+    return False
+
+
+def _req_ids(decorators: list[ast.expr]) -> set[str]:
+    found: set[str] = set()
+    for decorator in decorators:
+        if _mark_name(decorator) == "req" and isinstance(decorator, ast.Call):
+            for arg in decorator.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    found |= _from_text(arg.value)
+    return found
+
+
+def _skips_first(function: _FUNCTIONS) -> bool:
+    """True when the body starts (after a docstring) with a call of `pytest.skip(...)`."""
+    body = function.body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        body = body[1:]
+    if not body or not isinstance(body[0], ast.Expr) or not isinstance(body[0].value, ast.Call):
+        return False
+    func = body[0].value.func
     return (
-        isinstance(f, ast.Attribute)
-        and f.attr == "req"
-        and (isinstance(f.value, ast.Attribute) and f.value.attr == "mark")
+        isinstance(func, ast.Attribute)
+        and func.attr == "skip"
+        and (isinstance(func.value, ast.Name) and func.value.id == "pytest")
     )
 
 
-def named_ids(tests_dir: Path) -> set[str]:
-    """IDs named by function names, docstrings and `pytest.mark.req` markers."""
-    found: set[str] = set()
-    for path in sorted(tests_dir.rglob("*.py")):
+def _module_skips(tree: ast.Module) -> bool:
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets
+        ):
+            values = (
+                node.value.elts if isinstance(node.value, ast.List | ast.Tuple) else [node.value]
+            )
+            if _skips(list(values)):
+                return True
+    return False
+
+
+def _function_ids(function: _FUNCTIONS, inherited: set[str]) -> set[str]:
+    ids = _from_name(function.name) | _req_ids(function.decorator_list) | inherited
+    doc = ast.get_docstring(function, clean=False)
+    return ids | (_from_text(doc) if doc else set())
+
+
+def _collect(tests_dir: Path) -> tuple[set[str], set[str]]:
+    """(IDs named by a test that runs, IDs named by skipped tests)."""
+    runs: set[str] = set()
+    skipped: set[str] = set()
+    paths = sorted({*tests_dir.rglob("test_*.py"), *tests_dir.rglob("*_test.py")})
+    for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                found |= _from_name(node.name)
-            if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+        module_skipped = _module_skips(tree)
+
+        def add(ids: set[str], skip: bool, whole_module: bool = module_skipped) -> None:
+            (skipped if skip or whole_module else runs).update(ids)
+
+        for node in tree.body:
+            if isinstance(node, _FUNCTIONS) and node.name.startswith("test"):
+                add(_function_ids(node, set()), _skips(node.decorator_list) or _skips_first(node))
+            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                class_skip = _skips(node.decorator_list)
                 doc = ast.get_docstring(node, clean=False)
-                if doc:
-                    found |= _from_text(doc)
-            if isinstance(node, ast.Call) and _is_req_marker(node):
-                for arg in node.args:
-                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                        found |= _from_text(arg.value)
-    return found
+                shared = _req_ids(node.decorator_list) | (_from_text(doc) if doc else set())
+                for item in node.body:
+                    if isinstance(item, _FUNCTIONS) and item.name.startswith("test"):
+                        method_skip = _skips(item.decorator_list) or _skips_first(item)
+                        add(_function_ids(item, shared), class_skip or method_skip)
+    return runs, skipped - runs
+
+
+def named_ids(tests_dir: Path) -> set[str]:
+    """IDs named by a collectable test that is not skipped."""
+    return _collect(tests_dir)[0]
+
+
+def skipped_only_ids(tests_dir: Path) -> set[str]:
+    """IDs that only skipped (or expected-to-fail) tests carry."""
+    return _collect(tests_dir)[1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,6 +168,9 @@ def main(argv: list[str] | None = None) -> int:
     untested = sorted(milestone_ids(args.spec_dir, args.milestone) - named_ids(args.tests_dir))
     if untested:
         print(*untested, sep="\n")
+        only_skipped = sorted(set(untested) & skipped_only_ids(args.tests_dir))
+        if only_skipped:
+            print("named only by skipped tests: " + ", ".join(only_skipped))
     print(f"untested: {len(untested)}")
     return 1 if untested and not args.report_only else 0
 

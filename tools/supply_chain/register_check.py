@@ -80,16 +80,35 @@ def check(pyproject: dict[str, Any], register: dict[str, Any]) -> list[str]:
     return problems
 
 
+def unreviewed_entries(pyproject: dict[str, Any], register: dict[str, Any]) -> list[str]:
+    """Direct dependencies whose entry says `release_history_checked = false`."""
+    entries = {normalize_name(name): entry for name, entry in register.items()}
+    return [
+        name
+        for name in direct_dependencies(pyproject)
+        if isinstance(entries.get(name), dict)
+        and entries[name].get("release_history_checked") is False
+    ]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check the dependency review register.")
     parser.add_argument("--pyproject", type=Path, default=DEFAULT_PYPROJECT)
     parser.add_argument("--register", type=Path, default=DEFAULT_REGISTER)
     args = parser.parse_args(argv)
 
-    problems = check(load_toml(args.pyproject), load_toml(args.register))
+    pyproject, register = load_toml(args.pyproject), load_toml(args.register)
+    problems = check(pyproject, register)
     for problem in problems:
         print(problem)
-    print(f"register: {len(problems)} problems")
+    # SEC-302: a release history not yet read is allowed to pass CI but is never silent. The
+    # owner reviews each entry before the M1 plan is approved (see register.toml).
+    unreviewed = unreviewed_entries(pyproject, register)
+    for name in unreviewed:
+        print(f"unreviewed release history: {name}")
+    print(
+        f"register: {len(problems)} problems, {len(unreviewed)} release histories not yet reviewed"
+    )
     return 1 if problems else 0
 
 

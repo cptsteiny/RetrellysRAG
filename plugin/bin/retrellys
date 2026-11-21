@@ -50,6 +50,13 @@ if command -v cygpath >/dev/null 2>&1; then
 fi
 plugin=${here%/*}
 
+# The launcher decides the interpreter and the sync mode itself, for every uv call below.
+# It asks for managed Python only (--managed-python), and uv refuses that flag together with
+# UV_PYTHON_PREFERENCE from the caller's environment. UV_PYTHON (a path) would beat the flag and
+# select a system interpreter. UV_NO_SYNC and UV_FROZEN switch off the check that --locked
+# makes. All of these are cleared before the first uv call (PLG-032, PLG-033).
+unset UV_PYTHON_PREFERENCE UV_NO_MANAGED_PYTHON UV_PYTHON UV_NO_SYNC UV_FROZEN
+
 if [ -n "${RETRELLYSRAG_PLUGIN_DATA:-}" ]; then
     venv="$RETRELLYSRAG_PLUGIN_DATA/venv"
 elif [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
@@ -62,9 +69,6 @@ else
     venv="$data_home/cache/venv"
 fi
 
-# The launcher chooses managed Python itself (--managed-python); uv refuses that flag together
-# with a preference set in the caller's environment, so those variables are cleared.
-unset UV_PYTHON_PREFERENCE UV_NO_MANAGED_PYTHON
 UV_PROJECT_ENVIRONMENT=$venv
 export UV_PROJECT_ENVIRONMENT
 exec "$uv" run --locked --managed-python --no-build --project "$plugin/runtime" retrellys "$@"

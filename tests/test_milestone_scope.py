@@ -33,8 +33,31 @@ EXTRA_PACKAGES = (
     "openvino",
 )
 
-# Keys of the M0 registry: the `data.*` keys of spec 02's M0 parts (spec 12 section 13).
-_M0_KEY_PREFIXES = ("data.",)
+# Keys of the M0 registry: the `data.*` keys of spec 02's M0 parts (spec 12 section 13). An
+# explicit list, not a prefix: the other `data.*` keys (`data.keyword.*`, `data.vectors.*`,
+# `data.ann.*` and the rest) belong to M1 or later and must not enter the registry in M0.
+M0_KEYS = frozenset(
+    {
+        "data.home",
+        "data.allow_unsafe_paths",
+        "data.sqlite.synchronous",
+        "data.sqlite.busy_timeout_ms",
+        "data.sqlite.read_txn_max_s",
+        "data.sqlite.wal_truncate_bytes",
+        "data.text.compression_level",
+        "data.tmp.max_age_hours",
+        "data.worker.heartbeat_s",
+        "data.worker.lapse_s",
+        "data.worker.election_poll_s",
+        "data.worker.max_running_jobs",
+        "data.worker.max_cpu_heavy_jobs",
+        "data.worker.max_crash_resumes",
+        "data.jobs.retention_days",
+        "data.migrations.keep_backups",
+        "data.check.sample_pct",
+        "data.querylog.busy_timeout_ms",
+    }
+)
 
 
 def tool_milestones() -> dict[str, str]:
@@ -53,7 +76,7 @@ def later_tools(catalog: Catalog, milestones: dict[str, str]) -> list[str]:
 
 
 def later_keys(registry: KeyRegistry) -> list[str]:
-    return sorted(s.key for s in registry.keys() if not s.key.startswith(_M0_KEY_PREFIXES))
+    return sorted(s.key for s in registry.keys() if s.key not in M0_KEYS)
 
 
 def installed_extra_packages(names: tuple[str, ...] = EXTRA_PACKAGES) -> list[str]:
@@ -97,5 +120,18 @@ def test_scope_checks_fail_on_planted_later_capabilities__RDM_101(tmp_path: Path
         takes_effect="call",
     )
     assert later_keys(KeyRegistry([spec])) == ["tiers.tier"]
+    # R3-F19: a `data.*` key of a later milestone is not an M0 key either.
+    for key in ("data.keyword.trigram", "data.vectors.db_dtype", "data.ann.min_recall"):
+        planted_key = KeySpec(
+            key=key,
+            type="bool",
+            default=False,
+            basis="none",
+            layers=frozenset({"default", "user"}),
+            klass="A",
+            aq=False,
+            takes_effect="call",
+        )
+        assert later_keys(KeyRegistry([planted_key])) == [key]
 
     assert installed_extra_packages(("pytest", "not-a-package-of-this-project")) == ["pytest"]

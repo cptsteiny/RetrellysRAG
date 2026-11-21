@@ -24,8 +24,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _sc_common import (  # noqa: E402
     DEFAULT_LOCK,
     DEFAULT_POLICY,
+    DEFAULT_RUNTIME_LOCK,
     load_toml,
     normalize_name,
+    registry_packages,
 )
 
 __all__ = [
@@ -271,34 +273,44 @@ def evaluate(
 def scan_environment(policy: Policy) -> list[Finding]:
     """Scan every installed distribution."""
     findings: dict[str, Finding] = {}
+    nameless = 0
     for dist in importlib.metadata.distributions():
         metadata = dist.metadata
         name = metadata.get("Name")
-        if not name or normalize_name(name) in findings:
+        if not name:
+            # A distribution with no name cannot be matched to the lock or the deny list.
+            nameless += 1
+            findings[f"<no name {nameless}>"] = Finding(
+                f"<no name {nameless}>", dist.version, False, "no Name in its metadata", None
+            )
             continue
         expression, classifiers = read_licence(metadata, metadata.get_all("Classifier") or [])
         verdict = evaluate(expression, classifiers, name, policy)
-        findings[normalize_name(name)] = Finding(
-            name, dist.version, verdict.ok, verdict.reason, expression
-        )
+        key = normalize_name(name)
+        if key in findings:  # the same name twice: keep the worse verdict, never hide a failure
+            if findings[key].ok and not verdict.ok:
+                findings[key] = Finding(name, dist.version, False, verdict.reason, expression)
+            continue
+        findings[key] = Finding(name, dist.version, verdict.ok, verdict.reason, expression)
     return sorted(findings.values(), key=lambda f: normalize_name(f.name))
 
 
 def locked_names(lock_path: Path) -> list[str]:
     if not lock_path.exists():
         return []
-    lock = load_toml(lock_path)
-    return sorted(
-        normalize_name(p["name"])
-        for p in lock.get("package", [])
-        if "registry" in p.get("source", {})
-    )
+    return sorted(normalize_name(p["name"]) for p in registry_packages(load_toml(lock_path)))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Scan installed licences against the policy.")
     parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
-    parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
+    parser.add_argument(
+        "--lock",
+        type=Path,
+        action="append",
+        help="a lock whose packages are listed when not installed; repeat for several "
+        "(default: the root lock and the runtime lock)",
+    )
     args = parser.parse_args(argv)
 
     policy = load_policy(args.policy)
@@ -307,7 +319,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     for finding in failures:
         print(f"FAIL {finding.name} {finding.version}: {finding.reason}")
     installed = {normalize_name(f.name) for f in findings}
-    missing = [n for n in locked_names(args.lock) if n not in installed]
+    locked = {
+        n for path in args.lock or [DEFAULT_LOCK, DEFAULT_RUNTIME_LOCK] for n in locked_names(path)
+    }
+    missing = sorted(n for n in locked if n not in installed)
     if missing:
         print(
             "locked but not installed on this system (scanned where they install): "

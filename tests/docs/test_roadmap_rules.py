@@ -6,6 +6,7 @@ agreed to a change, run `uv run python tests/docs/test_roadmap_rules.py --update
 and say so in the commit message.
 """
 
+import ast
 import hashlib
 import json
 import re
@@ -107,11 +108,49 @@ def test_parts_rows_listed_in_open_points__RDM_003():
     assert unlisted == []
 
 
+_MONTHS = (
+    "january|february|march|april|may|june|july|august|september|october|november|december"
+    "|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec"
+)
+_NUMBER_WORDS = "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|a few|several"
+_DATE_OR_EFFORT = [
+    re.compile(r"\b\d{4}-\d{2}-\d{2}\b"),
+    re.compile(rf"\b(?:{_MONTHS})\.?\s+(?:\d{{1,2}}(?:st|nd|rd|th)?,?\s+)?\d{{4}}\b", re.I),
+    re.compile(r"\bQ[1-4]\s*\d{4}\b", re.I),
+    re.compile(r"\b(?:FY|H[12])\s*\d{2,4}\b"),
+    re.compile(
+        rf"\b(?:\d+|{_NUMBER_WORDS})(?:\s*-\s*\d+)?\s+(?:person-)?(?:day|week|month|sprint|hour)s?\b",
+        re.I,
+    ),
+    re.compile(r"\b(?:person-days|weeks of work|hours of work|effort)\b", re.I),
+]
+
+
+def dates_and_effort(text: str) -> list[str]:
+    """Every date of delivery or effort figure in `text` (RDM-004)."""
+    return [m.group(0) for rx in _DATE_OR_EFFORT for m in rx.finditer(text)]
+
+
 def test_roadmap_has_no_dates_or_effort__RDM_004():
     body = _section(_roadmap(), "## 3. M0", "## 11. Requirement map")
-    assert not re.search(r"\b\d{4}-\d{2}-\d{2}\b", body)
-    for unit in ("person-days", "weeks of work", "hours of work", "effort"):
-        assert unit not in body.lower(), unit
+    assert dates_and_effort(body) == []
+
+
+def test_date_and_effort_check_catches_planted_phrases__RDM_004():
+    # R3-F18: only ISO dates and four phrases used to be caught.
+    for planted in (
+        "Delivered by March 2027.",
+        "Ship in Q2 2027.",
+        "It takes two weeks.",
+        "About 3 days of work.",
+        "Planned for 2027-03-01.",
+        "10 person-days",
+        "a 6-week effort",
+        "Done by Sept 2027",
+        "two sprints",
+    ):
+        assert dates_and_effort(planted), planted
+    assert dates_and_effort("Milestone M0 comes before M1.") == []
 
 
 def test_m0_plan_head_repeats_user_can__RDM_005():
@@ -142,10 +181,61 @@ def test_m0_plan_maps_exactly_the_m0_ids__RDM_203():
         cells = [c.strip() for c in ln.strip().strip("|").split("|")]
         if len(cells) == 3 and re.fullmatch(r"[A-Z]{3}-\d{3}", cells[0]):
             assert cells[1].isdigit(), ln
-            assert "::" in cells[2] or cells[2], ln
             assert cells[0] not in ids, f"{cells[0]} mapped twice"
             ids.add(cells[0])
     assert ids == spec_check.milestone_ids(ROOT / "docs/specs", "M0")
+
+
+def map_row_problems(plan_text: str, tests_root: Path) -> list[str]:
+    """Rows of the plan's Requirement map whose test is not a real test carrying the row's ID."""
+    start = plan_text.index("\n## Requirement map")
+    end = plan_text.index("\n## ", start + 1)
+    problems = []
+    for line in plan_text[start:end].splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not (len(cells) == 3 and re.fullmatch(r"[A-Z]{3}-\d{3}", cells[0])):
+            continue
+        requirement, target = cells[0], cells[2]
+        if "::" not in target:
+            problems.append(f"{requirement}: {target!r} is not path::name")
+            continue
+        relative, name = target.split("::", 1)
+        path = tests_root / relative
+        if not path.is_file():
+            problems.append(f"{requirement}: no file {relative}")
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = {
+            node.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        }
+        if name not in functions:
+            problems.append(f"{requirement}: no test {name} in {relative}")
+        elif requirement.replace("-", "_") not in name:
+            problems.append(f"{requirement}: {name} does not carry the ID in its name")
+    return problems
+
+
+def test_m0_plan_map_rows_name_real_tests_with_their_id__RDM_203():
+    plan = next((ROOT / "docs/plans").glob("*-m0-foundation.md"))
+    assert map_row_problems(plan.read_text(encoding="utf-8"), ROOT / "tests") == []
+
+
+def test_map_row_check_finds_planted_errors__RDM_203(tmp_path):
+    tests = tmp_path / "tests"
+    (tests / "x").mkdir(parents=True)
+    (tests / "x" / "test_a.py").write_text("def test_a__MST_001():\n    pass\n", encoding="utf-8")
+    table = "\n## Requirement map\n\n| ID | Task | Test |\n|---|---|---|\n{}\n## Next\n"
+    rows = {
+        "ok": ("| MST-001 | 1 | x/test_a.py::test_a__MST_001 |", True),
+        "no file": ("| MST-001 | 1 | x/test_b.py::test_a__MST_001 |", False),
+        "no test": ("| MST-001 | 1 | x/test_a.py::test_gone__MST_001 |", False),
+        "wrong id": ("| MST-002 | 1 | x/test_a.py::test_a__MST_001 |", False),
+        "no separator": ("| MST-001 | 1 | something |", False),
+    }
+    for label, (row, ok) in rows.items():
+        assert (map_row_problems(table.format(row), tests) == []) is ok, label
 
 
 def test_m0_order_of_work__RDM_210():

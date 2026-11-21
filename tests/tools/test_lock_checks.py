@@ -1,7 +1,9 @@
 """Supply-chain checks, part 2: the lock file (hashes, wheels, cutoff, closure, systems)."""
 
 import copy
+import datetime
 import importlib.metadata
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -125,7 +127,6 @@ def test_lock_main_fails_on_a_bad_lock__SEC_300(capsys):
 
 def test_lock_respects_seven_day_cutoff__SEC_303(lock, pyproject, small):
     exclude_newer = pyproject["tool"]["uv"]["exclude-newer"]
-    assert exclude_newer == "2026-11-13T00:00:00Z"
     assert lock["options"]["exclude-newer"] == exclude_newer
     assert lock_checks.check_cutoff(lock, exclude_newer) == []
     assert lock_checks.check_cutoff(small, "2026-11-13T00:00:00Z") == []
@@ -135,6 +136,52 @@ def test_lock_respects_seven_day_cutoff__SEC_303(lock, pyproject, small):
     assert len(problems) == 2 and all("a" in p and "2026-11-14" in p for p in problems)
     # the boundary itself is allowed
     assert lock_checks.check_cutoff(late, "2026-11-14T00:00:00Z") == []
+
+
+README = REPO / "supply-chain" / "README.md"
+
+
+def test_cutoff_is_seven_days_before_the_refresh_date__SEC_303(lock, pyproject):
+    # R3-F12 and R4-F6: the rule, not a literal. The refresh date is recorded in the README.
+    refresh = lock_checks.refresh_date(README.read_text(encoding="utf-8"))
+    exclude_newer = lock_checks.parse_time(pyproject["tool"]["uv"]["exclude-newer"])
+    assert exclude_newer <= refresh - datetime.timedelta(days=7)
+    assert refresh <= datetime.datetime.now(datetime.UTC)
+    assert lock_checks.check_cutoff_age(exclude_newer.isoformat(), refresh, refresh) == []
+
+
+def test_cutoff_younger_than_seven_days_is_refused__SEC_303():
+    refresh = datetime.datetime(2026, 11, 20, tzinfo=datetime.UTC)
+    now = datetime.datetime(2026, 11, 21, tzinfo=datetime.UTC)
+    assert lock_checks.check_cutoff_age("2026-11-13T00:00:00Z", refresh, now) == []
+    for bad in ("2026-11-14T00:00:00Z", "2026-11-20T00:00:00Z", "2099-01-01T00:00:00Z"):
+        problems = lock_checks.check_cutoff_age(bad, refresh, now)
+        assert len(problems) == 1 and "7 days" in problems[0], bad
+    # a refresh date in the future is not honest either: the cutoff is held to the real time
+    future = datetime.datetime(2099, 1, 10, tzinfo=datetime.UTC)
+    assert lock_checks.check_cutoff_age("2098-12-01T00:00:00Z", future, now)
+
+
+def test_refresh_date_is_read_from_the_readme__SEC_303():
+    assert lock_checks.refresh_date("x\nLock refresh date: 2026-11-20\ny\n") == datetime.datetime(
+        2026, 11, 20, tzinfo=datetime.UTC
+    )
+    with pytest.raises(ValueError, match="refresh date"):
+        lock_checks.refresh_date("no date here")
+
+
+def test_artifact_without_upload_time_is_reported__SEC_303(small):
+    # R4-F6: an artifact whose upload time is unknown cannot be shown to be old enough.
+    broken = copy.deepcopy(small)
+    wheel = broken["package"][1]["wheels"][0]
+    del wheel["upload-time"]
+    problems = lock_checks.check_cutoff(broken, "2026-11-13T00:00:00Z")
+    assert len(problems) == 1 and "no upload-time" in problems[0]
+
+
+def test_main_enforces_the_cutoff_age_on_the_repository__SEC_303(capsys):
+    assert lock_checks.main([]) == 0
+    assert "cutoff" in capsys.readouterr().out
 
 
 def test_lock_cutoff_matches_pyproject__SEC_303(lock, pyproject):
@@ -277,3 +324,109 @@ def test_macos_minimum_counts_pure_python_as_none__MST_050():
         {"url": "https://x/q-1-cp313-cp313-macosx_10_13_universal2.whl"},
     ]
     assert lock_checks.macos_minimum(lock) == (11, 0)
+
+
+# --- the runtime lock (R4-F4, R4-F5) ----------------------------------------------------------
+
+RUNTIME_LOCK = REPO / "plugin" / "runtime" / "uv.lock"
+RUNTIME_PYPROJECT = REPO / "plugin" / "runtime" / "pyproject.toml"
+
+
+@pytest.fixture(scope="module")
+def runtime_lock() -> dict:
+    return load(RUNTIME_LOCK)
+
+
+@pytest.fixture(scope="module")
+def runtime_pyproject() -> dict:
+    return load(RUNTIME_PYPROJECT)
+
+
+def test_lock_tools_accept_the_runtime_lock__SEC_300(capsys):
+    # R4-F4: pointed at the runtime lock the tool used to crash on the first-party wheel.
+    argv = ["--lock", str(RUNTIME_LOCK), "--pyproject", str(RUNTIME_PYPROJECT)]
+    assert lock_checks.main(argv) == 0, capsys.readouterr().out
+
+
+def test_lock_main_checks_both_locks_by_default__SEC_300(capsys):
+    assert lock_checks.main([]) == 0
+    out = capsys.readouterr().out
+    assert str(RUNTIME_LOCK.relative_to(REPO)).replace("\\", "/") in out.replace("\\", "/")
+
+
+def test_runtime_lock_third_party_set_equals_the_root_lock__SEC_300(lock, runtime_lock):
+    assert lock_checks.check_runtime_matches_root(lock, runtime_lock) == []
+    stale = copy.deepcopy(runtime_lock)
+    victim = next(p for p in stale["package"] if p["name"] == "filelock")
+    victim["version"] = "0.0.1"
+    problems = lock_checks.check_runtime_matches_root(lock, stale)
+    assert len(problems) == 1 and "filelock" in problems[0]
+    swapped = copy.deepcopy(runtime_lock)
+    victim = next(p for p in swapped["package"] if p["name"] == "filelock")
+    victim["wheels"][0]["hash"] = "sha256:" + "0" * 64
+    problems = lock_checks.check_runtime_matches_root(lock, swapped)
+    assert len(problems) == 1 and "filelock" in problems[0] and "hash" in problems[0]
+    extra = copy.deepcopy(runtime_lock)
+    extra["package"].append(
+        {"name": "not-in-root", "version": "1", "source": {"registry": "https://pypi.org/simple"}}
+    )
+    assert any("not-in-root" in p for p in lock_checks.check_runtime_matches_root(lock, extra))
+
+
+def test_runtime_lock_matches_its_pyproject_and_the_package_version__PLG_032(
+    lock, pyproject, runtime_lock, runtime_pyproject
+):
+    assert lock_checks.check_runtime_project(runtime_lock, runtime_pyproject, pyproject) == []
+    stale = copy.deepcopy(runtime_lock)
+    for package in stale["package"]:
+        if package["name"] == "retrellysrag":
+            package["version"] = "9.9.9"
+    assert lock_checks.check_runtime_project(stale, runtime_pyproject, pyproject)
+    wrong = copy.deepcopy(runtime_pyproject)
+    wrong["project"]["dependencies"] = ["retrellysrag==9.9.9"]
+    assert lock_checks.check_runtime_project(runtime_lock, wrong, pyproject)
+
+
+def test_first_party_wheel_has_no_hash_and_is_a_named_exception__SEC_300(runtime_lock):
+    # R4-F5: uv records a find-links wheel by path only. The lock cannot carry a hash for it;
+    # the tool names that one package as the exception and refuses any other unhashed source.
+    problems = lock_checks.check_hashes(runtime_lock)
+    assert problems == []
+    assert lock_checks.unhashed_first_party(runtime_lock) == ["retrellysrag 0.1.0.dev0"]
+    other = copy.deepcopy(runtime_lock)
+    for package in other["package"]:
+        if package["name"] == "filelock":
+            package["source"] = {"registry": "wheels"}
+            package["wheels"] = [{"path": "filelock-3.0-py3-none-any.whl"}]
+    assert lock_checks.check_hashes(other)
+
+
+def test_only_pypi_is_an_accepted_source__SEC_300(lock, runtime_lock, small):
+    # R4-F7: a package from another index (dependency confusion) is refused, with a valid hash.
+    assert lock_checks.check_sources(lock) == []
+    assert lock_checks.check_sources(runtime_lock) == []
+    bad = copy.deepcopy(lock)
+    bad["package"][1]["source"] = {"registry": "https://evil.example/simple"}
+    problems = lock_checks.check_sources(bad)
+    assert len(problems) == 1 and "evil.example" in problems[0]
+    off_host = copy.deepcopy(lock)
+    off_host["package"][1]["wheels"][0]["url"] = "https://evil.example/x-1-py3-none-any.whl"
+    problems = lock_checks.check_sources(off_host)
+    assert len(problems) == 1 and "evil.example" in problems[0]
+
+
+def test_runtime_lock_cutoff_and_deny_list__SEC_303__SEC_300(runtime_lock, runtime_pyproject):
+    assert lock_checks.check_cutoff_option(runtime_lock, runtime_pyproject) == []
+    exclude_newer = runtime_pyproject["tool"]["uv"]["exclude-newer"]
+    assert lock_checks.check_cutoff(runtime_lock, exclude_newer) == []
+    assert lock_checks.check_no_build(runtime_pyproject) == []
+    assert lock_checks.check_has_wheels(runtime_lock) == []
+    assert lock_checks.check_wheels(runtime_lock) == []
+
+
+def test_refresh_procedure_covers_the_runtime_lock__SEC_303__PLG_032():
+    readme = README.read_text(encoding="utf-8")
+    assert "plugin/runtime/uv.lock" in readme
+    assert re.search(r"^Lock refresh date: \d{4}-\d{2}-\d{2}$", readme, re.M)
+    assert "uv lock --project plugin/runtime" in readme
+    assert "first-party wheel" in readme.lower()

@@ -2,7 +2,11 @@
 
 * every artifact has a SHA-256 hash and every package has a wheel (SEC-300);
 * the project refuses source builds: `[tool.uv] no-build = true` (SEC-300, PLG-032);
-* no upload is newer than `exclude-newer`, and the lock records the same cutoff (SEC-303);
+* every artifact has an `upload-time`, no upload is newer than `exclude-newer`, the lock records
+  the same cutoff, and the cutoff is at least 7 days before the refresh date that
+  `supply-chain/README.md` records (SEC-303);
+* packages come from PyPI only, and the runtime lock (`plugin/runtime/uv.lock`) is checked like
+  the root lock and must agree with it (SEC-300, PLG-032);
 * every runtime package has a wheel for each supported Python and system (MOD-250);
 * the macOS version the runtime wheels need is stated (MST-050);
 * no package of the policy deny list is locked (TIR-282, MOD-251, ING-122).
@@ -19,6 +23,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -26,6 +31,14 @@ from _sc_common import (  # noqa: E402
     DEFAULT_LOCK,
     DEFAULT_POLICY,
     DEFAULT_PYPROJECT,
+    DEFAULT_README,
+    DEFAULT_RUNTIME_LOCK,
+    DEFAULT_RUNTIME_PYPROJECT,
+    FIRST_PARTY_PACKAGES,
+    PYPI_FILE_HOSTS,
+    PYPI_REGISTRY,
+    REPO_ROOT,
+    is_first_party_wheel,
     load_toml,
     normalize_name,
 )
@@ -225,23 +238,43 @@ def artifacts(package: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]
     found = []
     sdist = package.get("sdist")
     if sdist:
-        found.append((sdist.get("url", "").rsplit("/", 1)[-1] or "sdist", sdist))
+        found.append((_artifact_name(sdist) or "sdist", sdist))
     for wheel in package.get("wheels", []):
-        found.append((wheel.get("url", "").rsplit("/", 1)[-1] or "wheel", wheel))
+        found.append((_artifact_name(wheel) or "wheel", wheel))
     return found
 
 
+def _artifact_name(artifact: Mapping[str, Any]) -> str:
+    """The file name of a locked artifact: from its URL, or from its path (a local wheel)."""
+    return (
+        str(artifact.get("url") or artifact.get("path") or "").replace("\\", "/").rsplit("/", 1)[-1]
+    )
+
+
 def wheel_names(package: Mapping[str, Any]) -> list[str]:
-    return [w.get("url", "").rsplit("/", 1)[-1] for w in package.get("wheels", [])]
+    return [_artifact_name(w) for w in package.get("wheels", [])]
 
 
 # --- SEC-300 ---------------------------------------------------------------------------------
 
 
+def unhashed_first_party(lock: Mapping[str, Any]) -> list[str]:
+    """The first-party wheel that the lock records by path, with no hash (R4-F5).
+
+    `uv.lock` cannot hold a hash for a `find-links` wheel, so `--locked` does not pin its
+    content in M0. The package is named in `FIRST_PARTY_PACKAGES` and is the only exception.
+    """
+    return [f"{p['name']} {p.get('version', '?')}" for p in lock.get("package", []) if _local(p)]
+
+
+def _local(package: Mapping[str, Any]) -> bool:
+    return is_first_party_wheel(dict(package))
+
+
 def check_hashes(lock: Mapping[str, Any]) -> list[str]:
     problems = []
     for package in lock.get("package", []):
-        if is_project(package):
+        if is_project(package) or _local(package):
             continue
         label = f"{package['name']} {package.get('version', '?')}"
         if "registry" not in package.get("source", {}):
@@ -249,6 +282,27 @@ def check_hashes(lock: Mapping[str, Any]) -> list[str]:
         for filename, artifact in artifacts(package):
             if not HASH.match(str(artifact.get("hash", ""))):
                 problems.append(f"{label}: artifact {filename} has no valid sha256 hash")
+    return problems
+
+
+def check_sources(lock: Mapping[str, Any]) -> list[str]:
+    """Every package comes from PyPI and every artifact URL is on PyPI's file host (SEC-300).
+
+    A package from another index (`UV_INDEX`, `UV_EXTRA_INDEX_URL`) is the dependency-confusion
+    route, and the advisory audit would query it as the PyPI release of the same name.
+    """
+    problems = []
+    for package in lock.get("package", []):
+        if is_project(package) or _local(package):
+            continue
+        label = f"{package['name']} {package.get('version', '?')}"
+        registry = package.get("source", {}).get("registry")
+        if registry != PYPI_REGISTRY:
+            problems.append(f"{label}: source {package.get('source')} is not {PYPI_REGISTRY}")
+        for filename, artifact in artifacts(package):
+            host = urlparse(str(artifact.get("url", ""))).hostname
+            if host not in PYPI_FILE_HOSTS:
+                problems.append(f"{label}: artifact {filename} is served from {host}, not PyPI")
     return problems
 
 
@@ -280,14 +334,50 @@ def check_cutoff(lock: Mapping[str, Any], exclude_newer: str) -> list[str]:
     cutoff = parse_time(exclude_newer)
     problems = []
     for package in lock.get("package", []):
+        if _local(package):
+            continue  # recorded by path: no upload time exists (R4-F5)
         for filename, artifact in artifacts(package):
             uploaded = artifact.get("upload-time")
-            if uploaded and parse_time(uploaded) > cutoff:
+            if not uploaded:
+                problems.append(
+                    f"{package['name']} {package.get('version', '?')}: {filename} has no "
+                    "upload-time, so it cannot be shown to be older than the cutoff"
+                )
+            elif parse_time(uploaded) > cutoff:
                 problems.append(
                     f"{package['name']} {package.get('version', '?')}: {filename} uploaded "
                     f"{uploaded}, after the cutoff {exclude_newer}"
                 )
     return problems
+
+
+_REFRESH = re.compile(r"^Lock refresh date:\s*(\d{4}-\d{2}-\d{2})\s*$", re.M)
+MIN_AGE = datetime.timedelta(days=7)
+
+
+def refresh_date(readme_text: str) -> datetime.datetime:
+    """The refresh date recorded in `supply-chain/README.md` (midnight UTC)."""
+    match = _REFRESH.search(readme_text)
+    if not match:
+        raise ValueError("supply-chain/README.md records no line 'Lock refresh date: YYYY-MM-DD'")
+    return datetime.datetime.fromisoformat(match.group(1)).replace(tzinfo=datetime.UTC)
+
+
+def check_cutoff_age(
+    exclude_newer: str, refresh: datetime.datetime, now: datetime.datetime
+) -> list[str]:
+    """`exclude-newer` is at least 7 days before the refresh date and before today (SEC-303).
+
+    A refresh date later than `now` cannot be true, so the cutoff is held to the earlier of
+    the two.
+    """
+    limit = min(refresh, now) - MIN_AGE
+    if parse_time(exclude_newer) > limit:
+        return [
+            f"exclude-newer {exclude_newer} is less than 7 days before the refresh date "
+            f"{refresh.date()} (latest allowed {limit.strftime('%Y-%m-%dT%H:%M:%SZ')}, SEC-303)"
+        ]
+    return []
 
 
 def check_cutoff_option(lock: Mapping[str, Any], pyproject: Mapping[str, Any]) -> list[str]:
@@ -403,6 +493,83 @@ def macos_minimum(lock: Mapping[str, Any], pythons: Sequence[str] = PYTHONS) -> 
     return highest
 
 
+def check_runtime_matches_root(root: Mapping[str, Any], runtime: Mapping[str, Any]) -> list[str]:
+    """Every third-party package of the runtime lock has the root lock's version and hashes.
+
+    The root lock is the one that is audited and refreshed; the runtime lock is what users
+    install from. Both must hold the same releases (R4-F4).
+    """
+    problems = []
+    root_index = package_index(root)
+    for package in runtime.get("package", []):
+        if is_project(package) or _local(package):
+            continue
+        name = normalize_name(package["name"])
+        other = root_index.get(name)
+        if other is None:
+            problems.append(f"{package['name']}: in the runtime lock but not in the root lock")
+        elif other.get("version") != package.get("version"):
+            problems.append(
+                f"{package['name']}: runtime lock has {package.get('version')}, "
+                f"root lock has {other.get('version')}"
+            )
+        elif _hashes(other) != _hashes(package):
+            problems.append(f"{package['name']}: the hashes differ between the two locks")
+    return problems
+
+
+def _hashes(package: Mapping[str, Any]) -> set[str]:
+    return {str(a.get("hash")) for _, a in artifacts(package)}
+
+
+_REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*?)\s*$")
+
+
+def check_runtime_project(
+    runtime_lock: Mapping[str, Any],
+    runtime_pyproject: Mapping[str, Any],
+    root_pyproject: Mapping[str, Any],
+) -> list[str]:
+    """The runtime lock is not stale against `plugin/runtime/pyproject.toml` or the package."""
+    problems = []
+    version = root_pyproject.get("project", {}).get("version")
+    wanted = {
+        (normalize_name(m[1]), m[2].replace(" ", ""))
+        for r in runtime_pyproject.get("project", {}).get("dependencies", [])
+        if (m := _REQUIREMENT.match(r))
+    }
+    project = next(
+        (p for p in runtime_lock.get("package", []) if is_project(p)),
+        None,
+    )
+    if project is None:
+        return ["runtime lock: no project package"]
+    locked = {
+        (normalize_name(r["name"]), str(r.get("specifier", "")).replace(" ", ""))
+        for r in project.get("metadata", {}).get("requires-dist", [])
+    }
+    if locked != wanted:
+        problems.append(
+            f"runtime lock requires {sorted(locked)}, but plugin/runtime/pyproject.toml "
+            f"has {sorted(wanted)}: run `uv lock --project plugin/runtime`"
+        )
+    for name in FIRST_PARTY_PACKAGES:
+        package = package_index(runtime_lock).get(name)
+        if package is None:
+            problems.append(f"runtime lock: no package {name}")
+            continue
+        if package.get("version") != version:
+            problems.append(
+                f"runtime lock holds {name} {package.get('version')}, pyproject.toml has {version}"
+            )
+        if (name, f"=={version}") not in wanted:
+            problems.append(f"plugin/runtime/pyproject.toml does not pin {name}=={version}")
+        for filename in wheel_names(package):
+            if f"-{version}-" not in filename:
+                problems.append(f"runtime lock: wheel {filename} is not version {version}")
+    return problems
+
+
 def check_denied(lock: Mapping[str, Any], deny: Sequence[str]) -> list[str]:
     denied = {normalize_name(n) for n in deny}
     return [
@@ -412,41 +579,93 @@ def check_denied(lock: Mapping[str, Any], deny: Sequence[str]) -> list[str]:
     ]
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check uv.lock against the supply-chain rules.")
-    parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
-    parser.add_argument("--pyproject", type=Path, default=DEFAULT_PYPROJECT)
-    parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
-    args = parser.parse_args(argv)
-
-    lock = load_toml(args.lock)
-    pyproject = load_toml(args.pyproject)
-    policy = load_toml(args.policy)
-
+def check_lock(
+    lock: Mapping[str, Any],
+    pyproject: Mapping[str, Any],
+    deny: Sequence[str],
+    refresh: datetime.datetime,
+    now: datetime.datetime,
+) -> list[str]:
+    """Every check that needs one lock and its `pyproject.toml`."""
     problems: list[str] = []
     problems += check_hashes(lock)
+    problems += check_sources(lock)
     problems += check_has_wheels(lock)
     problems += check_no_build(pyproject)
     problems += check_cutoff_option(lock, pyproject)
     exclude_newer = pyproject.get("tool", {}).get("uv", {}).get("exclude-newer")
     if exclude_newer:
         problems += check_cutoff(lock, exclude_newer)
+        problems += check_cutoff_age(exclude_newer, refresh, now)
     problems += check_wheels(lock)
-    problems += check_denied(lock, policy["deny"])
-    for problem in problems:
-        print(problem)
+    problems += check_denied(lock, deny)
+    return problems
 
-    major, minor = macos_minimum(lock)
-    packages = [p for p in lock.get("package", []) if not is_project(p)]
-    print(
-        f"macOS minimum for the runtime wheels on Apple Silicon: {major}.{minor} "
-        "(supported: 14 or later, MST-050)"
+
+def _show(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Check uv.lock against the supply-chain rules.")
+    parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
+    parser.add_argument("--pyproject", type=Path, default=DEFAULT_PYPROJECT)
+    parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
+    parser.add_argument("--readme", type=Path, default=DEFAULT_README)
+    parser.add_argument(
+        "--runtime-lock",
+        type=Path,
+        default=None,
+        help="the plugin's runtime lock; checked with --lock by default, and compared with it",
     )
-    if (major, minor) > (14, 0):
-        problems.append("a runtime wheel needs a macOS newer than 14.0")
-        print(problems[-1])
-    print(f"lock checks: {len(problems)} problems in {len(packages)} locked packages")
-    return 1 if problems else 0
+    parser.add_argument("--runtime-pyproject", type=Path, default=None)
+    args = parser.parse_args(argv)
+    if args.runtime_lock is None and args.lock == DEFAULT_LOCK:
+        args.runtime_lock, args.runtime_pyproject = DEFAULT_RUNTIME_LOCK, DEFAULT_RUNTIME_PYPROJECT
+
+    policy = load_toml(args.policy)
+    refresh = refresh_date(args.readme.read_text(encoding="utf-8"))
+    now = datetime.datetime.now(datetime.UTC)
+    pairs = [(args.lock, args.pyproject)]
+    if args.runtime_lock is not None:
+        pairs.append((args.runtime_lock, args.runtime_pyproject or DEFAULT_RUNTIME_PYPROJECT))
+
+    total = 0
+    loaded = []
+    for lock_path, pyproject_path in pairs:
+        lock = load_toml(lock_path)
+        pyproject = load_toml(pyproject_path)
+        loaded.append((lock, pyproject))
+        problems = check_lock(lock, pyproject, policy["deny"], refresh, now)
+        print(f"checking {_show(lock_path)}")
+        print(
+            f"cutoff: exclude-newer {lock.get('options', {}).get('exclude-newer')}, "
+            f"refresh date {refresh.date()} (at least 7 days apart, SEC-303)"
+        )
+        for note in unhashed_first_party(lock):
+            print(
+                f"note: {note} is the first-party wheel; uv records it by path with no hash, "
+                "so --locked does not pin its content in M0 (owner decision, see README)"
+            )
+        major, minor = macos_minimum(lock)
+        print(
+            f"macOS minimum for the runtime wheels on Apple Silicon: {major}.{minor} "
+            "(supported: 14 or later, MST-050)"
+        )
+        if (major, minor) > (14, 0):
+            problems.append("a runtime wheel needs a macOS newer than 14.0")
+        if len(loaded) == 2:
+            problems += check_runtime_matches_root(loaded[0][0], lock)
+            problems += check_runtime_project(lock, pyproject, loaded[0][1])
+        for problem in problems:
+            print(problem)
+        packages = [p for p in lock.get("package", []) if not is_project(p)]
+        print(f"lock checks: {len(problems)} problems in {len(packages)} locked packages")
+        total += len(problems)
+    return 1 if total else 0
 
 
 if __name__ == "__main__":

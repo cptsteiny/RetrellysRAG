@@ -52,6 +52,8 @@ jobs:
       - name: Licence scan of this system's packages
         run: uv run python tools/supply_chain/licence_scan.py
 
+      # `-m "not manual"` replaces the -m of addopts on purpose: the `network` and `completion`
+      # tests run on every leg. The end-to-end launcher test carries its own timeout.
       - name: Tests
         run: uv run pytest -m "not manual"
 

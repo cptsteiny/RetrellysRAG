@@ -8,7 +8,8 @@ SEC-305). The checks are standard-library scripts under `tools/supply_chain/`; C
 |---|---|---|
 | `policy.toml` | The licence allow-list, the deny list and the owner-approved MPL-2.0 packages (SEC-301, D-045) | `licence_scan.py`, `lock_checks.py` |
 | `register.toml` | One review entry per direct dependency (SEC-302) | `register_check.py` |
-| `../uv.lock` | Every runtime and dev package, pinned with hashes (SEC-300) | `lock_checks.py`, `advisory_audit.py` |
+| `../uv.lock` | Every runtime and dev package, pinned with hashes (SEC-300) | `lock_checks.py`, `advisory_audit.py`, `licence_scan.py` |
+| `../plugin/runtime/uv.lock` | The locked set users install from through the launcher (PLG-032) | the same three scripts; `lock_checks.py` also compares it with the root lock |
 
 ## Running the checks
 
@@ -33,17 +34,34 @@ Each prints its problems and a summary line, and exits 1 when there is a problem
 
 ## Refreshing the lock (SEC-303)
 
-The lock is updated by a deliberate refresh, never as a side effect. A release younger than
+The locks are updated by a deliberate refresh, never as a side effect. A release younger than
 7 days is not adopted, so a compromised release has time to be found.
 
-1. Set `exclude-newer` in `[tool.uv]` of `pyproject.toml` to the refresh date minus 7 days
-   (midnight UTC, for example `2026-11-13T00:00:00Z` for a refresh on 2026-11-20).
-2. Run `uv lock --upgrade`.
+Lock refresh date: 2026-11-20
+
+The line above records the date of the last refresh. `lock_checks.py` reads it and fails when
+`exclude-newer` is less than 7 days before it (or before today, if the date is wrong), when an
+artifact has no `upload-time`, or when an upload is newer than `exclude-newer`. Change the date
+in the same commit as the lock.
+
+1. Set `exclude-newer` in `[tool.uv]` of `pyproject.toml` and of `plugin/runtime/pyproject.toml`
+   to the refresh date minus 7 days (midnight UTC, for example `2026-11-13T00:00:00Z` for a
+   refresh on 2026-11-20), and update the `Lock refresh date` line above.
+2. Run `uv lock --upgrade`, then `uv lock --project plugin/runtime --upgrade`. The runtime lock
+   must hold the same releases and hashes as the root lock; `lock_checks.py` compares them.
+   Build the first-party wheel first when its version changed (see the limit below).
 3. Run the four scripts above and `uv run pytest`. A new package needs a licence the policy
    allows; one that does not is an owner decision, and the allow-list is not widened to
    make a check pass.
 4. Add a `register.toml` entry for each new direct dependency.
-5. Commit `pyproject.toml` and `uv.lock` together.
+5. Commit both `pyproject.toml` files and both `uv.lock` files together.
+
+Limit of the runtime lock in M0 (owner decision pending): the first-party wheel
+`retrellysrag` is found through `find-links = ["wheels"]` and uv records it by path only, with
+no hash. `--locked` therefore does not pin its content. `lock_checks.py` names that one package
+as the exception and refuses any other unhashed or non-PyPI package. M1 replaces the wheel with
+the PyPI release (D-047), which carries hashes, and the exception is then removed from
+`FIRST_PARTY_PACKAGES` in `tools/supply_chain/_sc_common.py`.
 
 The install is wheels-only: `[tool.uv] no-build = true` makes uv refuse a source build
 (SEC-300, PLG-032), and `lock_checks.py` fails when a package has no wheel.
