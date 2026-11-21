@@ -223,7 +223,7 @@ A **gated action** is a call of a flagged tool that would act (not a dry run, AP
 |---|---|
 | API-110 | The `query` toolset holds the 13 tools marked `query` below and is the default (MST-130). Enabling `admin` adds the 29 `admin` tools, and enabling `work` adds `work_next` and `work_submit` (D-072); with all three the server lists all 44. The CLI offers every operation whatever the toolsets. |
 | API-111 | The toolsets come from the agent's MCP server configuration: the argument `--toolsets` (a list of `query`, `admin` and `work`, for example `query,admin`), else the variable `RETRELLYSRAG_TOOLSETS`, else `query`. No project file, configuration write or tool call changes them, and they are fixed for the process (`tools.listChanged` false). A name other than `query`, `admin` or `work` stops the process before it serves: exit code 2 with `PLG_USAGE`, a message on standard error and nothing on standard output (PLG-263). |
-| API-112 | `tools/list` lists only enabled tools. A call to a catalog tool that is not enabled returns `API_TOOL_NOT_ENABLED` with the hint to enable `admin` in the agent's server configuration or to use the CLI. |
+| API-112 | `tools/list` lists only enabled tools. A call to a catalog tool that is not enabled returns `API_TOOL_NOT_ENABLED` with the hint to enable the toolset that holds the tool (`admin` or `work`, D-072) in the agent's server configuration, or to use the CLI. |
 
 | Tool | Set | Flag | Gated action | Hints | Access | Milestone |
 |---|---|---|---|---|---|---|

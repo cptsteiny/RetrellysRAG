@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-20 |
+| Last changed | 2026-11-21 |
 | Implements decisions | D-001, D-038, D-047, D-056; observes D-023, D-025, D-026, D-028, D-029, D-039, D-041; D-061; D-072 to D-074; D-100 |
 | Requirement prefix | `PLG` |
 | Depends on | `00-master-spec.md`, `02-storage.md`, `07-corpora-and-subscriptions.md`, `09-models-and-providers.md`, `10-mcp-api.md`, `12-configuration.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`, `15-security-and-privacy.md`; interfaces to 03, 06, 08, 16 |
@@ -269,6 +269,7 @@ A subagent is `agents/<name>.md`. Its `tools` field lists exact MCP tool names (
 | PLG-165 | **Uninstall.** Removing the plugin deletes the plugin's data directory, which holds only caches, unless the host is told to keep it (research 06, section 1; STO-019). It leaves the data home, the weight cache, uv's managed Python, and every key the plugin put in the credential store (SEC-226, D-025). |
 | PLG-166 | To remove everything, run `retrellys uninstall-data` first, then uninstall the plugin: the CLI that `uninstall-data` needs comes with the plugin or the standalone install. The setup skill (step 8) and the uninstall text of the documentation say this order. |
 | PLG-167 | The plugin makes no network call of its own. uv's downloads of Python and wheels happen at install and upgrade, are the user's act of installing, and are outside the egress policy of spec 15 section 8, which governs the server's runtime. |
+| PLG-168 | **Hashed runtime package.** The runtime lock takes `retrellysrag` from the package index with a hash, like every other package, so `--locked` protects it too. Until the first release it is a wheel built locally into the git-ignored `runtime/wheels` folder and recorded by path without a hash, the one named exception of SEC-300 (owner, 2026-11-21, from review R4-F5). Test: every package of `runtime/uv.lock`, `retrellysrag` included, carries a hash, and the exception is gone. |
 
 ## 10. Setup on other MCP hosts
 
@@ -420,7 +421,7 @@ Spec 10 section 21 lists them. Each gets syntax here; the behaviour belongs to t
 
 | ID | Requirement |
 |---|---|
-| PLG-300 | **Exit codes.** 0: success, including a dry run, an empty result and an abstention (`confidence` none). 1: the operation failed with a non-retryable error. 2: a usage error (`PLG_USAGE`). 3: an approval or consent was needed and not given: pending, declined, expired or no terminal. 4: a retryable error (`retryable` true). 5: a job that was waited on ended `failed` or `cancelled`. |
+| PLG-300 | **Exit codes.** 0: success, including a dry run, an empty result and an abstention (`confidence` none). 1: the operation failed with a non-retryable error. 2: a usage error (`PLG_USAGE`). 3: an approval or consent was needed and not given: pending, declined, expired or no terminal. 4: a retryable error (`retryable` true). 5: a job that was waited on ended `failed` or `cancelled`. 130: interrupted by the user (Ctrl-C) outside an approval prompt, with no error line and no JSON object; an interrupt at an approval prompt is a decline (3). |
 | PLG-301 | `doctor` exits 0 for `ok` and `info`, 6 for `warn`, 7 for `error` (OPS section 14). Other commands never use 6 or 7. |
 | PLG-310 | **Output.** The default `--output` is `human` when standard output is a terminal and `human` plain (no colour, no progress bars) otherwise. `--json` writes exactly one JSON object to standard output: the result of the tool with its reserved fields (API-031), or for a failure `{"error": ..., "notices": [...]}` (API-032). Commands with no tool use the same two shapes. Nothing else is written to standard output in that mode; diagnostics go to standard error. |
 | PLG-311 | **Errors (MST-100).** In human form a failure prints to standard error `error <CODE>: <message>`, then `hint: <hint>`, then `retryable: yes` or `no`, and exits per PLG-300. Notices print to standard error as `notice <CODE>: <message>`. In JSON form the object of PLG-310 carries the same four fields. A message holds no document text, path or secret (API-034). |

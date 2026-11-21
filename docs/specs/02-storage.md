@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-11-21 |
 | Implements decisions | D-005, D-016 (storage side), D-017 (storage side), D-018 (STO-270), D-025, D-029, D-031, D-050, D-051, D-052, D-032 (registry tables of linked groups), D-038 (data-home layout), D-040 (audit, caches and snapshot tables), D-041; D-058 (STO-164); D-077; D-100; D-102 |
 | Requirement prefix | `STO` |

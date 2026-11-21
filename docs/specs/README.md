@@ -11,7 +11,7 @@ Subsystem specs refer to those definitions and do not redefine them.
 |---|---|---|---|
 | `00-master-spec.md` | Purpose, principles, architecture, shared contracts | `MST` | approved |
 | `01-data-model-and-provenance.md` | Entities, identifiers, provenance, citations | `DAT` | approved |
-| `02-storage.md` | Corpus database, vector files, registry, jobs, migrations | `STO` | in review |
+| `02-storage.md` | Corpus database, vector files, registry, jobs, migrations | `STO` | approved |
 | `03-ingestion.md` | Sources, parsing, special objects, chunking, sync | `ING` | approved |
 | `04-retrieval-tiers.md` | T0–T5 algorithms, lazy and eager variants | `TIR` | approved |
 | `05-query-pipeline.md` | Per-query routing, cross-corpus fusion, evidence package, answer mode | `QRY` | approved |
@@ -21,11 +21,11 @@ Subsystem specs refer to those definitions and do not redefine them.
 | `09-models-and-providers.md` | Roles, providers, catalog, discovery, scout, switching | `MOD` | approved |
 | `10-mcp-api.md` | Tools, resources, toolsets, server instructions | `API` | approved |
 | `11-plugin-and-cli.md` | Claude Code plugin wrapper and the command-line interface | `PLG` | approved |
-| `12-configuration.md` | Layers, keys, defaults, explain | `CFG` | in review |
-| `13-operations.md` | Jobs, export and import, snapshots, audit trail, budgets, housekeeping | `OPS` | in review |
+| `12-configuration.md` | Layers, keys, defaults, explain | `CFG` | approved |
+| `13-operations.md` | Jobs, export and import, snapshots, audit trail, budgets, housekeeping | `OPS` | approved |
 | `14-evaluation-and-telemetry.md` | Query log, quality signals, golden-query harness, bake-off tests | `EVL` | approved |
 | `15-security-and-privacy.md` | Threats, untrusted content, secrets, model safety, cloud privacy | `SEC` | approved |
-| `16-roadmap.md` | Milestones M0–M7 and what each delivers | `RDM` | in review |
+| `16-roadmap.md` | Milestones M0–M7 and what each delivers | `RDM` | approved |
 
 Status values: `not started`, `draft`, `in review`, `approved`.
 
