@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-20 |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Last changed | 2026-11-21 |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101, D-103; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -246,7 +246,7 @@ retrellysrag/
 
 Identifiers that only one spec's tables or protocol use, such as `event_id`, `entry_id`, `budget_id`, `lease_token` and `consent_ref`, are defined by the owning spec and are not listed here.
 
-**Derivation encoding (D-101).** "SHA-256 of" the fields in the table above means SHA-256 over the UTF-8 bytes of the compact JSON array `[kind, field1, field2, ...]` in the order the table gives the fields: object keys sorted, separators `,` and `:` with no spaces, non-ASCII characters written as themselves, a list field (such as a heading path) kept as a JSON array, and a list the table calls sorted sorted first. `kind` is `source`, `source_version`, `chunk`, `artifact`, `entity`, `conflict`, `golden` or `work_item`. The identifier is its prefix plus the first 20 or 24 hex characters of the digest.
+**Derivation encoding (D-101).** "SHA-256 of" the fields in the table above means SHA-256 over the UTF-8 bytes of the compact JSON array `[kind, field1, field2, ...]` in the order the table gives the fields: object keys sorted, separators `,` and `:` with no spaces, non-ASCII characters written as themselves, a list field (such as a heading path) kept as a JSON array, and a list the table calls sorted sorted first, and an optional field that is absent written as `null` in its position, never left out (D-103). `kind` is `source`, `source_version`, `chunk`, `artifact`, `entity`, `conflict`, `golden` or `work_item`. The identifier is its prefix plus the first 20 or 24 hex characters of the digest.
 
 | ID | Requirement |
 |---|---|
