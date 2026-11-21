@@ -25,9 +25,8 @@ def test_takes_effect_points__CFG_919(data_home: Path) -> None:
     assert svc.snapshot().get("data.text.compression_level") == 1  # the next job
 
 
-@pytest.mark.xfail(strict=True, reason="Task 12: needs storage.sqlite.connect")
 def test_takes_effect_connection__CFG_919(data_home: Path) -> None:
-    from retrellysrag.storage.sqlite import connect  # type: ignore[import-not-found]
+    from retrellysrag.storage.sqlite import connect
 
     svc = _svc(data_home)
     db = data_home / "registry.db"
@@ -38,6 +37,8 @@ def test_takes_effect_connection__CFG_919(data_home: Path) -> None:
     assert first.execute("PRAGMA busy_timeout").fetchone()[0] == before
     second = connect(db, "registry", mode="write", cfg=svc.snapshot())
     assert second.execute("PRAGMA busy_timeout").fetchone()[0] == before + 1234
+    second.close()
+    first.close()
 
 
 @pytest.mark.xfail(strict=True, reason="Task 19: needs storage.worker.run_worker")

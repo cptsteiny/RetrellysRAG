@@ -13,7 +13,7 @@ CODES: tuple[ErrorDef, ...] = (
         "error",
         False,
         "Use the uv-managed Python (STO-002)",
-        "The SQLite library is older than 3.43 or lacks full-text search.",
+        "SQLite {found} is older than 3.43 or lacks full-text search or RETURNING.",
     ),
     ErrorDef(
         "STO_PATH_NETWORK",
@@ -106,7 +106,7 @@ CODES: tuple[ErrorDef, ...] = (
         "error",
         False,
         "The pre-migration copy is kept; run `doctor` or restore it",
-        "A database migration failed.",
+        "The database migration {script} failed.",
     ),
     ErrorDef(
         "STO_VECTOR_FILE_INVALID",

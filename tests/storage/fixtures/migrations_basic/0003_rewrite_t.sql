@@ -1,0 +1,3 @@
+-- additive: false
+ALTER TABLE t ADD COLUMN extra TEXT;
+CREATE TABLE w (id INTEGER PRIMARY KEY);
