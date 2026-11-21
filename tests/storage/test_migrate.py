@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,22 @@ def _version(path: Path) -> int:
         return int(conn.execute("PRAGMA user_version").fetchone()[0])
     finally:
         conn.close()
+
+
+def _version_after_kill(path: Path, timeout_s: float = 5.0) -> int:
+    """`_version`, retried while Windows still holds the killed process's file handles.
+
+    On Windows a killed process's handles can outlive `wait()` briefly, and SQLite's own
+    retry on sharing violations is short, so the first open may fail with a disk I/O error.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            return _version(path)
+        except sqlite3.OperationalError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
 
 
 def _rows(path: Path, sql: str) -> list[tuple[object, ...]]:
@@ -306,7 +323,7 @@ def test_kill_between_scripts_resumes__STO_253(tmp_path: Path, data_home: Path) 
         proc.wait(timeout=30)
     finally:
         stop(proc)
-    assert _version(path) == 2
+    assert _version_after_kill(path) == 2
     assert (backups / "corpus.db.v1.bak").exists()
     assert _rows(path, "SELECT name FROM sqlite_master WHERE name = 'w'") == []
     # The next write-open finishes script 3, and only that one.
