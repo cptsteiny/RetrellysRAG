@@ -178,7 +178,9 @@ duplicates, `undefined: 0`; 392 ranges, `problems: 0`; M0 219, M1 1,002.
 | Fix unit: API, CLI, configuration (implementer, Opus) | done, 9f46be3 (12 of 13 reproduced; R2-F9 Windows-only, CI green). Re-review (Opus): 0 blocker, 1 major (FIXAPI-F1, latent: restrictive table and derived keys), 4 minor (`m0-fix-api-review.md`). FIXAPI-F1 to F3 fixes running (implementer, Opus); F4 (API-112 text vs D-072) and F5 (PLG-300 exit 130) go to the owner |
 | Fix unit: tooling, launcher, CI, plan map (implementer, Sonnet) | done, b2c26c7; re-review (Sonnet): 0 blocker, 1 major, 4 minor (`m0-fix-tooling-review.md`); all six fixed in f5b025d. R4-F5 (first-party wheel without a hash), R4-F10, R4-F11 go to the owner |
 | Spec 02 revision | aedde06, spec review: 6 must-fix, 15 should-fix (`m0-spec02-review.md`); second revision fac236b with specs 12, 13, 16 carried along and STO-341 to STO-343 (M1 follow-ups); specs 02, 12, 13, 16 in review. Second-pass spec review running (Sonnet) |
-| Fix unit: storage (after the owner re-approves the specs) | not started; brief: R1-F1 to F12, R3-F1 to F3, F8, F11, F15, STO-197, STO-198 with plan-map rows, `storage/codes.py` hint of `STO_SCHEMA_TOO_NEW` (STO-287); re-review after |
+| Owner decisions, 2026-11-21 | Specs 02, 12, 13, 16 re-approved with the spec writer's three additions (85ec59c); API-112 names `work`; PLG-300 lists exit 130; first-party runtime wheel stays the named exception until M1 (PLG-168); supply chain made strict: unscored advisories with a fix fail without a reviewed ignore entry, locked packages no CI leg installs fail without a reviewed list, a licence text that contradicts the classifiers is unknown (tooling implementer to start when a slot is free). Third-pass spec check running |
+| Fix unit: storage S1 (lease fence, jobs, worker, corpus store; implementer, Opus extra-high) | running; re-review after |
+| Fix unit: storage S2 (migrations, SQLite, STO-199, STO-287 hint; implementer, Opus high) | running; re-review after. Coordinator adds plan-map rows for STO-197 to STO-199 afterwards |
 | Task 28 step 5: spec notes (ten items, owner agreement) | agreed by the owner, 2026-11-21; carried into spec 02 by the revision above |
 | M0 complete | not started |
 
@@ -190,3 +192,5 @@ Findings deferred to the end of M0 or to a later milestone, with their outcome.
 |---|---|
 | R4-F12, R3-F7: register release histories unreviewed; `cryptography`, `keyring`, `lxml` entries missing | Owed before the M1 plan is approved (SEC-302) |
 | R3-F5, R3-F6: DAT-003 producer clause; STO-255 rebuild job and lexical unavailability | Placed in parts (spec 16); M1 tests them |
+| Spec 02 open points 10 (c), 12, 14 | M1 requirements STO-341 to STO-343 (spec 16 range STO 341-349) |
+| R4-F5: first-party runtime wheel without a hash | M1 requirement PLG-168 |
