@@ -49,7 +49,9 @@ Every finding needs evidence: the spec text it breaks, the code location
 (`path:line`), and a concrete failure scenario. Where you can, prove it with a
 probe test. Put probe tests only under `tests/_review_<your unit>/`, run only that
 path, and delete the directory before you finish. Never edit project code, tests,
-specs or the plan. Do not commit.
+specs or the plan. Do not commit. Never run `git stash`, `git checkout -- <path>`,
+`git reset` or `git clean`: other agents may have uncommitted work in the tree. To see
+older code, use `git show <rev>:<path>`.
 
 Report a suspicion you could not confirm as `unverified`, with what would settle
 it. Do not pad the list: no style preferences, no findings without a failure

@@ -42,6 +42,9 @@ report that. Do not guess and do not redesign.
 - Do not install anything outside the project's uv environment, download models
   or datasets, or run long benchmarks.
 - Do not commit unless the dispatching prompt tells you to. Never push.
+- Other agents may have uncommitted work in the same tree. Never run `git stash`,
+  `git checkout -- <path>`, `git reset` or `git clean`. To compare with the committed
+  code, read it with `git show HEAD:<path>` or copy it into a scratch directory.
 
 ## Report
 
