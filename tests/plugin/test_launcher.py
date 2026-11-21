@@ -133,6 +133,18 @@ def test_launcher_command_line__PLG_032(tmp_path: Path) -> None:
     assert argv[6:] == ["retrellys", "mcp", "--toolsets", "query", "with space", "é c", ""]
 
 
+def test_launcher_clears_conflicting_python_preference__PLG_032(tmp_path: Path) -> None:
+    # uv refuses --managed-python together with UV_PYTHON_PREFERENCE from the environment.
+    box = Sandbox(tmp_path)
+    result = box.run(
+        "doctor",
+        RETRELLYSRAG_PLUGIN_DATA=str(tmp_path / "p"),
+        UV_PYTHON_PREFERENCE="system",
+    )
+    assert result.returncode == 0, result.stderr
+    assert box.final_call()["preference"] is None
+
+
 def test_launcher_exit_code_is_uv_exit_code__PLG_032(tmp_path: Path) -> None:
     box = Sandbox(tmp_path)
     result = box.run("doctor", RETRELLYSRAG_PLUGIN_DATA=str(tmp_path / "p"), FAKE_UV_EXIT="7")
@@ -490,6 +502,7 @@ def test_data_home_script_is_stdlib_only__STO_011() -> None:
 
 @pytest.mark.slow
 @pytest.mark.network
+@pytest.mark.xfail(strict=True, reason="Task 24: needs the CLI entry point")
 def test_launcher_end_to_end__PLG_032__PLG_033(tmp_path: Path) -> None:
     """The real uv builds the real environment under ``RETRELLYSRAG_PLUGIN_DATA/venv``.
 

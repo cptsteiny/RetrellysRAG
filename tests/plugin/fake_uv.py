@@ -19,7 +19,11 @@ import sys
 
 def main(argv: list[str]) -> int:
     record = os.environ["FAKE_UV_RECORD"]
-    line = {"argv": argv, "env": os.environ.get("UV_PROJECT_ENVIRONMENT")}
+    line = {
+        "argv": argv,
+        "env": os.environ.get("UV_PROJECT_ENVIRONMENT"),
+        "preference": os.environ.get("UV_PYTHON_PREFERENCE"),
+    }
     with open(record, "a", encoding="utf-8") as out:
         out.write(json.dumps(line, ensure_ascii=False) + "\n")
     if "--no-project" in argv:

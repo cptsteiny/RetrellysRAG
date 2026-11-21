@@ -38,8 +38,10 @@ uv=$(find_uv) || {
     exit 1
 }
 
-case $0 in
-    */*) here=${0%/*} ;;
+# Git Bash on Windows may pass the script path with backslashes; use forward slashes.
+script=$(printf '%s' "$0" | tr '\\' '/')
+case $script in
+    */*) here=${script%/*} ;;
     *) here=. ;;
 esac
 here=$(cd "$here" && pwd) || exit 1
@@ -60,6 +62,9 @@ else
     venv="$data_home/cache/venv"
 fi
 
+# The launcher chooses managed Python itself (--managed-python); uv refuses that flag together
+# with a preference set in the caller's environment, so those variables are cleared.
+unset UV_PYTHON_PREFERENCE UV_NO_MANAGED_PYTHON
 UV_PROJECT_ENVIRONMENT=$venv
 export UV_PROJECT_ENVIRONMENT
 exec "$uv" run --locked --managed-python --no-build --project "$plugin/runtime" retrellys "$@"
