@@ -392,24 +392,6 @@ class KeyRegistry:
                     raise invalid(rule.expected)
         return normalized
 
-    def check_rules(self, key: str, value: object, view: EffectiveView | None = None) -> None:
-        """Check only the cross-key rules of ``key`` taking ``value`` (CFG-103).
-
-        For an unset, whose key falls to the layer below: every writer validates (CFG-120).
-        Raises ``CFG_VALUE_INVALID`` when a rule breaks; nothing is stored.
-        """
-        segments = parse_key(key)
-        spec = self._lookup_segments(segments)
-        if spec is None:
-            return
-        for rule in spec.rules:
-            if not rule.holds(_Overlay(view or _DefaultsView(self), segments, value)):
-                raise make_error(
-                    "CFG_VALUE_INVALID",
-                    key=_shorten(canonical_key(segments)),
-                    detail={"expected": rule.expected},
-                )
-
     def _normalize(self, spec: KeySpec, value: object) -> object:
         out = from_json_value(value, spec.type)
         expected = _expected(spec)

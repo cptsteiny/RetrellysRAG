@@ -131,8 +131,9 @@ def is_disk_full(exc: BaseException) -> bool:
 def quick_check_ok(path: Path) -> bool:
     """`PRAGMA quick_check` of `path` reads `ok` (STO-253 step 3). Nothing is written.
 
-    A file SQLite cannot read as a database fails the check. A busy database does not: a lock
-    says nothing about damage.
+    Only a file SQLite reports as damaged or not a database fails the check. Any other error
+    (busy, locked, cannot open, review S2-F1) says nothing about damage and passes, so the
+    caller reports the copy failure instead of telling the person to restore.
     """
     try:
         conn = sqlite3.connect(long_path(Path(path)), isolation_level=None)
@@ -142,7 +143,7 @@ def quick_check_ok(path: Path) -> bool:
         finally:
             conn.close()
     except sqlite3.Error as exc:
-        return _is_busy(exc)
+        return not _is_corrupt(exc)
     return rows == [("ok",)]
 
 

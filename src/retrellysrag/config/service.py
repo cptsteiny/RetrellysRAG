@@ -236,16 +236,17 @@ class ConfigService:
         self._check_writable(spec, canonical, actor, unset)
         normalized: object = None
         if not unset:
-            normalized = self._registry.validate(key, value, "user", view=self.snapshot())
-        else:
-            # The key falls to the layer below (the default in M0); the pair rules must still
-            # hold (CFG-120: every writer validates).
-            view = self.snapshot()
-            below, _source = self._registry.default_for(canonical, view)
-            self._registry.check_rules(key, below, view=view)
+            # Cross-key rules are checked on the file the write would produce, below (CFG-103).
+            normalized = self._registry.validate(
+                key, value, "user", view=self.snapshot(), cross_key=False
+            )
         if self._path is None:
             raise make_error("CFG_WRITE_FAILED")
         path = self._path
+        # A dry run before any lock or approval, so a refused value is never asked about
+        # (CFG-124); every writer, unsets included, validates (CFG-120). It runs again under
+        # the lock on the file as it is then.
+        self._apply_locked(path, canonical, segments, spec, normalized, unset, dry_run=True)
         try:
             private_dir(path.parent)
         except OSError as exc:
@@ -274,6 +275,8 @@ class ConfigService:
         spec: KeySpec,
         normalized: object,
         unset: bool,
+        *,
+        dry_run: bool = False,
     ) -> WriteResult:
         try:
             raw = path.read_bytes()
@@ -289,7 +292,11 @@ class ConfigService:
         if not unset:
             # The rules of owners are checked again on what is in the file now (CFG-124).
             normalized = self._registry.validate(
-                canonical, normalized, "user", view=ConfigSnapshot(self._registry, layer)
+                canonical,
+                normalized,
+                "user",
+                view=ConfigSnapshot(self._registry, layer),
+                cross_key=False,
             )
         notes = (_NOTES[spec.takes_effect],) if spec.takes_effect in _NOTES else ()
         if not unset and canonical in layer.values and old == normalized:
@@ -308,25 +315,37 @@ class ConfigService:
             out = tomlkit.dumps(doc)
         except (TOMLKitError, ValueError, TypeError) as exc:
             raise make_error("CFG_FILE_INVALID") from exc
-        self._check_result(out, canonical, normalized, unset)
+        self._check_result(out, canonical, normalized, unset, layer)
+        if dry_run:
+            return WriteResult(canonical, "user", old, None if unset else normalized, notes)
         data = out.replace("\n", "\r\n") if crlf else out
         payload = (BOM if has_bom else b"") + data.encode("utf-8")
         self._replace_file(path, payload, existing_mode)
         return WriteResult(canonical, "user", old, None if unset else normalized, notes)
 
-    def _check_result(self, out: str, canonical: str, normalized: object, unset: bool) -> None:
-        """CFG-047: refuse a result that does not parse or does not hold what was asked."""
+    def _check_result(
+        self, out: str, canonical: str, normalized: object, unset: bool, before: LoadedLayer
+    ) -> None:
+        """CFG-047: refuse a result that does not parse or does not hold what was asked.
+
+        CFG-103 and STO-199: a cross-key rule is checked on the file the write would produce. A
+        result whose load would drop the written key, or a key the file applies now, as an
+        invalid value is refused with ``CFG_VALUE_INVALID``.
+        """
         try:
             tomllib.loads(out)
         except tomllib.TOMLDecodeError as exc:
             raise make_error("CFG_FILE_INVALID") from exc
         check = parse_user_bytes(out.encode("utf-8"), self._registry)
-        if not unset and canonical not in check.values:
-            # The file the write would produce breaks a cross-key rule of the key, so the written
-            # value would be ignored at load: the write is refused as an invalid value (CFG-103).
-            spec = self._registry.lookup(canonical)
-            dropped = any(i.key == canonical and i.reason == "invalid_value" for i in check.ignored)
-            if dropped and spec is not None and spec.rules:
+        for item in check.ignored:
+            if item.reason != "invalid_value":
+                continue
+            if item.key != canonical and item.key not in before.values:
+                continue  # already ignored before this write
+            if item.key == canonical and unset:
+                continue
+            spec = self._registry.lookup(item.key)
+            if spec is not None and spec.rules:
                 expected = "; ".join(rule.expected for rule in spec.rules)
                 raise make_error(
                     "CFG_VALUE_INVALID", key=_short(canonical), detail={"expected": expected}

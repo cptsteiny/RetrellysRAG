@@ -145,3 +145,50 @@ def test_unset_that_would_break_the_rule_refused__STO_199__CFG_120(data_home: Pa
     assert info.value.code == "CFG_VALUE_INVALID"
     assert (data_home / "config.toml").read_bytes() == before
     svc.unset_user("data.worker.heartbeat_s", actor="cli")  # default 10: 90 >= 30, fine
+
+
+def test_write_that_repairs_a_stored_broken_pair_accepted__STO_199__CFG_103(
+    data_home: Path,
+) -> None:
+    """Review S2-F3: the rule is checked on the values the write would produce (CFG-103). The
+    stored 30 and 80 is broken and ignored at load; writing heartbeat 25 produces 25 and 80,
+    which holds (80 >= 75), so it is accepted and both apply."""
+    write_config(data_home, "[data.worker]\nheartbeat_s = 30\nlapse_s = 80\n")
+    svc = _svc(data_home)
+    svc.write_user(HB, 25, actor="t")
+    snap = svc.snapshot()
+    assert (snap.get(HB), snap.get(LAPSE)) == (25, 80)
+    assert snap.user_layer.ignored == ()
+
+
+def test_unset_checked_again_under_the_lock__STO_199__CFG_120(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S2-F2: another process writes heartbeat 30 between the unset's first check and
+    the lock. The unset of lapse 90 would leave 30 against the default 60, so it is refused
+    under the lock and the other process's write stays in effect."""
+    import retrellysrag.config.service as service_mod
+
+    svc = _svc(data_home)
+    svc.write_user(LAPSE, 90, actor="cli")
+    path = data_home / "config.toml"
+    real_lock_for = service_mod.lock_for
+
+    class Racing:
+        def __init__(self, inner: object) -> None:
+            self.inner = inner
+
+        def acquire(self, timeout: float) -> bool:
+            path.write_text("[data.worker]\nlapse_s = 90\nheartbeat_s = 30\n", encoding="utf-8")
+            return self.inner.acquire(timeout)  # type: ignore[attr-defined]
+
+        def release(self) -> None:
+            self.inner.release()  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(service_mod, "lock_for", lambda p: Racing(real_lock_for(p)))
+    with pytest.raises(RagError) as info:
+        svc.unset_user(LAPSE, actor="cli")
+    assert info.value.code == "CFG_VALUE_INVALID"
+    monkeypatch.undo()
+    snap = _svc(data_home).snapshot()
+    assert (snap.get(HB), snap.get(LAPSE)) == (30, 90)

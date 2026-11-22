@@ -422,3 +422,21 @@ def test_storage_error_logging__STO_289(
         assert secret not in text
         assert "INSERT" not in text
         assert str(data_home) not in text
+
+
+def test_quick_check_fails_only_on_damage__STO_253(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S2-F1: a source that cannot be opened for the check is not called damaged."""
+    good = tmp_path / "good.db"
+    sqlite3.connect(good).close()
+    assert sq.quick_check_ok(good) is True
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"not a database file at all, just text" * 200)
+    assert sq.quick_check_ok(bad) is False
+
+    def cannot_open(*args: object, **kwargs: object) -> sqlite3.Connection:
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(sq.sqlite3, "connect", cannot_open)
+    assert sq.quick_check_ok(good) is True
