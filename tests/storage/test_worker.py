@@ -19,9 +19,12 @@ from pathlib import Path
 
 import pytest
 
+from retrellysrag.model.errors import make_error
+from retrellysrag.model.ids import source_id
 from retrellysrag.model.records import CorpusRecord
+from retrellysrag.model.timefmt import utc_now
 from retrellysrag.storage import worker as worker_module
-from retrellysrag.storage.corpus import SqliteCorpusStore
+from retrellysrag.storage.corpus import SqliteCorpusStore, WriteTxn
 from retrellysrag.storage.jobs import SqliteJobQueue
 from retrellysrag.storage.worker import (
     JobContext,
@@ -381,6 +384,194 @@ def test_stalled_holder_stops_when_resumed__STO_195__MST_092(
     successor.finish()
 
 
+# --- R1-F4, R1-F5, R1-F7, R1-F8, R3-F3: what the runner writes when a job leaves `running` ----
+
+
+def disk_full_kinds(data_home: Path, seen: dict[str, bool]) -> Mapping[str, JobHandler]:
+    """`make_kinds` plus `fills_disk`: two units; the write of the second hits a full disk the
+    first time it runs (STO-288)."""
+
+    def fills_disk(ctx: JobContext) -> JobOutcome:
+        for number in range(2):
+            key = unit_key(number)
+            if ctx.done(key):
+                continue
+
+            def apply(txn: WriteTxn, key: str = key) -> None:
+                if key == unit_key(1) and not seen.get("full"):
+                    seen["full"] = True
+                    raise make_error("STO_DISK_FULL")
+                name = f"{ctx.job.job_id}:{key}"
+                txn.execute(
+                    "INSERT INTO sources (source_id, canonical_uri, uri_kind, status,"
+                    " first_seen_at) VALUES (?, ?, 'file', 'active', ?)",
+                    (source_id(ctx.job.corpus_uid, name), name, utc_now()),
+                )
+
+            ctx.checkpoint(key, {"unit": number}, apply, epoch_reason="document")
+        return JobOutcome("succeeded", {}, {})
+
+    return {**make_kinds(data_home), "fills_disk": fills_disk}
+
+
+def unit_rows(env: Env, job_id: str) -> list[str]:
+    rows = env.rows(
+        "alpha", "SELECT canonical_uri FROM sources WHERE canonical_uri LIKE ?", (f"{job_id}:%",)
+    )
+    return sorted(r[0].split(":", 1)[1] for r in rows)
+
+
+@pytest.mark.timeout(100)
+def test_disk_full_pauses_the_job_until_resume__STO_288(make_env: Callable[..., Env]) -> None:
+    env = make_env()
+    queue = env.queues["alpha"]
+    seen: dict[str, bool] = {}
+    job = queue.enqueue("fills_disk", {}, "free")
+    running = Loop(env.data_home, disk_full_kinds(env.data_home, seen), idle_exit_s=None)
+    env.loops.append(running)
+    wait_for(lambda: env.state("alpha", job.job_id) == "paused", 30, "the disk pause")
+    paused = queue.get(job.job_id)
+    assert (paused.pause_reason, paused.control) == ("disk", "none")
+    assert queue.done_units(job.job_id) == {unit_key(0)}  # the committed unit stays
+    time.sleep(1.5)  # several ticks: it does not retry until `resume`
+    still = queue.get(job.job_id)
+    assert (still.state, still.attempts) == ("paused", 1)
+    queue.resume(job.job_id)
+    wait_for(lambda: env.state("alpha", job.job_id) == "succeeded", 30, "the resumed job")
+    assert unit_rows(env, job.job_id) == [unit_key(0), unit_key(1)]  # each unit once
+    running.finish()
+
+
+@pytest.mark.timeout(100)
+def test_finish_error_is_retried_and_does_not_block_the_corpus__STO_168__STO_161(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env()
+    queue = env.queues["alpha"]
+    real = SqliteJobQueue.finish
+    calls: list[str] = []
+
+    def busy_once(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
+        calls.append(str(args[1]))
+        if len(calls) == 1:
+            raise make_error("STO_DB_BUSY")
+        real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(SqliteJobQueue, "finish", busy_once)
+    first = queue.enqueue("count_units", {"units": 1}, "free")
+    second = queue.enqueue("count_units", {"units": 1}, "free")
+    running = loop(env, idle_exit_s=None)
+    wait_for(
+        lambda: {env.state("alpha", j.job_id) for j in (first, second)} == {"succeeded"},
+        30,
+        "both jobs",
+    )
+    assert calls[:2] == [first.job_id, first.job_id]  # the failed finish was retried
+    done = queue.get(first.job_id)
+    assert (done.attempts, done.crash_resumes) == (1, 0)
+    running.finish()
+
+
+@pytest.mark.timeout(100)
+def test_requeue_error_is_retried__STO_165(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env()
+    queue = env.queues["alpha"]
+    real = SqliteJobQueue.requeue
+    calls: list[str] = []
+
+    def busy_once(self: SqliteJobQueue, lease: object, job_id: str) -> None:
+        calls.append(job_id)
+        if len(calls) == 1:
+            raise make_error("STO_DB_BUSY")
+        real(self, lease, job_id)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(SqliteJobQueue, "requeue", busy_once)
+    low = queue.enqueue("count_units", {"units": 20, "sleep_s": 0.1}, "free")
+    running = loop(env, idle_exit_s=None)
+    wait_for(lambda: len(queue.done_units(low.job_id)) >= 2, 30, "the low job at work")
+    high = queue.enqueue("count_units", {"units": 1}, "free", priority=5)
+    wait_for(lambda: env.state("alpha", high.job_id) == "succeeded", 30, "the high job")
+    wait_for(lambda: env.state("alpha", low.job_id) == "succeeded", 60, "the low job")
+    assert calls[:2] == [low.job_id, low.job_id]
+    assert queue.get(low.job_id).crash_resumes == 0
+    running.finish()
+
+
+@pytest.mark.timeout(100)
+def test_job_of_an_unknown_kind_stays_queued__STO_161(make_env: Callable[..., Env]) -> None:
+    env = make_env()
+    queue = env.queues["alpha"]
+    unknown = queue.enqueue("embed_v2", {}, "free", priority=5)
+    known = queue.enqueue("count_units", {"units": 3, "sleep_s": 0.05}, "free")
+    running = loop(env, idle_exit_s=None)
+    wait_for(lambda: env.state("alpha", known.job_id) == "succeeded", 30, "the known job")
+    time.sleep(1.0)
+    left = queue.get(unknown.job_id)
+    assert (left.state, left.attempts) == ("queued", 0)  # left for a process that knows it
+    assert queue.get(known.job_id).attempts == 1  # and no preemption for it either
+    running.finish()
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(100)
+def test_no_preemption_for_a_job_the_claim_cannot_take__STO_165(
+    make_env: Callable[..., Env],
+) -> None:
+    env = make_env()
+    queue = env.queues["alpha"]
+    holder = run_py("slots_holder", str(env.data_home))
+    env.procs.append(holder)
+    assert read_line(holder).split() == ["ready", "0"]  # another process has the only slot
+    low = queue.enqueue("count_units", {"units": 15, "sleep_s": 0.1}, "free")
+    running = loop(env, idle_exit_s=None)
+    wait_for(lambda: len(queue.done_units(low.job_id)) >= 2, 30, "the low job at work")
+    heavy = queue.enqueue("count_units", {"units": 1}, "cpu-heavy", priority=10)
+    wait_for(lambda: env.state("alpha", low.job_id) == "succeeded", 60, "the low job")
+    assert queue.get(low.job_id).attempts == 1  # never preempted for a job it could not take
+    assert queue.get(heavy.job_id).state == "queued"
+    stop(holder)  # the slot is free now
+    wait_for(lambda: env.state("alpha", heavy.job_id) == "succeeded", 30, "the heavy job")
+    running.finish()
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(150)
+def test_cpu_heavy_slot_released_after_finish_pause_and_preemption__STO_163(
+    make_env: Callable[..., Env],
+) -> None:
+    env = make_env()
+    queue = env.queues["alpha"]
+    running = loop(env, idle_exit_s=None)
+
+    def heavy(units: int, **kw: object):  # type: ignore[no-untyped-def]
+        return queue.enqueue("count_units", {"units": units, "sleep_s": 0.1}, "cpu-heavy", **kw)  # type: ignore[arg-type]
+
+    def done(job_id: str) -> bool:
+        return env.state("alpha", job_id) == "succeeded"
+
+    # Finish: the slot of a finished job serves the next cpu-heavy job of the same process.
+    a, b = heavy(1), heavy(1)
+    wait_for(lambda: done(a.job_id) and done(b.job_id), 30, "two cpu-heavy jobs in a row")
+    # Pause: a paused cpu-heavy job gives its slot to the next one.
+    c = heavy(30)
+    wait_for(lambda: len(queue.done_units(c.job_id)) >= 2, 30, "the long job at work")
+    d = heavy(1)
+    queue.set_control(c.job_id, "pause")
+    wait_for(lambda: env.state("alpha", c.job_id) == "paused", 30, "the pause")
+    wait_for(lambda: done(d.job_id), 30, "the job after the pause")
+    # Preemption: a higher-priority cpu-heavy job takes the slot of the preempted one.
+    queue.resume(c.job_id)
+    progress = len(queue.done_units(c.job_id))
+    wait_for(lambda: len(queue.done_units(c.job_id)) > progress, 30, "the long job resumed")
+    e = heavy(1, priority=5)
+    wait_for(lambda: done(e.job_id), 30, "the preempting job")
+    wait_for(lambda: done(c.job_id), 60, "the preempted job")
+    assert queue.get(c.job_id).crash_resumes == 0
+    running.finish()
+
+
 # --- STO-231: WAL checkpoints ----------------------------------------------------------------
 
 
@@ -486,6 +677,30 @@ def test_blocked_truncate_is_retried_at_the_next_tick__STO_231(
 # --- MST-020: no daemon and no detached process ----------------------------------------------
 
 
+# Calls that start another process. A module in `src/` may start none unless it is listed in
+# `ALLOWED_LAUNCHES` with the reason the child cannot outlive the server (MST-020, R3-F15).
+LAUNCHERS = {
+    "subprocess": {"Popen", "run", "call", "check_call", "check_output", "getoutput"},
+    "os": {"system", "popen", "posix_spawn", "posix_spawnp", "startfile"},
+    "multiprocessing": {"Process"},
+    "asyncio": {"create_subprocess_exec", "create_subprocess_shell"},
+}
+ALLOWED_LAUNCHES: dict[str, str] = {}  # "path/in/src.py" -> why its child cannot outlive us
+
+
+def _launch(node: ast.Call) -> str | None:
+    func = node.func
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        module, name = func.value.id, func.attr
+        if name in LAUNCHERS.get(module, set()):
+            return f"{module}.{name}"
+        if module == "os" and (name.startswith("spawn") or name.startswith("exec")):
+            return f"os.{name}"
+    if isinstance(func, ast.Name) and func.id in {"Popen", "Process", "check_output"}:
+        return func.id
+    return None
+
+
 def violations(source: str) -> list[str]:
     """What the MST-020 scan flags in one module."""
     found: list[str] = []
@@ -498,6 +713,11 @@ def violations(source: str) -> list[str]:
             if name == "DETACHED_PROCESS":
                 found.append("DETACHED_PROCESS")
         if isinstance(node, ast.Call):
+            launch = _launch(node)
+            if launch is not None:
+                text = ast.unparse(node)
+                worker = any(w in text for w in ("worker", "retrellysrag", "sys.executable"))
+                found.append(f"{launch} of the worker" if worker else f"{launch}")
             keywords = {k.arg: k for k in node.keywords}
             if "start_new_session" in keywords:
                 found.append("start_new_session")
@@ -525,6 +745,7 @@ def test_scan_flags_what_mst_020_forbids__MST_020() -> None:
         "t.daemon = True\n"
     )
     assert set(violations(bad)) == {
+        "subprocess.Popen",
         "os.fork",
         "os.setsid",
         "start_new_session",
@@ -535,11 +756,31 @@ def test_scan_flags_what_mst_020_forbids__MST_020() -> None:
     }
     heartbeat = "threading.Thread(target=f, name=f'lease-heartbeat-{u}', daemon=True)"
     assert violations(heartbeat) == []
+    # A plain child process outlives its parent on POSIX: any launch is flagged (R3-F15).
+    launches = (
+        "import os, subprocess, sys, multiprocessing\n"
+        "subprocess.Popen([sys.executable, '-m', 'retrellysrag.storage.worker'])\n"
+        "subprocess.run(['retrellys', 'worker'])\n"
+        "subprocess.check_call(['git', 'status'])\n"
+        "os.spawnv(os.P_NOWAIT, 'x', ['x'])\n"
+        "os.execv('x', ['x'])\n"
+        "multiprocessing.Process(target=f).start()\n"
+    )
+    assert violations(launches) == [
+        "subprocess.Popen of the worker",
+        "subprocess.run of the worker",
+        "subprocess.check_call",
+        "os.spawnv",
+        "os.execv",
+        "multiprocessing.Process",
+    ]
 
 
 def test_no_daemon_or_detached_process__MST_020() -> None:
     flagged = {
-        str(path.relative_to(SRC)): violations(path.read_text(encoding="utf-8"))
+        str(path.relative_to(SRC).as_posix()): violations(path.read_text(encoding="utf-8"))
         for path in sorted(SRC.rglob("*.py"))
     }
-    assert {k: v for k, v in flagged.items() if v} == {}
+    assert len(flagged) > 50 and "retrellysrag/storage/worker.py" in flagged  # it scanned
+    found = {k: v for k, v in flagged.items() if v and k not in ALLOWED_LAUNCHES}
+    assert found == {}

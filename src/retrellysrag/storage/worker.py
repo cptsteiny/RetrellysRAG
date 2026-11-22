@@ -8,14 +8,24 @@ its own registry connections.
 
 One tick, for every corpus the loop may serve:
 
-* A corpus whose lease is held: give the lease back if another process asked for it
-  (`yield_requested`), otherwise claim and run the next job. A machine-wide `cpu-heavy` slot is
-  taken before the claim (STO-163); with no slot the claim skips the `cpu-heavy` class. A slot
-  is kept while its job runs and given back when the job leaves `running`.
+* A corpus whose lease is held: first retry a job change that failed (below); then give the
+  lease back if another process asked for it (`yield_requested`), otherwise claim and run the
+  next job. A machine-wide `cpu-heavy` slot is tried before the claim, without waiting
+  (STO-163); with no slot the claim skips the `cpu-heavy` class, and a slot the claimed job does
+  not need is given back at once. The claim takes only kinds this worker has a handler for, so
+  other kinds stay `queued` (STO-161). A slot is kept while its job runs and given back when
+  the job leaves `running`.
 * A corpus whose lease is not held: if it has work this worker has a handler for (a due
   `queued` job, or a `running` one whose holder may be gone), try to acquire at most every
-  `data.worker.election_poll_s` (STO-191). Acquire runs the step 6 hooks: recover the jobs of an
-  older generation (STO-166), collect old temporary files (STO-279) and a passive checkpoint.
+  `data.worker.election_poll_s` (STO-191). The acquire raises the corpus fence and recovers the
+  jobs of an older generation itself (step 6, STO-166, STO-197); its hooks here collect old
+  temporary files (STO-279) and run a passive checkpoint.
+* When a job leaves `running` (finish, pause, cancel, requeue), that write is fenced
+  (STO-197). If it fails with a storage error (`STO_DB_BUSY`, `STO_DISK_FULL`) it is kept and
+  retried at the next ticks, before anything new is claimed, so the job never stays `running`
+  under a live holder. A handler whose write hits a full disk pauses its job with
+  `pause_reason = 'disk'` until `resume` (STO-288). A lost lease, by any route, is given up
+  (STO-195).
 * After a job: `wal_checkpoint(PASSIVE)`. At idle, at release, and when the WAL passes
   `data.sqlite.wal_truncate_bytes`: `wal_checkpoint(TRUNCATE)`, retried at the next tick when a
   reader blocks it (STO-231).
@@ -51,8 +61,8 @@ from retrellysrag.model.errors import RagError
 from retrellysrag.model.notices import NoticeLog
 from retrellysrag.model.records import CorpusRecord
 from retrellysrag.model.timefmt import utc_now
-from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, WriteTxn
-from retrellysrag.storage.jobs import JobRecord, LeaseToken, SqliteJobQueue
+from retrellysrag.storage.corpus import Exempt, LeaseLost, SqliteCorpusStore, WriteTxn
+from retrellysrag.storage.jobs import FinalState, JobRecord, LeaseToken, SqliteJobQueue
 from retrellysrag.storage.lease import WorkerLease
 from retrellysrag.storage.limits import raise_open_file_limit
 from retrellysrag.storage.maintenance import Maintenance
@@ -94,6 +104,11 @@ class JobContext:
     store: SqliteCorpusStore
     lease_api: WorkerLease | None = field(default=None, repr=False, compare=False)
     stop_event: threading.Event | None = field(default=None, repr=False, compare=False)
+    kinds: tuple[str, ...] | None = field(default=None, compare=False)
+    """The kinds the worker has a handler for: preemption counts only jobs it could claim."""
+    slots: CpuHeavySlots | None = field(default=None, repr=False, compare=False)
+    holds_slot: bool = field(default=False, compare=False)
+    """This job holds a `cpu-heavy` slot, which comes back to the next claim at preemption."""
 
     def done(self, unit_key: str) -> bool:
         """True when the unit already committed in an earlier run of this job (STO-162)."""
@@ -112,9 +127,18 @@ class JobContext:
             return "stop"
         if self.lease_api is not None and self.lease_api.yield_requested(self.lease):
             return "yield"
-        if self.queue.should_preempt(self.lease, self.job):
+        if self.queue.should_preempt(
+            self.lease, self.job, skip_cpu_heavy=self._skip_cpu_heavy(), kinds=self.kinds
+        ):
             return "preempt"
         return None
+
+    def _skip_cpu_heavy(self) -> bool:
+        """The slot state of the next claim (STO-161, STO-165): a slot this job holds comes
+        back when it is preempted; otherwise the next claim gets one only if one is free."""
+        if self.holds_slot or self.slots is None:
+            return False
+        return not self.slots.available()
 
     def stop_requested(self) -> bool:
         """A control request, a yield, preemption, a stop of the loop or a lost lease."""
@@ -127,11 +151,19 @@ class JobContext:
         apply: Callable[[WriteTxn], None],
         *,
         epoch_reason: str | None = None,
+        exempt: Exempt | None = None,
     ) -> None:
         """Commit one unit (STO-162), then raise `JobStopped` if the job should stop. A lost
-        lease raises `LeaseLost` before anything is written."""
+        lease raises `LeaseLost` before anything is written. `exempt="document"` declares a
+        document commit, which may run past the write bound (STO-051)."""
         self.queue.checkpoint(
-            self.lease, self.job.job_id, unit_key, progress, apply, epoch_reason=epoch_reason
+            self.lease,
+            self.job.job_id,
+            unit_key,
+            progress,
+            apply,
+            epoch_reason=epoch_reason,
+            exempt=exempt,
         )
         reason = self.stop_reason()
         if reason is not None:
@@ -178,6 +210,19 @@ def _wal_checkpoint(store: SqliteCorpusStore, mode: Literal["PASSIVE", "TRUNCATE
     return busy == 0
 
 
+@dataclass(frozen=True)
+class _Leave:
+    """How the runner takes a job out of `running`: `finish` to a state, or `requeue`."""
+
+    job_id: str
+    op: Literal["finish", "requeue"]
+    state: FinalState | None = None
+    result: dict | None = None
+    report: dict = field(default_factory=dict)
+    error_code: str | None = None
+    pause_reason: str | None = None
+
+
 @dataclass
 class _Corpus:
     record: CorpusRecord
@@ -188,6 +233,9 @@ class _Corpus:
     quiet_until: float = 0.0
     dirty: bool = False
     pending_truncate: bool = False
+    pending: _Leave | None = None
+    """A job change that failed with a storage error, retried before anything new is claimed."""
+    failures: int = 0
 
 
 class _Runner:
@@ -218,7 +266,8 @@ class _Runner:
         self.slots = CpuHeavySlots(settings.data_home, self.cfg)
         self.maintenance = Maintenance(self.registry, self.cfg)
         self.lease = WorkerLease(self.registry, self.cfg, holder_kind="worker")
-        self.lease.on_acquire.extend([self._requeue_orphaned, self._collect_tmp, self._passive])
+        # Step 6 itself raises the fence and recovers older jobs (STO-166, STO-197).
+        self.lease.on_acquire.extend([self._collect_tmp, self._passive])
         self.lease.on_release.append(self._on_release)
         snapshot = self.cfg.snapshot()
         self.wal_truncate_bytes = int(snapshot.get("data.sqlite.wal_truncate_bytes"))  # type: ignore[arg-type]
@@ -230,9 +279,6 @@ class _Runner:
 
     # --- lease hooks (they run in this thread, inside try_acquire and release) -------------
 
-    def _requeue_orphaned(self, token: LeaseToken) -> None:
-        self.corpora[token.corpus_uid].queue.requeue_orphaned(token)
-
     def _collect_tmp(self, token: LeaseToken) -> None:
         self.maintenance.collect_tmp_hook(token)
 
@@ -240,16 +286,31 @@ class _Runner:
         _wal_checkpoint(self.corpora[token.corpus_uid].store, "PASSIVE")
 
     def _on_release(self, token: LeaseToken) -> None:
-        """The holder sets its `running` jobs `queued` (paused ones stay) and truncates the WAL."""
+        """Release (spec 02): a job change still pending is tried once more; the holder's
+        `running` jobs are requeued in fenced writes, where a pending control takes effect
+        (paused ones stay, STO-164); then the WAL is truncated."""
         state = self.corpora.get(token.corpus_uid)
         if state is None:
             return
-        for job in state.queue.list(states=["running"]):
-            if (job.lease_holder, job.lease_generation) == (token.holder_id, token.generation):
+        pending, state.pending = state.pending, None
+        try:
+            if pending is not None:
                 try:
-                    state.queue.requeue(token, job.job_id)
-                except LeaseLost:
-                    pass
+                    self._apply(state.queue, token, pending)
+                except RagError as exc:
+                    log.warning(
+                        "job change failed at release: job_id=%s code=%s", pending.job_id, exc.code
+                    )
+            for job in state.queue.list(states=["running"]):
+                if (job.lease_holder, job.lease_generation) == (token.holder_id, token.generation):
+                    try:
+                        state.queue.requeue(token, job.job_id)
+                    except RagError as exc:
+                        log.warning(
+                            "requeue failed at release: job_id=%s code=%s", job.job_id, exc.code
+                        )
+        except LeaseLost:
+            return  # the lease was given up by the write that met the fence (STO-195)
         self._truncate(state)
 
     # --- WAL -------------------------------------------------------------------------------
@@ -343,17 +404,32 @@ class _Runner:
         state.token = result.token
         return True
 
+    def _lost(self, state: _Corpus, token: LeaseToken) -> None:
+        """The lease was lost (STO-195): forget it and make sure it is given up (the Release
+        registry update and `worker.lock`); start no new unit."""
+        if state.token == token:
+            state.token = None
+        state.pending = None
+        try:
+            self.lease.release(token)
+        except (RagError, OSError, sqlite3.Error) as exc:
+            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+            log.warning("lost lease not given up: corpus_uid=%s code=%s", token.corpus_uid, code)
+
     def _step(self, state: _Corpus) -> bool:
         """One tick of one corpus. True when a job ran."""
         now = time.monotonic()
         token = state.token
         if token is not None and self.lease.lost(token):
-            state.token = token = None
+            self._lost(state, token)
+            token = None
         if token is None:
             if not self._acquire(state, now):
                 return False
             token = state.token
             assert token is not None
+        if state.pending is not None and not self._leave(state, token, state.pending):
+            return False  # retried at the next tick; nothing new is claimed meanwhile
         if self.lease.yield_requested(token):
             self._give_back(state, yielded=True)
             return False
@@ -363,12 +439,18 @@ class _Runner:
             if state.dirty:
                 self._truncate(state)  # idle
             return False
-        return self._claim_and_run(state, token)
+        try:
+            return self._claim_and_run(state, token)
+        except LeaseLost:
+            self._lost(state, token)
+            return False
 
     def _claim_and_run(self, state: _Corpus, token: LeaseToken) -> bool:
-        slot = self.slots.try_take()
+        slot = self.slots.try_take()  # without waiting (STO-163)
         try:
-            job = state.queue.claim_next(token, skip_cpu_heavy=slot is None)
+            job = state.queue.claim_next(
+                token, skip_cpu_heavy=slot is None, kinds=tuple(self.kinds)
+            )
         except BaseException:
             if slot is not None:
                 self.slots.release(slot)
@@ -379,7 +461,7 @@ class _Runner:
         if job is None:
             return False
         try:
-            self._run(state, token, job)
+            self._run(state, token, job, holds_slot=slot is not None)
         finally:
             if slot is not None:
                 self.slots.release(slot)
@@ -388,58 +470,107 @@ class _Runner:
         _wal_checkpoint(state.store, "PASSIVE")
         return True
 
-    def _run(self, state: _Corpus, token: LeaseToken, job: JobRecord) -> None:
+    @staticmethod
+    def _apply(queue: SqliteJobQueue, token: LeaseToken, leave: _Leave) -> None:
+        if leave.op == "requeue":
+            queue.requeue(token, leave.job_id)
+            return
+        assert leave.state is not None
+        queue.finish(
+            token,
+            leave.job_id,
+            leave.state,
+            result=leave.result,
+            report=leave.report,
+            error_code=leave.error_code,
+            pause_reason=leave.pause_reason,
+        )
+
+    def _leave(self, state: _Corpus, token: LeaseToken, leave: _Leave) -> bool:
+        """Take a job out of `running` (a fenced write, STO-197). A storage error keeps the
+        change pending for the next tick; a lost lease is given up. True when it is written."""
+        try:
+            self._apply(state.queue, token, leave)
+        except LeaseLost:
+            self._lost(state, token)
+            return False
+        except RagError as exc:
+            state.failures += 1
+            if state.pending is None:
+                log.warning(
+                    "job change failed, retried at the next tick: job_id=%s code=%s",
+                    leave.job_id,
+                    exc.code,
+                )
+            state.pending = leave
+            return False
+        if state.pending is not None:
+            log.info("job change written after %d retries: job_id=%s", state.failures, leave.job_id)
+        state.pending = None
+        state.failures = 0
+        return True
+
+    def _run(self, state: _Corpus, token: LeaseToken, job: JobRecord, *, holds_slot: bool) -> None:
         queue = state.queue
-        ctx = JobContext(job, token, queue, state.store, self.lease, self.stop)
+        ctx = JobContext(
+            job,
+            token,
+            queue,
+            state.store,
+            self.lease,
+            self.stop,
+            kinds=tuple(self.kinds),
+            slots=self.slots,
+            holds_slot=holds_slot,
+        )
         started = time.monotonic()
-        handler = self.kinds.get(job.kind)
+        handler = self.kinds[job.kind]  # the claim takes only kinds with a handler (STO-161)
         outcome: JobOutcome | None = None
         reason: StopReason | None = None
-        if handler is None:
-            outcome = JobOutcome("failed", None, {})
-            log.warning("job has no handler: job_id=%s kind=%s", job.job_id, job.kind)
-        else:
-            try:
-                outcome = handler(ctx)
-            except JobStopped as stopped:
-                reason = stopped.reason
-            except LeaseLost:
-                reason = "lease_lost"
-            except RagError as exc:
-                outcome = JobOutcome("failed", None, {}, exc.code)
-            except Exception as exc:  # noqa: BLE001 - a handler's failure fails its job only
-                log.warning(
-                    "job handler failed: job_id=%s error=%s", job.job_id, type(exc).__name__
-                )
-                outcome = JobOutcome("failed", None, {})
-        elapsed = round(time.monotonic() - started, 3)
+        leave: _Leave | None = None
         try:
-            if outcome is not None:
-                report = dict(outcome.report)
-                timings = dict(report.get("timings") or {})
-                timings.setdefault("run_s", elapsed)
-                report["timings"] = timings
-                queue.finish(
-                    token,
-                    job.job_id,
-                    outcome.state,
-                    result=outcome.result,
-                    report=report,
-                    error_code=outcome.error_code,
-                )
-            elif reason == "cancel":
-                queue.finish(token, job.job_id, "cancelled", result=None, report={})
-            elif reason == "pause":
-                queue.finish(token, job.job_id, "paused", result=None, report={})
-            elif reason in ("stop", "yield", "preempt"):
-                queue.requeue(token, job.job_id)
+            outcome = handler(ctx)
+        except JobStopped as stopped:
+            reason = stopped.reason
         except LeaseLost:
             reason = "lease_lost"
-        if reason == "yield":
-            self._give_back(state, yielded=True)
-        elif reason == "lease_lost":
+        except RagError as exc:
+            if exc.code == "STO_DISK_FULL":  # paused until `resume` (STO-288)
+                leave = _Leave(job.job_id, "finish", "paused", pause_reason="disk")
+                log.warning("job paused, disk full: job_id=%s", job.job_id)
+            else:
+                outcome = JobOutcome("failed", None, {}, exc.code)
+        except Exception as exc:  # noqa: BLE001 - a handler's failure fails its job only
+            log.warning("job handler failed: job_id=%s error=%s", job.job_id, type(exc).__name__)
+            outcome = JobOutcome("failed", None, {})
+        elapsed = round(time.monotonic() - started, 3)
+        if outcome is not None:
+            report = dict(outcome.report)
+            timings = dict(report.get("timings") or {})
+            timings.setdefault("run_s", elapsed)
+            report["timings"] = timings
+            leave = _Leave(
+                job.job_id,
+                "finish",
+                outcome.state,
+                result=outcome.result,
+                report=report,
+                error_code=outcome.error_code,
+            )
+        elif reason == "cancel":
+            leave = _Leave(job.job_id, "finish", "cancelled")
+        elif reason == "pause":
+            leave = _Leave(job.job_id, "finish", "paused")
+        elif reason in ("stop", "yield", "preempt"):
+            leave = _Leave(job.job_id, "requeue")
+        if reason == "lease_lost":
             log.warning("lease lost during a job: job_id=%s", job.job_id)
-            state.token = None
+            self._lost(state, token)
+            return
+        assert leave is not None
+        written = self._leave(state, token, leave)
+        if written and reason == "yield" and state.token == token:
+            self._give_back(state, yielded=True)
 
     # --- the loop --------------------------------------------------------------------------
 
@@ -456,7 +587,7 @@ class _Runner:
                     break
                 try:
                     ran = self._step(state) or ran
-                except RagError as exc:
+                except RagError as exc:  # a failed step is tried again at the next tick
                     log.warning(
                         "worker step failed: corpus_uid=%s code=%s",
                         state.record.corpus_uid,

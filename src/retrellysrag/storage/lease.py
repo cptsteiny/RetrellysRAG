@@ -3,12 +3,26 @@
 * `try_acquire` follows the six steps of the acquire procedure (STO-190). The OS lock
   (`worker.lock`, only ever touched through `OsLock`, STO-193) shows at once that a holder
   exited. The `worker_leases` row carries identity and the heartbeat that shows a stalled one.
-* A stalled holder is fenced by the generation, not killed (STO-162, STO-195). The generation
-  only grows; a row is never deleted here (STO-196).
-* `WorkerLease` installs the verifier of `corpus.py` (`set_lease_verifier`): a content write
-  passes only for a token this process holds, at its generation, whose heartbeat has not found
-  the lease taken (STO-053). When the last look at the registry row is old, the verifier looks
-  again before it answers.
+* Steps 3 and 5 read the corpus fence and the highest job generation first, and the new
+  generation is 1 plus the greatest of those and the row's, so a lost or older registry never
+  reissues a number (STO-196). Step 6 is part of the acquire: with the heartbeat running, one
+  corpus transaction raises the fence and recovers older jobs (`requeue_orphaned`, STO-166,
+  STO-197); a busy database is retried at each heartbeat interval. The `on_acquire` hooks run
+  after it.
+* A stalled holder is fenced, not killed: by the corpus fence inside each of its writes
+  (STO-197). The generation only grows; a row is never deleted here (STO-196).
+* `WorkerLease` installs the verifier of `corpus.py` (`set_lease_verifier`): a lease-carrying
+  write passes only for a token this process holds, at its generation, not found lost. When
+  this process's own last heartbeat is older than `lapse_s - heartbeat_s`, measured on the UTC
+  wall clock, the verifier first runs the heartbeat update itself and refuses if it matches no
+  row (STO-198). When the last look at the registry row is old, it looks again, and a row whose
+  heartbeat is that old is renewed, never taken as confirmation.
+* `LeaseLost` found by any route (the heartbeat, the verifier, the fence, step 6) gives the
+  lease up (STO-195): the lost flag, a warning, the heartbeat stopped, the Release registry
+  update (which changes nothing when the row is no longer this process's) and `worker.lock`
+  freed. The corpus store tells the lease of a fence refusal through `set_lease_lost_handler`.
+  The heartbeat thread gives the lease up itself when no acquire or release is in progress,
+  so an idle holder does not keep `worker.lock`; otherwise the next write or release does it.
 
 One `WorkerLease` belongs to one process (it owns the `holder_id`); many threads may call it.
 The `data.worker.*` values are read once at construction (`takes_effect` is `restart`).
@@ -40,9 +54,15 @@ from retrellysrag.config.service import ConfigService
 from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.ids import new_id
 from retrellysrag.model.notices import Notice, make_notice
-from retrellysrag.model.timefmt import parse_utc_text, to_utc_text, utc_now
-from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, set_lease_verifier
-from retrellysrag.storage.jobs import LeaseToken
+from retrellysrag.model.timefmt import parse_utc_text, to_utc_text
+from retrellysrag.storage.corpus import (
+    FENCE_KEY,
+    LeaseLost,
+    SqliteCorpusStore,
+    set_lease_lost_handler,
+    set_lease_verifier,
+)
+from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
 from retrellysrag.storage.migrate import Migrator
 from retrellysrag.storage.oslock import OsLock, lock_for
 from retrellysrag.storage.registry import SqliteRegistry
@@ -92,6 +112,11 @@ class _Row:
     yield_requested: bool
 
 
+def _wall_now() -> datetime:
+    """The UTC wall clock: the clock of `heartbeat_at` and of the lapse test (STO-198)."""
+    return datetime.now(UTC)
+
+
 def _row(values: tuple | None) -> _Row | None:
     if values is None:
         return None
@@ -106,11 +131,16 @@ class _Held:
     token: LeaseToken
     lock: OsLock
     holds_os_lock: bool
+    beat_at: datetime
+    """The `heartbeat_at` this process last wrote successfully (UTC wall clock, STO-198)."""
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     last_confirmed: float = field(default_factory=time.monotonic)
     yield_flag: bool = False
     lost: bool = False
+    dropped: bool = False
+    """The Release update ran and the file lock was given back; never twice (the `OsLock` of
+    a path is shared by every hold of this process)."""
 
 
 _instances: weakref.WeakSet[WorkerLease] = weakref.WeakSet()
@@ -119,6 +149,12 @@ _instances: weakref.WeakSet[WorkerLease] = weakref.WeakSet()
 def _verify_any(token: object) -> bool:
     """The verifier installed in `corpus.py`: true if a `WorkerLease` of this process holds it."""
     return any(lease._verify(token) for lease in list(_instances))
+
+
+def _lost_any(token: object) -> None:
+    """The handler installed in `corpus.py`: a fence refusal gives the matching lease up."""
+    for lease in list(_instances):
+        lease._on_lost(token)
 
 
 class WorkerLease:
@@ -136,13 +172,16 @@ class WorkerLease:
         self.heartbeat_s = max(float(snapshot.get("data.worker.heartbeat_s")), 0.01)  # type: ignore[arg-type]
         self.lapse_s = float(snapshot.get("data.worker.lapse_s"))  # type: ignore[arg-type]
         self.election_poll_s = float(snapshot.get("data.worker.election_poll_s"))  # type: ignore[arg-type]
+        # STO-198: a holder whose own last heartbeat is older than this renews before writing.
+        self.margin_s = self.lapse_s - self.heartbeat_s
         known = Migrator("registry").known()
         self._expected = known[-1].version if known else 0
         self._db = registry.data_home / "registry.db"
         self.holder_id: str = new_id("wk")
         self.on_acquire: list[Callable[[LeaseToken], None]] = []
-        """Step 6 hooks, called in order with the new token: `requeue_orphaned`, `collect_tmp`,
-        the first checkpoint. A hook that raises gives the lease back and re-raises."""
+        """Step 6 hooks, called in order with the new token after the fence raise and the
+        recovery have committed: `collect_tmp`, the first checkpoint. A hook that raises gives
+        the lease back and re-raises."""
         self.on_release: list[Callable[[LeaseToken], None]] = []
         """Called with the token before it is released, while it is still valid: the holder sets
         its `running` jobs `queued` and truncates the WAL here (spec 02 'Release')."""
@@ -156,6 +195,7 @@ class WorkerLease:
         self._lost: set[tuple[str, int]] = set()
         _instances.add(self)
         set_lease_verifier(_verify_any)
+        set_lease_lost_handler(_lost_any)
 
     # --- registry access -------------------------------------------------------------------
 
@@ -183,16 +223,30 @@ class WorkerLease:
         with self._read() as conn:
             return _row(conn.execute(_SELECT_ROW, (corpus_uid,)).fetchone())
 
-    def _lapsed(self, beat: str | None) -> bool:
+    @staticmethod
+    def _age(beat: datetime | str | None) -> float:
+        """Seconds since `beat` on the UTC wall clock; infinite for no beat."""
         if beat is None:
-            return True
-        age = (datetime.now(UTC) - parse_utc_text(beat)).total_seconds()
-        return age > self.lapse_s
+            return float("inf")
+        if isinstance(beat, str):
+            beat = parse_utc_text(beat)
+        return (_wall_now() - beat).total_seconds()
 
-    def _max_job_generation(self, corpus_uid: str) -> int:
+    def _lapsed(self, beat: str | None) -> bool:
+        return self._age(beat) > self.lapse_s
+
+    def _corpus_values(self, corpus_uid: str) -> tuple[int, int]:
+        """The stored corpus fence (0 without the row) and the highest `jobs.lease_generation`
+        (0 if none), read in one read transaction before the registry transaction of step 3 or
+        5. An error is raised as it is; the caller then writes nothing to the registry."""
         record = self._registry.get_corpus(corpus_uid)
         with SqliteCorpusStore.open(record, "read", self._cfg) as store, store.read() as txn:
-            return int(txn.query("SELECT COALESCE(MAX(lease_generation), 0) FROM jobs")[0][0])
+            fence = txn.query(
+                "SELECT COALESCE(MAX(CAST(value AS INTEGER)), 0) FROM corpus_meta WHERE key = ?",
+                (FENCE_KEY,),
+            )[0][0]
+            top = txn.query("SELECT COALESCE(MAX(lease_generation), 0) FROM jobs")[0][0]
+        return int(fence), int(top)
 
     # --- acquire ---------------------------------------------------------------------------
 
@@ -203,13 +257,15 @@ class WorkerLease:
             if held is not None:
                 if not held.lost:
                     return AcquireResult("held", held.token)  # step 1
-                self._drop(corpus_uid, held)
+                self._drop(held)
             taken = self._take(corpus_uid, request_yield)
             if taken is None:
                 return AcquireResult("held_elsewhere", None)
-            token, lock, holds_os_lock, old_generation = taken
-            held = _Held(token, lock, holds_os_lock)
+            token, lock, holds_os_lock, old_generation, beat_at = taken
+            held = _Held(token, lock, holds_os_lock, beat_at)
             self._held[corpus_uid] = held
+            # Step 6: the heartbeat first, so the lease cannot lapse while the corpus
+            # transaction waits; then the fence raise and recovery.
             held.thread = threading.Thread(
                 target=self._heartbeat_loop,
                 args=(held,),
@@ -217,6 +273,14 @@ class WorkerLease:
                 daemon=True,
             )
             held.thread.start()
+            try:
+                self._become_holder(held)
+            except LeaseLost:
+                self._mark_lost(held)  # STO-195: a later holder's fence is already in place
+                return AcquireResult("held_elsewhere", None)
+            except BaseException:
+                self._release_held(held, hooks=False, yielded=False)
+                raise
             if old_generation is None:
                 log.info(
                     "lease acquired: corpus_uid=%s holder_id=%s generation=%d",
@@ -233,18 +297,38 @@ class WorkerLease:
                     token.generation,
                 )
             try:
-                for hook in list(self.on_acquire):  # step 6
+                for hook in list(self.on_acquire):  # the rest of step 6
                     hook(token)
             except BaseException:
                 self._release_held(held, hooks=False, yielded=False)
                 raise
             return AcquireResult("acquired", token)
 
+    def _become_holder(self, held: _Held) -> None:
+        """Step 6: in one corpus transaction raise the fence to the new generation and recover
+        the jobs of older ones (`requeue_orphaned`, STO-166, STO-197). `STO_DB_BUSY` is retried
+        at each heartbeat interval while the lease is not lost; `LeaseLost` means the fence is
+        already at this generation or above."""
+        token = held.token
+        record = self._registry.get_corpus(token.corpus_uid)
+        with SqliteCorpusStore.open(record, "write", self._cfg) as store:
+            queue = SqliteJobQueue(store, self._cfg)
+            while True:
+                try:
+                    queue.requeue_orphaned(token)
+                    return
+                except RagError as exc:
+                    if exc.code != "STO_DB_BUSY":
+                        raise
+                if held.stop.wait(self.heartbeat_s) or held.lost:
+                    raise LeaseLost("the lease was lost before step 6 committed")
+
     def _take(
         self, corpus_uid: str, request_yield: bool
-    ) -> tuple[LeaseToken, OsLock, bool, int | None] | None:
-        """Steps 2 to 5. Returns the token, the lock, whether this process holds the OS lock and
-        the generation taken over from (None when the row had no holder), or None."""
+    ) -> tuple[LeaseToken, OsLock, bool, int | None, datetime] | None:
+        """Steps 2 to 5. Returns the token, the lock, whether this process holds the OS lock,
+        the generation taken over from (None when the row had no holder) and the heartbeat
+        written, or None."""
         lock = lock_for(self._registry.corpus_dir(corpus_uid) / "worker.lock")
         if lock.try_acquire():  # step 2
             try:
@@ -255,14 +339,14 @@ class WorkerLease:
             if outcome is None:
                 lock.release()
                 return None
-            generation, old = outcome
-            return LeaseToken(corpus_uid, self.holder_id, generation), lock, True, old
+            generation, old, beat = outcome
+            return LeaseToken(corpus_uid, self.holder_id, generation), lock, True, old, beat
         row = self._read_row(corpus_uid)  # step 4
         if row is not None and row.holder_id is not None and self._lapsed(row.heartbeat_at):
             outcome = self._take_lapsed(corpus_uid)  # step 5
             if outcome is not None:
-                generation, old = outcome
-                return LeaseToken(corpus_uid, self.holder_id, generation), lock, False, old
+                generation, old, beat = outcome
+                return LeaseToken(corpus_uid, self.holder_id, generation), lock, False, old, beat
         if request_yield:
             self.request_yield(corpus_uid)
         return None
@@ -275,8 +359,9 @@ class WorkerLease:
         holds: int,
         *,
         insert: bool,
-    ) -> None:
-        now = utc_now()
+    ) -> datetime:
+        stamp = _wall_now()
+        now = to_utc_text(stamp)
         values = (
             self.holder_id,
             self._pid,
@@ -302,50 +387,56 @@ class WorkerLease:
                 " heartbeat_at = ?, holds_os_lock = ?, yield_requested = 0 WHERE corpus_uid = ?",
                 (*values, corpus_uid),
             )
+        return parse_utc_text(now)
 
-    def _take_with_lock(self, corpus_uid: str) -> tuple[int, int | None] | None:
+    def _take_with_lock(self, corpus_uid: str) -> tuple[int, int | None, datetime] | None:
         """Step 3: this process holds the OS lock. Returns (new generation, old generation of a
-        holder that was replaced or None), or None when a fresh holder without the lock exists."""
-        jobs_max = (
-            self._max_job_generation(corpus_uid) if self._read_row(corpus_uid) is None else None
-        )
+        holder that was replaced or None, heartbeat written), or None when a fresh holder
+        without the lock exists. The new generation is 1 plus the greatest of the row's, the
+        stored fence and the highest job's (STO-196)."""
+        fence, jobs_max = self._corpus_values(corpus_uid)
         with self._write("lease.acquire") as conn:
             row = _row(conn.execute(_SELECT_ROW, (corpus_uid,)).fetchone())
             if row is None:
-                if jobs_max is None:  # the row went away since the look above
-                    jobs_max = self._max_job_generation(corpus_uid)
-                self._write_holder(conn, corpus_uid, 1 + jobs_max, 1, insert=True)
-                return 1 + jobs_max, None
+                generation = 1 + max(fence, jobs_max)
+                beat = self._write_holder(conn, corpus_uid, generation, 1, insert=True)
+                return generation, None, beat
             free = row.holder_id is None or row.holds_os_lock or self._lapsed(row.heartbeat_at)
             if not free:
                 return None  # a holder that took over from a stalled one: fresh, no lock
-            self._write_holder(conn, corpus_uid, row.generation + 1, 1, insert=False)
+            generation = 1 + max(row.generation, fence, jobs_max)
+            beat = self._write_holder(conn, corpus_uid, generation, 1, insert=False)
             old = None if row.holder_id is None else row.generation
-            return row.generation + 1, old
+            return generation, old, beat
 
-    def _take_lapsed(self, corpus_uid: str) -> tuple[int, int | None] | None:
-        """Step 5: a holder keeps the OS lock but its heartbeat lapsed. Fence it by generation."""
+    def _take_lapsed(self, corpus_uid: str) -> tuple[int, int | None, datetime] | None:
+        """Step 5: a holder keeps the OS lock but its heartbeat lapsed. It is fenced by the
+        corpus fence the new holder raises at step 6 (STO-197), not killed."""
+        fence, jobs_max = self._corpus_values(corpus_uid)
         with self._write("lease.takeover") as conn:
             row = _row(conn.execute(_SELECT_ROW, (corpus_uid,)).fetchone())
             if row is None or row.holder_id is None or not self._lapsed(row.heartbeat_at):
                 return None
-            self._write_holder(conn, corpus_uid, row.generation + 1, 0, insert=False)
-            return row.generation + 1, row.generation
+            generation = 1 + max(row.generation, fence, jobs_max)
+            beat = self._write_holder(conn, corpus_uid, generation, 0, insert=False)
+            return generation, row.generation, beat
 
     # --- heartbeat -------------------------------------------------------------------------
 
     def _beat(self, held: _Held) -> bool:
         """One heartbeat. False when the registry row no longer names this holder and generation."""
         token = held.token
+        stamp = to_utc_text(_wall_now())
         with self._write("lease.heartbeat") as conn:
             changed = conn.execute(
                 "UPDATE worker_leases SET heartbeat_at = ? WHERE corpus_uid = ?"
                 " AND holder_id = ? AND generation = ?",
-                (utc_now(), token.corpus_uid, token.holder_id, token.generation),
+                (stamp, token.corpus_uid, token.holder_id, token.generation),
             ).rowcount
             row = _row(conn.execute(_SELECT_ROW, (token.corpus_uid,)).fetchone())
         if changed == 0:
             return False
+        held.beat_at = parse_utc_text(stamp)
         held.last_confirmed = time.monotonic()
         held.yield_flag = row is not None and row.yield_requested
         return True
@@ -369,42 +460,86 @@ class WorkerLease:
                 return
 
     def _mark_lost(self, held: _Held) -> None:
-        """The lease was taken: log, stop the heartbeat, give the file lock back (STO-195)."""
+        """`LeaseLost` by any route (STO-195): set the lost flag and log once, stop the
+        heartbeat, then give the lease up unless an acquire or release of another thread is in
+        progress (that one, or the next write or release, does it)."""
         with self._flag_lock:
-            if held.lost:
-                return
-            held.lost = True
-            self._lost.add((held.token.corpus_uid, held.token.generation))
+            first = not held.lost
+            if first:
+                held.lost = True
+                self._lost.add((held.token.corpus_uid, held.token.generation))
         token = held.token
-        log.warning(
-            "lease lost: corpus_uid=%s holder_id=%s generation=%d",
-            token.corpus_uid,
-            token.holder_id,
-            token.generation,
-        )
+        if first:
+            log.warning(
+                "lease lost: corpus_uid=%s holder_id=%s generation=%d",
+                token.corpus_uid,
+                token.holder_id,
+                token.generation,
+            )
         held.stop.set()
-        # Never wait for the mutex here: `release` holds it while it joins this thread.
+        # Never wait for the mutex here: `release` holds it while it joins the heartbeat thread.
         if self._mutex.acquire(blocking=False):
             try:
-                self._drop(token.corpus_uid, held)
+                self._drop(held)
             finally:
                 self._mutex.release()
 
-    def _drop(self, corpus_uid: str, held: _Held) -> None:
-        """Forget a lost lease and free its file lock, if it is still the current one."""
+    def _release_row(self, token: LeaseToken) -> int:
+        """The Release registry update; 0 rows when the row is no longer this holder's."""
+        with self._write("lease.release") as conn:
+            return conn.execute(
+                "UPDATE worker_leases SET holder_id = NULL, holds_os_lock = 0,"
+                " heartbeat_at = NULL, yield_requested = 0 WHERE corpus_uid = ?"
+                " AND holder_id = ? AND generation = ?",
+                (token.corpus_uid, token.holder_id, token.generation),
+            ).rowcount
+
+    def _drop(self, held: _Held) -> None:
+        """Give a lost lease up (STO-195): the Release registry update, then forget it and free
+        its file lock. Runs once per hold; the caller holds the mutex."""
+        if held.dropped:
+            return
+        held.dropped = True
         held.stop.set()
-        if self._held.get(corpus_uid) is held:
-            del self._held[corpus_uid]
+        token = held.token
+        try:
+            self._release_row(token)
+        except (RagError, sqlite3.Error, OSError) as exc:
+            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+            log.warning(
+                "lease release update failed: corpus_uid=%s code=%s", token.corpus_uid, code
+            )
+        finally:
+            if self._held.get(token.corpus_uid) is held:
+                del self._held[token.corpus_uid]
             if held.holds_os_lock:
                 held.lock.release()
+
+    def _on_lost(self, token: object) -> None:
+        """A fence refusal of a write under `token`: give the lease up if it is this one."""
+        uid = getattr(token, "corpus_uid", None)
+        held = self._held.get(uid) if isinstance(uid, str) else None
+        if held is None:
+            return
+        mine = held.token
+        if (getattr(token, "holder_id", None), getattr(token, "generation", None)) == (
+            mine.holder_id,
+            mine.generation,
+        ):
+            self._mark_lost(held)
 
     # --- the verifier ----------------------------------------------------------------------
 
     def _verify(self, token: object) -> bool:
-        """STO-053: is `token` the lease this process holds, not found lost?"""
+        """STO-053, STO-198: is `token` the lease this process holds, not found lost, with a
+        heartbeat younger than the margin? Runs in the writing thread, outside any write
+        transaction. A lapsed heartbeat is renewed here first; a renewal that matches no row
+        marks the lease lost. A registry error of the renewal is raised (it wrote nothing)."""
         uid = getattr(token, "corpus_uid", None)
         held = self._held.get(uid) if isinstance(uid, str) else None
         if held is None or held.lost:
+            if held is not None:
+                self._mark_lost(held)  # give it up now if the heartbeat thread could not
             return False
         mine = held.token
         if (getattr(token, "holder_id", None), getattr(token, "generation", None)) != (
@@ -412,17 +547,27 @@ class WorkerLease:
             mine.generation,
         ):
             return False
-        age = time.monotonic() - held.last_confirmed
-        if age > min(RECHECK_AFTER_S, self.heartbeat_s):
+        if self._age(held.beat_at) > self.margin_s:
+            return self._renew(held)
+        if time.monotonic() - held.last_confirmed > min(RECHECK_AFTER_S, self.heartbeat_s):
             try:
                 row = self._read_row(mine.corpus_uid)
             except (RagError, sqlite3.Error, OSError):
-                return age <= self.lapse_s  # cannot look: trust it until it could have lapsed
+                return not held.lost  # cannot look; its own heartbeat is within the margin
             if row is None or (row.holder_id, row.generation) != (mine.holder_id, mine.generation):
                 self._mark_lost(held)
                 return False
+            if self._age(row.heartbeat_at) > self.margin_s:
+                return self._renew(held)  # a row this old is never confirmation (STO-198)
             held.last_confirmed = time.monotonic()
         return not held.lost
+
+    def _renew(self, held: _Held) -> bool:
+        """STO-198: the heartbeat update, run by the writing thread itself."""
+        if self._beat(held):
+            return not held.lost
+        self._mark_lost(held)
+        return False
 
     # --- release ---------------------------------------------------------------------------
 
@@ -452,22 +597,18 @@ class WorkerLease:
         thread = held.thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(JOIN_TIMEOUT_S)
-        changed = 1
+        if held.dropped:
+            return  # a hook met the fence and the lease was given up already (STO-195)
+        held.dropped = True
+        changed = 0
         try:
-            if not held.lost:
-                with self._write("lease.release") as conn:
-                    changed = conn.execute(
-                        "UPDATE worker_leases SET holder_id = NULL, holds_os_lock = 0,"
-                        " heartbeat_at = NULL, yield_requested = 0 WHERE corpus_uid = ?"
-                        " AND holder_id = ? AND generation = ?",
-                        (token.corpus_uid, token.holder_id, token.generation),
-                    ).rowcount
+            changed = self._release_row(token)  # also when lost: it then changes nothing
         finally:
             if self._held.get(token.corpus_uid) is held:
                 del self._held[token.corpus_uid]
             if held.holds_os_lock:
                 held.lock.release()
-        if changed == 0:
+        if changed == 0 and not held.lost:
             self._mark_lost(held)
         elif not held.lost:
             log.info(
@@ -513,7 +654,7 @@ class WorkerLease:
         corpus_id, holder, generation, beat = found
         age = None
         if beat is not None:
-            age = max((datetime.now(UTC) - parse_utc_text(beat)).total_seconds(), 0.0)
+            age = max(self._age(beat), 0.0)
         notices: tuple[Notice, ...] = ()
         if holder is None or age is None or age > self.lapse_s:
             notices = (make_notice("STO_NO_WORKER", corpus=corpus_id),)

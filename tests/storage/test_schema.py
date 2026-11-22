@@ -139,6 +139,18 @@ def test_table_sets_are_the_m0_sets_of_spec_02_section_21__STO_257(data_home: Pa
             conn.close()
 
 
+def test_base_migration_inserts_the_fence_at_zero__STO_197(data_home: Path) -> None:
+    """The corpus fence row exists from creation with the value 0 (spec 02 STO-197)."""
+    conn = open_db("corpus", data_home)
+    try:
+        rows = conn.execute(
+            "SELECT value, CAST(value AS INTEGER) FROM corpus_meta WHERE key = 'lease_generation'"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert rows == [("0", 0)]
+
+
 # --- STO-071 --------------------------------------------------------------------------------
 
 

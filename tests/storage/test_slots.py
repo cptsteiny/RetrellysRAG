@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from retrellysrag.model.records import CorpusRecord
-from retrellysrag.storage.corpus import SqliteCorpusStore
+from retrellysrag.storage.corpus import SqliteCorpusStore, set_lease_verifier
 from retrellysrag.storage.jobs import SqliteJobQueue
 from retrellysrag.storage.slots import CpuHeavySlots
 from tests.support.procs import read_line, run_py, stop
@@ -170,6 +170,8 @@ def test_wait_notice_only_on_a_queued_job__STO_163(env: _Env, data_home: Path) -
 
     heavy = env.queue.enqueue("t", {}, "cpu-heavy")
     token = LeaseToken(env.record.corpus_uid, "wk_test", 1)
+    env.queue.requeue_orphaned(token)  # acquire step 6: the token's generation is the fence's
+    set_lease_verifier(lambda tok: True)  # the claim is a lease-carrying write (STO-197)
     assert env.slots.try_take() == 0  # this process holds the slot
     try:
         assert _codes(env.queue.get(heavy.job_id)) == ["STO_CPU_HEAVY_WAIT"]
@@ -178,6 +180,7 @@ def test_wait_notice_only_on_a_queued_job__STO_163(env: _Env, data_home: Path) -
         assert _codes(env.queue.get(heavy.job_id)) == []
     finally:
         env.slots.release(0)
+        set_lease_verifier(None)
 
 
 def test_queue_without_slots_never_adds_the_notice__STO_163(

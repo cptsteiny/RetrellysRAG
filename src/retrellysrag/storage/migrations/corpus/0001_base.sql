@@ -16,6 +16,10 @@ CREATE TABLE corpus_meta (
     value TEXT NOT NULL
 );
 
+-- The corpus fence (spec 02 STO-197): the corpus's current lease generation, raised by each
+-- new holder at acquire step 6 and checked inside every lease-carrying write.
+INSERT INTO corpus_meta (key, value) VALUES ('lease_generation', '0');
+
 CREATE TABLE index_epoch (
     id               INTEGER PRIMARY KEY CHECK (id = 1),
     epoch            INTEGER NOT NULL CHECK (epoch >= 1),

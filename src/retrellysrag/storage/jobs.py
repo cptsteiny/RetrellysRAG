@@ -1,12 +1,16 @@
 """The job queue of one corpus: jobs, checkpoints, dead letters, run reports (spec 02, section 12).
 
-* Enqueue and control need no lease (STO-053, STO-160, STO-164). Every write the runner makes
-  while it holds a job checks `state = 'running' AND lease_generation = ?` and raises
-  `LeaseLost` when no row matches (STO-162), so a holder that was taken over writes nothing
-  (STO-195).
-* A checkpoint writes content, so it also goes through `write(content=True, lease=...)` of the
-  corpus store, which asks the installed lease verifier (STO-053). The unit's data, its
-  checkpoint row and the epoch raise commit together (STO-162).
+* Enqueue and control need no lease (STO-053, STO-160, STO-164).
+* Every write the runner makes is a lease-carrying write (`write(lease=...)` of the corpus
+  store): the lease check, then the corpus fence inside the transaction (STO-197). A runner's
+  write to a job also checks `state = 'running' AND lease_generation = ?` (STO-162). Either
+  refusal raises `LeaseLost`, so a holder that was taken over writes nothing (STO-195).
+* `requeue_orphaned` is the transaction of acquire step 6: it raises the fence to the new
+  generation and recovers the jobs of older ones (STO-166, STO-190). A fence already at that
+  generation or above means this process lost the lease.
+* When a job leaves `running` without finishing (recovery, preemption, release), a pending
+  `control` takes effect in the same transaction: `cancel` cancels it, `pause` pauses it with
+  the reason the request recorded (STO-164).
 * `LeaseLost` is the class of `corpus.py`; `LeaseToken` here is a frozen dataclass that
   satisfies the `LeaseToken` protocol of that module.
 
@@ -28,7 +32,14 @@ from retrellysrag.model.errors import lookup, render_message
 from retrellysrag.model.ids import canonical_json, new_id
 from retrellysrag.model.notices import Notice, make_notice
 from retrellysrag.model.timefmt import parse_utc_text, to_utc_text, utc_now
-from retrellysrag.storage.corpus import LeaseLost, ReadTxn, SqliteCorpusStore, WriteTxn
+from retrellysrag.storage.corpus import (
+    FENCE_KEY,
+    Exempt,
+    LeaseLost,
+    ReadTxn,
+    SqliteCorpusStore,
+    WriteTxn,
+)
 
 log = logging.getLogger("retrellysrag.storage.jobs")
 
@@ -50,6 +61,7 @@ JobState = Literal["queued", "running", "paused", "succeeded", "failed", "cancel
 FinalState = Literal["succeeded", "failed", "cancelled", "paused"]
 
 _FINAL_STATES = ("succeeded", "failed", "cancelled")
+USER_PAUSE_REASON = "deferred"  # the reason a pause request records (OPS-015, STO-164)
 _DEAD_LETTER_FIELDS = ("kind", "subject", "step", "error_code", "message", "attempts", "state")
 MAX_MESSAGE_CHARS = 300  # a dead-letter message (MST-100 limit on messages)
 
@@ -139,6 +151,21 @@ def peak_memory_bytes() -> int | None:
         return peak if sys.platform == "darwin" else peak * 1024
     except (ImportError, AttributeError, OSError, ValueError):
         return None
+
+
+def _claimable(skip_cpu_heavy: bool, kinds: tuple[str, ...] | None) -> tuple[str, tuple]:
+    """The claim's filters of STO-161 beyond `state` and `not_before`: the `cpu-heavy` class
+    when no slot is free, and the kinds the process has a handler for (None: any kind)."""
+    sql = " AND (? = 0 OR cost_class <> 'cpu-heavy')"
+    params: tuple = (1 if skip_cpu_heavy else 0,)
+    if kinds is not None:
+        sql += f" AND kind IN ({','.join('?' * len(kinds))})"
+        params += kinds
+    return sql, params
+
+
+def _kinds(kinds: Iterable[str] | None) -> tuple[str, ...] | None:
+    return None if kinds is None else tuple(dict.fromkeys(kinds))
 
 
 class SqliteJobQueue:
@@ -294,24 +321,37 @@ class SqliteJobQueue:
 
     # --- the runner's side -----------------------------------------------------------------
 
-    def claim_next(self, lease: LeaseToken, *, skip_cpu_heavy: bool = False) -> JobRecord | None:
+    def claim_next(
+        self,
+        lease: LeaseToken,
+        *,
+        skip_cpu_heavy: bool = False,
+        kinds: Iterable[str] | None = None,
+    ) -> JobRecord | None:
         """STO-161: the next due `queued` job by priority then creation, unless the corpus is
-        at `data.worker.max_running_jobs`. `skip_cpu_heavy` leaves out the `cpu-heavy` class
-        (the caller found no machine-wide slot, STO-163)."""
+        at `data.worker.max_running_jobs`. A lease-carrying write: a generation that is not the
+        corpus fence's raises `LeaseLost` (STO-197). `skip_cpu_heavy` leaves out the
+        `cpu-heavy` class (the caller found no machine-wide slot, STO-163). `kinds` lists the
+        kinds the caller has a handler for, so other kinds stay `queued`; an empty list claims
+        nothing. None (any kind) is for callers that are not a handler table, such as tests."""
         self._check_token(lease)
+        handled = _kinds(kinds)
         now = utc_now()
-        with self._store.write(name="job.claim") as txn:
+        with self._store.write(name="job.claim", lease=lease) as txn:
+            if handled == ():
+                return None
             (running,) = txn.query("SELECT count(*) FROM jobs WHERE state = 'running'")[0]
             if running >= self._max_running:
                 return None
-            heavy = " AND cost_class <> 'cpu-heavy'" if skip_cpu_heavy else ""
+            filters, params = _claimable(skip_cpu_heavy, handled)
             rows = txn.query(
                 "UPDATE jobs SET state = 'running', lease_holder = ?, lease_generation = ?,"
                 " started_at = COALESCE(started_at, ?), attempts = attempts + 1"
                 " WHERE job_id = (SELECT job_id FROM jobs WHERE state = 'queued'"
-                " AND (not_before IS NULL OR not_before <= ?)" + heavy + " ORDER BY priority DESC,"
-                " created_at, job_id LIMIT 1) RETURNING job_id",
-                (lease.holder_id, lease.generation, now, now),
+                " AND (not_before IS NULL OR not_before <= ?)"
+                + filters
+                + " ORDER BY priority DESC, created_at, job_id LIMIT 1) RETURNING job_id",
+                (lease.holder_id, lease.generation, now, now, *params),
             )
             if not rows:
                 return None
@@ -331,16 +371,21 @@ class SqliteJobQueue:
         apply: Callable[[WriteTxn], None],
         *,
         epoch_reason: str | None = None,
+        exempt: Exempt | None = None,
     ) -> None:
         """One unit of work, one transaction (STO-162, MST-092).
 
-        The fenced progress update runs first; zero rows raises `LeaseLost` and nothing is
-        written. Then `apply(txn)` writes the unit's data, the `job_checkpoints` row is added
-        and the epoch is raised with `epoch_reason` when one is given. A unit whose key is
-        already done changes nothing (it still checks the fence).
+        The corpus fence (STO-197), then the fenced progress update run first; a refusal
+        raises `LeaseLost` and nothing is written. Then `apply(txn)` writes the unit's data, the
+        `job_checkpoints` row is added and the epoch is raised with `epoch_reason` when one is
+        given. A unit whose key is already done changes nothing (it still checks the fence).
+        `exempt="document"` declares the unit a document commit, which may run past the write
+        bound (STO-051).
         """
         self._check_token(lease)
-        with self._store.write(name="job.checkpoint", lease=lease, content=True) as txn:
+        with self._store.write(
+            name="job.checkpoint", lease=lease, content=True, exempt=exempt
+        ) as txn:
             done = txn.query(
                 "SELECT 1 FROM job_checkpoints WHERE job_id = ? AND unit_key = ?",
                 (job_id, unit_key),
@@ -377,34 +422,81 @@ class SqliteJobQueue:
             raise JobNotFound(job_id)
         return rows[0][0]
 
-    def should_preempt(self, lease: LeaseToken, job: JobRecord) -> bool:
-        """STO-165: a due `queued` job of higher priority exists and the corpus is at its
-        running limit."""
+    def should_preempt(
+        self,
+        lease: LeaseToken,
+        job: JobRecord,
+        *,
+        skip_cpu_heavy: bool = False,
+        kinds: Iterable[str] | None = None,
+    ) -> bool:
+        """STO-165: the corpus is at its running limit and a due `queued` job of higher
+        priority exists that the next claim could take: it passes the claim's filters with the
+        slot state (`skip_cpu_heavy`) and the handled `kinds` the caller passes (STO-161)."""
         self._check_token(lease)
+        handled = _kinds(kinds)
+        if handled == ():
+            return False
         now = utc_now()
+        filters, params = _claimable(skip_cpu_heavy, handled)
         with self._store.read() as txn:
             (running,) = txn.query("SELECT count(*) FROM jobs WHERE state = 'running'")[0]
             if running < self._max_running:
                 return False
             higher = txn.query(
                 "SELECT 1 FROM jobs WHERE state = 'queued' AND priority > ?"
-                " AND (not_before IS NULL OR not_before <= ?) LIMIT 1",
-                (job.priority, now),
+                " AND (not_before IS NULL OR not_before <= ?)" + filters + " LIMIT 1",
+                (job.priority, now, *params),
             )
         return bool(higher)
 
+    def _running_control(self, txn: WriteTxn, lease: LeaseToken, job_id: str) -> str:
+        """The `control` of a job running under `lease`; `LeaseLost` when it is not (STO-162)."""
+        rows = txn.query(
+            "SELECT control FROM jobs WHERE job_id = ? AND state = 'running'"
+            " AND lease_generation = ?",
+            (job_id, lease.generation),
+        )
+        if not rows:
+            raise LeaseLost("the job is not running under this lease")
+        return str(rows[0][0])
+
+    def _cancel(self, txn: WriteTxn, job_id: str, report: dict) -> None:
+        """Apply a pending `cancel`: a final state with its run report (STO-164, STO-168)."""
+        txn.execute(
+            "UPDATE jobs SET state = 'cancelled', finished_at = ?, control = 'none',"
+            " pause_reason = NULL, wait_for = NULL WHERE job_id = ?",
+            (utc_now(), job_id),
+        )
+        self._write_report(txn, job_id, report)
+
     def requeue(self, lease: LeaseToken, job_id: str) -> None:
-        """Preemption and release (STO-165): back to `queued`; `crash_resumes` is untouched."""
+        """Preemption and release (STO-165, spec 02 'Release'): the job leaves `running`
+        without a crash, so `crash_resumes` is untouched. A pending control takes effect in the
+        same transaction: `cancel` cancels the job, `pause` pauses it with the reason the
+        request recorded; otherwise it is `queued` (STO-164). A lease-carrying write."""
         self._check_token(lease)
-        with self._store.write(name="job.requeue") as txn:
-            self._fenced(
-                txn,
-                "UPDATE jobs SET state = 'queued', lease_holder = NULL, lease_generation = NULL",
-                (),
-                lease,
-                job_id,
-            )
-        log.info("job requeued: corpus_uid=%s job_id=%s", self._uid, job_id)
+        with self._store.write(name="job.requeue", lease=lease) as txn:
+            control = self._running_control(txn, lease, job_id)
+            if control == "cancel":
+                self._cancel(txn, job_id, {})
+                outcome = "cancelled"
+            elif control == "pause":
+                txn.execute(
+                    "UPDATE jobs SET state = 'paused', control = 'none',"
+                    " pause_reason = COALESCE(pause_reason, ?), lease_holder = NULL,"
+                    " lease_generation = NULL WHERE job_id = ?",
+                    (USER_PAUSE_REASON, job_id),
+                )
+                outcome = "paused"
+            else:
+                txn.execute(
+                    "UPDATE jobs SET state = 'queued', lease_holder = NULL,"
+                    " lease_generation = NULL WHERE job_id = ?",
+                    (job_id,),
+                )
+                outcome = "queued"
+        log.info("job requeued: corpus_uid=%s job_id=%s state=%s", self._uid, job_id, outcome)
 
     def finish(
         self,
@@ -418,61 +510,121 @@ class SqliteJobQueue:
         pause_reason: str | None = None,
     ) -> None:
         """Move a running job to `state` and write its run report in the same transaction
-        (STO-168, MST-093). `succeeded` deletes the checkpoints; the other states keep them.
-        `paused` clears the lease and the control request and leaves `finished_at` empty; the
+        (STO-168, MST-093). A lease-carrying write (STO-197). `succeeded` deletes the
+        checkpoints; the other states keep them. `paused` clears the lease and the control
+        request, leaves `finished_at` empty and keeps `pause_reason`: the one given (`disk`,
+        STO-288), else the one the pause request recorded (STO-164); with a `cancel` pending
+        the job is cancelled instead. A final state resets `control` and `pause_reason`. The
         lease columns of a job in a final state keep the last holder and generation."""
         self._check_token(lease)
         message = _error_message(error_code)
-        paused = state == "paused"
-        with self._store.write(name="job.finish") as txn:
-            self._fenced(
-                txn,
-                "UPDATE jobs SET state = ?, finished_at = ?, result_json = ?, error_code = ?,"
-                " error_message = ?, pause_reason = ?, control = 'none'"
-                + (", lease_holder = NULL, lease_generation = NULL" if paused else ""),
-                (
-                    state,
-                    None if paused else utc_now(),
-                    None if result is None else canonical_json(result),
-                    error_code,
-                    message,
-                    pause_reason if paused else None,
-                ),
-                lease,
-                job_id,
-            )
-            self._write_report(txn, job_id, report)
-            if state == "succeeded":
-                txn.execute("DELETE FROM job_checkpoints WHERE job_id = ?", (job_id,))
+        with self._store.write(name="job.finish", lease=lease) as txn:
+            control = self._running_control(txn, lease, job_id)
+            if state == "paused" and control == "cancel":
+                self._cancel(txn, job_id, report)
+                state = "cancelled"
+            elif state == "paused":
+                txn.execute(
+                    "UPDATE jobs SET state = 'paused', finished_at = NULL, result_json = ?,"
+                    " error_code = ?, error_message = ?, control = 'none',"
+                    " pause_reason = COALESCE(?, pause_reason, ?), lease_holder = NULL,"
+                    " lease_generation = NULL WHERE job_id = ?",
+                    (
+                        None if result is None else canonical_json(result),
+                        error_code,
+                        message,
+                        pause_reason,
+                        USER_PAUSE_REASON,
+                        job_id,
+                    ),
+                )
+                self._write_report(txn, job_id, report)
+            else:
+                txn.execute(
+                    "UPDATE jobs SET state = ?, finished_at = ?, result_json = ?, error_code = ?,"
+                    " error_message = ?, pause_reason = NULL, control = 'none' WHERE job_id = ?",
+                    (
+                        state,
+                        utc_now(),
+                        None if result is None else canonical_json(result),
+                        error_code,
+                        message,
+                        job_id,
+                    ),
+                )
+                self._write_report(txn, job_id, report)
+                if state == "succeeded":
+                    txn.execute("DELETE FROM job_checkpoints WHERE job_id = ?", (job_id,))
         log.info("job finished: corpus_uid=%s job_id=%s state=%s", self._uid, job_id, state)
 
     def requeue_orphaned(self, lease: LeaseToken) -> list[str]:
-        """STO-166: a new holder sets every `running` job of an older generation `queued`
-        with `crash_resumes` + 1; one that reaches `data.worker.max_crash_resumes` becomes
-        `failed` with `STO_JOB_CRASH_LOOP`. Returns the ids it moved."""
+        """The transaction of acquire step 6 (STO-190, STO-197, STO-166).
+
+        First the fence raise: a missing `lease_generation` row is inserted with the highest
+        `jobs.lease_generation` (0 if none), then raised to the lease's generation. If it is
+        already that or higher, nothing changes and `LeaseLost` is raised: this process lost
+        the lease (STO-195). Then recovery: every `running` job of an older generation gets
+        `crash_resumes` + 1 and leaves `running`. A pending `cancel` cancels it (even at the
+        crash limit); one that reaches `data.worker.max_crash_resumes` fails with
+        `STO_JOB_CRASH_LOOP`; a pending `pause` pauses it with its recorded reason; any other
+        is `queued`. Returns the ids it moved."""
         self._check_token(lease)
+        generation = int(lease.generation)
         moved: list[str] = []
         now = utc_now()
         message = _error_message("STO_JOB_CRASH_LOOP")
         with self._store.write(name="job.recover") as txn:
-            rows = txn.query(
-                "SELECT job_id, crash_resumes FROM jobs WHERE state = 'running'"
-                " AND lease_generation < ? ORDER BY created_at, job_id",
-                (lease.generation,),
+            if not txn.query("SELECT 1 FROM corpus_meta WHERE key = ?", (FENCE_KEY,)):
+                (top,) = txn.query("SELECT COALESCE(MAX(lease_generation), 0) FROM jobs")[0]
+                txn.execute(
+                    "INSERT INTO corpus_meta (key, value) VALUES (?, ?)", (FENCE_KEY, str(top))
+                )
+            raised = txn.execute(
+                "UPDATE corpus_meta SET value = ? WHERE key = ? AND CAST(value AS INTEGER) < ?",
+                (str(generation), FENCE_KEY, generation),
             )
-            for job_id, resumes in rows:
-                if resumes + 1 >= self._max_crash_resumes:
+            if raised != 1:
+                (stored,) = txn.query("SELECT value FROM corpus_meta WHERE key = ?", (FENCE_KEY,))[
+                    0
+                ]
+                log.warning(
+                    "fence not raised: corpus_uid=%s generation=%d stored=%s",
+                    self._uid,
+                    generation,
+                    stored,
+                )
+                raise LeaseLost("the corpus fence is at this generation or above")
+            rows = txn.query(
+                "SELECT job_id, crash_resumes, control FROM jobs WHERE state = 'running'"
+                " AND lease_generation < ? ORDER BY created_at, job_id",
+                (generation,),
+            )
+            for job_id, resumes, control in rows:
+                txn.execute(
+                    "UPDATE jobs SET crash_resumes = crash_resumes + 1 WHERE job_id = ?",
+                    (job_id,),
+                )
+                if control == "cancel":
+                    self._cancel(txn, job_id, {})
+                elif resumes + 1 >= self._max_crash_resumes:
                     txn.execute(
-                        "UPDATE jobs SET state = 'failed', crash_resumes = crash_resumes + 1,"
-                        " finished_at = ?, error_code = 'STO_JOB_CRASH_LOOP', error_message = ?,"
-                        " control = 'none' WHERE job_id = ?",
+                        "UPDATE jobs SET state = 'failed', finished_at = ?,"
+                        " error_code = 'STO_JOB_CRASH_LOOP', error_message = ?, control = 'none',"
+                        " pause_reason = NULL WHERE job_id = ?",
                         (now, message, job_id),
                     )
                     self._write_report(txn, job_id, {})
+                elif control == "pause":
+                    txn.execute(
+                        "UPDATE jobs SET state = 'paused', control = 'none',"
+                        " pause_reason = COALESCE(pause_reason, ?), lease_holder = NULL,"
+                        " lease_generation = NULL WHERE job_id = ?",
+                        (USER_PAUSE_REASON, job_id),
+                    )
                 else:
                     txn.execute(
-                        "UPDATE jobs SET state = 'queued', crash_resumes = crash_resumes + 1,"
-                        " lease_holder = NULL, lease_generation = NULL WHERE job_id = ?",
+                        "UPDATE jobs SET state = 'queued', lease_holder = NULL,"
+                        " lease_generation = NULL WHERE job_id = ?",
                         (job_id,),
                     )
                 moved.append(job_id)
@@ -485,9 +637,9 @@ class SqliteJobQueue:
     def set_control(self, job_id: str, control: Literal["pause", "cancel"]) -> JobRecord:
         """STO-164. A `queued` job becomes `paused` or `cancelled` at once; a `running` one
         keeps running and gets the request, which the runner reads at its next checkpoint
-        (`cancel` is never downgraded to `pause`). A `paused` job can be cancelled at once
-        (D-058: a denied approval cancels the job waiting paused). A finished job raises
-        `JobFinal`."""
+        (`cancel` is never downgraded to `pause`). A pause, at once or as a request, records
+        `pause_reason = 'deferred'` (OPS-015). A `paused` job can be cancelled at once (D-058:
+        a denied approval cancels the job waiting paused). A finished job raises `JobFinal`."""
         if control not in ("pause", "cancel"):
             raise ValueError("control is 'pause' or 'cancel'")
         with self._store.write(name="job.control") as txn:
@@ -495,8 +647,16 @@ class SqliteJobQueue:
             if job.state in _FINAL_STATES:
                 raise JobFinal(job_id)
             if job.state == "running":
-                if not (control == "pause" and job.control == "cancel"):
-                    txn.execute("UPDATE jobs SET control = ? WHERE job_id = ?", (control, job_id))
+                if control == "cancel":  # replaces a pause request and its reason
+                    txn.execute(
+                        "UPDATE jobs SET control = 'cancel', pause_reason = NULL WHERE job_id = ?",
+                        (job_id,),
+                    )
+                elif job.control != "cancel":  # the request records its reason (STO-164)
+                    txn.execute(
+                        "UPDATE jobs SET control = 'pause', pause_reason = ? WHERE job_id = ?",
+                        (USER_PAUSE_REASON, job_id),
+                    )
             elif control == "cancel":
                 txn.execute(
                     "UPDATE jobs SET state = 'cancelled', finished_at = ?, control = 'none',"
@@ -506,9 +666,9 @@ class SqliteJobQueue:
                 self._write_report(txn, job_id, {})
             elif job.state == "queued":
                 txn.execute(
-                    "UPDATE jobs SET state = 'paused', pause_reason = NULL, control = 'none'"
+                    "UPDATE jobs SET state = 'paused', pause_reason = ?, control = 'none'"
                     " WHERE job_id = ?",
-                    (job_id,),
+                    (USER_PAUSE_REASON, job_id),
                 )
             record = self._row(txn, job_id)
         log.info("job control: corpus_uid=%s job_id=%s control=%s", self._uid, job_id, control)
@@ -516,7 +676,8 @@ class SqliteJobQueue:
 
     def resume(self, job_id: str) -> JobRecord:
         """STO-164: a `paused` job becomes `queued`; a request to pause a running job is
-        withdrawn. A queued or running job with nothing to withdraw is returned as it is."""
+        withdrawn with its reason. A queued or running job with nothing to withdraw is returned
+        as it is."""
         with self._store.write(name="job.resume") as txn:
             job = self._row(txn, job_id)
             if job.state in _FINAL_STATES:
@@ -528,7 +689,10 @@ class SqliteJobQueue:
                     (job_id,),
                 )
             elif job.state == "running" and job.control == "pause":
-                txn.execute("UPDATE jobs SET control = 'none' WHERE job_id = ?", (job_id,))
+                txn.execute(
+                    "UPDATE jobs SET control = 'none', pause_reason = NULL WHERE job_id = ?",
+                    (job_id,),
+                )
             record = self._row(txn, job_id)
         return record
 

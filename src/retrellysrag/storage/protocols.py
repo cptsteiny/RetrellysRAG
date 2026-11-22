@@ -28,8 +28,8 @@ from retrellysrag.model.records import (
     EpochState,
     RediscoverReport,
 )
+from retrellysrag.storage.corpus import Exempt, ReadTxn, WriteTxn
 from retrellysrag.storage.corpus import LeaseToken as StoreLeaseToken
-from retrellysrag.storage.corpus import ReadTxn, WriteTxn
 from retrellysrag.storage.jobs import CostClass, FinalState, JobRecord, JobState, LeaseToken
 from retrellysrag.storage.lease import AcquireResult, LeaseStatus
 from retrellysrag.storage.maintenance import CheckReport, CollectReport
@@ -95,8 +95,15 @@ class CorpusStore(Protocol):
     def read(self, *, query_id: str | None = None) -> AbstractContextManager[ReadTxn]: ...
 
     def write(
-        self, *, name: str, lease: StoreLeaseToken | None = None, content: bool = False
+        self,
+        *,
+        name: str,
+        lease: StoreLeaseToken | None = None,
+        content: bool = False,
+        exempt: Exempt | None = None,
     ) -> AbstractContextManager[WriteTxn]: ...
+
+    def fence_check(self, lease: StoreLeaseToken) -> None: ...
 
     def meta(self) -> CorpusMeta: ...
 
@@ -153,7 +160,11 @@ class JobQueue(Protocol):
     def list(self, *, states: Iterable[JobState] | None = None) -> list[JobRecord]: ...
 
     def claim_next(
-        self, lease: LeaseToken, *, skip_cpu_heavy: bool = False
+        self,
+        lease: LeaseToken,
+        *,
+        skip_cpu_heavy: bool = False,
+        kinds: Iterable[str] | None = None,
     ) -> JobRecord | None: ...
 
     def checkpoint(
@@ -165,13 +176,21 @@ class JobQueue(Protocol):
         apply: Callable[[WriteTxn], None],
         *,
         epoch_reason: str | None = None,
+        exempt: Exempt | None = None,
     ) -> None: ...
 
     def done_units(self, job_id: str) -> set[str]: ...
 
     def control_requested(self, job_id: str) -> Literal["none", "pause", "cancel"]: ...
 
-    def should_preempt(self, lease: LeaseToken, job: JobRecord) -> bool: ...
+    def should_preempt(
+        self,
+        lease: LeaseToken,
+        job: JobRecord,
+        *,
+        skip_cpu_heavy: bool = False,
+        kinds: Iterable[str] | None = None,
+    ) -> bool: ...
 
     def requeue(self, lease: LeaseToken, job_id: str) -> None: ...
 

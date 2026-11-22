@@ -60,3 +60,14 @@ class CorpusStoreContract:
         with pytest.raises(LeaseLost):
             with store.write(name="t", content=True):
                 pass
+
+    def test_a_read_transaction_never_writes__STO_051(self, store) -> None:  # type: ignore[no-untyped-def]
+        with pytest.raises(Exception):  # noqa: B017 - each backend raises its own error
+            with store.read() as txn:
+                txn.execute(
+                    "INSERT INTO sources (source_id, canonical_uri, uri_kind, status,"
+                    " first_seen_at) VALUES ('src_x', 'file:x', 'file', 'active', 'now')"
+                )
+        with store.read() as txn:
+            assert txn.query("SELECT count(*) FROM sources")[0][0] == 0
+        assert store.epoch().epoch == 1

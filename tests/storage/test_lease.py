@@ -1,8 +1,8 @@
-"""The worker lease (M0 plan Task 17; spec 02 section 12, STO-190 to STO-196, STO-053).
+"""The worker lease (M0 plan Task 17; spec 02 section 12, STO-190 to STO-198, STO-053).
 
 Process tests use `heartbeat_s=1`, `lapse_s=3`, `election_poll_s=2` in the data home's
-`config.toml`. The children are `tests.support.lease_holder`. A child is always resumed and
-killed in `finally`.
+`config.toml`, so the STO-198 margin is 2 s. The children are `tests.support.lease_holder`. A
+child is always resumed and killed in `finally`.
 """
 
 from __future__ import annotations
@@ -15,17 +15,20 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psutil
 import pytest
 
-from retrellysrag.model.errors import RagError
+from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.ids import source_id
-from retrellysrag.model.timefmt import utc_now
-from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, set_lease_verifier
+from retrellysrag.model.timefmt import to_utc_text, utc_now
+from retrellysrag.storage import lease as lease_module
+from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, WriteTxn, set_lease_verifier
 from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
 from retrellysrag.storage.lease import AcquireResult, WorkerLease
+from retrellysrag.storage.oslock import lock_for
 from retrellysrag.storage.sqlite import connect, nowait_write
 from tests.support.procs import read_line, resume_tree, send_line, stop, suspend_tree
 from tests.support.procs import run_py as start_child
@@ -143,6 +146,33 @@ class Env:
         finally:
             conn.close()
 
+    def corpus_rows(self, sql: str, params: tuple = ()) -> list[tuple]:
+        conn = sqlite3.connect(
+            f"file:{(self.record.path / 'corpus.db').as_posix()}?mode=ro", uri=True, timeout=30
+        )
+        try:
+            return conn.execute(sql, params).fetchall()
+        finally:
+            conn.close()
+
+    def fence(self) -> int | None:
+        """The corpus fence: `corpus_meta.lease_generation` (STO-197)."""
+        rows = self.corpus_rows(
+            "SELECT CAST(value AS INTEGER) FROM corpus_meta WHERE key = 'lease_generation'"
+        )
+        return None if not rows else int(rows[0][0])
+
+    def units(self, job_id: str) -> list[str]:
+        """The unit rows the job's checkpoints wrote, one `sources` row per commit."""
+        rows = self.corpus_rows(
+            "SELECT canonical_uri FROM sources WHERE canonical_uri LIKE ? ORDER BY canonical_uri",
+            (f"{job_id}:%",),
+        )
+        return [r[0].split(":", 1)[1] for r in rows]
+
+    def lock_held_here(self) -> bool:
+        return lock_for(self.registry.corpus_dir(self.uid) / "worker.lock").held
+
     def digest(self) -> str:
         """SHA-256 over every row of every table of `corpus.db`."""
         conn = sqlite3.connect(
@@ -194,6 +224,29 @@ def _noop(txn: object) -> None:
     return None
 
 
+def _unit(uid: str, job_id: str, key: str):  # type: ignore[no-untyped-def]
+    """The data of one unit, as the child writes it: a `sources` row `<job_id>:<key>`."""
+
+    def apply(txn: WriteTxn) -> None:
+        name = f"{job_id}:{key}"
+        txn.execute(
+            "INSERT INTO sources (source_id, canonical_uri, uri_kind, status, first_seen_at)"
+            " VALUES (?, ?, 'file', 'active', ?)",
+            (source_id(uid, name), name, utc_now()),
+        )
+
+    return apply
+
+
+def _stop_heartbeat(lease: WorkerLease, uid: str) -> None:
+    """Stall the heartbeat thread of a held lease (the test reaches into the lease)."""
+    held = lease._held[uid]
+    held.stop.set()
+    assert held.thread is not None
+    held.thread.join(10)
+    assert not held.thread.is_alive()
+
+
 def _insert_source(store: SqliteCorpusStore, token: LeaseToken, uid: str, name: str) -> None:
     with store.write(name="test.write", lease=token, content=True) as txn:
         txn.execute(
@@ -213,16 +266,21 @@ def test_acquire_procedure__STO_190(env: Env) -> None:
     # A job that ran at generation 5 leaves its number behind (a registry lost and rediscovered).
     queue.enqueue("t", {}, "free")
     old = LeaseToken(env.uid, "wk_old", 5)
+    queue.requeue_orphaned(old)  # that holder's step 6: the fence is 5
+    set_lease_verifier(lambda token: True)  # that holder's own lease check
     job = queue.claim_next(old)
     assert job is not None
     queue.finish(old, job.job_id, "succeeded", result={}, report={})
+    set_lease_verifier(None)
     assert env.row() is None
+    assert env.fence() == 5
 
     lease = env.lease()
     assert lease.holder_id.startswith("wk_")
     first = lease.try_acquire(env.uid)
     assert first.state == "acquired" and first.token is not None
-    assert first.token.generation == 6  # no row: 1 + max(jobs.lease_generation)
+    assert first.token.generation == 6  # no row: 1 + max(fence, jobs.lease_generation)
+    assert env.fence() == 6  # raised at step 6 (STO-197)
     assert (first.token.corpus_uid, first.token.holder_id) == (env.uid, lease.holder_id)
     row = env.row()
     assert row is not None
@@ -246,6 +304,7 @@ def test_acquire_procedure__STO_190(env: Env) -> None:
     second = lease.try_acquire(env.uid)  # a released row: generation + 1
     assert second.state == "acquired" and second.token is not None
     assert second.token.generation == 7
+    assert env.fence() == 7
     env.tokens.append(second.token)
 
 
@@ -473,8 +532,7 @@ def test_status_heartbeat_age_and_no_worker__STO_194(env: Env) -> None:
     assert status.heartbeat_age_s is not None and status.heartbeat_age_s > 3
     assert queue.get(job.job_id).state == "running"  # nobody recovered it yet
 
-    lease.on_acquire.append(queue.requeue_orphaned)
-    env.acquire(lease)
+    env.acquire(lease)  # step 6 recovers the jobs of older generations
     recovered = queue.get(job.job_id)
     assert recovered.state == "queued" and recovered.crash_resumes == 1
     with pytest.raises(RagError) as unknown:
@@ -486,6 +544,7 @@ def test_status_heartbeat_age_and_no_worker__STO_194(env: Env) -> None:
 
 
 def test_stalled_holder_writes_nothing_after_takeover__STO_195(env: Env) -> None:
+    """Case (a) of STO-195: the holder stalls between units."""
     store = env.store()
     queue = SqliteJobQueue(store, env.cfg)
     job = queue.enqueue("t", {"units": 2}, "free")
@@ -493,18 +552,20 @@ def test_stalled_holder_writes_nothing_after_takeover__STO_195(env: Env) -> None
     assert a.ask("acquire")["generation"] == 1
     assert a.ask("claim")["job_id"] == job.job_id
     assert a.ask("unit u1")["result"] == "ok"
-    a.suspend()  # in the middle of unit u2
+    a.suspend()  # between units u1 and u2
 
     b = env.lease()
-    b.on_acquire.append(queue.requeue_orphaned)
-    result, _ = env.acquire_when_possible(b)
+    result, _ = env.acquire_when_possible(b)  # step 5; step 6 recovers the job
     assert result.state == "acquired" and result.token is not None
     token_b = result.token
-    assert token_b.generation == 2
+    assert token_b.generation == 2 and env.fence() == 2
     claimed = queue.claim_next(token_b)
     assert claimed is not None and claimed.job_id == job.job_id
     assert queue.done_units(job.job_id) == {"u1"}  # resumed after the completed unit
-    queue.checkpoint(token_b, job.job_id, "u2", {"unit": "u2"}, _noop)
+    queue.checkpoint(
+        token_b, job.job_id, "u2", {"unit": "u2"}, _unit(env.uid, job.job_id, "u2"),
+        epoch_reason="document",
+    )  # fmt: skip
     queue.finish(token_b, job.job_id, "succeeded", result={}, report={})
     after_b = env.digest()
 
@@ -518,6 +579,7 @@ def test_stalled_holder_writes_nothing_after_takeover__STO_195(env: Env) -> None
     row = env.row()
     assert row is not None and (row["holder_id"], row["generation"]) == (b.holder_id, 2)
     assert queue.get(job.job_id).state == "succeeded"
+    assert env.units(job.job_id) == ["u1", "u2"]  # every unit committed exactly once
 
 
 def test_generation_never_repeats__STO_196(env: Env) -> None:
@@ -544,6 +606,7 @@ def test_generation_never_repeats__STO_196(env: Env) -> None:
     token_c = result.token
     row = env.row()
     assert row is not None and row["generation"] == 3
+    assert env.fence() == 3
 
     claimed_job = queue.enqueue("t", {}, "free")
     assert queue.claim_next(token_c) is not None
@@ -627,3 +690,260 @@ def test_verifier_looks_at_the_registry_when_its_last_look_is_old__STO_053(env: 
     with pytest.raises(LeaseLost):
         _insert_source(store, token, env.uid, "late")
     assert lease.lost(token) is True
+
+
+# --- STO-195 (b), STO-197: a stall inside a unit, and a stale holder that meets the fence -----
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+def test_holder_stalled_inside_a_unit_commits_before_the_successor__STO_195(env: Env) -> None:
+    """Case (b) of STO-195 across processes: A stalls inside its unit's write transaction, so
+    B's step 6 waits for A's write lock; A's unit commits before B's fence raise, and A's next
+    write is refused."""
+    store = env.store()
+    queue = SqliteJobQueue(store, env.cfg)
+    job = queue.enqueue("t", {}, "free")
+    a = env.child()
+    assert a.ask("acquire")["generation"] == 1
+    assert a.ask("claim")["job_id"] == job.job_id
+    assert a.ask("unit u1")["result"] == "ok"
+    a.send("unit_hold u2")
+    assert a.answer() == {"holding": "u2"}  # inside the unit's write transaction
+    a.suspend()
+
+    b = env.child()
+    b.send("acquire_wait 60")
+    deadline = time.monotonic() + 30
+    while (env.row() or {}).get("generation") != 2:  # B's step 5 committed in the registry
+        assert time.monotonic() < deadline, "B did not take the registry lease"
+        time.sleep(0.1)
+    time.sleep(0.5)
+    assert env.fence() == 1  # B's step 6 waits for A's write lock
+    assert queue.get(job.job_id).state == "running"
+
+    a.resume()
+    a.send("go")  # A's unit ends; its transaction commits before B's raise
+    assert a.answer()["result"] == "ok"
+    answer_b = b.answer()
+    assert (answer_b["state"], answer_b["generation"]) == ("acquired", 2)
+    assert env.fence() == 2
+    recovered = queue.get(job.job_id)
+    assert (recovered.state, recovered.crash_resumes) == ("queued", 1)
+    assert queue.done_units(job.job_id) == {"u1", "u2"}
+    after_raise = env.digest()
+
+    assert a.ask("unit u3")["result"] == "LeaseLost"
+    assert a.ask("write")["result"] == "LeaseLost"
+    assert env.digest() == after_raise  # A commits nothing after B's raise
+
+    assert b.ask("claim")["job_id"] == job.job_id
+    assert b.ask("unit u3")["result"] == "ok"
+    assert b.ask("finish")["result"] == "ok"
+    assert queue.get(job.job_id).state == "succeeded"
+    assert env.units(job.job_id) == ["u1", "u2", "u3"]  # every unit committed exactly once
+    answer = a.wait_until("lost?", "threads", 0)
+    assert answer["lost"] is True
+
+
+def test_stale_holder_that_meets_the_fence_frees_the_lock__STO_195__STO_197(env: Env) -> None:
+    """A holder past its own lease check, held before `BEGIN IMMEDIATE`, resumes after a
+    successor's fence raise: the fence check inside its transaction refuses the unit, and it
+    gives `worker.lock` back (R3-F11)."""
+    store = env.store()
+    queue = SqliteJobQueue(store, env.cfg)
+    job = queue.enqueue("t", {}, "free")
+    a = env.child()
+    assert a.ask("acquire")["generation"] == 1
+    assert a.ask("claim")["job_id"] == job.job_id
+    assert a.ask("unit u1")["result"] == "ok"
+    assert a.ask("stop_beat")["ok"] is True  # no heartbeat can tell A of the loss
+    a.send("unit_gate u2")
+    assert a.answer() == {"gate": True}  # past the lease check, before BEGIN IMMEDIATE
+
+    b = env.lease()
+    result, _ = env.acquire_when_possible(b)  # step 5 after the lapse; step 6 raises the fence
+    assert result.state == "acquired" and result.token is not None
+    assert result.token.generation == 2 and env.fence() == 2
+    assert queue.get(job.job_id).state == "queued"  # recovered by B's step 6
+    b.release(result.token)  # B exits cleanly; A still holds worker.lock
+    assert b.try_acquire(env.uid).state == "held_elsewhere"
+    before = env.digest()
+
+    a.send("go")
+    assert a.answer()["result"] == "LeaseLost"  # the fence check inside A's transaction
+    assert env.digest() == before
+    assert env.units(job.job_id) == ["u1"]
+    assert a.ask("locked?")["locked"] is False  # A gave worker.lock back
+    answer = a.ask("lost?")
+    assert answer["lost"] is True and answer["threads"] == 0
+    again = b.try_acquire(env.uid)  # step 3: the lock is free now
+    assert again.state == "acquired" and again.token is not None
+    env.tokens.append(again.token)
+    assert again.token.generation == 3
+
+
+# --- STO-196: a lost registry row --------------------------------------------------------------
+
+
+def test_lost_registry_row_never_reissues_a_generation__STO_196(env: Env) -> None:
+    lease = env.lease()
+    for expected in range(1, 6):
+        token = env.acquire(lease)
+        assert token.generation == expected
+        lease.release(token)
+    assert env.fence() == 5
+    assert env.corpus_rows("SELECT COALESCE(MAX(lease_generation), 0) FROM jobs") == [(0,)]
+    env.sql("DELETE FROM worker_leases WHERE corpus_uid = ?", (env.uid,))  # a lost registry
+    token = env.acquire(lease)
+    assert token.generation == 6  # 1 + the stored fence; no job holds a number
+    row = env.row()
+    assert row is not None and row["generation"] == 6
+    assert env.fence() == 6
+
+
+# --- STO-190 steps 3, 5 and 6 ------------------------------------------------------------------
+
+
+def test_unreadable_corpus_values_write_nothing__STO_190(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lease = env.lease()
+
+    def unreadable(corpus_uid: str) -> tuple[int, int]:
+        raise make_error("STO_DB_CORRUPT")
+
+    monkeypatch.setattr(lease, "_corpus_values", unreadable)
+    with pytest.raises(RagError) as err:  # step 3
+        lease.try_acquire(env.uid)
+    assert err.value.code == "STO_DB_CORRUPT"
+    assert env.row() is None  # nothing written to the registry
+    assert env.lock_held_here() is False  # and the lock was given back
+
+    other = env.child()
+    assert other.ask("acquire")["generation"] == 1
+    other.suspend()
+    time.sleep(3.5)  # past the lapse time: step 5 applies
+    before = env.row()
+    with pytest.raises(RagError):
+        lease.try_acquire(env.uid)
+    assert env.row() == before  # step 5 wrote nothing either
+    other.resume()
+
+
+def test_step_6_busy_is_retried_at_each_heartbeat__STO_190(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lease = env.lease()
+    calls: list[float] = []
+    real = SqliteJobQueue.requeue_orphaned
+
+    def busy_twice(self: SqliteJobQueue, token: LeaseToken) -> list[str]:
+        calls.append(time.monotonic())
+        if len(calls) < 3:
+            raise make_error("STO_DB_BUSY")
+        return real(self, token)
+
+    monkeypatch.setattr(SqliteJobQueue, "requeue_orphaned", busy_twice)
+    token = env.acquire(lease)
+    assert len(calls) == 3
+    assert calls[2] - calls[0] >= 1.5  # one heartbeat interval (1 s) between tries
+    assert env.fence() == token.generation
+
+
+def test_step_6_below_the_fence_gives_the_lease_up__STO_195(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = env.store()
+    with store.write(name="test.fence") as txn:  # another holder raised it meanwhile
+        txn.execute("UPDATE corpus_meta SET value = '5' WHERE key = 'lease_generation'")
+    lease = env.lease()
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    monkeypatch.setattr(lease, "_corpus_values", lambda corpus_uid: (0, 0))  # read before it
+    result = lease.try_acquire(env.uid)
+    assert result == AcquireResult("held_elsewhere", None)
+    row = env.row()
+    assert row is not None and row["holder_id"] is None  # the Release update ran
+    assert row["generation"] == 1 and env.fence() == 5
+    assert env.lock_held_here() is False
+    assert any("lost" in r.getMessage() for r in caplog.records)
+    monkeypatch.undo()
+    token = env.acquire(lease)
+    assert token.generation == 6  # 1 + max(row 1, fence 5, jobs 0)
+
+
+# --- STO-198: a lapsed holder makes no write --------------------------------------------------
+
+
+def test_lapsed_holder_renews_before_a_content_write__STO_198(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = env.store()
+    lease = env.lease()
+    token = env.acquire(lease)
+    _stop_heartbeat(lease, env.uid)
+    row = env.row()
+    assert row is not None
+    first_beat = row["heartbeat_at"]
+    time.sleep(2.3)  # past lapse_s - heartbeat_s (2 s), within lapse_s (3 s)
+    _insert_source(store, token, env.uid, "renewed")
+    row = env.row()
+    assert row is not None and row["heartbeat_at"] > first_beat  # it renewed, then wrote
+    assert env.corpus_rows("SELECT canonical_uri FROM sources") == [("renewed",)]
+
+    time.sleep(3.5)  # past the lapse time: another process takes over (step 5)
+    successor = env.child()
+    answer = successor.ask("acquire")
+    assert (answer["state"], answer["generation"]) == ("acquired", 2)
+    caplog.set_level(logging.WARNING, logger="retrellysrag.storage.corpus")
+    before = env.digest()
+    with pytest.raises(LeaseLost):
+        _insert_source(store, token, env.uid, "late")
+    assert env.digest() == before  # nothing written
+    assert lease.lost(token) is True
+    # The renewal refused it before any transaction: the fence was never asked.
+    assert not [r for r in caplog.records if r.name == "retrellysrag.storage.corpus"]
+    assert env.lock_held_here() is False
+
+
+def test_wall_clock_jump_renews_before_writing__STO_198(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = env.store()
+    queue = SqliteJobQueue(store, env.cfg)
+    lease = env.lease()
+    token = env.acquire(lease)
+    _stop_heartbeat(lease, env.uid)
+    beats: list[datetime] = []
+    real_beat = lease._beat
+
+    def counting(held: object) -> bool:
+        beats.append(lease_module._wall_now())
+        return real_beat(held)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(lease, "_beat", counting)
+    jump = datetime.now(UTC) + timedelta(seconds=100)  # a laptop sleep, as the wall clock sees it
+    monkeypatch.setattr(lease_module, "_wall_now", lambda: jump)
+    _insert_source(store, token, env.uid, "after-jump")
+    assert beats == [jump]
+    row = env.row()
+    assert row is not None and row["heartbeat_at"] == to_utc_text(jump)
+
+    later = jump + timedelta(seconds=100)
+    monkeypatch.setattr(lease_module, "_wall_now", lambda: later)
+    queue.enqueue("t", {}, "free")
+    assert queue.claim_next(token) is not None  # a claim renews first too
+    assert beats == [jump, later]
+
+
+def test_a_stale_row_is_not_confirmation__STO_198(env: Env) -> None:
+    store = env.store()
+    lease = env.lease()
+    token = env.acquire(lease)
+    _stop_heartbeat(lease, env.uid)
+    old = to_utc_text(datetime.now(UTC) - timedelta(seconds=10))
+    env.sql("UPDATE worker_leases SET heartbeat_at = ? WHERE corpus_uid = ?", (old, env.uid))
+    time.sleep(0.7)  # the lease check reads the row again
+    _insert_source(store, token, env.uid, "x")
+    row = env.row()
+    assert row is not None and row["heartbeat_at"] > old  # renewed, not taken as confirmation

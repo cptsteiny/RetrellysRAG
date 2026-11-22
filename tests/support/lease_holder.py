@@ -1,12 +1,15 @@
 """Child process for the worker-lease tests (M0 plan Task 17).
 
-    python -m tests.support.lease_holder <data_home> <corpus_uid> [--reader] [--recover]
+    python -m tests.support.lease_holder <data_home> <corpus_uid> [--reader]
 
 It prints `ready`, then answers one command per line on standard input with one JSON line.
-`--reader` opens the corpus read-only and creates no `WorkerLease`. `--recover` installs the
-step 6 hook that requeues the jobs of an older generation. At the end of standard input the
-child releases what it holds and exits. Every open of `worker.lock` is counted (STO-193 b): only
-the lock library may open that file.
+`--reader` opens the corpus read-only and creates no `WorkerLease`. An acquire runs step 6
+itself (the fence raise and the recovery of older jobs, STO-190, STO-197). At the end of
+standard input the child releases what it holds and exits. Every open of `worker.lock` is
+counted (STO-193 b): only the lock library may open that file.
+
+A unit writes one `sources` row named `<job_id>:<key>` with its checkpoint, so a test can see
+which process committed which unit.
 
 | Command | Answer |
 |---|---|
@@ -16,6 +19,11 @@ the lock library may open that file.
 | `release` | `release` of the token held; `ok` |
 | `claim` | `claim_next`: `job_id` or null |
 | `unit <key>` | a checkpoint of the claimed job: `result` is `ok` or `LeaseLost` |
+| `unit_hold <key>` | as `unit`; inside the transaction it says `holding`, waits for a line |
+| `unit_gate <key>` | as `unit`; before `BEGIN IMMEDIATE` it says `gate`, waits for a line |
+| `finish` | `finish` of the claimed job as `succeeded`: `result` is `ok` or `LeaseLost` |
+| `stop_beat` | stops the heartbeat thread of the held lease; `ok` |
+| `locked?` | `locked`: whether this process holds `worker.lock` |
 | `write` | a content write: `result` is `ok` or `LeaseLost` |
 | `yield?` | `yield_requested` of the token held |
 | `lost?` | `lost` of the token; `threads` is the number of live heartbeat threads |
@@ -35,6 +43,8 @@ import sqlite3
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 _SPY = {"total": 0, "outside": 0}
@@ -71,10 +81,29 @@ io.open = _spy_open  # type: ignore[assignment]
 
 from retrellysrag.model.ids import source_id  # noqa: E402
 from retrellysrag.model.timefmt import utc_now  # noqa: E402
-from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore  # noqa: E402
+from retrellysrag.storage import corpus as corpus_module  # noqa: E402
+from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, WriteTxn  # noqa: E402
 from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue  # noqa: E402
 from retrellysrag.storage.lease import WorkerLease  # noqa: E402
+from retrellysrag.storage.oslock import lock_for  # noqa: E402
 from tests.support.store_fixtures import make_registry  # noqa: E402
+
+_GATE = {"armed": False}
+_real_write_txn = corpus_module.write_txn
+
+
+@contextmanager
+def _gated_write_txn(conn: sqlite3.Connection, **kwargs: object) -> Iterator[sqlite3.Connection]:
+    """`write_txn` of the corpus store, stopped once before `BEGIN IMMEDIATE` when armed."""
+    if _GATE["armed"]:
+        _GATE["armed"] = False
+        print(json.dumps({"gate": True}), flush=True)
+        sys.stdin.readline()
+    with _real_write_txn(conn, **kwargs) as handle:  # type: ignore[arg-type]
+        yield handle
+
+
+corpus_module.write_txn = _gated_write_txn  # type: ignore[assignment]
 
 
 def _say(**fields: object) -> None:
@@ -88,7 +117,7 @@ def _heartbeat_threads() -> int:
 
 
 class Child:
-    def __init__(self, data_home: Path, uid: str, *, reader: bool, recover: bool) -> None:
+    def __init__(self, data_home: Path, uid: str, *, reader: bool) -> None:
         self.registry, self.cfg = make_registry(data_home)
         self.uid = uid
         self.record = self.registry.get_corpus(uid)
@@ -102,10 +131,6 @@ class Child:
         self.writes = 0
         if not reader:
             self.lease = WorkerLease(self.registry, self.cfg, holder_kind="worker")
-            if recover:
-                queue = self.queue
-                assert queue is not None
-                self.lease.on_acquire.append(lambda token: queue.requeue_orphaned(token))
 
     def _acquire(self, *, request_yield: bool = False) -> dict:
         assert self.lease is not None
@@ -178,13 +203,42 @@ class Child:
             return "LeaseLost"
         return "ok"
 
-    def unit(self, key: str) -> str:
+    def unit(self, key: str, *, hold: bool = False) -> str:
         assert self.queue is not None and self.token is not None and self.job_id is not None
+        name = f"{self.job_id}:{key}"
+
+        def apply(txn: WriteTxn) -> None:
+            txn.execute(
+                "INSERT INTO sources (source_id, canonical_uri, uri_kind, status, first_seen_at)"
+                " VALUES (?, ?, 'file', 'active', ?)",
+                (source_id(self.uid, name), name, utc_now()),
+            )
+            if hold:  # stall inside the unit's write transaction
+                _say(holding=key)
+                sys.stdin.readline()
+
         try:
-            self.queue.checkpoint(self.token, self.job_id, key, {"unit": key}, lambda txn: None)
+            self.queue.checkpoint(
+                self.token, self.job_id, key, {"unit": key}, apply, epoch_reason="document"
+            )
         except LeaseLost:
             return "LeaseLost"
         return "ok"
+
+    def finish(self) -> str:
+        assert self.queue is not None and self.token is not None and self.job_id is not None
+        try:
+            self.queue.finish(self.token, self.job_id, "succeeded", result={}, report={})
+        except LeaseLost:
+            return "LeaseLost"
+        return "ok"
+
+    def stop_beat(self) -> None:
+        assert self.lease is not None
+        held = self.lease._held[self.uid]  # a test reaches into the lease to stall its beat
+        held.stop.set()
+        if held.thread is not None:
+            held.thread.join(10)
 
     def handle(self, line: str) -> bool:
         cmd, _, arg = line.partition(" ")
@@ -211,6 +265,19 @@ class Child:
             _say(job_id=self.job_id)
         elif cmd == "unit":
             _say(result=self.unit(arg))
+        elif cmd == "unit_hold":
+            _say(result=self.unit(arg, hold=True))
+        elif cmd == "unit_gate":
+            _GATE["armed"] = True
+            _say(result=self.unit(arg))
+        elif cmd == "finish":
+            _say(result=self.finish())
+        elif cmd == "stop_beat":
+            self.stop_beat()
+            _say(ok=True)
+        elif cmd == "locked?":
+            path = self.registry.corpus_dir(self.uid) / "worker.lock"
+            _say(locked=lock_for(path).held)
         elif cmd == "write":
             _say(result=self.write())
         elif cmd == "yield?":
@@ -244,7 +311,7 @@ class Child:
 def main() -> None:
     data_home, uid = Path(sys.argv[1]), sys.argv[2]
     flags = set(sys.argv[3:])
-    child = Child(data_home, uid, reader="--reader" in flags, recover="--recover" in flags)
+    child = Child(data_home, uid, reader="--reader" in flags)
     print("ready", flush=True)
     try:
         for line in sys.stdin:

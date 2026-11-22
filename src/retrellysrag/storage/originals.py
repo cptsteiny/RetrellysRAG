@@ -6,16 +6,18 @@
   under its final name. An existing object is kept (DAT-051).
 * The `originals` row and `original_state = 'stored'` are written by `record`, in the
   caller's document transaction, after the file exists (STO-061).
-* `purge` deletes the files first, then, in one transaction, the rows, the state, the
-  `original_purged` events and the empty fan-out directories (STO-143). A file that fails to
-  delete keeps its row. A crash between the two leaves rows whose files are gone; running the
-  purge again finishes them. (STO-061 words the order the other way round; STO-143 is the
-  specific rule and its "a file that fails to delete keeps its row" needs files first.)
+* `purge` is a content write of the lease holder (STO-143). It checks the lease, the heartbeat
+  rule (STO-198) and the corpus fence (STO-197) outside any write transaction, deletes the
+  files, then in one fenced transaction deletes the rows, sets the state and writes the
+  `original_purged` events with the epoch raise; after the commit it removes empty fan-out
+  directories. A file that fails to delete keeps its row. A crash or a lost lease between the
+  deletes and the transaction leaves rows whose files are gone; running the purge again
+  finishes them (STO-061). The pre-delete check narrows, but does not close, the window in
+  which a holder that has just lost the lease deletes files (spec 02 open point 14).
 
-Writes that change rows are content writes (STO-053): `purge` opens a `content=True` write and
-so needs a held lease. `record` runs inside the caller's transaction and the caller holds the
-lease for it. Because `record` changes `source_versions`, a query-visible table, the caller's
-transaction must raise the epoch (MST-123).
+`record` runs inside the caller's transaction and the caller holds the lease for it. Because
+`record` changes `source_versions`, a query-visible table, the caller's transaction must raise
+the epoch (MST-123).
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ __all__ = ["DirOriginalsStore", "OriginalRecord", "PurgeReport", "PutResult"]
 
 _CHUNK = 1 << 20
 _HASH = re.compile(r"[0-9a-f]{64}")
-_PURGE_EPOCH_REASON = "originals"  # not in the STO-151 table; reported to the owner (Task 15)
+_PURGE_EPOCH_REASON = "originals"  # STO-151
 
 _sleep = time.sleep
 
@@ -231,15 +233,19 @@ class DirOriginalsStore:
         self, content_hashes: Iterable[str], *, lease: LeaseToken | None = None
     ) -> PurgeReport:
         """Delete the objects, then their rows (STO-143). Needs the held worker lease, which
-        is checked before any file is touched. Hashes with no `originals` row are ignored."""
+        is checked before any file is touched. Hashes with no `originals` row are ignored; with
+        none to delete, nothing more is checked or written."""
         wanted = list(dict.fromkeys(_check_hash(h) for h in content_hashes))
-        SqliteCorpusStore._verify_lease(lease)  # same package: refuse before deleting files
+        SqliteCorpusStore._verify_lease(lease)  # same package: refuse before reading
+        assert lease is not None
         with self._store.read() as txn:
             known = {
                 digest
                 for digest in wanted
                 if txn.query("SELECT 1 FROM originals WHERE content_sha256 = ?", (digest,))
             }
+        if known:
+            self._store.fence_check(lease)  # STO-197, STO-198: before any file is deleted
         freed: dict[str, int] = {}
         failed: list[str] = []
         for digest in wanted:

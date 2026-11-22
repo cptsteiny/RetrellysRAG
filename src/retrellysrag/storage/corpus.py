@@ -6,9 +6,18 @@
 * `bump_epoch` raises the index epoch inside the transaction of the change it reports
   (STO-151). A write transaction that changed a table queries can see, and did not raise the
   epoch, is rolled back with `RuntimeError("visible change without epoch raise")` (MST-123).
-* Content writes need a held worker lease (STO-053, STO-190). The lease itself is Task 17.
-  Until it exists, `write(content=True)` asks the verifier installed with `set_lease_verifier`
-  and raises `LeaseLost` when none is installed or it says no.
+* A **lease-carrying write** (`write(lease=token)`: a claim, a checkpoint, the runner's job
+  changes, every content write) first asks the verifier installed with `set_lease_verifier`
+  whether this process holds the token, outside any transaction. The worker lease installs it;
+  it also renews a lapsed heartbeat there (STO-198). Then, inside the `BEGIN IMMEDIATE`
+  transaction, after the version check and before any other statement, it runs the **fence
+  check** against `corpus_meta.lease_generation` (STO-197). A refusal rolls back, changes
+  nothing, logs at warning with both generations, tells the handler installed with
+  `set_lease_lost_handler` (the lease gives itself up, STO-195) and raises `LeaseLost`. A content
+  write needs a lease; with no verifier installed every lease-carrying write is refused.
+* Only a write that declares itself a document commit, a propagation or a swap (`exempt`) may
+  run past the 1 s bound without a warning (STO-051).
+* A read transaction on a store opened for writing runs with `query_only`, so it never writes.
 
 A store belongs to one thread: the `sqlite3` connection refuses use from another.
 """
@@ -34,12 +43,15 @@ from retrellysrag.storage.sqlite import read_txn, write_txn
 log = logging.getLogger("retrellysrag.storage.corpus")
 
 __all__ = [
+    "FENCE_KEY",
     "VISIBLE_TABLES",
+    "Exempt",
     "LeaseLost",
     "LeaseToken",
     "ReadTxn",
     "SqliteCorpusStore",
     "WriteTxn",
+    "set_lease_lost_handler",
     "set_lease_verifier",
 ]
 
@@ -59,6 +71,15 @@ VISIBLE_TABLES: frozenset[str] = frozenset(
 
 WRITE_BOUND_S = 1.0  # STO-051 [CAL]
 
+FENCE_KEY = "lease_generation"  # the `corpus_meta` row of the corpus fence (STO-197)
+_FENCE_SQL = "SELECT 1 FROM corpus_meta WHERE key = ? AND CAST(value AS INTEGER) = ?"
+_STORED_SQL = "SELECT value FROM corpus_meta WHERE key = ?"
+
+Exempt = Literal["document", "propagation", "swap"]
+"""The writes STO-051 lets run past the bound: the document commit, change propagation, and
+the swaps of STO-113 and STO-283."""
+_EXEMPT: frozenset[str] = frozenset({"document", "propagation", "swap"})
+
 _WRITTEN_TABLE = re.compile(
     r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)"
     r"\s+(?:main\s*\.\s*)?[\"`\[]?(\w+)",
@@ -67,7 +88,8 @@ _WRITTEN_TABLE = re.compile(
 
 
 class LeaseLost(Exception):
-    """A content write was attempted without a worker lease that is still held (STO-162)."""
+    """A lease-carrying write was refused: this process does not hold the corpus's current
+    lease (STO-195, STO-197). Internal to storage: never a catalogue code or a tool result."""
 
 
 class LeaseToken(Protocol):
@@ -84,8 +106,10 @@ class LeaseToken(Protocol):
 
 
 LeaseVerifier = Callable[[LeaseToken], bool]
+LeaseLostHandler = Callable[[LeaseToken], None]
 
 _lease_verifier: LeaseVerifier | None = None
+_lease_lost_handler: LeaseLostHandler | None = None
 
 
 def set_lease_verifier(verifier: LeaseVerifier | None) -> None:
@@ -97,6 +121,20 @@ def set_lease_verifier(verifier: LeaseVerifier | None) -> None:
     """
     global _lease_verifier
     _lease_verifier = verifier
+
+
+def set_lease_lost_handler(handler: LeaseLostHandler | None) -> None:
+    """Install the function told of a `LeaseLost` of a lease-carrying write, after its
+    transaction rolled back. The worker lease installs one that gives the lease up (STO-195):
+    it stops the heartbeat, runs the Release registry update and frees `worker.lock`."""
+    global _lease_lost_handler
+    _lease_lost_handler = handler
+
+
+def _tell_lost(lease: LeaseToken) -> None:
+    handler = _lease_lost_handler
+    if handler is not None:
+        handler(lease)
 
 
 def _written_tables(sql: str) -> set[str]:
@@ -217,35 +255,95 @@ class SqliteCorpusStore:
 
     @contextmanager
     def read(self, *, query_id: str | None = None) -> Iterator[ReadTxn]:
-        """One read transaction: every statement sees one snapshot (STO-052)."""
+        """One read transaction: every statement sees one snapshot (STO-052). On a store opened
+        for writing the connection is `query_only` for the transaction, so a statement that
+        writes fails at once and the transaction is never upgraded to a write (STO-051)."""
         bound = float(self._cfg.snapshot().get("data.sqlite.read_txn_max_s"))  # type: ignore[arg-type]
         conn = self._connection()
-        with read_txn(conn, query_id=query_id, bound_s=bound):
-            yield ReadTxn(conn)
+        guard = self.mode == "write"
+        if guard:
+            conn.execute("PRAGMA query_only = ON").fetchall()
+        try:
+            with read_txn(conn, query_id=query_id, bound_s=bound):
+                yield ReadTxn(conn)
+        finally:
+            if guard:
+                conn.execute("PRAGMA query_only = OFF").fetchall()
 
     @contextmanager
     def write(
-        self, *, name: str, lease: LeaseToken | None = None, content: bool = False
+        self,
+        *,
+        name: str,
+        lease: LeaseToken | None = None,
+        content: bool = False,
+        exempt: Exempt | None = None,
     ) -> Iterator[WriteTxn]:
-        """One write transaction (STO-051). A content write needs a held lease (STO-053).
+        """One write transaction (STO-051).
 
-        The transaction commits only if the body returns; a visible change without
-        `bump_epoch` rolls it back with `RuntimeError` (MST-123, STO-151).
+        With `lease` it is a lease-carrying write: the lease check runs first, outside the
+        transaction, and the fence check runs first inside it (STO-197, STO-198). A content
+        write needs a lease (STO-053). `exempt` declares a document commit, a propagation or a
+        swap, the only writes allowed past the bound (STO-051). The transaction commits only if
+        the body returns; a visible change without `bump_epoch` rolls it back with
+        `RuntimeError` (MST-123, STO-151).
         """
         if self.mode != "write":
             raise RuntimeError("the corpus store was opened for reading")
+        if exempt is not None and exempt not in _EXEMPT:
+            raise ValueError("exempt is 'document', 'propagation' or 'swap'")
         conn = self._connection()
-        if content:
+        if content and lease is None:
+            raise LeaseLost("a content write needs a held lease")
+        bound = math.inf if exempt is not None else WRITE_BOUND_S
+        try:
+            if lease is not None:
+                self._verify_lease(lease)
+            with write_txn(conn, name=name, bound_s=bound, expected_version=self._expected):
+                txn = WriteTxn(conn)
+                if lease is not None:
+                    self._fence(conn, lease, name)
+                yield txn
+                if txn.visible_change and txn.epoch is None:
+                    raise RuntimeError("visible change without epoch raise")
+        except LeaseLost:
+            if lease is not None:
+                _tell_lost(lease)
+            raise
+
+    def fence_check(self, lease: LeaseToken) -> None:
+        """The lease check (STO-198) and the fence check (STO-197) outside any write
+        transaction, for work outside the database that a holder must not start once a
+        successor holds the corpus (an originals purge, STO-143). It narrows the window; the
+        fenced write transaction that follows still decides."""
+        conn = self._connection()
+        try:
             self._verify_lease(lease)
-        bound = math.inf if content else WRITE_BOUND_S  # a document commit is exempt (STO-051)
-        with write_txn(conn, name=name, bound_s=bound, expected_version=self._expected):
-            txn = WriteTxn(conn)
-            yield txn
-            if txn.visible_change and txn.epoch is None:
-                raise RuntimeError("visible change without epoch raise")
+            with read_txn(conn, bound_s=WRITE_BOUND_S):
+                self._fence(conn, lease, "fence_check")
+        except LeaseLost:
+            _tell_lost(lease)
+            raise
+
+    def _fence(self, conn: sqlite3.Connection, lease: LeaseToken, name: str) -> None:
+        """STO-197: the stored lease generation must be the write's, else `LeaseLost`."""
+        generation = int(lease.generation)
+        if conn.execute(_FENCE_SQL, (FENCE_KEY, generation)).fetchone() is not None:
+            return
+        row = conn.execute(_STORED_SQL, (FENCE_KEY,)).fetchone()
+        log.warning(
+            "fenced write refused: corpus_uid=%s write=%s generation=%d stored=%s",
+            self._uid,
+            name,
+            generation,
+            "none" if row is None else row[0],
+        )
+        raise LeaseLost("the corpus fence holds another generation")
 
     @staticmethod
     def _verify_lease(lease: LeaseToken | None) -> None:
+        """Ask the installed verifier whether this process holds `lease` (STO-053, STO-198).
+        Runs outside any write transaction; the verifier may renew a lapsed heartbeat."""
         verifier = _lease_verifier
         if lease is None:
             raise LeaseLost("a content write needs a held lease")

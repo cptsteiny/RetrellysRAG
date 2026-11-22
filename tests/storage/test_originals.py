@@ -39,11 +39,20 @@ def _lease_verifier() -> Iterator[None]:
     set_lease_verifier(None)
 
 
+def _set_fence(store: SqliteCorpusStore, generation: int) -> None:
+    """The corpus fence (STO-197) as a holder's acquire step 6 leaves it."""
+    with store.write(name="test.fence") as txn:
+        txn.execute(
+            "UPDATE corpus_meta SET value = ? WHERE key = 'lease_generation'", (str(generation),)
+        )
+
+
 @pytest.fixture
 def env(data_home: Path) -> Iterator[tuple[SqliteCorpusStore, DirOriginalsStore, CorpusRecord]]:
     reg, cfg = make_registry(data_home)
     record = reg.create_corpus("alpha")
     store = SqliteCorpusStore.open(record, "write", cfg)
+    _set_fence(store, Token.generation)  # `Token` is the holder
     try:
         yield store, DirOriginalsStore(store, record.path), record
     finally:
@@ -364,3 +373,42 @@ def test_purge_needs_a_lease__STO_053__STO_143(env) -> None:  # type: ignore[no-
     # Refused before any file was touched.
     assert originals.exists(ABC) and _count(store, "originals") == 1
     assert put.content_sha256 == ABC
+
+
+def test_purge_checks_the_fence_before_deleting_files__STO_143__STO_197(env) -> None:  # type: ignore[no-untyped-def]
+    store, originals, record = env
+    _stored_version(store, originals, record, b"abc", "file:a")
+    _set_fence(store, Token.generation + 1)  # a successor's step 6
+    with pytest.raises(LeaseLost):
+        originals.purge([ABC], lease=Token())
+    assert originals.exists(ABC)  # refused before any file was touched
+    assert _count(store, "originals") == 1
+
+
+def test_purge_rows_are_fenced__STO_143__STO_197(env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """A successor that raises the fence between the deletes and the row transaction: the rows
+    stay (the file is gone; `check_corpus` reports it and the successor's purge finishes it)."""
+    store, originals, record = env
+    _stored_version(store, originals, record, b"abc", "file:a")
+    successor = SqliteCorpusStore.open(record, "write", store._cfg)
+    real_unlink = originals_module._unlink
+
+    def unlink_then_lose(path: Path) -> None:
+        real_unlink(path)
+        _set_fence(successor, Token.generation + 1)
+
+    monkeypatch.setattr(originals_module, "_unlink", unlink_then_lose)
+    try:
+        epoch = store.epoch().epoch
+        with pytest.raises(LeaseLost):
+            originals.purge([ABC], lease=Token())
+        assert not originals.exists(ABC)
+        assert _count(store, "originals") == 1
+        with store.read() as txn:
+            assert txn.query("SELECT original_state FROM source_versions") == [("stored",)]
+            assert txn.query(
+                "SELECT count(*) FROM ledger_events WHERE kind = 'original_purged'"
+            ) == [(0,)]
+        assert store.epoch().epoch == epoch
+    finally:
+        successor.close()

@@ -1,17 +1,21 @@
 """The job queue: enqueue, claim, checkpoint, control, recovery, dead letters, reports (Task 16).
 
-Content writes ask the lease verifier of `corpus.py` (Task 17 installs the real one). The
-fixture here installs one that says yes for every token, so what these tests check is the
-fence in the SQL itself (`state = 'running' AND lease_generation = ?`, STO-162).
+Lease-carrying writes ask the lease verifier of `corpus.py` (the worker lease installs the real
+one). The fixture here installs one that says yes for every token, so what these tests check is
+the fence in the SQL: the corpus fence `corpus_meta.lease_generation` (STO-197) and the job row
+(`state = 'running' AND lease_generation = ?`, STO-162). `Env` becomes holder at generation 1
+through `requeue_orphaned`, which is the step 6 transaction of an acquire (STO-190).
 """
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import re
 import sqlite3
 import sys
+import time
 import types
 from collections.abc import Iterator
 from datetime import timedelta
@@ -54,9 +58,32 @@ class Env:
         self.store = SqliteCorpusStore.open(self.record, "write", self.cfg)
         self.queue = SqliteJobQueue(self.store, self.cfg)
         self.uid = self.record.corpus_uid
+        self.hold(1)
 
     def token(self, generation: int = 1, holder: str = "wk_test") -> LeaseToken:
         return LeaseToken(self.uid, holder, generation)
+
+    def hold(self, generation: int) -> list[str]:
+        """Become holder at `generation`: acquire step 6 (fence raise and recovery)."""
+        return self.queue.requeue_orphaned(self.token(generation))
+
+    def fence(self) -> int:
+        rows = self.sql(
+            "SELECT CAST(value AS INTEGER) FROM corpus_meta WHERE key = 'lease_generation'"
+        )
+        return int(rows[0][0])
+
+    def digest(self) -> list[tuple]:
+        """Every row of every table, to show a refused write changed nothing."""
+        with self.store.read() as txn:
+            names = [
+                r[0]
+                for r in txn.query(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    " AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                )
+            ]
+            return [(n, sorted(map(repr, txn.query(f'SELECT * FROM "{n}"')))) for n in names]
 
     def sql(self, sql: str, params: tuple = ()) -> list[tuple]:
         with self.store.read() as txn:
@@ -162,6 +189,7 @@ def test_enqueue__STO_160(env: Env) -> None:
     consent = env.queue.enqueue("embed", {}, "paid", needs_consent=True)
     assert consent.state == "paused"
     assert consent.pause_reason == "consent"
+    set_lease_verifier(lambda token: True)  # the claim is a lease-carrying write (STO-197)
     first = env.queue.claim_next(env.token())
     assert first is not None
     assert first.job_id == job.job_id
@@ -191,6 +219,7 @@ def test_claim_order_and_limit__STO_161(env: Env) -> None:
     future = to_utc_text(parse_utc_text(utc_now()) + timedelta(hours=1))
     env.queue.enqueue("k", {}, "free", priority=9, not_before=future)
 
+    env.hold(2)
     first = env.queue.claim_next(env.token(2, "wk_me"))
     assert first is not None
     assert first.job_id == b.job_id  # priority first
@@ -242,6 +271,7 @@ def test_claim_can_skip_cpu_heavy__STO_161(env: Env) -> None:
 
 def test_checkpoint_fenced_and_idempotent__STO_162(env: Env) -> None:
     env.queue.enqueue("ingest", {}, "free")
+    env.hold(2)
     job = env.queue.claim_next(env.token(2))
     assert job is not None
     calls: list[str] = []
@@ -454,7 +484,10 @@ def test_crash_recovery_requeue_and_loop_limit__STO_166(env: Env) -> None:
     job = env.queue.claim_next(env.token(1))
     assert job is not None
     env.queue.enqueue("other", {}, "free")
-    assert env.queue.requeue_orphaned(env.token(1)) == []  # same generation: nothing older
+    # The fence is already at 1: a second step 6 at generation 1 has lost the lease (STO-195).
+    with pytest.raises(LeaseLost):
+        env.queue.requeue_orphaned(env.token(1))
+    assert env.queue.get(job.job_id).state == "running"
 
     assert env.queue.requeue_orphaned(env.token(2)) == [job.job_id]
     back = env.queue.get(job.job_id)
@@ -673,3 +706,240 @@ def test_peak_memory_is_none_when_unavailable__MST_093(monkeypatch: pytest.Monke
     )
     monkeypatch.setattr(jobs_module.sys, "platform", "linux")
     assert peak_memory_bytes() is None
+
+
+# --- STO-197: the corpus fence ---------------------------------------------------------------
+
+
+def test_each_lease_carrying_write_below_the_fence_changes_nothing__STO_197(env: Env) -> None:
+    env.queue.enqueue("k", {}, "free")
+    job = env.queue.claim_next(env.token(1))  # running under generation 1
+    assert job is not None
+    env.queue.checkpoint(env.token(1), job.job_id, "u1", {"n": 1}, lambda txn: None)
+    env.queue.set_control(job.job_id, "pause")  # a request any process may write
+    env.queue.enqueue("k", {}, "free", priority=5)
+    # A successor's step 6 raised the fence to 2; its recovery has not touched the job here,
+    # so only the corpus fence can refuse the old holder.
+    env.exec("UPDATE corpus_meta SET value = '2' WHERE key = 'lease_generation'")
+    before = env.digest()
+    stale = env.token(1)
+
+    def content_write() -> None:
+        with env.store.write(name="test.content", lease=stale, content=True) as txn:
+            _insert_source(txn, env.uid, "late")
+            env.store.bump_epoch(txn, "document")
+
+    def finish(state: str, **kw: object):  # type: ignore[no-untyped-def]
+        return lambda: env.queue.finish(stale, job.job_id, state, result=None, report={}, **kw)  # type: ignore[arg-type]
+
+    writes = {
+        "claim": lambda: env.queue.claim_next(stale),
+        "checkpoint": lambda: env.queue.checkpoint(
+            stale, job.job_id, "u2", {"n": 2}, lambda txn: _insert_source(txn, env.uid, "x")
+        ),
+        "finish succeeded": finish("succeeded"),
+        "finish failed": finish("failed", error_code="STO_DB_BUSY"),
+        "finish retried": finish("succeeded"),
+        "cancel by the runner": finish("cancelled"),
+        "pause by the runner": finish("paused"),
+        "pause for disk": finish("paused", pause_reason="disk"),
+        "requeue": lambda: env.queue.requeue(stale, job.job_id),
+        "content write": content_write,
+    }
+    for name, write in writes.items():
+        with pytest.raises(LeaseLost):
+            write()
+        assert env.digest() == before, name
+
+
+def test_step_6_raises_the_fence_with_recovery__STO_197__STO_166(env: Env) -> None:
+    assert env.fence() == 1  # `Env` became holder at generation 1
+    env.queue.enqueue("k", {}, "free")
+    assert env.hold(3) == []  # the fence only rises; numbers may be skipped
+    assert env.fence() == 3
+    claimed = env.queue.claim_next(env.token(3))
+    assert claimed is not None
+    before = env.digest()
+    for generation in (2, 3):  # not above the stored one: this process lost the lease
+        with pytest.raises(LeaseLost):
+            env.hold(generation)
+        assert env.digest() == before
+    # A database without the row gets it at step 6, starting at the highest job generation.
+    env.exec("DELETE FROM corpus_meta WHERE key = 'lease_generation'")
+    with pytest.raises(LeaseLost):
+        env.hold(3)  # the job holds 3: the row would start at 3, so nothing is kept
+    assert env.sql("SELECT count(*) FROM corpus_meta WHERE key = 'lease_generation'") == [(0,)]
+    assert env.hold(4) == [claimed.job_id]
+    assert env.fence() == 4
+    assert env.queue.get(claimed.job_id).state == "queued"
+
+
+# --- R1-F7, R1-F8: the claim's filters and preemption -----------------------------------------
+
+
+def test_claim_takes_only_handled_kinds__STO_161(env: Env) -> None:
+    unknown = env.queue.enqueue("embed_v2", {}, "free", priority=5)
+    known = env.queue.enqueue("ingest", {}, "free")
+    assert env.queue.claim_next(env.token(), kinds=[]) is None  # an empty list claims nothing
+    got = env.queue.claim_next(env.token(), kinds=["ingest", "other"])
+    assert got is not None and got.job_id == known.job_id
+    env.finish_ok(got)
+    assert env.queue.claim_next(env.token(), kinds=("ingest",)) is None
+    left = env.queue.get(unknown.job_id)
+    assert (left.state, left.attempts) == ("queued", 0)
+
+
+def test_preemption_only_for_a_job_the_next_claim_could_take__STO_165(env: Env) -> None:
+    kinds = ["backfill", "build", "ingest"]
+    env.queue.enqueue("backfill", {}, "free", priority=-10)
+    running = env.queue.claim_next(env.token(), kinds=kinds)
+    assert running is not None
+    env.queue.enqueue("build", {}, "cpu-heavy", priority=5)
+    # No machine-wide slot for the next claim: the cpu-heavy job could not be taken.
+    assert not env.queue.should_preempt(env.token(), running, skip_cpu_heavy=True, kinds=kinds)
+    assert env.queue.should_preempt(env.token(), running, skip_cpu_heavy=False, kinds=kinds)
+    # A job of a kind this process has no handler for is no reason either.
+    assert not env.queue.should_preempt(env.token(), running, kinds=["backfill"])
+    assert not env.queue.should_preempt(env.token(), running, kinds=[])
+    env.queue.enqueue("ingest", {}, "free", priority=1)
+    assert env.queue.should_preempt(
+        env.token(), running, skip_cpu_heavy=True, kinds=["backfill", "ingest"]
+    )
+
+
+# --- R1-F6: a pending control takes effect when a job returns to `queued` ---------------------
+
+
+def test_pending_control_applies_on_recovery__STO_166__STO_164(data_home: Path) -> None:
+    e = _env_with(data_home, data__worker__max_running_jobs=5)
+    try:
+        kinds = ["cancel", "pause", "cancel_limit", "pause_limit", "plain"]
+        for kind in kinds:
+            e.queue.enqueue(kind, {}, "free")
+        jobs: dict[str, str] = {}
+        for _ in kinds:
+            claimed = e.queue.claim_next(e.token(1))
+            assert claimed is not None
+            jobs[claimed.kind] = claimed.job_id
+        e.exec("UPDATE jobs SET crash_resumes = 2 WHERE kind IN ('cancel_limit', 'pause_limit')")
+        for kind in kinds[:4]:
+            e.queue.set_control(jobs[kind], "cancel" if kind.startswith("cancel") else "pause")
+        assert sorted(e.hold(2)) == sorted(jobs.values())
+        got = {kind: e.queue.get(job_id) for kind, job_id in jobs.items()}
+
+        def view(kind: str) -> tuple:
+            j = got[kind]
+            return (j.state, j.control, j.pause_reason, j.error_code, j.crash_resumes)
+
+        assert view("cancel") == ("cancelled", "none", None, None, 1)
+        assert view("pause") == ("paused", "none", "deferred", None, 1)
+        assert view("cancel_limit") == ("cancelled", "none", None, None, 3)  # cancel wins
+        assert view("pause_limit") == ("failed", "none", None, "STO_JOB_CRASH_LOOP", 3)
+        assert view("plain") == ("queued", "none", None, None, 1)
+        assert got["pause"].lease_generation is None and got["pause"].finished_at is None
+        assert got["cancel"].finished_at is not None
+        reported = {r[0] for r in e.sql("SELECT job_id FROM run_reports")}
+        assert reported == {jobs["cancel"], jobs["cancel_limit"], jobs["pause_limit"]}
+        nxt = e.queue.claim_next(e.token(2))
+        assert nxt is not None and nxt.job_id == jobs["plain"]  # the only claimable one
+        assert e.queue.claim_next(e.token(2)) is None
+    finally:
+        e.store.close()
+
+
+def test_pending_control_applies_on_requeue__STO_165__STO_164(env: Env) -> None:
+    env.queue.enqueue("k", {}, "free")
+    first = env.queue.claim_next(env.token())
+    assert first is not None
+    env.queue.set_control(first.job_id, "pause")
+    env.queue.requeue(env.token(), first.job_id)  # preemption or release
+    paused = env.queue.get(first.job_id)
+    assert (paused.state, paused.control, paused.pause_reason) == ("paused", "none", "deferred")
+    assert paused.lease_holder is None and paused.finished_at is None
+    assert env.queue.claim_next(env.token()) is None  # a paused job is not claimed
+    assert env.queue.resume(first.job_id).pause_reason is None
+    again = env.queue.claim_next(env.token())
+    assert again is not None and again.job_id == first.job_id
+    env.queue.set_control(again.job_id, "cancel")
+    env.queue.requeue(env.token(), again.job_id)
+    cancelled = env.queue.get(again.job_id)
+    assert (cancelled.state, cancelled.control, cancelled.pause_reason) == (
+        "cancelled",
+        "none",
+        None,
+    )
+    assert cancelled.finished_at is not None
+    assert env.sql("SELECT count(*) FROM run_reports WHERE job_id = ?", (first.job_id,)) == [(1,)]
+    assert env.queue.claim_next(env.token()) is None
+
+
+def test_pause_reason_lifecycle__STO_164(env: Env) -> None:
+    def view(job_id: str) -> tuple:
+        j = env.queue.get(job_id)
+        return (j.state, j.control, j.pause_reason)
+
+    queued = env.queue.enqueue("k", {}, "free")
+    assert env.queue.set_control(queued.job_id, "pause").pause_reason == "deferred"  # OPS-015
+    assert view(queued.job_id) == ("paused", "none", "deferred")
+    assert view(env.queue.resume(queued.job_id).job_id) == ("queued", "none", None)
+
+    job = env.queue.claim_next(env.token())
+    assert job is not None
+    env.queue.set_control(job.job_id, "pause")  # the reason is written with the request
+    assert view(job.job_id) == ("running", "pause", "deferred")
+    env.queue.resume(job.job_id)  # the request is withdrawn
+    assert view(job.job_id) == ("running", "none", None)
+    env.queue.set_control(job.job_id, "pause")
+    env.queue.set_control(job.job_id, "cancel")  # a cancel replaces the pause request
+    assert view(job.job_id) == ("running", "cancel", None)
+    env.queue.set_control(job.job_id, "pause")  # and is never downgraded
+    assert view(job.job_id) == ("running", "cancel", None)
+    env.queue.finish(env.token(), job.job_id, "cancelled", result=None, report={})
+    assert view(job.job_id) == ("cancelled", "none", None)
+
+    # The runner applies a pause with the reason the request recorded; a disk pause says disk.
+    other = env.queue.enqueue("k", {}, "free")
+    assert env.queue.claim_next(env.token()) is not None
+    env.queue.set_control(other.job_id, "pause")
+    env.queue.finish(env.token(), other.job_id, "paused", result=None, report={})
+    assert view(other.job_id) == ("paused", "none", "deferred")
+    env.queue.resume(other.job_id)
+    assert env.queue.claim_next(env.token()) is not None
+    env.queue.finish(
+        env.token(), other.job_id, "paused", result=None, report={}, pause_reason="disk"
+    )
+    assert view(other.job_id) == ("paused", "none", "disk")
+    # A final state drops a pending request with its reason.
+    env.queue.resume(other.job_id)
+    assert env.queue.claim_next(env.token()) is not None
+    env.queue.set_control(other.job_id, "pause")
+    env.finish_ok(env.queue.get(other.job_id))
+    assert view(other.job_id) == ("succeeded", "none", None)
+    # A runner's pause with a cancel pending: the cancel wins.
+    third = env.queue.enqueue("k", {}, "free")
+    assert env.queue.claim_next(env.token()) is not None
+    env.queue.set_control(third.job_id, "cancel")
+    env.queue.finish(
+        env.token(), third.job_id, "paused", result=None, report={}, pause_reason="disk"
+    )
+    assert view(third.job_id) == ("cancelled", "none", None)
+
+
+# --- R1-F11: the write bound ------------------------------------------------------------------
+
+
+def test_slow_checkpoint_is_warned_unless_declared__STO_051(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(corpus_module, "WRITE_BOUND_S", 0.05)
+    caplog.set_level(logging.WARNING, logger="retrellysrag.storage.sqlite")
+    env.queue.enqueue("ingest", {}, "free")
+    job = env.queue.claim_next(env.token())
+    assert job is not None
+    env.queue.checkpoint(env.token(), job.job_id, "u1", {}, lambda txn: time.sleep(0.1))
+    assert any("job.checkpoint" in r.getMessage() for r in caplog.records)
+    caplog.clear()
+    env.queue.checkpoint(
+        env.token(), job.job_id, "u2", {}, lambda txn: time.sleep(0.1), exempt="document"
+    )
+    assert not any("job.checkpoint" in r.getMessage() for r in caplog.records)

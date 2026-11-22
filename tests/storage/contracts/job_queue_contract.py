@@ -1,7 +1,10 @@
-"""Contract of the `JobQueue` protocol (STO-160 to STO-168, MST-090 to MST-093).
+"""Contract of the `JobQueue` protocol (STO-160 to STO-168, STO-197, MST-090 to MST-093).
 
-A subclass provides the fixtures `queue` (an empty queue of one corpus) and `lease_token` (a
-`LeaseToken` of that corpus at generation 1 that the store accepts as the held lease).
+A subclass provides the fixtures `queue` (an empty queue of one corpus that nobody has held) and
+`lease_token` (a `LeaseToken` of that corpus at generation 1 that the store's lease check
+accepts). A test that writes under the token first becomes holder with `requeue_orphaned`,
+which is acquire step 6: it raises the corpus fence to the token's generation (STO-197) and
+recovers the jobs of older generations (STO-166).
 """
 
 from __future__ import annotations
@@ -13,6 +16,10 @@ import pytest
 from retrellysrag.storage.jobs import JobFinal, JobNotFound, JobRecord, LeaseToken
 
 REPORT: dict = {"counts": {}, "timings": {}}
+
+
+def _hold(queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+    assert queue.requeue_orphaned(lease_token) == []
 
 
 class JobQueueContract:
@@ -32,6 +39,7 @@ class JobQueueContract:
         assert resumed.state == "queued"
 
     def test_claim_takes_by_priority_then_age__STO_161(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         low = queue.enqueue("noop", {}, "free", priority=0)
         high = queue.enqueue("noop", {}, "free", priority=5)
         claimed = queue.claim_next(lease_token)
@@ -42,9 +50,11 @@ class JobQueueContract:
         assert queue.get(low.job_id).state == "queued"
 
     def test_nothing_to_claim_is_none__STO_161(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         assert queue.claim_next(lease_token) is None
 
     def test_a_checkpoint_records_its_unit_once__STO_162(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         queue.enqueue("noop", {}, "free")
         job = queue.claim_next(lease_token)
         assert job is not None
@@ -56,6 +66,7 @@ class JobQueueContract:
         assert queue.get(job.job_id).progress == {"done": 1}
 
     def test_a_stale_holder_cannot_checkpoint__STO_162(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         from retrellysrag.storage.corpus import LeaseLost
 
         queue.enqueue("noop", {}, "free")
@@ -67,6 +78,7 @@ class JobQueueContract:
         assert queue.done_units(job.job_id) == set()
 
     def test_finish_and_final_states__STO_164(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         queue.enqueue("noop", {}, "free")
         job = queue.claim_next(lease_token)
         assert job is not None
@@ -85,6 +97,7 @@ class JobQueueContract:
         assert queue.set_control(cancelled.job_id, "cancel").state == "cancelled"
 
     def test_control_of_a_running_job_is_a_request__STO_164(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         queue.enqueue("noop", {}, "free")
         job = queue.claim_next(lease_token)
         assert job is not None
@@ -101,6 +114,7 @@ class JobQueueContract:
     def test_a_new_holder_requeues_the_jobs_of_an_old_one__STO_166(
         self, queue, lease_token
     ) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         queue.enqueue("noop", {}, "free")
         job = queue.claim_next(lease_token)
         assert job is not None
@@ -111,6 +125,7 @@ class JobQueueContract:
         assert again.crash_resumes == 1
 
     def test_requeue_gives_the_job_back__STO_165(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         queue.enqueue("noop", {}, "free")
         job = queue.claim_next(lease_token)
         assert job is not None
@@ -118,6 +133,7 @@ class JobQueueContract:
         assert queue.get(job.job_id).state == "queued"
 
     def test_a_failure_is_kept_once_per_subject__STO_167(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         queue.enqueue("noop", {}, "free")
         job = queue.claim_next(lease_token)
         assert job is not None
@@ -134,6 +150,7 @@ class JobQueueContract:
         queue.resolve_subject("document", "file:a")
 
     def test_purge_finished_returns_a_count__STO_168(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
         queue.enqueue("noop", {}, "free")
         job = queue.claim_next(lease_token)
         assert job is not None
@@ -141,3 +158,32 @@ class JobQueueContract:
         assert queue.purge_finished("2000-01-01T00:00:00.000Z") == 0
         assert queue.purge_finished("2999-01-01T00:00:00.000Z") == 1
         assert queue.list() == []
+
+    def test_a_stale_generation_writes_nothing__STO_197(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
+        from retrellysrag.storage.corpus import LeaseLost
+
+        _hold(queue, lease_token)
+        queue.enqueue("noop", {}, "free")
+        job = queue.claim_next(lease_token)
+        assert job is not None
+        newer = LeaseToken(lease_token.corpus_uid, "wk_new", lease_token.generation + 1)
+        assert queue.requeue_orphaned(newer) == [job.job_id]  # a successor's step 6
+        with pytest.raises(LeaseLost):
+            queue.claim_next(lease_token)
+        with pytest.raises(LeaseLost):
+            queue.requeue_orphaned(newer)  # its own generation again: not above the fence
+        assert queue.get(job.job_id).state == "queued"
+        again = queue.claim_next(newer)
+        assert again is not None and again.job_id == job.job_id
+
+    def test_a_pending_control_applies_when_a_job_returns__STO_164(
+        self, queue, lease_token
+    ) -> None:  # type: ignore[no-untyped-def]
+        _hold(queue, lease_token)
+        queue.enqueue("noop", {}, "free")
+        job = queue.claim_next(lease_token)
+        assert job is not None
+        queue.set_control(job.job_id, "pause")
+        queue.requeue(lease_token, job.job_id)
+        paused = queue.get(job.job_id)
+        assert (paused.state, paused.control, paused.pause_reason) == ("paused", "none", "deferred")
