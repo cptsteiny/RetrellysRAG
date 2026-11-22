@@ -1232,6 +1232,9 @@ Every ID the map of spec 16 section 11 places in M0, with the task that implemen
 | STO-194 | 17 | storage/test_lease.py::test_status_heartbeat_age_and_no_worker__STO_194 |
 | STO-195 | 17 | storage/test_lease.py::test_stalled_holder_writes_nothing_after_takeover__STO_195 |
 | STO-196 | 17 | storage/test_lease.py::test_generation_never_repeats__STO_196 |
+| STO-197 | 16 | storage/test_corpus_store.py::test_fence_is_checked_inside_the_write_transaction__STO_197 |
+| STO-198 | 17 | storage/test_lease.py::test_lapsed_holder_renews_before_a_content_write__STO_198 |
+| STO-199 | 9 | config/test_lapse_rule.py::test_write_breaking_the_rule_refused__STO_199 |
 | STO-230 | 19 | storage/test_multiprocess.py::test_readers_not_blocked_by_holder__STO_230 |
 | STO-231 | 19 | storage/test_worker.py::test_wal_checkpoint_after_each_job_at_idle_and_release__STO_231 |
 | STO-233 | 19 | storage/test_multiprocess.py::test_concurrent_registry_and_job_writers__STO_233 |
