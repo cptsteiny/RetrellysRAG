@@ -317,6 +317,7 @@ class _Runner:
         if state is None or state.halted:
             return  # nothing is written to a corrupt corpus (STO-288)
         pending, state.pending = state.pending, None
+        keep: str | None = None
         try:
             if pending is not None:
                 try:
@@ -325,7 +326,13 @@ class _Runner:
                     log.warning(
                         "job change failed at release: job_id=%s code=%s", pending.job_id, exc.code
                     )
+                    if pending.pause_reason == "disk":
+                        # A disk pause is never turned into a requeue (STO-288): the job stays
+                        # `running` for the next holder's recovery.
+                        keep = pending.job_id
             for job in state.queue.list(states=["running"]):
+                if job.job_id == keep:
+                    continue
                 if (job.lease_holder, job.lease_generation) == (token.holder_id, token.generation):
                     try:
                         state.queue.requeue(token, job.job_id)
@@ -517,6 +524,8 @@ class _Runner:
             if slot is not None:
                 self.slots.release(slot)
         self.jobs_run += 1
+        if state.halted:
+            return True  # nothing more touches a corrupt corpus (STO-288)
         state.dirty = True
         _wal_checkpoint(state.store, "PASSIVE")
         return True
@@ -605,6 +614,9 @@ class _Runner:
         except LeaseLost:
             reason = "lease_lost"
         except RagError as exc:
+            if exc.code == "STO_DB_CORRUPT":  # not retried, nothing more written (STO-288)
+                self._halt(state, token, job.job_id)
+                return
             if exc.code == "STO_DISK_FULL":  # paused until `resume` (STO-288)
                 leave = _disk_pause(job.job_id)  # `_leave` logs it
             else:

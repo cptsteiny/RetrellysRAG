@@ -662,6 +662,100 @@ def test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191(
 
 
 @pytest.mark.timeout(100)
+def test_corrupt_database_inside_a_handler_stops_the_corpus__STO_288(
+    make_env: Callable[..., Env],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """S1R2-F1, F3: corruption met by the handler (a checkpoint or a read) halts the corpus as
+    at a job change: no `finish(failed)`, no WAL checkpoint, one doctor line, and the next job
+    is not claimed."""
+    import retrellysrag.storage.worker as worker_mod
+
+    env = make_env()
+    queue = env.queues["alpha"]
+    finishes: list[str] = []
+    checkpoints: list[str] = []
+    started: list[int] = []
+    real_finish = SqliteJobQueue.finish
+    real_ckpt = worker_mod._wal_checkpoint
+
+    def spy_finish(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
+        finishes.append(str(args[1]))
+        real_finish(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    def spy_ckpt(store: object, mode: str) -> bool:
+        checkpoints.append(mode)
+        return real_ckpt(store, mode)  # type: ignore[arg-type]
+
+    def corrupt(ctx: JobContext) -> JobOutcome:
+        started.append(len(checkpoints))
+        raise storage_error("STO_DB_CORRUPT")
+
+    monkeypatch.setattr(SqliteJobQueue, "finish", spy_finish)
+    monkeypatch.setattr(worker_mod, "_wal_checkpoint", spy_ckpt)
+    caplog.set_level(logging.WARNING)
+    bad = queue.enqueue("corrupt", {}, "free", priority=10)
+    nxt = queue.enqueue("count_units", {"units": 1}, "free")
+    running = Loop(
+        env.data_home, {**make_kinds(env.data_home), "corrupt": corrupt}, idle_exit_s=None
+    )
+    wait_for(lambda: bool(started), 30, "the corrupt job")
+    wait_for(lambda: _holder(env) is None, 30, "the lease given up")
+    time.sleep(2.5)  # five ticks, more than one election poll
+    assert finishes == []  # nothing written to the corrupt corpus
+    assert len(checkpoints) == started[0]  # no checkpoint after the halt
+    doctor = [
+        r.getMessage()
+        for r in caplog.records
+        if "STO_DB_CORRUPT" in r.getMessage() and "doctor" in r.getMessage()
+    ]
+    assert len(doctor) == 1, doctor
+    assert env.state("alpha", bad.job_id) == "running"
+    assert env.state("alpha", nxt.job_id) == "queued"
+    assert _holder(env) is None
+    running.finish()
+
+
+@pytest.mark.timeout(100)
+def test_yield_with_a_pending_disk_pause_does_not_requeue__STO_288__STO_191(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1R2-F2: a disk pause that could not be written is not turned into a requeue when the
+    lease is given back: the job does not run again until `resume` (or the next holder's
+    recovery after a restart)."""
+    env = make_env()
+    queue = env.queues["alpha"]
+    calls: list[float] = []
+    requeues: list[str] = []
+    real_requeue = SqliteJobQueue.requeue
+
+    def full(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
+        calls.append(time.monotonic())
+        raise storage_error("STO_DISK_FULL")
+
+    def spy_requeue(self: SqliteJobQueue, lease: object, job_id: str) -> None:
+        requeues.append(job_id)
+        real_requeue(self, lease, job_id)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(SqliteJobQueue, "finish", full)
+    monkeypatch.setattr(SqliteJobQueue, "requeue", spy_requeue)
+    job = queue.enqueue("count_units", {"units": 1}, "free")
+    running = loop(env, idle_exit_s=None)
+    wait_for(lambda: len(calls) >= 2, 30, "the failed finish and disk pause")
+    conn = sqlite3.connect(env.data_home / "registry.db", timeout=30)
+    try:
+        conn.execute("UPDATE worker_leases SET yield_requested = 1")  # another process asks
+        conn.commit()
+    finally:
+        conn.close()
+    wait_for(lambda: _holder(env) is None, 10, "the yield")
+    assert job.job_id not in requeues
+    assert queue.get(job.job_id).attempts == 1
+    running.finish()
+
+
+@pytest.mark.timeout(100)
 def test_requeue_error_is_retried__STO_165(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -875,15 +969,20 @@ LAUNCHERS = {
         "Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput",
     },
     "os": {"system", "popen", "posix_spawn", "posix_spawnp", "startfile", "fork", "forkpty"},
-    "multiprocessing": {"Process"},
-    "asyncio": {"create_subprocess_exec", "create_subprocess_shell"},
-    "concurrent.futures": {"ProcessPoolExecutor"},
     "pty": {"spawn", "fork"},
 }  # fmt: skip
+# Packages whose submodules and contexts launch processes under these names (S1R2-F4).
+PACKAGE_LAUNCHERS = {
+    "multiprocessing": {"Process", "Pool", "Manager"},
+    "asyncio": {"create_subprocess_exec", "create_subprocess_shell"},
+    "concurrent": {"ProcessPoolExecutor"},
+}
 OS_PREFIXES = ("exec", "spawn")  # os.execv, os.execlp, os.spawnv, os.spawnlp, ...
 DETACHING = {"os.fork", "os.forkpty", "os.setsid"}  # flagged wherever they are named
 LOOP_LAUNCHES = {"subprocess_exec", "subprocess_shell"}  # methods of an asyncio event loop
-BARE_LAUNCHES = {"Popen", "Process", "check_output", "check_call", "ProcessPoolExecutor"}
+BARE_LAUNCHES = {
+    "Popen", "Process", "Pool", "Manager", "check_output", "check_call", "ProcessPoolExecutor",
+}  # fmt: skip
 ALLOWED_LAUNCHES: dict[str, str] = {}  # "path/in/src.py" -> why its child cannot outlive us
 
 
@@ -891,8 +990,8 @@ def _launcher(module: str, name: str) -> bool:
     """True when `module.name` starts a process."""
     if module == "os" and name.startswith(OS_PREFIXES):
         return True
-    if module.split(".")[0] == "multiprocessing" and name == "Process":
-        return True  # also `multiprocessing.get_context(...).Process`
+    if name in PACKAGE_LAUNCHERS.get(module.split(".")[0], set()):
+        return True  # also `multiprocessing.get_context(...).Pool`, `asyncio.subprocess...`
     return name in LAUNCHERS.get(module, set())
 
 
@@ -914,7 +1013,10 @@ class _Imports:
             elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 for alias in node.names:
                     if alias.name == "*":
-                        if node.module in LAUNCHERS or node.module.startswith("multiprocessing"):
+                        if (
+                            node.module in LAUNCHERS
+                            or node.module.split(".")[0] in PACKAGE_LAUNCHERS
+                        ):
                             self.flagged.append(f"from {node.module} import *")
                         continue
                     full = f"{node.module}.{alias.name}"
@@ -1078,6 +1180,30 @@ PLANTED = {
     "pool.py": (
         "import concurrent.futures as cf\ncf.ProcessPoolExecutor()\n",
         ["concurrent.futures.ProcessPoolExecutor"],
+    ),
+    "mp_pool.py": ("import multiprocessing\nmultiprocessing.Pool(2)\n", ["multiprocessing.Pool"]),
+    "mp_pool_from.py": (
+        "from multiprocessing import Pool\nPool(2)\n",
+        ["from multiprocessing import Pool", "multiprocessing.Pool"],
+    ),
+    "mp_ctx_pool.py": (
+        "import multiprocessing as mp\nmp.get_context('spawn').Pool(2)\n",
+        ["multiprocessing.Pool"],
+    ),
+    "mp_manager.py": (
+        "import multiprocessing\nmultiprocessing.Manager()\n",
+        ["multiprocessing.Manager"],
+    ),
+    "cf_process.py": (
+        "from concurrent.futures.process import ProcessPoolExecutor\nProcessPoolExecutor()\n",
+        [
+            "from concurrent.futures.process import ProcessPoolExecutor",
+            "concurrent.futures.process.ProcessPoolExecutor",
+        ],
+    ),
+    "asyncio_sub.py": (
+        "import asyncio.subprocess\nasyncio.subprocess.create_subprocess_exec('x')\n",
+        ["asyncio.subprocess.create_subprocess_exec"],
     ),
     "clean.py": ("import os\nos.path.join('a', 'b')\nrun = 1\nrun\n", []),
 }
