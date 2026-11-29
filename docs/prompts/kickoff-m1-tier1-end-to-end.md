@@ -210,16 +210,17 @@ approved under the working agreement, and anything that needs them.
 |---|---|
 | M0 complete and reconciled | done, 2026-11-29 (3eee113; reconciliation commits after it) |
 | SEC-302 register reviewed and enforced | done, 2026-11-29 (70183bb) |
-| M1 phase map | not started |
-| P1 plan | not started |
+| Research for stop 1: `numpy` register review, `lxml` libiconv per platform | done, 2026-11-29 (`docs/research/supply-chain/2026-11-numpy-register.md`, `2026-11-lxml-libiconv.md`) |
+| M1 phase map | drafted, 2026-11-29: seven phases, every M1 ID placed once (`docs/plans/2026-11-29-m1-phases.md`) |
+| P1 plan | skeleton written; task detail being written in three sections (`docs/plans/drafts/`), then merged and reviewed |
 | Stop 1: owner approves phase map and P1 plan | not started |
-| P1 implementation | not started |
-| P2 plan (coordinator approval) | not started |
-| P2 implementation | not started |
-| P3 plan / implementation | not started |
-| P4 plan / implementation | not started |
-| P5 plan / implementation | not started |
-| P6 release and exit (ask-first items) | not started |
+| P1 Storage and records: implementation | not started |
+| P2 Ingestion: plan (coordinator approval) / implementation | not started |
+| P3 Corpora, configuration and models: plan / implementation | not started |
+| P4 Retrieval and query: plan / implementation | not started |
+| P5 Operations and evaluation: plan / implementation | not started |
+| P6 Interfaces: plan / implementation | not started |
+| P7 Release and exit (ask-first items) | not started |
 | M1 complete | not started |
 
 ### Reviews
