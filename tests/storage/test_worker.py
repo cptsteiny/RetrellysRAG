@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import sqlite3
 import subprocess
 import threading
@@ -15,17 +16,21 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from retrellysrag.model.errors import make_error
+from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.ids import source_id
 from retrellysrag.model.records import CorpusRecord
 from retrellysrag.model.timefmt import utc_now
+from retrellysrag.storage import lease as lease_module
 from retrellysrag.storage import worker as worker_module
-from retrellysrag.storage.corpus import SqliteCorpusStore, WriteTxn
+from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, WriteTxn
 from retrellysrag.storage.jobs import SqliteJobQueue
+from retrellysrag.storage.lease import WorkerLease
+from retrellysrag.storage.sqlite import storage_error
 from retrellysrag.storage.worker import (
     JobContext,
     JobHandler,
@@ -473,6 +478,190 @@ def test_finish_error_is_retried_and_does_not_block_the_corpus__STO_168__STO_161
 
 
 @pytest.mark.timeout(100)
+def test_renewal_on_a_busy_registry_loses_the_lease_not_the_job__STO_198__STO_195(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1-F2: the STO-198 renewal of the worker thread meets `STO_DB_BUSY`. That is a lost
+    lease: the job is left `running` for the next holder, which recovers it, and never `failed`."""
+    env = make_env()
+    queue = env.queues["alpha"]
+    armed = {"on": False}
+    seen: list[str] = []
+    real_beat = WorkerLease._beat
+
+    def beat(self: WorkerLease, held: object) -> bool:
+        if armed["on"]:  # the heartbeat thread fails too, so the renewal is needed
+            if threading.current_thread().name == "test-worker":
+                armed["on"] = False
+            raise make_error("STO_DB_BUSY")
+        return real_beat(self, held)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(WorkerLease, "_beat", beat)
+
+    def two_units(ctx: JobContext) -> JobOutcome:
+        for number in range(2):
+            key = unit_key(number)
+            if ctx.done(key):
+                continue
+            if number == 1 and ctx.job.attempts == 1:
+                later = datetime.now(UTC) + timedelta(seconds=30)  # past the 2 s margin
+                monkeypatch.setattr(lease_module, "_wall_now", lambda at=later: at)
+                armed["on"] = True
+
+            def apply(txn: WriteTxn, key: str = key) -> None:
+                name = f"{ctx.job.job_id}:{key}"
+                txn.execute(
+                    "INSERT INTO sources (source_id, canonical_uri, uri_kind, status,"
+                    " first_seen_at) VALUES (?, ?, 'file', 'active', ?)",
+                    (source_id(ctx.job.corpus_uid, name), name, utc_now()),
+                )
+
+            try:
+                ctx.checkpoint(key, {"unit": number}, apply, epoch_reason="document")
+            except LeaseLost:
+                seen.append(f"lost:{ctx.job.attempts}")
+                raise
+            except RagError as exc:
+                seen.append(exc.code)
+                raise
+        return JobOutcome("succeeded", {}, {})
+
+    job = queue.enqueue("two_units", {}, "free")
+    running = Loop(env.data_home, {"two_units": two_units}, idle_exit_s=None)
+    env.loops.append(running)
+    wait_for(lambda: env.state("alpha", job.job_id) in ("succeeded", "failed"), 60, "the job")
+    running.finish()
+    assert seen == ["lost:1"]  # the renewal raised `LeaseLost`, not the registry error
+    done = queue.get(job.job_id)
+    assert (done.state, done.error_code) == ("succeeded", None)
+    assert done.crash_resumes == 1  # the next holder recovered it after the committed unit
+    assert unit_rows(env, job.job_id) == [unit_key(0), unit_key(1)]  # each unit once
+
+
+def _holder(env: Env, name: str = "alpha") -> str | None:
+    return env.lease_rows()[env.records[name].corpus_uid][0]
+
+
+@pytest.mark.timeout(100)
+def test_corrupt_database_at_a_job_change_stops_the_corpus__STO_288(
+    make_env: Callable[..., Env],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """S1-F3: `STO_DB_CORRUPT` is not retried. The worker gives the lease up without writing
+    to the corpus again, logs once, and does not come back to the corpus."""
+    env = make_env()
+    queue = env.queues["alpha"]
+    calls: list[str] = []
+    requeues: list[str] = []
+    real_requeue = SqliteJobQueue.requeue
+
+    def corrupt(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
+        calls.append(str(args[1]))
+        raise storage_error("STO_DB_CORRUPT")
+
+    def spy_requeue(self: SqliteJobQueue, lease: object, job_id: str) -> None:
+        requeues.append(job_id)
+        real_requeue(self, lease, job_id)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(SqliteJobQueue, "finish", corrupt)
+    monkeypatch.setattr(SqliteJobQueue, "requeue", spy_requeue)
+    caplog.set_level(logging.WARNING)
+    job = queue.enqueue("count_units", {"units": 1}, "free")
+    running = loop(env, idle_exit_s=None)
+    wait_for(lambda: bool(calls), 30, "the failed finish")
+    wait_for(lambda: _holder(env) is None, 30, "the lease given up")
+
+    def corrupt_lines() -> list[str]:
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if "STO_DB_CORRUPT" in r.getMessage() and r.levelno >= logging.ERROR
+        ]
+
+    first = corrupt_lines()
+    time.sleep(2.5)  # five ticks, more than one election poll
+    assert calls == [job.job_id]  # tried once, never again
+    assert requeues == []  # nothing more is written to a corrupt corpus
+    assert corrupt_lines() == first  # logged once, not per tick
+    assert len([m for m in first if "doctor" in m]) == 1
+    assert _holder(env) is None  # it does not take the corpus back
+    assert env.state("alpha", job.job_id) == "running"  # left for `doctor` and the next holder
+    running.finish()
+
+
+@pytest.mark.timeout(100)
+def test_disk_full_at_a_job_change_pauses_the_job_for_disk__STO_288(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1-F3: a `finish` that meets a full disk becomes a pause with `pause_reason = 'disk'`,
+    which is not retried until `resume`."""
+    env = make_env()
+    queue = env.queues["alpha"]
+    real = SqliteJobQueue.finish
+    calls: list[tuple[str, str | None]] = []
+
+    def full_once(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
+        calls.append((str(args[2]), kwargs.get("pause_reason")))  # type: ignore[arg-type]
+        if len(calls) == 1:
+            raise storage_error("STO_DISK_FULL")
+        real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(SqliteJobQueue, "finish", full_once)
+    job = queue.enqueue("count_units", {"units": 2}, "free")
+    running = loop(env, idle_exit_s=None)
+    wait_for(lambda: env.state("alpha", job.job_id) == "paused", 30, "the disk pause")
+    assert calls == [("succeeded", None), ("paused", "disk")]
+    paused = queue.get(job.job_id)
+    assert (paused.pause_reason, paused.control) == ("disk", "none")
+    time.sleep(1.5)  # several ticks: nothing is retried until `resume`
+    assert len(calls) == 2 and queue.get(job.job_id).attempts == 1
+    queue.resume(job.job_id)
+    wait_for(lambda: env.state("alpha", job.job_id) == "succeeded", 30, "the resumed job")
+    assert unit_rows(env, job.job_id) == [unit_key(0), unit_key(1)]  # each unit once
+    running.finish()
+
+
+@pytest.mark.timeout(100)
+def test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191(
+    make_env: Callable[..., Env],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """S1-F3: when even the disk pause cannot be written, it is tried again with a growing
+    delay (from `election_poll_s`, 2 s here), not at every tick (0.5 s), the worker logs it
+    once, and a yield request is honoured meanwhile."""
+    env = make_env()
+    queue = env.queues["alpha"]
+    calls: list[float] = []
+
+    def full(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
+        calls.append(time.monotonic())
+        raise storage_error("STO_DISK_FULL")
+
+    monkeypatch.setattr(SqliteJobQueue, "finish", full)
+    caplog.set_level(logging.WARNING, logger="retrellysrag.storage.worker")
+    job = queue.enqueue("count_units", {"units": 1}, "free")
+    running = loop(env, idle_exit_s=None)
+    wait_for(lambda: bool(calls), 30, "the failed finish")
+    time.sleep(3.2)  # six ticks
+    # The finish, the disk pause at once, one retry after 2 s; the next is due after 4 s more.
+    assert len(calls) == 3, calls
+    worker_lines = [r.getMessage() for r in caplog.records if job.job_id in r.getMessage()]
+    assert len(worker_lines) == 1, worker_lines  # logged once
+    holder = _holder(env)
+    assert holder is not None
+    conn = sqlite3.connect(env.data_home / "registry.db", timeout=30)
+    try:
+        conn.execute("UPDATE worker_leases SET yield_requested = 1")  # another process asks
+        conn.commit()
+    finally:
+        conn.close()
+    wait_for(lambda: _holder(env) is None, 10, "the yield")
+    running.finish()
+
+
+@pytest.mark.timeout(100)
 def test_requeue_error_is_retried__STO_165(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -679,42 +868,103 @@ def test_blocked_truncate_is_retried_at_the_next_tick__STO_231(
 
 # Calls that start another process. A module in `src/` may start none unless it is listed in
 # `ALLOWED_LAUNCHES` with the reason the child cannot outlive the server (MST-020, R3-F15).
+# Names are matched after resolving the module's imports, so `import subprocess as sp` with
+# `sp.Popen`, and `from subprocess import run [as r]` with `run`, are found too (S1-F4).
 LAUNCHERS = {
-    "subprocess": {"Popen", "run", "call", "check_call", "check_output", "getoutput"},
-    "os": {"system", "popen", "posix_spawn", "posix_spawnp", "startfile"},
+    "subprocess": {
+        "Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput",
+    },
+    "os": {"system", "popen", "posix_spawn", "posix_spawnp", "startfile", "fork", "forkpty"},
     "multiprocessing": {"Process"},
     "asyncio": {"create_subprocess_exec", "create_subprocess_shell"},
-}
+    "concurrent.futures": {"ProcessPoolExecutor"},
+    "pty": {"spawn", "fork"},
+}  # fmt: skip
+OS_PREFIXES = ("exec", "spawn")  # os.execv, os.execlp, os.spawnv, os.spawnlp, ...
+DETACHING = {"os.fork", "os.forkpty", "os.setsid"}  # flagged wherever they are named
+LOOP_LAUNCHES = {"subprocess_exec", "subprocess_shell"}  # methods of an asyncio event loop
+BARE_LAUNCHES = {"Popen", "Process", "check_output", "check_call", "ProcessPoolExecutor"}
 ALLOWED_LAUNCHES: dict[str, str] = {}  # "path/in/src.py" -> why its child cannot outlive us
 
 
-def _launch(node: ast.Call) -> str | None:
+def _launcher(module: str, name: str) -> bool:
+    """True when `module.name` starts a process."""
+    if module == "os" and name.startswith(OS_PREFIXES):
+        return True
+    if module.split(".")[0] == "multiprocessing" and name == "Process":
+        return True  # also `multiprocessing.get_context(...).Process`
+    return name in LAUNCHERS.get(module, set())
+
+
+class _Imports:
+    """What the names of one module stand for: `import a.b as c` binds `c` to `a.b`, `import
+    a.b` binds `a` to `a`, `from a import b as c` binds `c` to `a.b`."""
+
+    def __init__(self, tree: ast.AST) -> None:
+        self.names: dict[str, str] = {}
+        self.flagged: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname is not None:
+                        self.names[alias.asname] = alias.name
+                    else:
+                        head = alias.name.split(".")[0]
+                        self.names[head] = head
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                for alias in node.names:
+                    if alias.name == "*":
+                        if node.module in LAUNCHERS or node.module.startswith("multiprocessing"):
+                            self.flagged.append(f"from {node.module} import *")
+                        continue
+                    full = f"{node.module}.{alias.name}"
+                    self.names[alias.asname or alias.name] = full
+                    if _launcher(node.module, alias.name) or full in DETACHING:
+                        self.flagged.append(f"from {node.module} import {alias.name}")
+
+    def qualified(self, node: ast.expr) -> str | None:
+        """The dotted name `node` stands for, with imports resolved; a call in the chain is
+        written `f()` (`multiprocessing.get_context()`). None when it is no name."""
+        if isinstance(node, ast.Name):
+            return self.names.get(node.id, node.id)
+        if isinstance(node, ast.Attribute):
+            base = self.qualified(node.value)
+            return None if base is None else f"{base}.{node.attr}"
+        if isinstance(node, ast.Call):
+            base = self.qualified(node.func)
+            return None if base is None else f"{base}()"
+        return None
+
+
+def _launch(node: ast.Call, imports: _Imports) -> str | None:
     func = node.func
-    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-        module, name = func.value.id, func.attr
-        if name in LAUNCHERS.get(module, set()):
-            return f"{module}.{name}"
-        if module == "os" and (name.startswith("spawn") or name.startswith("exec")):
-            return f"os.{name}"
-    if isinstance(func, ast.Name) and func.id in {"Popen", "Process", "check_output"}:
-        return func.id
+    name = imports.qualified(func)
+    if name is not None and "." in name:
+        module, _, attr = name.rpartition(".")
+        if _launcher(module, attr):  # `a.f().Process` is named `a.Process`
+            return f"{module.split('.')[0]}.{attr}" if "()" in module else f"{module}.{attr}"
+    if isinstance(func, ast.Attribute) and func.attr in LOOP_LAUNCHES:
+        return f"loop.{func.attr}"
+    if isinstance(func, ast.Name) and func.id not in imports.names and func.id in BARE_LAUNCHES:
+        return func.id  # a name from a star import, or an import the scan cannot see
     return None
 
 
 def violations(source: str) -> list[str]:
     """What the MST-020 scan flags in one module."""
-    found: list[str] = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Attribute) and node.attr in ("fork", "forkpty", "setsid"):
-            if isinstance(node.value, ast.Name) and node.value.id == "os":
-                found.append(f"os.{node.attr}")
+    tree = ast.parse(source)
+    imports = _Imports(tree)
+    found: list[str] = list(imports.flagged)
+    for node in ast.walk(tree):
         if isinstance(node, ast.Name | ast.Attribute):
+            if imports.qualified(node) in DETACHING:  # named at all, called or passed on
+                found.append(str(imports.qualified(node)))
             name = node.id if isinstance(node, ast.Name) else node.attr
             if name == "DETACHED_PROCESS":
                 found.append("DETACHED_PROCESS")
         if isinstance(node, ast.Call):
-            launch = _launch(node)
-            if launch is not None:
+            launch = _launch(node, imports)
+            if launch is not None and launch not in DETACHING:
                 text = ast.unparse(node)
                 worker = any(w in text for w in ("worker", "retrellysrag", "sys.executable"))
                 found.append(f"{launch} of the worker" if worker else f"{launch}")
@@ -776,11 +1026,80 @@ def test_scan_flags_what_mst_020_forbids__MST_020() -> None:
     ]
 
 
-def test_no_daemon_or_detached_process__MST_020() -> None:
-    flagged = {
-        str(path.relative_to(SRC).as_posix()): violations(path.read_text(encoding="utf-8"))
-        for path in sorted(SRC.rglob("*.py"))
+# S1-F4: each form of a launch a module can write, as a planted module -> what must be flagged.
+PLANTED = {
+    "alias_popen.py": (
+        "import subprocess as sp\nimport sys\n"
+        "sp.Popen([sys.executable, '-m', 'retrellysrag.storage.worker'])\n",
+        ["subprocess.Popen of the worker"],
+    ),
+    "from_run.py": (
+        "from subprocess import run\nrun(['retrellys', 'worker'])\n",
+        ["from subprocess import run", "subprocess.run of the worker"],
+    ),
+    "from_alias.py": (
+        "from subprocess import call as c\nc(['x'])\n",
+        ["from subprocess import call", "subprocess.call"],
+    ),
+    "star.py": ("from subprocess import *\nPopen(['x'])\n", ["from subprocess import *", "Popen"]),
+    "os_system.py": ("import os\nos.system('retrellys worker')\n", ["os.system of the worker"]),
+    "os_alias_exec.py": ("import os as o\no.execv('x', ['x'])\n", ["os.execv"]),
+    "from_os_exec.py": (
+        "from os import execlp\nexeclp('x', 'x')\n",
+        ["from os import execlp", "os.execlp"],
+    ),
+    "os_spawn.py": ("import os\nos.spawnlp(os.P_NOWAIT, 'x', 'x')\n", ["os.spawnlp"]),
+    "from_os_spawn.py": (
+        "from os import posix_spawn\nposix_spawn('x', ['x'], {})\n",
+        ["from os import posix_spawn", "os.posix_spawn"],
+    ),
+    "from_os_fork.py": ("from os import fork\nfork()\n", ["from os import fork", "os.fork"]),
+    "asyncio_exec.py": (
+        "import asyncio\nasyncio.create_subprocess_exec('x')\n",
+        ["asyncio.create_subprocess_exec"],
+    ),
+    "asyncio_alias_shell.py": (
+        "import asyncio as aio\naio.create_subprocess_shell('x')\n",
+        ["asyncio.create_subprocess_shell"],
+    ),
+    "from_asyncio.py": (
+        "from asyncio import create_subprocess_exec as cse\ncse('x')\n",
+        ["from asyncio import create_subprocess_exec", "asyncio.create_subprocess_exec"],
+    ),
+    "loop_exec.py": ("loop.subprocess_exec(f, 'x')\n", ["loop.subprocess_exec"]),
+    "mp_context.py": (
+        "import multiprocessing\nmultiprocessing.get_context('spawn').Process(target=f)\n",
+        ["multiprocessing.Process"],
+    ),
+    "mp_from.py": (
+        "from multiprocessing import Process as P\nP(target=f)\n",
+        ["from multiprocessing import Process", "multiprocessing.Process"],
+    ),
+    "pool.py": (
+        "import concurrent.futures as cf\ncf.ProcessPoolExecutor()\n",
+        ["concurrent.futures.ProcessPoolExecutor"],
+    ),
+    "clean.py": ("import os\nos.path.join('a', 'b')\nrun = 1\nrun\n", []),
+}
+
+
+def scan_tree(root: Path) -> dict[str, list[str]]:
+    """The MST-020 scan of every module under `root`: relative path -> what it flags."""
+    return {
+        str(path.relative_to(root).as_posix()): violations(path.read_text(encoding="utf-8"))
+        for path in sorted(root.rglob("*.py"))
     }
+
+
+def test_scan_catches_aliased_and_imported_launches__MST_020(tmp_path: Path) -> None:
+    for name, (source, _) in PLANTED.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    found = scan_tree(tmp_path)
+    assert found == {name: expected for name, (_, expected) in PLANTED.items()}
+
+
+def test_no_daemon_or_detached_process__MST_020() -> None:
+    flagged = scan_tree(SRC)
     assert len(flagged) > 50 and "retrellysrag/storage/worker.py" in flagged  # it scanned
     found = {k: v for k, v in flagged.items() if v and k not in ALLOWED_LAUNCHES}
     assert found == {}

@@ -21,11 +21,17 @@ One tick, for every corpus the loop may serve:
   jobs of an older generation itself (step 6, STO-166, STO-197); its hooks here collect old
   temporary files (STO-279) and run a passive checkpoint.
 * When a job leaves `running` (finish, pause, cancel, requeue), that write is fenced
-  (STO-197). If it fails with a storage error (`STO_DB_BUSY`, `STO_DISK_FULL`) it is kept and
-  retried at the next ticks, before anything new is claimed, so the job never stays `running`
-  under a live holder. A handler whose write hits a full disk pauses its job with
-  `pause_reason = 'disk'` until `resume` (STO-288). A lost lease, by any route, is given up
-  (STO-195).
+  (STO-197). If it fails with a storage error it is kept pending, before anything new is
+  claimed, so the job never stays `running` under a live holder; a yield request is still
+  honoured meanwhile (STO-191). `STO_DB_BUSY` and other transient errors are retried at the
+  next tick. Neither `STO_DISK_FULL` nor `STO_DB_CORRUPT` is retried that way (STO-288): a
+  full disk turns a finish or requeue into a pause with `pause_reason = 'disk'` (until
+  `resume`), and a pause that cannot be written either is tried again after
+  `data.worker.election_poll_s`, then after twice as long each time, up to `DISK_RETRY_MAX_S`;
+  a corrupt database makes the worker give the corpus's lease up without writing to it again
+  and leave that corpus alone until the process restarts (`doctor`, STO-286). A handler whose
+  write hits a full disk pauses its job with `pause_reason = 'disk'` (STO-288). A lost lease,
+  by any route, is given up (STO-195).
 * After a job: `wal_checkpoint(PASSIVE)`. At idle, at release, and when the WAL passes
   `data.sqlite.wal_truncate_bytes`: `wal_checkpoint(TRUNCATE)`, retried at the next tick when a
   reader blocks it (STO-231).
@@ -84,6 +90,7 @@ __all__ = [
 StopReason = Literal["cancel", "pause", "stop", "yield", "preempt", "lease_lost"]
 MIN_TICK_S = 0.05  # [CAL]
 MAX_TICK_S = 1.0  # [CAL]
+DISK_RETRY_MAX_S = 600.0  # [CAL] the longest wait between tries of a pause that met a full disk
 
 
 class JobStopped(Exception):
@@ -223,6 +230,17 @@ class _Leave:
     pause_reason: str | None = None
 
 
+def _disk_pause(job_id: str) -> _Leave:
+    return _Leave(job_id, "finish", "paused", pause_reason="disk")
+
+
+def _disk_pause_replaces(leave: _Leave) -> bool:
+    """A change that met a full disk becomes a disk pause (STO-288) when it would have ended
+    the run (`succeeded`, `failed`) or requeued it: on `resume` the job runs again and skips
+    its committed units. A cancel is never undone, and a pause stays the pause it is."""
+    return leave.op == "requeue" or leave.state in ("succeeded", "failed")
+
+
 @dataclass
 class _Corpus:
     record: CorpusRecord
@@ -236,6 +254,12 @@ class _Corpus:
     pending: _Leave | None = None
     """A job change that failed with a storage error, retried before anything new is claimed."""
     failures: int = 0
+    retry_at: float = 0.0
+    """When the pending change is tried again (monotonic); 0 is the next tick."""
+    retry_delay: float = 0.0
+    """The last wait after a full disk; it doubles at each failure (STO-288)."""
+    halted: bool = False
+    """The corpus database is corrupt: no lease, no write, until the process restarts."""
 
 
 class _Runner:
@@ -290,8 +314,8 @@ class _Runner:
         `running` jobs are requeued in fenced writes, where a pending control takes effect
         (paused ones stay, STO-164); then the WAL is truncated."""
         state = self.corpora.get(token.corpus_uid)
-        if state is None:
-            return
+        if state is None or state.halted:
+            return  # nothing is written to a corrupt corpus (STO-288)
         pending, state.pending = state.pending, None
         try:
             if pending is not None:
@@ -416,8 +440,30 @@ class _Runner:
             code = exc.code if isinstance(exc, RagError) else type(exc).__name__
             log.warning("lost lease not given up: corpus_uid=%s code=%s", token.corpus_uid, code)
 
+    def _halt(self, state: _Corpus, token: LeaseToken | None, job_id: str | None) -> None:
+        """`STO_DB_CORRUPT` (STO-288): not retried. Log once, give the lease up without another
+        write to the corpus, and leave the corpus alone until the process restarts."""
+        state.halted = True
+        state.pending = None
+        state.token = None
+        log.error(
+            "corpus database corrupt, the worker leaves it; run doctor: corpus_uid=%s"
+            " job_id=%s code=STO_DB_CORRUPT",
+            state.record.corpus_uid,
+            job_id,
+        )
+        if token is None:
+            return
+        try:
+            self.lease.release(token)
+        except (RagError, OSError, sqlite3.Error) as exc:
+            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+            log.warning("lease not given back: corpus_uid=%s code=%s", token.corpus_uid, code)
+
     def _step(self, state: _Corpus) -> bool:
         """One tick of one corpus. True when a job ran."""
+        if state.halted:
+            return False
         now = time.monotonic()
         token = state.token
         if token is not None and self.lease.lost(token):
@@ -428,8 +474,13 @@ class _Runner:
                 return False
             token = state.token
             assert token is not None
-        if state.pending is not None and not self._leave(state, token, state.pending):
-            return False  # retried at the next tick; nothing new is claimed meanwhile
+        if state.pending is not None:
+            if now < state.retry_at or not self._leave(state, token, state.pending):
+                # Tried again later; nothing new is claimed meanwhile, but a yield request is
+                # honoured (STO-191): the release hook tries the change once more.
+                if state.token == token and self.lease.yield_requested(token):
+                    self._give_back(state, yielded=True)
+                return False
         if self.lease.yield_requested(token):
             self._give_back(state, yielded=True)
             return False
@@ -487,18 +538,33 @@ class _Runner:
         )
 
     def _leave(self, state: _Corpus, token: LeaseToken, leave: _Leave) -> bool:
-        """Take a job out of `running` (a fenced write, STO-197). A storage error keeps the
-        change pending for the next tick; a lost lease is given up. True when it is written."""
+        """Take a job out of `running` (a fenced write, STO-197). True when it is written. A
+        lost lease is given up. A storage error keeps the change pending: `STO_DB_BUSY` and
+        other transient errors for the next tick; `STO_DISK_FULL` first turns a finish or
+        requeue into a disk pause, tried at once, then backs off; `STO_DB_CORRUPT` is not
+        retried at all (STO-288)."""
         try:
             self._apply(state.queue, token, leave)
         except LeaseLost:
             self._lost(state, token)
             return False
         except RagError as exc:
+            if exc.code == "STO_DB_CORRUPT":
+                self._halt(state, token, leave.job_id)
+                return False
+            if exc.code == "STO_DISK_FULL" and _disk_pause_replaces(leave):
+                return self._leave(state, token, _disk_pause(leave.job_id))
             state.failures += 1
+            if exc.code == "STO_DISK_FULL":
+                delay = 2 * state.retry_delay if state.retry_delay else self.poll_s
+                state.retry_delay = min(delay, DISK_RETRY_MAX_S)
+                state.retry_at = time.monotonic() + state.retry_delay
+            else:
+                state.retry_at = 0.0
             if state.pending is None:
                 log.warning(
-                    "job change failed, retried at the next tick: job_id=%s code=%s",
+                    "job change failed, tried again %s: job_id=%s code=%s",
+                    "later" if exc.code == "STO_DISK_FULL" else "at the next tick",
                     leave.job_id,
                     exc.code,
                 )
@@ -506,8 +572,12 @@ class _Runner:
             return False
         if state.pending is not None:
             log.info("job change written after %d retries: job_id=%s", state.failures, leave.job_id)
+        if leave.pause_reason == "disk":
+            log.warning("job paused, disk full: job_id=%s", leave.job_id)
         state.pending = None
         state.failures = 0
+        state.retry_at = 0.0
+        state.retry_delay = 0.0
         return True
 
     def _run(self, state: _Corpus, token: LeaseToken, job: JobRecord, *, holds_slot: bool) -> None:
@@ -536,8 +606,7 @@ class _Runner:
             reason = "lease_lost"
         except RagError as exc:
             if exc.code == "STO_DISK_FULL":  # paused until `resume` (STO-288)
-                leave = _Leave(job.job_id, "finish", "paused", pause_reason="disk")
-                log.warning("job paused, disk full: job_id=%s", job.job_id)
+                leave = _disk_pause(job.job_id)  # `_leave` logs it
             else:
                 outcome = JobOutcome("failed", None, {}, exc.code)
         except Exception as exc:  # noqa: BLE001 - a handler's failure fails its job only
@@ -588,12 +657,15 @@ class _Runner:
                 try:
                     ran = self._step(state) or ran
                 except RagError as exc:  # a failed step is tried again at the next tick
+                    if exc.code == "STO_DB_CORRUPT":  # but not on a corrupt database (STO-288)
+                        self._halt(state, state.token, None)
+                        continue
                     log.warning(
                         "worker step failed: corpus_uid=%s code=%s",
                         state.record.corpus_uid,
                         exc.code,
                     )
-                if state.pending_truncate:
+                if state.pending_truncate and not state.halted:
                     self._truncate(state)
             if ran:
                 idle_since = time.monotonic()

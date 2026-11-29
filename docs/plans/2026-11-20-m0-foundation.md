@@ -729,10 +729,10 @@ Spec 16 section 3 asks the plan to start with the lock and counter-write tests o
       def finish(self, lease: LeaseToken, job_id: str, state: Literal["succeeded", "failed", "cancelled", "paused"], *,
                  result: dict | None, report: dict, error_code: str | None = None, pause_reason: str | None = None) -> None
       def requeue_orphaned(self, lease: LeaseToken) -> list[str]                      # STO-166; returns jobs moved
-      def record_failure(self, *, kind: Literal["document", "work_item", "artifact"], subject: str, step: str,
+      def record_failure(self, lease: LeaseToken, *, kind: Literal["document", "work_item", "artifact"], subject: str, step: str,
                          error_code: str, message: str, job_id: str, source_id: str | None = None,
                          source_version_id: str | None = None) -> None
-      def resolve_subject(self, kind: str, subject: str) -> None
+      def resolve_subject(self, lease: LeaseToken, kind: str, subject: str) -> None
       def get(self, job_id: str) -> JobRecord; def list(self, *, states: Iterable[JobState] | None = None) -> list[JobRecord]
       def purge_finished(self, older_than: str) -> int
   ```

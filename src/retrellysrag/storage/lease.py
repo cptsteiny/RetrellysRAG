@@ -15,8 +15,8 @@
   write passes only for a token this process holds, at its generation, not found lost. When
   this process's own last heartbeat is older than `lapse_s - heartbeat_s`, measured on the UTC
   wall clock, the verifier first runs the heartbeat update itself and refuses if it matches no
-  row (STO-198). When the last look at the registry row is old, it looks again, and a row whose
-  heartbeat is that old is renewed, never taken as confirmation.
+  row or fails (STO-198). When the last look at the registry row is old, it looks again, and a
+  row whose heartbeat is that old is renewed, never taken as confirmation.
 * `LeaseLost` found by any route (the heartbeat, the verifier, the fence, step 6) gives the
   lease up (STO-195): the lost flag, a warning, the heartbeat stopped, the Release registry
   update (which changes nothing when the row is no longer this process's) and `worker.lock`
@@ -534,7 +534,7 @@ class WorkerLease:
         """STO-053, STO-198: is `token` the lease this process holds, not found lost, with a
         heartbeat younger than the margin? Runs in the writing thread, outside any write
         transaction. A lapsed heartbeat is renewed here first; a renewal that matches no row
-        marks the lease lost. A registry error of the renewal is raised (it wrote nothing)."""
+        marks the lease lost, and so does a renewal that fails with a registry error."""
         uid = getattr(token, "corpus_uid", None)
         held = self._held.get(uid) if isinstance(uid, str) else None
         if held is None or held.lost:
@@ -563,8 +563,22 @@ class WorkerLease:
         return not held.lost
 
     def _renew(self, held: _Held) -> bool:
-        """STO-198: the heartbeat update, run by the writing thread itself."""
-        if self._beat(held):
+        """STO-198: the heartbeat update, run by the writing thread itself. It proceeds only if
+        the update matches its row; an update that matches no row, or that fails (a busy or
+        read-only registry, any other error), could not confirm the lease, so the lease is
+        lost and given up (STO-195) and the write raises `LeaseLost`."""
+        try:
+            renewed = self._beat(held)
+        except (RagError, sqlite3.Error, OSError) as exc:
+            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+            log.warning(
+                "lease renewal failed: corpus_uid=%s generation=%d code=%s",
+                held.token.corpus_uid,
+                held.token.generation,
+                code,
+            )
+            renewed = False
+        if renewed:
             return not held.lost
         self._mark_lost(held)
         return False

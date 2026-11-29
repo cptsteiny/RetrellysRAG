@@ -149,12 +149,11 @@ def test_job_record_fields__MST_090(env: Env) -> None:
     assert job.dead_letter_count == 0
     assert job.priority == 3
     # The count is computed from the dead-letter rows of the job (STO-167).
-    env.queue.record_failure(
-        kind="document", subject="s1", step="parse", error_code="X", message="m", job_id=job.job_id
-    )
-    env.queue.record_failure(
-        kind="document", subject="s2", step="parse", error_code="X", message="m", job_id=job.job_id
-    )
+    for subject in ("s1", "s2"):
+        env.queue.record_failure(
+            env.token(), kind="document", subject=subject, step="parse", error_code="X",
+            message="m", job_id=job.job_id,
+        )  # fmt: skip
     assert env.queue.get(job.job_id).dead_letter_count == 2
 
 
@@ -516,6 +515,7 @@ def test_crash_recovery_requeue_and_loop_limit__STO_166(env: Env) -> None:
 def test_dead_letters_upsert_and_resolve__STO_167(env: Env) -> None:
     def fail(message: str, job_id: str = "job_1") -> None:
         env.queue.record_failure(
+            env.token(),
             kind="document",
             subject="sv_1",
             step="parse",
@@ -540,11 +540,12 @@ def test_dead_letters_upsert_and_resolve__STO_167(env: Env) -> None:
     assert rows[0][4:] == ("job_2", "open")
     # Another step or kind is another row.
     env.queue.record_failure(
-        kind="document", subject="sv_1", step="chunk", error_code="E", message="m", job_id="job_2"
-    )
+        env.token(), kind="document", subject="sv_1", step="chunk", error_code="E", message="m",
+        job_id="job_2",
+    )  # fmt: skip
     assert env.sql("SELECT count(*) FROM dead_letters") == [(2,)]
 
-    env.queue.resolve_subject("document", "sv_1")
+    env.queue.resolve_subject(env.token(), "document", "sv_1")
     assert {s for (s,) in env.sql("SELECT state FROM dead_letters")} == {"resolved"}
     # A failure after the resolution opens the row again, counting from one.
     fail("third")
@@ -555,7 +556,13 @@ def test_dead_letters_upsert_and_resolve__STO_167(env: Env) -> None:
 
 def test_dead_letter_message_is_cut_to_the_limit__STO_167(env: Env) -> None:
     env.queue.record_failure(
-        kind="artifact", subject="a", step="s", error_code="E", message="x" * 1000, job_id="job_1"
+        env.token(),
+        kind="artifact",
+        subject="a",
+        step="s",
+        error_code="E",
+        message="x" * 1000,
+        job_id="job_1",
     )
     ((length,),) = env.sql("SELECT length(message) FROM dead_letters")
     assert length == 300
@@ -635,8 +642,8 @@ def test_final_state_writes_run_report__MST_093(env: Env) -> None:
     job = env.queue.claim_next(env.token())
     assert job is not None
     env.queue.record_failure(
-        kind="document", subject="sv_1", step="parse", error_code="ING_PARSE", message="bad",
-        job_id=job.job_id,
+        env.token(), kind="document", subject="sv_1", step="parse", error_code="ING_PARSE",
+        message="bad", job_id=job.job_id,
     )  # fmt: skip
     env.queue.finish(
         env.token(),
@@ -718,6 +725,12 @@ def test_each_lease_carrying_write_below_the_fence_changes_nothing__STO_197(env:
     env.queue.checkpoint(env.token(1), job.job_id, "u1", {"n": 1}, lambda txn: None)
     env.queue.set_control(job.job_id, "pause")  # a request any process may write
     env.queue.enqueue("k", {}, "free", priority=5)
+    for subject in ("open", "done"):  # dead letters of the holder (STO-167)
+        env.queue.record_failure(
+            env.token(1), kind="document", subject=subject, step="parse", error_code="E",
+            message="m", job_id=job.job_id,
+        )  # fmt: skip
+    env.queue.resolve_subject(env.token(1), "document", "done")
     # A successor's step 6 raised the fence to 2; its recovery has not touched the job here,
     # so only the corpus fence can refuse the old holder.
     env.exec("UPDATE corpus_meta SET value = '2' WHERE key = 'lease_generation'")
@@ -745,6 +758,26 @@ def test_each_lease_carrying_write_below_the_fence_changes_nothing__STO_197(env:
         "pause for disk": finish("paused", pause_reason="disk"),
         "requeue": lambda: env.queue.requeue(stale, job.job_id),
         "content write": content_write,
+        # S1-F1: a late failure must not reopen a resolved row, nor a late success resolve one.
+        "dead letter": lambda: env.queue.record_failure(
+            stale,
+            kind="document",
+            subject="done",
+            step="parse",
+            error_code="E",
+            message="late",
+            job_id=job.job_id,
+        ),
+        "new dead letter": lambda: env.queue.record_failure(
+            stale,
+            kind="document",
+            subject="new",
+            step="parse",
+            error_code="E",
+            message="late",
+            job_id=job.job_id,
+        ),
+        "resolve": lambda: env.queue.resolve_subject(stale, "document", "open"),
     }
     for name, write in writes.items():
         with pytest.raises(LeaseLost):

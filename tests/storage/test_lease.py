@@ -947,3 +947,46 @@ def test_a_stale_row_is_not_confirmation__STO_198(env: Env) -> None:
     _insert_source(store, token, env.uid, "x")
     row = env.row()
     assert row is not None and row["heartbeat_at"] > old  # renewed, not taken as confirmation
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        lambda: make_error("STO_DB_BUSY"),
+        lambda: make_error("STO_REGISTRY_READONLY"),
+        lambda: sqlite3.OperationalError("disk I/O error"),
+    ],
+    ids=["busy", "readonly", "sqlite"],
+)
+def test_a_renewal_that_fails_is_a_lost_lease__STO_198__STO_195(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: object,
+) -> None:
+    store = env.store()
+    queue = SqliteJobQueue(store, env.cfg)
+    lease = env.lease()
+    token = env.acquire(lease)
+    queue.enqueue("t", {}, "free")
+    _stop_heartbeat(lease, env.uid)
+
+    def failing(held: object) -> bool:
+        raise failure()  # type: ignore[operator]
+
+    monkeypatch.setattr(lease, "_beat", failing)
+    jump = datetime.now(UTC) + timedelta(seconds=100)  # past the margin: the write renews first
+    monkeypatch.setattr(lease_module, "_wall_now", lambda: jump)
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    before = env.digest()
+    with pytest.raises(LeaseLost):  # S1-F2: not the registry error itself
+        queue.claim_next(token)
+    with pytest.raises(LeaseLost):
+        _insert_source(store, token, env.uid, "late")
+    assert env.digest() == before  # nothing written
+    assert lease.lost(token) is True
+    # Given up the usual way (STO-195): the Release update ran and `worker.lock` is free.
+    row = env.row()
+    assert row is not None and row["holder_id"] is None
+    assert env.lock_held_here() is False
+    assert [r for r in caplog.records if "renewal failed" in r.getMessage()]

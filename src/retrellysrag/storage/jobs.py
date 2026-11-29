@@ -1,8 +1,9 @@
 """The job queue of one corpus: jobs, checkpoints, dead letters, run reports (spec 02, section 12).
 
 * Enqueue and control need no lease (STO-053, STO-160, STO-164).
-* Every write the runner makes is a lease-carrying write (`write(lease=...)` of the corpus
-  store): the lease check, then the corpus fence inside the transaction (STO-197). A runner's
+* Every write the runner makes, dead letters included, is a lease-carrying write
+  (`write(lease=...)` of the corpus store): the lease check, then the corpus fence inside the
+  transaction (STO-197). A runner's
   write to a job also checks `state = 'running' AND lease_generation = ?` (STO-162). Either
   refusal raises `LeaseLost`, so a holder that was taken over writes nothing (STO-195).
 * `requeue_orphaned` is the transaction of acquire step 6: it raises the fence to the new
@@ -700,6 +701,7 @@ class SqliteJobQueue:
 
     def record_failure(
         self,
+        lease: LeaseToken,
         *,
         kind: Literal["document", "work_item", "artifact"],
         subject: str,
@@ -713,9 +715,13 @@ class SqliteJobQueue:
         """STO-167: a repeat failure of the same (`kind`, `subject`, `step`) updates the row
         (`attempts`, `message`, `last_seen_at`, `job_id`) instead of adding one. A resolved row
         opens again counting from one; a dismissed row stays dismissed. `message` is cut to 300
-        characters and must hold no document text (MST-100)."""
+        characters and must hold no document text (MST-100). A lease-carrying write of the
+        holder (STO-053, STO-197): a generation that is not the corpus fence's raises
+        `LeaseLost` and writes nothing, so a holder that was taken over cannot reopen a row its
+        successor resolved."""
+        self._check_token(lease)
         now = utc_now()
-        with self._store.write(name="job.dead_letter") as txn:
+        with self._store.write(name="job.dead_letter", lease=lease, content=True) as txn:
             txn.execute(
                 "INSERT INTO dead_letters (kind, subject, source_id, source_version_id, step,"
                 " error_code, message, attempts, job_id, first_seen_at, last_seen_at, state)"
@@ -743,9 +749,11 @@ class SqliteJobQueue:
                 ),
             )
 
-    def resolve_subject(self, kind: str, subject: str) -> None:
-        """A later success for the subject sets its open rows `resolved` (STO-167)."""
-        with self._store.write(name="job.resolve") as txn:
+    def resolve_subject(self, lease: LeaseToken, kind: str, subject: str) -> None:
+        """A later success for the subject sets its open rows `resolved` (STO-167). A
+        lease-carrying write of the holder, fenced like `record_failure` (STO-197)."""
+        self._check_token(lease)
+        with self._store.write(name="job.resolve", lease=lease, content=True) as txn:
             txn.execute(
                 "UPDATE dead_letters SET state = 'resolved'"
                 " WHERE kind = ? AND subject = ? AND state = 'open'",

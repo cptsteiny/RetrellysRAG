@@ -139,6 +139,7 @@ class JobQueueContract:
         assert job is not None
         for _ in range(2):
             queue.record_failure(
+                lease_token,
                 kind="document",
                 subject="file:a",
                 step="parse",
@@ -147,7 +148,44 @@ class JobQueueContract:
                 job_id=job.job_id,
             )
         assert queue.get(job.job_id).dead_letter_count == 1
-        queue.resolve_subject("document", "file:a")
+        queue.resolve_subject(lease_token, "document", "file:a")
+
+    def test_a_stale_holder_records_and_resolves_no_failure__STO_197(
+        self, queue, lease_token
+    ) -> None:  # type: ignore[no-untyped-def]
+        from retrellysrag.storage.corpus import LeaseLost
+
+        _hold(queue, lease_token)
+        queue.enqueue("noop", {}, "free")
+        job = queue.claim_next(lease_token)
+        assert job is not None
+
+        def fail(token: LeaseToken, subject: str) -> None:
+            queue.record_failure(
+                token,
+                kind="document",
+                subject=subject,
+                step="parse",
+                error_code="X",
+                message="m",
+                job_id=job.job_id,
+            )
+
+        fail(lease_token, "file:open")
+        fail(lease_token, "file:done")
+        queue.resolve_subject(lease_token, "document", "file:done")
+        newer = LeaseToken(lease_token.corpus_uid, "wk_new", lease_token.generation + 1)
+        assert queue.requeue_orphaned(newer) == [job.job_id]  # a successor's step 6
+        with pytest.raises(LeaseLost):
+            fail(lease_token, "file:done")  # would reopen a resolved row
+        with pytest.raises(LeaseLost):
+            fail(lease_token, "file:new")
+        with pytest.raises(LeaseLost):
+            queue.resolve_subject(lease_token, "document", "file:open")
+        assert queue.get(job.job_id).dead_letter_count == 2  # no row added
+        fail(newer, "file:new")  # the successor's writes pass
+        queue.resolve_subject(newer, "document", "file:open")
+        assert queue.get(job.job_id).dead_letter_count == 3
 
     def test_purge_finished_returns_a_count__STO_168(self, queue, lease_token) -> None:  # type: ignore[no-untyped-def]
         _hold(queue, lease_token)

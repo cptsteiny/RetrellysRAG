@@ -214,6 +214,7 @@ class JobQueue(Protocol):
 
     def record_failure(
         self,
+        lease: LeaseToken,
         *,
         kind: Literal["document", "work_item", "artifact"],
         subject: str,
@@ -225,7 +226,7 @@ class JobQueue(Protocol):
         source_version_id: str | None = None,
     ) -> None: ...
 
-    def resolve_subject(self, kind: str, subject: str) -> None: ...
+    def resolve_subject(self, lease: LeaseToken, kind: str, subject: str) -> None: ...
 
     def purge_finished(self, older_than: str) -> int: ...
 
