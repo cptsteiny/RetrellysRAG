@@ -146,6 +146,10 @@ def test_check_data_home__STO_280(data_home: Path) -> None:
     assert _finding(report, "corpus_uid_mismatch").examples == ("swapped",)
     assert _finding(report, "unregistered_directory").examples == ("corpora/stray",)
     assert _finding(report, "leftover_tmp").examples == ("backups/registry.db.tmp",)
+    # Spec 02 STO-279/STO-280 (reconciliation R-12): orphan collection does not clean `backups/`
+    # or `migrations-backup/`; the next migration does. The advice must not claim otherwise.
+    advice = _finding(report, "leftover_tmp").hint
+    assert "migration" in advice and "tmp/" in advice, advice
     assert stray.is_dir() and (stray / "keep.txt").exists()  # never deleted (STO-017)
     assert leftover.exists()  # reported, not removed by a check
 

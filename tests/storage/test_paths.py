@@ -23,6 +23,7 @@ from retrellysrag.storage.paths import (
     KNOWN_LOCAL_FS,
     NETWORK_FS_MARKERS,
     SYNC_FOLDER_NAMES,
+    SYNC_FOLDER_PREFIXES,
     PathCheck,
     cache_dir,
     check_path,
@@ -104,7 +105,7 @@ def test_remote_drive_refused_on_windows__STO_013(
     assert check_path(tmp_path, allow_unsafe=False, platform="linux").ok
 
 
-@pytest.mark.parametrize("folder", sorted(SYNC_FOLDER_NAMES))
+@pytest.mark.parametrize("folder", sorted(SYNC_FOLDER_NAMES | set(SYNC_FOLDER_PREFIXES)))
 def test_sync_folder_component_refused__STO_013(
     folder: str, tmp_path: Path, local_fs: None
 ) -> None:
@@ -116,14 +117,30 @@ def test_sync_folder_component_refused__STO_013(
 
 
 def test_sync_folder_names_match_spec__STO_013() -> None:
-    assert SYNC_FOLDER_NAMES == {
-        "OneDrive",
-        "Dropbox",
-        "Google Drive",
-        "iCloudDrive",
-        "Mobile Documents",
-        "Box",
-    }
+    # STO-013: a component that starts with these is refused ...
+    assert SYNC_FOLDER_PREFIXES == ("OneDrive", "Dropbox", "Google Drive")
+    # ... and a component that equals one of these.
+    assert SYNC_FOLDER_NAMES == {"iCloudDrive", "Mobile Documents", "Box", "Box Sync"}
+
+
+@pytest.mark.parametrize(
+    ("component", "refused"),
+    [
+        ("OneDrive - Example Org", True),  # business OneDrive folders carry a suffix
+        ("onedrive", True),  # compared without regard to case
+        ("Dropbox (Personal)", True),
+        ("Google Drive Stream", True),
+        ("Box Sync", True),
+        ("box", True),
+        ("Boxes", False),  # equality, not prefix, for Box
+        ("MyDropbox", False),  # a prefix rule, not a substring rule
+    ],
+)
+def test_sync_folder_prefix_and_equality_rules__STO_013(
+    component: str, refused: bool, tmp_path: Path, local_fs: None
+) -> None:
+    result = check_path(tmp_path / component / "corpus", allow_unsafe=False)
+    assert (result.error_code == "STO_PATH_SYNCED") is refused, component
 
 
 def test_symlink_into_sync_folder_is_resolved_first__STO_013(

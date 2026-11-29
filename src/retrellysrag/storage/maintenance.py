@@ -47,6 +47,11 @@ INFO_FINDINGS = frozenset({"databases"})  # facts, not damage: they do not make 
 _HASH = re.compile(r"[0-9a-f]{64}")
 _RESTORE = "Restore the corpus from a snapshot (spec 13); a check never repairs a base table."
 _COLLECT = "A later orphan collection (STO-282) removes it."
+_LEFTOVER_TMP = (
+    "Orphan collection removes old files under tmp/ and vectors/ (STO-279); the next migration"
+    " removes those in backups/ and migrations-backup/ (STO-253); others can be deleted by hand"
+    " while no RetrellysRAG process runs."
+)
 
 _unlink_real = os.unlink
 
@@ -260,7 +265,7 @@ class Maintenance:
                 if entry.is_dir() and not any(_same_path(r.path, entry) for r in records):
                     found.add("unregistered_directory", self._label(entry))
         for path, record in self._leftover_tmp(records):
-            found.add("leftover_tmp", self._label(path, record), _COLLECT)
+            found.add("leftover_tmp", self._label(path, record), _LEFTOVER_TMP)
         self._inspect(found, databases)
         return found.report("data_home")
 

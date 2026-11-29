@@ -28,9 +28,14 @@ KNOWN_LOCAL_FS: frozenset[str] = frozenset(
 NETWORK_FS_MARKERS: tuple[str, ...] = ("nfs", "cifs", "smbfs", "afpfs", "webdav", "sshfs", "9p")
 """A type name containing one of these, or "fuse", is a network file system (STO-013)."""
 
+SYNC_FOLDER_PREFIXES: tuple[str, ...] = ("OneDrive", "Dropbox", "Google Drive")
+"""A path component that starts with one of these is a cloud-sync folder (STO-013), so that
+`OneDrive - <organisation>` is caught."""
+
 SYNC_FOLDER_NAMES: frozenset[str] = frozenset(
-    {"OneDrive", "Dropbox", "Google Drive", "iCloudDrive", "Mobile Documents", "Box"}
+    {"iCloudDrive", "Mobile Documents", "Box", "Box Sync"}
 )
+"""A path component equal to one of these is a cloud-sync folder (STO-013); `Boxes` is not."""
 
 _SF_DATALESS = 0x40000000
 _HEURISTIC = " This check is a heuristic and can be wrong."
@@ -166,8 +171,10 @@ def check_path(
     maybe_synced = False
     if not allow_unsafe:
         folded = {n.casefold() for n in SYNC_FOLDER_NAMES}
-        if any(part.casefold() in folded for part in resolved.parts):
-            return PathCheck(False, "STO_PATH_SYNCED", (), name)
+        prefixes = tuple(p.casefold() for p in SYNC_FOLDER_PREFIXES)
+        for part in (p.casefold() for p in resolved.parts):
+            if part in folded or part.startswith(prefixes):
+                return PathCheck(False, "STO_PATH_SYNCED", (), name)
         if plat == "darwin":
             home_dir = (home if home is not None else Path.home()).resolve()
             for sub in ("CloudStorage", "Mobile Documents"):
