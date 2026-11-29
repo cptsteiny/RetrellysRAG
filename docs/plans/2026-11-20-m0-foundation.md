@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Status | approved by the owner, 2026-11-20 |
+| Status | approved by the owner, 2026-11-20; **complete**, 2026-11-29 (commit 3eee113). Kept as the approved record: counts and text below are as approved, except the requirement map, which was kept current. As built: 222 IDs (STO-197 to STO-199 added by the M0 review). Outcomes: `docs/plans/reviews/m0-audit.md`; lessons and carry-forward: `docs/plans/m0-lessons.md` |
 | Milestone | M0 - Foundation (spec 16 section 3) |
 | Written | 2026-11-20 |
 | Requirement IDs | 219 (spec 16 section 11, rows placed in M0; STO-235 added by D-102) |

@@ -12,7 +12,8 @@ deviation and every assumption in your report.
 
 ## Before you start
 
-1. Read `CLAUDE.md` and the rules that apply to the files you will touch.
+1. Read `CLAUDE.md`, the rules that apply to the files you will touch (for tests,
+   `.claude/rules/testing.md`), and `docs/plans/m0-lessons.md`.
 2. Read the plan file and find your task. Read the requirement IDs it cites and
    look each one up in `docs/specs/`.
 3. Read the master spec sections the task depends on (identifiers, protocols,
@@ -25,11 +26,25 @@ report that. Do not guess and do not redesign.
 
 1. **Test first.** Write the failing test or tests for the task. Each test names
    the requirement ID it verifies. Run them and confirm they fail for the right
-   reason.
+   reason. Keep that red run's output: the report quotes it (the failing test
+   names and the assertion or error), so a reviewer can see the test was written
+   first. A test added for code that already exists must be shown to fail on the
+   code before the change: check out the previous commit in a scratch worktree
+   (`git worktree add --detach <scratch dir> HEAD`), copy the new test in, run it
+   there with a time limit, then `git worktree remove --force <scratch dir>`.
 2. Write the smallest code that makes the tests pass.
-3. Run the task's tests, then the whole suite, then `uv run ruff check` and
-   `uv run ruff format`.
-4. Stay inside the task. Do not refactor unrelated code or add features the task
+3. Run the task's tests, then `uv run ruff check` and `uv run ruff format` on your
+   files. Run the whole suite when you are the only agent in the tree; when other
+   agents work in parallel, run your own test directories and say so in the report
+   (the coordinator runs the whole suite before each commit). A failure in a file
+   you did not touch is reported, not fixed.
+4. Never hide an exit code: do not pipe a test or lint command into `tail` or
+   `grep` without also printing its status (`...; echo "exit $?"`). Give any run
+   that could hang a time limit (`timeout 600 uv run pytest ...`).
+5. Where the task adds a boundary that catches errors (a worker step, a tool, a
+   job handler, a hook), write down which error means retry, pause, fail or halt,
+   and test each class. M0's worst defects were errors mapped to the wrong class.
+6. Stay inside the task. Do not refactor unrelated code or add features the task
    does not ask for.
 
 ## Constraints
@@ -48,7 +63,9 @@ report that. Do not guess and do not redesign.
 
 ## Report
 
-Reply with: the task identifier; files created or changed; requirement IDs now
-covered by passing tests; the exact test and lint commands you ran and their
-results; anything you could not complete and why. State failures plainly. Do not
+Write the report to `docs/plans/reports/<milestone>-task-<NN>.md` (or the name the
+dispatching prompt gives), and reply with a short summary of it. The report holds:
+the task identifier; files created or changed; requirement IDs now covered by
+passing tests; the red run of step 1; the exact test and lint commands you ran and
+their results; deviations and assumptions, each with the spec text it reads; anything you could not complete and why. State failures plainly. Do not
 describe work as done unless the tests pass.

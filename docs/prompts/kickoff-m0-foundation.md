@@ -1,5 +1,7 @@
 # Kickoff: implement milestone M0 (Foundation)
 
+> **Closed.** M0 is complete (2026-11-29, commit 3eee113) and reconciled. Lessons and the carry-forward list: `docs/plans/m0-lessons.md`. The next kickoff is `docs/prompts/kickoff-m1-tier1-end-to-end.md`.
+
 Use this prompt to start a new session. The specification is approved (17 files),
 and the M0 plan was approved by the owner on 2026-11-20 together with decisions
 D-101 and D-102. This session, and the ones after it, implement the plan task by

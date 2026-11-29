@@ -79,6 +79,7 @@ Current status: check `docs/specs/README.md` for spec status and
 | `researcher` | Sourced web research written to `docs/research/`. |
 | `implementer` | One task from an approved plan, test first; also review fixes. |
 | `code-reviewer` | Adversarial review of one review unit; findings to `docs/plans/reviews/`. |
+| `plan-reviewer` | Checking a plan or phase plan against the specs, the roadmap map and the decision log before it is approved. |
 
 ## Commands
 
@@ -88,6 +89,7 @@ These apply once the project skeleton exists (milestone M0).
 |---|---|
 | Install dependencies | `uv sync` |
 | Run tests | `uv run pytest` |
+| Run tests on Python 3.12 | `uv run --isolated --python 3.12 pytest` (keeps `.venv` on 3.13) |
 | Run one test | `uv run pytest tests/path/test_file.py::test_name` |
 | Lint | `uv run ruff check` |
 | Format | `uv run ruff format` |

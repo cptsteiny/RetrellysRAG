@@ -28,22 +28,48 @@ prompt written, implementation. Do not skip a step.
 ## 3. Write the implementation plan
 
 1. Use the `superpowers:writing-plans` skill if it is available.
-2. Save the plan as `docs/plans/YYYY-MM-DD-m<N>-<slug>.md`.
-3. The plan must:
-   - list every requirement ID the milestone delivers, and for each one name the
-     task that implements it and the test that verifies it;
-   - break the work into tasks small enough for one sub-agent each;
+2. **Size it.** Count the milestone's requirements with
+   `uv run python tools/trace_check.py --milestone M<N> --report-only`. A milestone
+   of more than about 300 is planned in phases (owner, 2026-11-29): first a phase
+   map `docs/plans/YYYY-MM-DD-m<N>-phases.md` that gives every requirement of the
+   milestone to exactly one phase, in dependency order, then one plan per phase,
+   `docs/plans/YYYY-MM-DD-m<N>-p<K>-<slug>.md`. Plan phase K+1 while phase K is
+   implemented.
+3. Otherwise save one plan as `docs/plans/YYYY-MM-DD-m<N>-<slug>.md`.
+4. Every plan (or phase plan) must:
+   - list every requirement ID it delivers, and for each one name the task that
+     implements it and the test that verifies it (one task number per row);
+   - check placement clause by clause: a clause that needs later work is marked
+     `parts` in spec 16 with its milestone, not left inside a whole-range row;
+   - break the work into tasks small enough for one sub-agent each, and group the
+     tasks into **waves** of at most four that can run in parallel: tasks in a wave
+     touch disjoint files and depend only on earlier waves;
+   - name each task's suggested model and effort (Opus at high effort for
+     concurrency, crash safety, security and public interfaces; Sonnet for clear,
+     contained work; Haiku for mechanical edits);
    - put the test before the code in every task;
-   - name every new dependency with its license;
+   - state, for every boundary that catches errors, which error means retry,
+     pause, fail or halt;
+   - name every new dependency with its licence and its register entry (the
+     release-history review comes before the dependency is added, SEC-302);
+   - mark every download, benchmark, install outside uv, public-repository change
+     and release step "ask the owner first";
+   - carry the items of the previous milestone's lessons file that belong to it;
    - group the tasks into **review units** (one task, or a set of connected
      tasks that share an interface or a risk), each with the focus its review
      should press hardest (concurrency, safety, platform, spec conformance);
-   - end with the checks that prove the milestone is complete.
-4. Ask the user to review and approve the plan.
+   - end with the checks that prove the milestone (or phase) complete.
+5. Dispatch the `plan-reviewer` agent on the plan, fix its must-fix findings, and
+   record the review file.
+6. Approval: the owner approves a single plan, and the phase map with the first
+   phase plan. A later phase plan is approved by the coordinator once its plan
+   review has no must-fix finding left and it stays inside the approved specs and
+   decisions; tell the owner, who can stop it (decision log, working agreements).
 
 ## 4. Write the kickoff prompt
 
-Save `docs/prompts/kickoff-m<N>-<slug>.md`. It must let a fresh session start
+Save `docs/prompts/kickoff-m<N>-<slug>.md` (for a phased milestone, one kickoff for
+the milestone that is updated as phases complete). It must let a fresh session start
 cold: what the milestone delivers, the plan file to follow, the spec files to
 read, the rules in `CLAUDE.md` that bite hardest, how to dispatch tasks (the
 `implementer` agent, at most four in flight where dependencies allow), the review
@@ -55,7 +81,8 @@ table has one row per task, one per review, and a "Deferred findings" list.
 1. Work through the plan task by task. Dispatch the `implementer` agent for each
    task, or implement directly for small ones. Choose each agent's model and
    effort to fit the task.
-2. After each task: run the full test suite and lint, then commit locally.
+2. After each task (or each wave of parallel tasks): run the full test suite and lint
+   yourself, then commit each task's files locally with its own message.
 3. **Review each unit before the next connected unit starts.** When every task of
    a review unit is committed, dispatch the `code-reviewer` agent on it. Choose its
    model and effort to fit the review (Opus at high effort for concurrency, crash

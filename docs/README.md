@@ -28,7 +28,7 @@ docs/
 │   ├── 14-evaluation-and-telemetry.md
 │   ├── 15-security-and-privacy.md
 │   └── 16-roadmap.md
-├── plans/                     how to build it (one implementation plan per milestone)
+├── plans/                     how to build it (a plan per milestone, or a phase map and phase plans)
 ├── prompts/                   kickoff prompts for sessions and sub-agents
 ├── research/                  research reports (inputs to the specs)
 ├── decisions/
@@ -71,6 +71,9 @@ the entry it supersedes. Specs must agree with the log.
 |---|---|---|
 | Spec | `NN-topic.md` | `03-ingestion.md` |
 | Plan | `YYYY-MM-DD-m<N>-<slug>.md` | `2026-12-01-m1-hybrid-foundation.md` |
+| Phase map of a large milestone | `YYYY-MM-DD-m<N>-phases.md` | `2026-12-01-m1-phases.md` |
+| Phase plan | `YYYY-MM-DD-m<N>-p<K>-<slug>.md` | `2026-12-01-m1-p1-storage-core.md` |
+| Milestone lessons and carry-forward | `m<N>-lessons.md` (in `plans/`) | `m0-lessons.md` |
 | Kickoff prompt | `kickoff-m<N>-<slug>.md` | `kickoff-m1-hybrid-foundation.md` |
 | Standing sub-agent prompt | `agent-<purpose>.md` | `agent-spec-reviewer.md` |
 | Research report | `NN-topic.md` | `01-rag-algorithms.md` |

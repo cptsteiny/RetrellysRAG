@@ -53,6 +53,13 @@ specs or the plan. Do not commit. Never run `git stash`, `git checkout -- <path>
 `git reset` or `git clean`: other agents may have uncommitted work in the tree. To see
 older code, use `git show <rev>:<path>`.
 
+To prove a new test is meaningful, run it against the code before the change in a
+scratch worktree (`git worktree add --detach <scratch dir> <rev>`, copy the test in,
+run with a time limit, `git worktree remove --force <scratch dir>`); a test that also
+passes there proves nothing. Look hard at every boundary that catches errors: an
+error mapped to the wrong class (retry, pause, fail, halt) was M0's most common
+defect. Read `.claude/rules/testing.md` and `docs/plans/m0-lessons.md` first.
+
 Report a suspicion you could not confirm as `unverified`, with what would settle
 it. Do not pad the list: no style preferences, no findings without a failure
 scenario.
