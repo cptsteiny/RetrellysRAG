@@ -144,7 +144,11 @@ def test_licence_scan_main_exit_codes__SEC_301(capsys):
     assert licence_scan.main([]) == 0
     out = capsys.readouterr().out
     assert "licence scan: 0 failures" in out
-    assert "not installed on this system" in out  # lock packages other systems install (pywin32)
+    # A lock package no CI system installs is listed with its review (SEC-301, strict list).
+    assert "installed by no CI system" in out
+    if sys.platform != "win32":
+        # Lock packages another CI system installs (pywin32) are named; Windows installs all.
+        assert "not installed on this system" in out
 
 
 def test_licence_source_order__SEC_301():

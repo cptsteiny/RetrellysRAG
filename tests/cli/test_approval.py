@@ -505,12 +505,21 @@ def test_no_device_and_screen_not_on_answer_terminal_records_pending__SEC_194__P
     assert not _done_file(data_home, "t9").exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pseudo-terminals")
 def test_no_device_and_screen_on_another_terminal_does_not_ask__SEC_194__PLG_313(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Standard input and standard error are both terminals, but different ones.
     monkeypatch.setattr("retrellysrag.cli.terminal._open_device", lambda: None)
+    if sys.platform == "win32":
+        # Windows gives a process one console, so two console streams are the same terminal
+        # and standard error can carry the screen; a stream that is not a console cannot
+        # (the NUL case is test_null_device_is_not_a_terminal__PLG_313__SEC_197 above).
+        stderr = _Stream(tty=True)
+        assert TerminalConfirmer(_Stream(tty=True), _Stream(tty=True), stderr).available()
+        assert not TerminalConfirmer(
+            _Stream(tty=True), _Stream(tty=True), _Stream(tty=False)
+        ).available()
+        return
+    # POSIX: standard input and standard error are both terminals, but different ones.
     fds = [*os.openpty(), *os.openpty()]
     try:
         with (
