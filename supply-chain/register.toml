@@ -1,82 +1,118 @@
-# Review register (SEC-302): one entry per direct dependency of pyproject.toml, runtime and dev.
-# tools/supply_chain/register_check.py fails when a direct dependency has no entry.
+# Review register (SEC-302): one entry per direct dependency of pyproject.toml, runtime and dev,
+# and one per package SEC-302 names (cryptography, keyring, tomlkit, lxml) before it is a
+# dependency. tools/supply_chain/register_check.py fails when an entry is missing or incomplete,
+# or when any entry's release history has not been read.
 #
 # size_bytes: the wheel for CPython 3.13 on macOS arm64 as named in uv.lock (the pure-Python
 #   wheel where there is one; for pywinpty, which installs on Windows only, the win_amd64 wheel).
+#   A `planned = true` entry (named by SEC-302, not yet a direct dependency) may leave it out.
 # release_history_checked: true only after the project's release history was read for signs of
-#   a compromised release. false means that review has not been done; the lock-time cutoff of
-#   SEC-303 (7 days) is the only control until then. The owner reviews each false entry before
-#   the M1 plan is approved (SEC-302).
+#   a compromised, hijacked or malicious release. Evidence for every entry below:
+#   docs/research/supply-chain/2026-11-register-release-history.md (2026-11-29). A new
+#   dependency gets the same review before it is added.
 # runs_code_at_install: false for every wheel; the install is wheels-only (SEC-300).
+# The build backend (`uv_build`) is not listed: it builds the project's own wheel and is not
+#   installed with it, so it is not a dependency in SEC-302's sense.
 
 [mcp]
 licence = "MIT"
 maintainer = "Model Context Protocol project (LF Projects, LLC)"
-release_history_checked = false
+release_history_checked = true
 runs_code_at_install = false
 size_bytes = 368664
-reviewed = 2026-11-20
+reviewed = 2026-11-29
 
 [filelock]
 licence = "MIT"
 maintainer = "tox-dev organisation"
-release_history_checked = false
+release_history_checked = true
 runs_code_at_install = false
 size_bytes = 218040
-reviewed = 2026-11-20
+reviewed = 2026-11-29
 
 [psutil]
 licence = "BSD-3-Clause"
-maintainer = "psutil project"
-release_history_checked = false
+maintainer = "psutil project (one individual maintainer)"
+release_history_checked = true
 runs_code_at_install = false
 size_bytes = 129859
-reviewed = 2026-11-20
+reviewed = 2026-11-29
 
 [tomlkit]
 licence = "MIT"
 maintainer = "python-poetry organisation"
-release_history_checked = false
+release_history_checked = true
 runs_code_at_install = false
 size_bytes = 52225
-reviewed = 2026-11-20
+reviewed = 2026-11-29
 
 [pytest]
 licence = "MIT"
 maintainer = "pytest-dev organisation"
-release_history_checked = false
+release_history_checked = true
 runs_code_at_install = false
 size_bytes = 411776
-reviewed = 2026-11-20
+reviewed = 2026-11-29
 
 [pytest-timeout]
 licence = "MIT"
 maintainer = "pytest-dev organisation"
-release_history_checked = false
+release_history_checked = true
 runs_code_at_install = false
 size_bytes = 14382
-reviewed = 2026-11-20
+reviewed = 2026-11-29
 
 [jsonschema]
 licence = "MIT"
 maintainer = "python-jsonschema organisation"
-release_history_checked = false
+release_history_checked = true
 runs_code_at_install = false
 size_bytes = 90630
-reviewed = 2026-11-20
+reviewed = 2026-11-29
 
 [ruff]
 licence = "MIT"
 maintainer = "Astral Software Inc."
-release_history_checked = false
+release_history_checked = true
 runs_code_at_install = false
 size_bytes = 9504737
-reviewed = 2026-11-20
+reviewed = 2026-11-29
 
 [pywinpty]
 licence = "MIT"
-maintainer = "spyder-ide organisation"
-release_history_checked = false
+maintainer = "pywinpty project (one individual PyPI owner; repository under the spyder-ide organisation)"
+release_history_checked = true
 runs_code_at_install = false
 size_bytes = 2107365
-reviewed = 2026-11-20
+reviewed = 2026-11-29
+
+# Packages SEC-302 names that are not yet direct dependencies (planned).
+
+[cryptography]
+licence = "Apache-2.0 OR BSD-3-Clause"
+maintainer = "Python Cryptographic Authority (PyCA)"
+release_history_checked = true
+runs_code_at_install = false
+planned = true
+size_bytes = 3914904
+reviewed = 2026-11-29
+note = "Already in uv.lock as a transitive dependency (50.0.2). Wheels bundle OpenSSL (Apache-2.0); the bundled version and the Rust crates' licences were not verified."
+
+[keyring]
+licence = "MIT"
+maintainer = "keyring project (one individual maintainer)"
+release_history_checked = true
+runs_code_at_install = false
+planned = true
+reviewed = 2026-11-29
+note = "MIT read from pyproject.toml (no LICENSE file in the repository). Its own dependencies' licences are read by the licence scan when it is added."
+
+[lxml]
+licence = "BSD-3-Clause"
+maintainer = "lxml project"
+release_history_checked = true
+runs_code_at_install = false
+planned = true
+reviewed = 2026-11-29
+note = "Owner decision before it becomes a dependency: its binary wheels bundle libiconv under LGPL-2.1 (lxml LICENSES.txt), besides libxml2 and libxslt (MIT) and zlib. Four advisories were published on 2026-11-27; the advisory audit checks the locked version when it is added."
+

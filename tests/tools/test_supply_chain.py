@@ -793,9 +793,9 @@ def test_licence_scan_locked_names_cover_both_locks__SEC_301():
     assert licence_scan.main([]) == 0
 
 
-def test_register_prints_each_unreviewed_release_history__SEC_302(tmp_path, capsys):
-    # R4-F12: `release_history_checked = false` keeps CI green (the owner review is owed before
-    # the M1 plan) but is never silent: every such entry is printed.
+def test_register_fails_on_an_unreviewed_release_history__SEC_302(tmp_path, capsys):
+    # R4-F12: every entry's release history is read before the M1 plan (done 2026-11-29); from
+    # then on `release_history_checked = false` is a problem, so a new dependency needs a review.
     register = tmp_path / "register.toml"
     register.write_text(
         (FIXTURES / "register_small.toml").read_text(encoding="utf-8")
@@ -807,21 +807,56 @@ def test_register_prints_each_unreviewed_release_history__SEC_302(tmp_path, caps
         ["--pyproject", str(FIXTURES / "pyproject_two_deps.toml"), "--register", str(register)]
     )
     out = capsys.readouterr().out
-    registered = tomllib.loads(register.read_text(encoding="utf-8"))
-    unreviewed = sorted(n for n, e in registered.items() if not e["release_history_checked"])
-    assert unreviewed, "the fixture must hold an entry that is not reviewed"
-    for name in unreviewed:
-        assert f"unreviewed release history: {name}" in out
-    assert f"{len(unreviewed)} release histories not yet reviewed" in out
-    assert code == 0
+    assert "unreviewed release history: foo" in out
+    assert code == 1
 
 
-def test_register_on_the_repository_lists_unreviewed_entries__SEC_302(capsys):
+def test_register_on_the_repository_is_fully_reviewed__SEC_302(capsys):
     assert register_check.main([]) == 0
     out = capsys.readouterr().out
+    assert "unreviewed release history" not in out
     registered = tomllib.loads(
         (REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8")
     )
-    for name, entry in registered.items():
-        line = f"unreviewed release history: {name}"
-        assert (line in out) is (not entry["release_history_checked"]), name
+    assert all(entry["release_history_checked"] is True for entry in registered.values())
+
+
+def test_register_holds_the_packages_sec_302_names__SEC_302(tmp_path, capsys):
+    # R3-F7: SEC-302 names cryptography, keyring, tomlkit and lxml; each needs an entry, even
+    # before it is a direct dependency (then `planned = true` and no size yet).
+    registered = tomllib.loads(
+        (REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8")
+    )
+    for name in ("cryptography", "keyring", "tomlkit", "lxml"):
+        assert name in registered, name
+    register = tmp_path / "register.toml"
+    register.write_text((FIXTURES / "register_small.toml").read_text(encoding="utf-8"))
+    code = register_check.main(
+        ["--pyproject", str(FIXTURES / "pyproject_two_deps.toml"), "--register", str(register)]
+    )
+    out = capsys.readouterr().out
+    assert code == 1
+    for name in ("cryptography", "keyring", "tomlkit", "lxml"):
+        assert f"missing named entry: {name}" in out
+
+
+def test_register_planned_entry_needs_no_size_until_it_is_a_dependency__SEC_302(tmp_path, capsys):
+    named = "".join(
+        f'\n[{n}]\nlicence = "MIT"\nmaintainer = "Example"\nrelease_history_checked = true\n'
+        f"runs_code_at_install = false\nplanned = true\nreviewed = 2026-11-29\n"
+        for n in ("cryptography", "keyring", "tomlkit", "lxml")
+    )
+    register = tmp_path / "register.toml"
+    base = (FIXTURES / "register_small.toml").read_text(encoding="utf-8")
+    foo = (
+        '\n[foo]\nlicence = "MIT"\nmaintainer = "Example"\nrelease_history_checked = true\n'
+        "runs_code_at_install = false\nsize_bytes = 1\nreviewed = 2026-11-20\n"
+    )
+    register.write_text(base + foo + named, encoding="utf-8")
+    args = ["--pyproject", str(FIXTURES / "pyproject_two_deps.toml"), "--register", str(register)]
+    assert register_check.main(args) == 0, capsys.readouterr().out
+    capsys.readouterr()
+    # A planned entry for a package that is now a direct dependency is a problem.
+    register.write_text(base + foo.replace("size_bytes = 1\n", "planned = true\n") + named)
+    assert register_check.main(args) == 1
+    assert "foo: planned entry for a direct dependency" in capsys.readouterr().out
