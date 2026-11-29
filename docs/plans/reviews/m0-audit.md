@@ -34,3 +34,13 @@ finding that does not reproduce comes back to the coordinator.
 | R4-F5 (first-party wheel without a hash) | Tooling unit documents the limit; owner decides if uv cannot hash a find-links wheel |
 | R4-F12, R3-F7 (register: release histories unreviewed; `cryptography`, `keyring`, `lxml` entries) | Defer: owed before the M1 plan is approved (SEC-302's own text) |
 | R3-F5, R3-F6 (DAT-003, STO-255 clauses untestable in M0) | Placed in parts (spec 16); M1 tests them |
+
+## Closing (2026-11-29)
+
+| Unit | Result |
+|---|---|
+| Storage S2 | Re-review: 3 minor, fixed by the coordinator (d3e5958) |
+| Storage S1 | Re-review: 2 major, 2 minor, fixed by an implementer (7179c9d); second re-review: 1 major, 3 minor, fixed by the coordinator (3eee113), each new test checked to fail on the previous code |
+| Windows CI | Two test-only failures outside storage (RDM-102 skip in `tests/cli`, licence-scan wording), fixed |
+
+Completion checks on 3eee113: full suite on Python 3.13 and 3.12 (1116 passed each), `pytest -m completion`, ruff, spec check (0 problems, M0: 222), trace check (`untested: 0`), licence scan, register check and lock checks all pass; CI green on all seven jobs. M0 is complete. Still owed before the M1 plan: R4-F12 and R3-F7.

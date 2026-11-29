@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-21 |
+| Last changed | 2026-11-29 |
 | Implements decisions | D-007, D-036, D-041, D-043, D-044, D-045, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-083; D-093, D-095; D-099 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -48,6 +48,8 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 **Delivers.** Spec 00: process model, jobs, errors, migrations, epoch, identifier derivation, platform rules, IP notice, the notice object and its once-per-session rule (MST-083, MST-201; open point 13). Spec 01: conventions only (DAT-001 to DAT-004). Spec 02: data home, registry, base tables through `derived_artifacts`, migrations, jobs, lease, the worker loop, originals store, `copy_consistent`, query-log file rules. Spec 10: the API layer and conformance harness on test-only tools. Spec 11: CLI skeleton, launcher, `runtime/` lock, parity test. Spec 12: key registry, validation, default and user layers, `config.toml` read and write; derived defaults and restrictive keys are tested with test-only keys, and the `hardware.*` keys arrive in M1 (spec 12 section 13). Spec 15: hashed lock, licence scan, review register, advisory audit in CI.
 
 **Depends on:** nothing.
+
+**Status.** Complete (commit 3eee113). Every exit criterion passes: the trace check for M0 lists no untested ID (222 IDs), and CI passes on Windows, macOS and Linux with Python 3.12 and 3.13. Owed before the M1 plan is approved: R4-F12 and R3-F7 (SEC-302 register review; `docs/plans/reviews/m0-audit.md`).
 
 | ID | Requirement |
 |---|---|
