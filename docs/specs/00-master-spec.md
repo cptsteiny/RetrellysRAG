@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-21 |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101, D-103; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Last changed | 2026-11-29 |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101, D-103, D-104, D-106; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -224,7 +224,7 @@ retrellysrag/
 | `corpus_uid` | UUIDv7 | Assigned at creation. Never changes, including across export and import. |
 | `source_id` | `src_` + 20 hex | SHA-256 of `corpus_uid` and the canonical source URI. Stable across versions. |
 | `source_version_id` | `sv_` + 20 hex | SHA-256 of `source_id` and the content hash. |
-| `chunk_id` | `ch_` + 24 hex | SHA-256 of `source_id`, the hash of the chunk's text, its heading path, the chunker version, and an occurrence number when the same text repeats in the source. |
+| `chunk_id` | `ch_` + 24 hex | SHA-256 of `source_id`, the hash of the chunk's text, its heading path, the chunker version, and its occurrence number: 0 for the first appearance of the same text under the same heading path in the source, 1 for the next, and so on. The occurrence number is always present (D-104). |
 | `artifact_id` | `ar_` + 24 hex | SHA-256 of artifact kind, sorted input identifiers, generator fingerprint and, where several artifacts of one kind come from the same inputs, the item key (TIR-201). |
 | `entity_id` | `en_` + 20 hex | SHA-256 of `corpus_uid`, normalized name, entity type. |
 | `job_id` | `job_` + UUIDv7 | Assigned at enqueue. |
@@ -450,7 +450,7 @@ These values are used across tools, configuration and logs. Specs use them exact
 | ID | Requirement |
 |---|---|
 | MST-100 | Every error returned to a caller has: a stable `code`, a plain-language `message`, `retryable` (true or false), and a `hint` saying what to do next. |
-| MST-101 | Error codes are namespaced by subsystem prefix (the prefixes of section 13), for example `ING_UNSUPPORTED_FORMAT`, `QRY_NO_SUBSCRIPTIONS`. |
+| MST-101 | Error codes are namespaced by subsystem prefix (the prefixes of section 13), for example `ING_UNSUPPORTED_FORMAT`, `QRY_NO_SUBSCRIPTIONS`. Every code has a hint (MST-100). Where the owner spec's code table gives none, the hint is written in the code catalogue (`retrellysrag.model.errors`), and a change to it is reviewed as a change to spec text. |
 | MST-102 | A missing optional capability (a model not installed, an extra not present, a provider not configured) is never a crash. The operation degrades to what is available and says so in `notices`. |
 
 ### 9.3 Telemetry events
