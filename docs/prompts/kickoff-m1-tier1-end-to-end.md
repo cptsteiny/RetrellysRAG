@@ -82,6 +82,9 @@ Come to the owner only for these:
 
 ## Planning remainder before wave 1
 
+**Done 2026-11-30.** Both steps are complete; this section is kept as a record. A new
+session skips it and starts wave 1.
+
 The session that wrote this prompt paused while two planning steps of P1 were still open.
 Both are planning, not implementation.
 
@@ -212,7 +215,7 @@ working agreement, and anything that needs them.
 |---|---|
 | M0 complete and reconciled | done, 2026-11-29 (3eee113; reconciliation commits after it) |
 | Stage A: phase map and P1 plan | done, 2026-11-29: phase map (seven phases, every M1 ID placed once), P1 plan (25 tasks, 90 IDs), two plan reviews fixed; owner approved at stop 1 with D-107 (`numpy`), D-108 (`lxml`), D-109 (`input_fingerprint` bytes) (c5e581b) |
-| Planning remainder (Task 1 re-review; plan aligned with the reviewed specs) | open: see "Planning remainder before wave 1" |
+| Planning remainder (Task 1 re-review; plan aligned with the reviewed specs) | done, 2026-11-30: re-review fixed (RR-1 to RR-19), plan aligned (Task 22 to wave 4, Task 11 to wave 5, review unit R11 added); P1 implementation starts in a new session |
 | **Current phase** | **P1 Storage and records** (`docs/plans/2026-11-29-m1-p1-storage-core.md`) |
 | P2 Ingestion | plan not started |
 | P3 Corpora, configuration and models | not started |
@@ -229,7 +232,7 @@ rule; it is done apart from Task 1's re-review.
 
 | Task | Wave | Status |
 |---|---|---|
-| 1 Spec clarifications | 0 | spec edits and the spec review's fixes applied and committed; re-review open (planning remainder) |
+| 1 Spec clarifications | 0 | done: re-review fixed and committed (`M1 P1 task 1: spec clarifications reviewed`) |
 | 2 Phase-map and trace tooling | 0 | done, ae740e7 (report `docs/plans/reports/m1-p1-task-02.md`) |
 | 3 `numpy` | 0 | done, 7b6f4f0; CI green on all jobs (report `m1-p1-task-03.md`) |
 | 4 Schema, visible set, private directories, read path | 1 | not started |
@@ -245,11 +248,11 @@ rule; it is done apart from Task 1's re-review.
 | 12 STO-032 pending-approval rules | 3 | not started |
 | 17 Embeddings in SQLite | 3 | not started |
 | 10 STO-345 guard; busy requeue; WAL checkpoint | 4 | not started |
-| 11 STO-346 query-log open without waiting | 4 | not started |
 | 18 Vector files and exact search | 4 | not started |
 | 19 `index_changes` | 4 | not started |
+| 22 Originals purge, release, `moved_pending` | 4 | not started (moved from wave 5, 2026-11-30) |
+| 11 STO-346 query-log open without waiting | 5 | not started (moved from wave 4, 2026-11-30) |
 | 20 Document commit and propagation | 5 | not started |
-| 22 Originals purge by a superseded holder | 5 | not started |
 | 23 Epoch noticing and relocation | 5 | not started |
 | 24 Disk usage and counts | 5 | not started |
 | 21 Rebuilds, orphan collection, lease-start checks | 6 | not started |
@@ -261,7 +264,8 @@ rule; it is done apart from Task 1's re-review.
 |---|---|---|
 | Plan review of the phase map and P1 plan | `plan-reviewer`, Opus high | 9 must-fix, 15 should-fix, 3 notes; all fixed but PR-25 (deferred) (`docs/plans/reviews/m1-p1-plan-review.md`) |
 | Re-review of the plan fixes | `plan-reviewer`, Opus high | 1 must-fix, 9 should-fix, 4 notes; all fixed (`m1-p1-plan-review-2.md`) |
-| Spec review of Task 1 | `spec-reviewer`, Opus high | 10 must-fix, 16 should-fix, 4 notes; all applied; re-review open (`m1-p1-spec-clarifications-review.md`) |
+| Spec review of Task 1 | `spec-reviewer`, Opus high | 10 must-fix, 16 should-fix, 4 notes; all applied (`m1-p1-spec-clarifications-review.md`) |
+| Re-review of Task 1's spec fixes | `spec-reviewer`, Opus high | SR-1 to SR-30 resolved; 1 must-fix, 11 should-fix, 7 notes; all applied (same file, "Re-review") |
 | R1 Schema and interfaces (4, 5) | Opus high | not started |
 | R2 Open and path follow-ups (7, 9) | Opus high | not started |
 | R3 Records and corpus layer (13, 14, 15, 6) | Opus high | not started |
@@ -271,7 +275,8 @@ rule; it is done apart from Task 1's re-review.
 | R7 Guard and query log (10, 11) | Opus high | not started |
 | R8 Vector files (18) | Opus high | not started |
 | R9 Indexing and propagation (19, 20) | Opus high | not started |
-| R10 Rebuilds, files, noticing, usage (21, 22, 23, 24) | Opus high | not started |
+| R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | not started |
+| R11 Originals purge and release (22), before 20 and 21 | Opus high | not started |
 
 ### Deferred findings
 

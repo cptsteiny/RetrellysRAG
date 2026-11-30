@@ -4,10 +4,10 @@
 
 | | |
 |---|---|
-| Status | approved by the owner, 2026-11-29 (stop 1); owner points settled by D-107 (`numpy`), D-108 (`lxml`, for P2) and D-109 (`input_fingerprint`), and Task 1's clarifications approved |
+| Status | approved by the owner, 2026-11-29 (stop 1); owner points settled by D-107 (`numpy`), D-108 (`lxml`, for P2) and D-109 (`input_fingerprint`), and Task 1's clarifications approved. 2026-11-30: aligned with the reviewed specs (SR-1 to SR-30, RR-1 to RR-19; `docs/plans/reviews/m1-p1-spec-clarifications-review.md`); a deviation agreed under the kickoff's authority. Tasks 1 to 3 done |
 | Milestone | M1 - Tier 1 end to end (spec 16 section 4), phase P1 of `docs/plans/2026-11-29-m1-phases.md` |
 | Written | 2026-11-29 |
-| Requirement IDs | 90 (the P1 rows of the phase map, section 4), plus the M1 parts of STO-151, STO-255, STO-320 and CFG-053 |
+| Requirement IDs | 90 (the P1 rows of the phase map, section 4), plus the M1 parts of M0-placed requirements that the phase map's section 5 gives P1 (table "Carry-forward from M0 placed in P1") |
 | Phase exit | Section "Completion checks" below; the phase map's section 1 rules |
 
 **A user can** (M1, spec 16 section 4): install the plugin or CLI, create a corpus, ingest
@@ -43,7 +43,10 @@ both run inside ingestion's document transaction and import storage, never the r
 **Spec:** spec 16 section 4 and the P1 rows of the phase map; spec 02 sections 3, 5 to 8, 11,
 16 to 21 and its open points 1, 8, 12, 14, 17; spec 01 sections 2, 4 (DAT-038), 6, 8, 9, 15;
 spec 04 sections 2.4, 2.5; spec 12 sections 2 and 3.2, CFG-110, CFG-116, CFG-352; master
-sections 3.3, 5, 9.1, 9.4. Read the decision log (D-001 to D-106) before any task.
+sections 3.3, 5, 9.1, 9.4. Read the decision log (D-001 to D-109) before any task. The specs
+as reviewed on 2026-11-29 and 2026-11-30 (`docs/plans/reviews/m1-p1-spec-clarifications-review.md`,
+SR-1 to SR-30 and RR-1 to RR-19) govern; where this plan and a spec sentence differ, the spec
+wins and the difference is a plan fix.
 
 ## Global Constraints
 
@@ -113,9 +116,9 @@ an open point. None changes a decision.
 | # | Choice | Reason |
 |---|---|---|
 | 1 | **`chunk_trgm` is an external-content FTS5 table over `chunks.text`** (`content = 'chunks'`, `content_rowid = 'chunk_seq'`, `tokenize = 'trigram'`, `detail = none`), deleted with FTS5's `delete` command before the chunk row goes. `chunk_fts` stays contentless as STO-093 states. Settles open point 1 | Probed on SQLite 3.53.1 (Python 3.12 and 3.13, 2026-11-29): a contentless trigram table answers no substring query (phrase queries need `detail = full`; `LIKE` sees null column values), while the external-content table answers `LIKE '%SONDecodeErr%'` through its index with `detail = none` and honours deletes. Contentless `chunk_fts` with `contentless_delete = 1` matched, deleted and was renamed in one transaction as spec 02 assumes. A second probe (SQLite 3.53.1, Python 3.13, 2026-11-29) on the trigram table: `text LIKE ?` plans as `INDEX 0:L0` (through the index); `text LIKE ? ESCAPE '\'` as `INDEX 0:`, a full scan that reads every chunk's text through the content table; `GLOB` as `INDEX 0:G0` but case-sensitive. `trigram_search` therefore issues the unescaped `LIKE` and filters the rows after (Task 16) |
-| 2 | **Only a holder that also holds `worker.lock` writes vector files** (settles open point 14 (b), STO-343). A holder that took the lease without the operating-system lock (a step-5 takeover from a stalled holder, or the STO-342 path; `worker_leases.holds_os_lock = 0`) appends, tombstones, rebuilds and removes no vector file: new rows are served from the SQLite delta (STO-120) and rows it would tombstone are dropped at confirmation (STO-117). It tries the lock without waiting at each heartbeat; once it holds it, it sets `holds_os_lock`, runs the file checks of acquire step 6 (an odd `seq`, stale ids, files above the current generation) and only then writes files. The lock is never freed in the middle of a file mutation: `_drop` and `release` take the per-corpus file-write lock of `vecfile` before they free `worker.lock` (Task 8's `before_lock_release` hooks, Task 18's hook), and a writer re-checks `os_lock_held` under that lock immediately before each mutation step. Exact search rescores its candidates from their SQLite rows and merges them by index id, so a vector replaced in SQLite (STO-109) whose file row is not yet tombstoned is never scored with its old value or listed twice | The operating-system lock has one owner at a time, so two processes never write one file, and a stalled holder that resumes appends only committed rows, and only while it holds `worker.lock`. Each rebuild attempt writes its own uniquely named `.tmp` file, so no attempt ever opens another's. A normal takeover (with the lock) costs nothing; only the rare stalled case serves new rows from the delta until the lock frees. No header field or generation file name changes; a per-lease-generation stamp, considered first, would have made every server start serve its new rows from SQLite until a rebuild |
-| 3 | **An originals purge moves each object to `tmp/purge-<sha256>-<uuid7>.tmp` in the corpus directory before its row transaction** and deletes it after the commit; a refused transaction moves it back (settles open point 14 (a), STO-343). Only `recover_moved` handles `tmp/purge-*` files: `collect_tmp` skips them, `recover_moved` runs before `collect_tmp` at lease start and inside `collect_orphans`, and `check_corpus` reports a pending one | A stalled holder can no longer delete an object a successor's new version references: the successor's `put` finds the object gone and writes it again. A holder killed after its move leaves the object in `tmp/`, where no age rule deletes it, until the next lease start of that corpus puts it back |
-| 4 | **The read path of an older database** (settles open point 17; reverses STO-253's "A read-only open never migrates", owner point 3): before its first read of a corpus whose `user_version` is below the code's, a process tries the write-open migration without waiting for `migrate.lock`. Lock free: it migrates (the first query after an upgrade pays the one-time migration, backup copy included). Lock held: that corpus's read is refused with the retryable `STO_DB_BUSY`, whose message says the corpus is being upgraded. Whether it may migrate depends on the corpus file's and directory's writability, not on the registry's (STO-034). A read-only file or file system: `STO_SCHEMA_TOO_NEW`, whose hint already says to reopen it for writing | No feature runs against a schema that lacks its tables; a query never waits 60 s on another process's migration; a read-only registry does not block queries over a writable corpus |
+| 2 | **Only a holder that also holds `worker.lock` writes vector files** (settles open point 14 (b), STO-343). A holder that took the lease without the operating-system lock (a step-5 takeover from a stalled holder, or the STO-342 path; `worker_leases.holds_os_lock = 0`) appends, tombstones, rebuilds and removes no vector file: new rows are served from the SQLite delta (STO-120) and rows it would tombstone are dropped at confirmation (STO-117). It also claims no `rebuild_vector_file` job (the kind is left out of its claim's kinds, STO-111, STO-114). Its heartbeat thread tries the lock without waiting at each heartbeat; once it holds it, the heartbeat thread sets `holds_os_lock` with the conditional `UPDATE ... WHERE holder_id = ? AND generation = ?` (zero rows is `LeaseLost` and frees the lock) and sets a per-corpus flag; the runner thread then runs `vector_file_checks` (an odd `seq`, stale ids, files above the current generation and `*.vec.*.tmp` leftovers, and the delta appended) before its next vector-file write or at its next unit boundary, and only then writes files (RR-4). Every path that frees `worker.lock` (Release, the give-up of a lost lease, the give-up after `STO_DB_CORRUPT`) first takes the per-corpus file-write lock of `vecfile` (Task 8's `before_lock_release` hooks, Task 18's hook), and a writer re-checks `os_lock_held` under that lock immediately before each mutation step. Exact search rescores its candidates from their SQLite rows and merges them by index id, so a vector replaced in SQLite (STO-109) whose file row is not yet tombstoned is never scored with its old value or listed twice | The operating-system lock has one owner at a time, so two processes never write one file, and a stalled holder that resumes appends only committed rows, and only while it holds `worker.lock`. Each rebuild attempt writes its own uniquely named `.tmp` file, so no attempt ever opens another's. A normal takeover (with the lock) costs nothing; only the rare stalled case serves new rows from the delta until the lock frees. No header field or generation file name changes; a per-lease-generation stamp, considered first, would have made every server start serve its new rows from SQLite until a rebuild |
+| 3 | **An originals purge moves each object to `tmp/purge-<sha256>-<uuid7>.tmp` in the corpus directory before its row transaction** and deletes it after the commit; a refused transaction moves it back (settles open point 14 (a), STO-343). Before it moves anything it reads the fence (`corpus_meta.lease_generation`) and applies the heartbeat rule, under a per-corpus purge mutex that `release_originals` and `recover_moved` also take (SR-17). Expiry releases a version's original with the per-version `release_originals` (SR-7). Only `recover_moved` handles `tmp/purge-*` files: `collect_tmp` skips them, `recover_moved` runs before `collect_tmp` at lease start and inside `collect_orphans` (a job under the lease), and `check_corpus` and `check_data_home` report a pending one from `moved_pending()` | A stalled holder can no longer delete an object a successor's new version references: the successor's `put` finds the object gone and writes it again. A holder killed after its move leaves the object in `tmp/`, where no age rule deletes it, until the next lease start of that corpus puts it back |
+| 4 | **The read path of an older database** (settles open point 17; reverses STO-253's "A read-only open never migrates", owner point 3): before any ordinary read of a corpus while its `user_version` is below the code's, a process tries the write-open migration without waiting for `migrate.lock`. Lock free: it migrates (the first query after an upgrade pays the one-time migration, backup copy included). Lock held: that corpus's read is refused with the retryable `STO_DB_BUSY`, whose message says the corpus is being upgraded. Whether it may migrate depends on the corpus file's and directory's writability, not on the registry's (STO-034). A read-only file or file system: `STO_SCHEMA_TOO_NEW`, whose hint already says to reopen it for writing. A **report-only read** (`migrate=False`: `status`, the session-start hook, `doctor` without `--apply`) never migrates: it probes `application_id` and `user_version` without a lock and raises the internal `MigrationPending` for an older corpus (RR-1, spec 02 section 14) | No feature runs against a schema that lacks its tables; a query never waits 60 s on another process's migration; a read-only registry does not block queries over a writable corpus |
 | 5 | Record types are frozen dataclasses in `model/data.py`; repositories return them and accept them | MST-041, STO-320 |
 | 6 | All M1 tables are created by two scripts, `storage/migrations/corpus/0002_m1.sql` and `storage/migrations/registry/0002_m1.sql`, declared additive (STO-252) | One schema task fixes the tables every phase uses; STO-251 lets a script be amended in place until the first release, and P7 freezes them |
 | 7 | Production job handlers are collected by `engine/jobkinds.py`, `production_kinds() -> dict[str, JobHandler]`; P1 registers `rebuild_keyword_index`, `rebuild_vector_file`, `collect_orphans` and `history_unsearchable` | The worker loop takes a kinds map (M0); later phases add their kinds in one place |
@@ -226,10 +229,13 @@ class SqliteKeywordIndex:
     def add(self, txn: WriteTxn, index_id: int, fields: KeywordFields, *, table: KeywordTable = "live") -> None
     def remove(self, txn: WriteTxn, index_ids: Iterable[int], *, table: KeywordTable = "live") -> None
     def search(self, txn: ReadTxn, expression: str, *, weights: tuple[float, float, float, float, float],
-               limit: int, filters: KeywordFilters | None = None) -> list[tuple[int, float]]
-    def trigram_search(self, txn: ReadTxn, substring: str, *, limit: int) -> list[int]
+               limit: int, filters: KeywordFilters | None = None,
+               notices: list[Notice] | None = None) -> list[tuple[int, float]]   # [] + STO_KEYWORD_REBUILDING while pending (STO-255)
+    def trigram_search(self, txn: ReadTxn, substring: str, *, limit: int) -> list[int]   # ValueError without a 3-char literal run (STO-094)
     def count(self, txn: ReadTxn) -> int
     def available(self, txn: ReadTxn) -> bool        # false while a migration's rebuild is pending (STO-255)
+    # add and remove with table="live" also apply the change to chunk_fts_new and chunk_trgm_new
+    # while a `keyword_rebuild` row exists, whoever calls them (STO-283, SR-4)
 def split_identifiers(text: str) -> str              # the `ident` column (STO-092)
 def rebuild_state(txn: ReadTxn | WriteTxn) -> KeywordRebuild | None   # corpus_meta row `keyword_rebuild` (Task 21 writes it)
 
@@ -261,6 +267,8 @@ class SqliteVectorIndex:
                      allowed: frozenset[int] | None = None) -> list[tuple[int, float]]
     def rebuild(self, lease: LeaseToken, fingerprint: str, *, compact: bool = False) -> RebuildReport
     def delete_space(self, lease: LeaseToken, fingerprint: str) -> DeleteSpaceReport
+    def tombstone_stale(self, lease: LeaseToken, fingerprint: str) -> int        # STO-115, worker.lock holder
+    def sweep_leftovers(self, lease: LeaseToken) -> GenerationSweep               # STO-116, worker.lock holder
 
 # tiers/indexing.py (Task 19)
 @dataclass(frozen=True)
@@ -283,6 +291,12 @@ def remove_source(txn: WriteTxn, ctx: CommitContext, source_id: str, *, by_user:
 def expire_versions(txn: WriteTxn, ctx: CommitContext, source_id: str, *, now: str) -> list[PropagationReport]
 def reprocess_version(txn: WriteTxn, ctx: CommitContext, doc: DocumentCommit) -> PropagationReport
 def audit_lost(txn: ReadTxn, lost: Sequence[str]) -> list[str]           # DAT-170
+
+# storage/originals.py (Task 22); protocol OriginalsStore gains the three new methods (Task 22)
+class DirOriginalsStore:
+    def release(self, source_version_ids: Iterable[str], *, lease: LeaseToken) -> PurgeReport   # release_originals (STO-143)
+    def recover_moved(self, lease: LeaseToken) -> int
+    def moved_pending(self) -> list[MovedObject]       # hash, size, age; any process, no lock
 
 # storage/notice.py (Task 23)
 class EpochWatch:
@@ -307,10 +321,10 @@ for the whole wave, it applies to every task of the wave.
 | 1 | 4 (schema), 5 (record types and protocols), 7 (STO-341), 9 (STO-344) | 1 | R1 (4, 5) is reviewed before wave 2; R2 (7, 9) when both are committed |
 | 2 | 13 (documents), 14 (texts, chunks, tables), 15 (artifacts), 16 (keyword index) | 4, 5, R1 | Tasks 15 and 16 seed rows with direct SQL, so no task of the wave uses another's code |
 | 3 | 6 (corpus layer), 8 (STO-342, choice 2's lock retry), 12 (STO-032), 17 (embeddings) | 4, 5, R1; 17 also 3 | R4 (16) runs meanwhile; R3 (13, 14, 15, 6) starts when 6 is committed; R5 (8, 12) when both are committed; R6 (17) when 17 is committed |
-| 4 | 10 (STO-345, the epoch guard, busy requeue), 11 (STO-346), 18 (vector files), 19 (`index_changes`) | 10: 4, 16 (`create_rebuild_tables` in one test), R2; 11: 4; 18: 8, 17, R5, R6; 19: 14, 15, 16, 17, R3, R4, R6 | Each task starts as soon as its own reviews are done; R7 (10, 11) is reviewed when both are committed; R8 (18) when 18 is committed |
-| 5 | 20 (commit and propagation), 22 (originals purge), 23 (noticing and relocation), 24 (disk usage and counts) | 20: 6, 19, R3, R6; 22: 1; 23: 18, R8; 24: 16, 17, 18, R8 | Task 20 calls no Task 18 method (its indexes are reached through `index_changes`, `add`, `orphan` and `get_vectors` of Tasks 16 and 17), so it does not wait for R8. R9 (19, 20) is reviewed when 20 is committed |
-| 6 | 21 (rebuilds and lease-start checks) | 16, 18, 20, 22, R4, R7, R8, R9 | It registers the handlers of 20 and calls 22's recovery; 21 and 22 are reviewed together in R10 |
-| 7 | 25 (completion) | all; R10 (21, 22, 23, 24) | |
+| 4 | 10 (STO-345, the epoch guard, busy requeue), 18 (vector files), 19 (`index_changes`), 22 (originals purge and release) | 10: 4, 7, 16 (`create_rebuild_tables` in one test), R2; 18: 8, 17, R5, R6; 19: 14, 15, 16, 17, R3, R4, R6; 22: 1, 4, 5, R1 | Each task starts as soon as its own reviews are done; R8 (18) when 18 is committed; R11 (22) when 22 is committed. Task 22 moved here from wave 5 (2026-11-30): Task 20's expiry now calls its `release` (SR-7), so 22 and its review come first |
+| 5 | 11 (STO-346), 20 (commit and propagation), 23 (noticing and relocation), 24 (disk usage and counts) | 11: 4; 20: 6, 19, 22, R3, R6, R11; 23: 18, R8; 24: 16, 17, 18, R8 | Task 11 moved here from wave 4 (2026-11-30) to free wave 4's slot for 22; nothing but R7 waits on it. Task 20 calls no Task 18 method (its indexes are reached through `index_changes`, `add`, `orphan` and `get_vectors` of Tasks 16 and 17), so it does not wait for R8. R7 (10, 11) is reviewed when 11 is committed; R9 (19, 20) when 20 is committed |
+| 6 | 21 (rebuilds and lease-start checks) | 16, 18, 20, 22, R4, R7, R8, R9, R11 | It registers the handlers of 20 and calls 22's recovery |
+| 7 | 25 (completion) | all; R10 (21, 23, 24) | |
 
 ## File ownership
 
@@ -321,8 +335,8 @@ for the whole wave, it applies to every task of the wave.
 | 3 | `pyproject.toml`, `uv.lock`, `supply-chain/register.toml` |
 | 4 | `storage/migrations/corpus/0002_m1.sql`, `storage/migrations/registry/0002_m1.sql`, `storage/migrate.py` (the `keyword_rebuild_pending` row; the no-wait open), `storage/registry.py` (directory creation only), `storage/corpus.py` (open path and `VISIBLE_TABLES`), `security/files.py`, `tests/storage/test_m1_schema.py`, `tests/storage/test_schema.py`, `tests/storage/test_corpus_store.py`, `tests/support/schema_fixtures.py` |
 | 5 | `model/data.py`, `storage/protocols.py`, `storage/__init__.py`, `config/keys_m1.py`, `config/registry.py`, `tests/model/test_data.py`, `tests/storage/test_protocols.py`, `tests/config/test_keys_m1.py` |
-| 6 | `config/corpus_layer.py`, `config/resolver.py`, `config/codes.py`, `storage/settings.py`, `tests/config/test_corpus_layer.py` |
-| 7 | `storage/sqlite.py`, `tests/storage/test_reopen_after_crash.py`, `tests/support/procs.py` (helpers only) |
+| 6 | `config/corpus_layer.py`, `config/resolver.py`, `config/codes.py`, `storage/settings.py` (with the keyword-rebuild discard of an `index.lexical` write), `tests/config/test_corpus_layer.py` |
+| 7 | `storage/sqlite.py`, `storage/jobs.py` (`requeue_after_open_failure` only), `tests/storage/test_reopen_after_crash.py`, `tests/support/procs.py` (helpers only) |
 | 8 | `storage/lease.py`, `tests/storage/test_lease_released_at.py`, `tests/storage/test_lease_os_lock_retry.py` |
 | 9 | `config/process.py`, `plugin/bin/_data_home.py`, `tests/config/test_relative_data_home.py` |
 | 10 | `storage/corpus.py`, `storage/worker.py`, `tests/storage/test_epoch_guard_m1.py` |
@@ -331,25 +345,32 @@ for the whole wave, it applies to every task of the wave.
 | 13 | `storage/documents.py`, `tests/storage/test_documents.py` |
 | 14 | `storage/chunks.py`, `tests/storage/test_chunks.py` |
 | 15 | `storage/artifacts.py`, `tests/storage/test_artifacts.py` |
-| 16 | `storage/keyword.py`, `storage/__init__.py`, `tests/storage/test_keyword.py`, `tests/storage/contracts/keyword_index_contract.py`, `tests/storage/test_protocols.py` |
+| 16 | `storage/keyword.py`, `storage/codes.py` (`STO_KEYWORD_REBUILDING` only), `storage/__init__.py`, `tests/storage/test_keyword.py`, `tests/storage/contracts/keyword_index_contract.py`, `tests/storage/test_protocols.py` |
 | 17 | `storage/embeddings.py`, `storage/__init__.py`, `tests/storage/test_embeddings.py`, `tests/storage/contracts/vector_index_contract.py`, `tests/storage/test_protocols.py` |
 | 18 | `storage/vecfile.py`, `storage/embeddings.py`, `storage/jobs.py` (two priority constants and `row_estimate` only), `tests/storage/test_vecfile.py`, `tests/storage/contracts/vector_index_contract.py`, `tests/support/vec_writer.py` |
 | 19 | `tiers/__init__.py`, `tiers/indexing.py`, `tests/tiers/test_indexing.py` |
 | 20 | `ingest/__init__.py`, `ingest/commit.py`, `ingest/propagate.py`, `tests/ingest/test_commit.py`, `tests/ingest/test_propagate.py`, `tests/support/records.py` |
-| 21 | `storage/rebuild.py`, `storage/maintenance.py` (`collect_orphans`; `collect_tmp` skips `tmp/purge-*`; `check_corpus` reports pending moved objects), `engine/jobkinds.py`, `tests/storage/test_rebuild.py`, `tests/storage/test_lease_start_checks.py` |
-| 22 | `storage/originals.py`, `tests/storage/test_purge_superseded_holder.py` |
+| 21 | `storage/rebuild.py`, `storage/maintenance.py` (`collect_orphans`; `collect_tmp` skips `tmp/purge-*` and `*.vec.*.tmp`; `check_corpus` reports pending moved objects and stale ids awaiting `worker.lock`; `check_data_home` reports `purge-*` files apart), `storage/protocols.py` (`Maintenance` gains `collect_orphans`, `rebuild_keyword_index`, `recover_moved_hook`, `vector_file_checks`), `tests/storage/test_protocols.py` (`OrphanReport` added to `STORAGE_RESULT_TYPES` only), `engine/jobkinds.py`, `tests/storage/test_rebuild.py`, `tests/storage/test_lease_start_checks.py` |
+| 22 | `storage/originals.py`, `storage/protocols.py` (`OriginalsStore` gains `release`, `recover_moved`, `moved_pending`), `tests/storage/test_protocols.py` (`MovedObject` added to `STORAGE_RESULT_TYPES` only), `tests/storage/test_purge_superseded_holder.py` |
 | 23 | `storage/notice.py`, `storage/registry.py` (`set_corpus_path`), `tests/storage/test_notice.py` |
 | 24 | `storage/usage.py`, `tests/storage/test_usage.py` |
 | 25 | the kickoff state table, this plan's status, spec 16 nothing (P1 is not a milestone) |
 
 Files changed by more than one task are changed in different waves: `storage/corpus.py` (4, 10),
 `storage/migrate.py` (4, 11),
-`storage/registry.py` (4, 12, 23), `storage/__init__.py` and `tests/storage/test_protocols.py`
-(5, 16, 17), `storage/embeddings.py` and the vector contract suite (17, 18). `config/registry.py`
+`storage/registry.py` (4, 12, 23), `storage/__init__.py` (5, 16, 17), `tests/storage/test_protocols.py` (5, 16, 17, 22, 21), `storage/embeddings.py` and the vector contract suite (17, 18),
+`storage/protocols.py` (5 in wave 1, 22 in wave 4, 21 in wave 6), `storage/jobs.py` (7 in
+wave 1, 18 in wave 4). The `OriginalsStore` and `Maintenance` methods are added to their
+protocols by the tasks that implement them (22, 21), not by Task 5, because M0's
+`test_storage_defaults_satisfy_protocols__MST_040` checks that each default satisfies its
+protocol and would fail in between. `config/registry.py`
 is Task 5's only: M0's `KeySpec` already carries the `aq` flag that Task 6's `affects_queries`
 reads, so Task 6 does not change it. `storage/lease.py` is Task 8's only (Task 18 and Task
-21 reach it through the hook lists). One recorded exception: Task 21 (wave 6) adds one line to
-`storage/worker.py` (Task 10, wave 4), the call that registers its lease hooks.
+21 reach it through the hook lists and `run_due_os_lock_hooks`). One recorded exception: Task
+21 (wave 6) changes `storage/worker.py` (Task 10, wave 4) in three places only: the call that
+registers its lease hooks; the runner's call of `run_due_os_lock_hooks` before each claim and
+after each checkpoint (STO-111, RR-4); and the claim's kinds, which leave out
+`rebuild_vector_file` while `file_writes_allowed(token)` is false (STO-111, RR-5).
 
 ## Model and effort per task
 
@@ -387,18 +408,22 @@ STO-288), and **degrade** (a query falls back and says so with a notice).
 
 | Boundary | Error | Class | Task |
 |---|---|---|---|
-| Opening a database after a crash (STO-341) | `disk I/O error` or a sharing error on Windows | retry with 50 to 200 ms delays for up to 5 s, then the error | 7 |
+| Opening a database after a crash (STO-341) | `disk I/O error` or a sharing error on Windows | retry with 50 to 200 ms delays for up to 5 s, then `STO_DB_BUSY` naming the I/O error | 7 |
+| A job whose open failed after STO-341's budget (STO-341, STO-166) | `STO_DB_BUSY` marked `open_failed` | a failed attempt: at the next successful open, a fenced write adds 1 to `crash_resumes` and requeues, or at `data.worker.max_crash_resumes` fails the job with `STO_DB_BUSY` and dead-letters its subject; while no open succeeds the job stays `running` | 7, 10 |
 | Lease acquire step 4 with a released row (STO-342) | `released_at` not yet older than `lapse_s` | `held_elsewhere`, retried at the next election poll | 8 |
 | Query-log open on the query path (STO-346) | `migrate.lock` or its mutex held | degrade: the batch is dropped and counted, `EVL_LOG_WRITE_FAILED` once per session | 11 |
 | Approval compare-and-set (STO-032) | zero rows changed | the request was already decided: report its state, change nothing | 12 |
 | Vector-file reader (STO-110, STO-111) | header mismatch; `seq` odd or changing after 100 reads | degrade: search the SQLite rows (STO-125), `STO_VECTOR_FILE_INVALID`, rebuild queued | 18 |
 | Vector-file append or tombstone (STO-111, STO-115) | `STO_DISK_FULL` | the embed batch is committed; the append is retried at the next publish; reads use the delta meanwhile | 18 |
 | Vector-file append or tombstone (STO-111, STO-115) | another `OSError` (EIO, a Windows lock violation) | logged at error; the publish is skipped (no further counter written); the delta serves; the next `vector_file_checks` rebuilds the file if its `seq` was left odd | 18 |
-| Vector-file writer (choice 2) | the holder does not hold `worker.lock` | no file write; the delta serves; the lock is tried at each heartbeat | 8, 18 |
+| Vector-file writer (choice 2) | the holder does not hold `worker.lock` | no file write; the delta serves; the lock is tried at each heartbeat; `rebuild_vector_file` jobs are not claimed and stay `queued` | 8, 18, 21 |
+| Heartbeat-time flag write (STO-111, SR-8) | the conditional `UPDATE` changes no row | `LeaseLost`: the lock just taken is freed (through `before_lock_release`) | 8 |
 | Lock release during a file mutation (choice 2, STO-343) | the lease is lost while a writer is inside the per-corpus write lock | `_drop` and `release` wait for the write lock (one mutation step) before freeing `worker.lock`; a writer that enters after the loss finds `os_lock_held` false and writes nothing | 8, 18 |
-| Vector-file rebuild (choice 2, STO-113) | `os_lock_held` turns false between `.tmp` batches | stop: close the attempt's one handle, write no further byte, rename nothing; its uniquely named `.tmp` is left for the lock holder's `sweep_leftovers` (a Windows sharing error keeps it until the next sweep) | 18 |
+| Vector-file rebuild (choice 2, STO-113) | `os_lock_held` turns false between `.tmp` batches | stop (`FileWritesStopped`): close the attempt's one handle, write no further byte, rename nothing; its uniquely named `.tmp` is left for the lock holder's `sweep_leftovers` (a Windows sharing error keeps it until the next sweep); the handler returns the job to `queued` in a fenced write with no failure counted (a lost lease makes that write raise `LeaseLost`, and the successor's recovery requeues it) | 18, 21 |
 | `before_lock_release` hook | the hook raises | logged at warning; `worker.lock` is still freed, so a failing hook never keeps the lock | 8 |
-| `rebuild_vector_file` without `worker.lock` (choice 2) | not an error | deferred: at most one deferred job per space, its wait doubling from `election_poll_s` up to 600 s `[CAL]` | 21 |
+| `rebuild_vector_file` without `worker.lock` (choice 2, RR-5) | not an error | not claimed: the kind is left out of the claim while `file_writes_allowed` is false, so the job stays `queued` | 21 |
+| Keyword rebuild unit (STO-283, RR-7) | the `keyword_rebuild` row is missing (discarded by an `index.lexical` write or a migration) | start over: the unit deletes the job's own `job_checkpoints` rows and runs the first unit | 21 |
+| `trigram_search` (STO-094, SR-5) | a substring with no run of 3 characters free of `%` and `_` | `ValueError`, a programming error; the caller uses the keyword search | 16 |
 | Unlink of an old generation (STO-116) | Windows sharing error | retry at the next collection; never forced | 18, 21 |
 | Any job handler (worker, Task 10) | `STO_DB_BUSY` | the job is requeued and claimed at the next tick | 10, 21 |
 | Rebuild jobs | `STO_DISK_FULL` | pause, `pause_reason = disk` | 21 |
@@ -414,16 +439,46 @@ STO-288), and **degrade** (a query falls back and says so with a notice).
 | Epoch watch (STO-155) | `last_reason = relocated` | reopen at the new path; a query in flight finishes on the old files | 23 |
 | Older database on a read (choice 4) | migration impossible (the corpus file or directory not writable, or a read-only file system) | `STO_SCHEMA_TOO_NEW` for that corpus | 4 |
 | Older database on a read (choice 4) | `migrate.lock` or its mutex held (another process or thread migrating) | retry: `STO_DB_BUSY` at once, no wait, its message saying the corpus is being upgraded | 4 |
+| Older database on a report-only read (`migrate=False`, RR-1) | `user_version` below the code's | `MigrationPending` (internal; the caller reports the corpus pending); nothing read beyond the probe, nothing written | 4 |
 
 ## Carry-forward from M0 placed in P1
 
 | Item | Task |
 |---|---|
 | STO-341 to STO-346 | 7, 8, 18 and 22, 9, 10, 11 |
-| STO-255 M1 part (rebuild job enqueued, lexical unavailable) | 21 (the migration header in 4) |
-| STO-320 M1 part (`KeywordIndex`, `VectorIndex` and their contract suites) | 5, 16, 17, 18 |
-| STO-151 M1 part (M1 reasons and tables in the visible set) | 10 |
+| STO-320 M1 part (`KeywordIndex`, `VectorIndex` and their contract suites; the M1 methods of `OriginalsStore`, `Maintenance` and `VectorIndex`, SR-26) | 5, 16, 17, 18, 21, 22 |
+| STO-151 M1 part (M1 reasons and tables in the visible set) | 4, 10; `space` for every space operation (SR-19): 17, 18 |
 | CFG-053 relative-redirect clause | 9 |
+
+**M1 parts of M0-placed requirements** (spec 16 section 11 marks each row `parts`; phase map
+section 5). The trace check already counts these IDs, so each M1 part has the named test below,
+written inside its task.
+
+| Requirement | M1 part | Task | Test |
+|---|---|---|---|
+| STO-053 | The discard of a keyword rebuild with an `index.lexical` settings write, by any process | 6 | `config/test_corpus_layer.py::test_lexical_switch_write_discards_keyword_rebuild__STO_053` |
+| STO-061 | The move-aside purge order | 22 | `storage/test_purge_superseded_holder.py::test_recover_moved_after_crash__STO_343__STO_061` |
+| STO-143 | The move aside, `recover_moved`, `moved_pending` and the per-version `release_originals` | 22 | `storage/test_purge_superseded_holder.py::test_release_originals_per_version__STO_143`, `::test_moved_pending_lists_hash_size_and_age__STO_143` |
+| STO-151 | M1 reasons and tables | 4, 17, 18 | `storage/test_m1_schema.py::test_m1_visible_set__STO_151`; `storage/test_embeddings.py::test_space_rows_and_first_space_active__STO_101` (reason `space`) |
+| STO-166 | STO-341's open failures counted in `crash_resumes` | 7, 10 | `storage/test_reopen_after_crash.py::test_open_failure_requeue_counts_crash_resumes__STO_341__STO_166`; `storage/test_epoch_guard_m1.py::test_open_failure_ends_the_job_at_the_crash_limit__STO_341__STO_166` |
+| STO-195 | The vector-file clauses of the stalled-holder test | 18 | `storage/test_vecfile.py::test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195` |
+| STO-197 | The fence read before a purge moves files aside | 22 | `storage/test_purge_superseded_holder.py::test_purge_reads_fence_before_moving__STO_143__STO_197` |
+| STO-198 | Vector-file writes re-checked under the file-write lock; the originals move under the heartbeat rule | 18, 22 | `storage/test_vecfile.py::test_lock_not_freed_during_a_file_write__STO_343__STO_198`; `storage/test_purge_superseded_holder.py::test_purge_reads_fence_before_moving__STO_143__STO_197` (heartbeat clause asserted there too) |
+| STO-230 | Only the process that holds `worker.lock` writes a vector file | 18 | `storage/test_vecfile.py::test_holder_without_os_lock_writes_no_file__STO_343__STO_230` |
+| STO-252 | Triggers that refuse writes and new `*_meta` rows count as additive | 4 | `storage/test_m1_schema.py::test_m1_script_headers__STO_251__STO_252__STO_255` |
+| STO-253 | The read path of an older database, including the report-only read | 4 | `storage/test_m1_schema.py::test_older_corpus_read_migrates_first__STO_253`, `::test_report_only_read_leaves_older_corpus_unchanged__STO_253` |
+| STO-255 | The M1 script's `-- rebuilds: chunk_fts`; the enqueue at acquire; lexical search unavailable with `STO_KEYWORD_REBUILDING` | 4, 16, 21 | `storage/test_keyword.py::test_unavailable_while_migration_rebuild_pending__STO_255`; `storage/test_lease_start_checks.py::test_migration_rebuild_enqueued_never_run_in_open__STO_255` |
+| STO-257 | The test of the M1 migration that creates `chunk_fts` | 4, 21 | `storage/test_m1_schema.py::test_m0_corpus_with_indexed_chunks_gets_rebuild_pending__STO_257`; `storage/test_lease_start_checks.py::test_m1_migration_rebuild_indexes_every_chunk__STO_257` |
+| STO-279 | `collect_tmp` skips `tmp/purge-*` and `*.vec.*.tmp` | 21 | `storage/test_lease_start_checks.py::test_moved_original_restored_after_a_day__STO_343__STO_279`; `storage/test_rebuild.py::test_collect_tmp_skips_vector_tmp_files__STO_279` |
+| STO-280 | `tmp/purge-*` files reported apart, never as removable leftovers | 21 | `storage/test_rebuild.py::test_check_data_home_reports_moved_objects_apart__STO_280` |
+| STO-281 | Moved objects (item 6); stale ids awaiting `worker.lock` (item 5) | 21 | `storage/test_rebuild.py::test_check_corpus_reports_moved_objects_and_awaiting_lock__STO_281` |
+| SEC-301 | Register and NOTICE entries for `numpy` (P1, Task 3, done); `lxml` (P2); the release bundle's licence texts and libiconv source offer (P7) | 3 | P1's part is Task 3's register check and licence scan; the others are placed in the phase map, section 5 |
+
+**Spec 13 work that rests on P1 primitives.** OPS-250 (the `migrate=False` callers `status`
+and `doctor`, and RR-2's deferred `system.migrate` events) and OPS-192 (`objects_pending_deletion`
+in the purge report) are P5's (phase map section 4, OPS-097 to OPS-281). P1 supplies the
+storage primitives they need: `migrate=False` and `MigrationPending` (Task 4), `moved_pending()`
+and the purge's move aside (Task 22).
 | Migration rules: `-- foreign_keys: off` for a table rebuild; a comment naming `chunk_fts` forces a `-- rebuilds:` header | 4 |
 | A public WAL-checkpoint method in place of `store._connection()` in the worker (R-54) | 10 |
 | `OsLock` not reentrant, not excluding threads (R-30) | Global Constraints; 8, 11 |
@@ -437,16 +492,17 @@ the waves' "Depends on" column names the same units. Every reviewer is a `code-r
 
 | Unit | Tasks | Model | Focus | Before |
 |---|---|---|---|---|
-| R1 Schema and interfaces | 4, 5 | Opus high | Tables against spec 02 section 5 and owner specs; migration rules (STO-251, STO-252, STO-255); choice 4's no-wait read-path migration and its error classes; the M1 visible set; protocol shapes (STO-320, MST-041) | wave 2 |
+| R1 Schema and interfaces | 4, 5 | Opus high | Tables against spec 02 section 5 and owner specs; migration rules (STO-251, STO-252, STO-255, STO-257: the M1 script declares `-- rebuilds: chunk_fts`); choice 4's no-wait read-path migration, the report-only read (`migrate=False`, header probe, `MigrationPending`) and their error classes; registry versions per repository; the M1 visible set; protocol shapes (STO-320, MST-041) | wave 2 |
 | R2 Open and path follow-ups | 7, 9 | Opus high | Windows crash reopen and the `STO_DB_BUSY` after the budget; path rules on three systems; no platform skip | Task 10 |
 | R3 Records and corpus layer | 13, 14, 15, 6 | Opus high | Spec 01 fields and invariants (DAT-010 to DAT-012, DAT-071, DAT-140 to DAT-146); the `input_fingerprint` encoding; CFG-006 snapshot rule; held keys (D-105) | Tasks 19, 20 |
-| R4 Keyword index | 16 | Opus high | A public protocol and its contract suite (STO-320); FTS5 behaviour (choice 1), where a wrong delete order leaves an external-content index that only a rebuild repairs; the exact `trigram_search` statement's plan; the `rebuild` table writes; STO-092 splitting, STO-095 filters | Tasks 19, 21 |
-| R5 Lease and approvals | 8, 12 | Opus high | Check-then-act windows of the takeover, the heartbeat-time lock take and `before_lock_release`; fencing; thread and process locks; the approval compare-and-set and expiry | Task 18 |
+| R4 Keyword index | 16 | Opus high | A public protocol and its contract suite (STO-320); FTS5 behaviour (choice 1), where a wrong delete order leaves an external-content index that only a rebuild repairs; the exact `trigram_search` statement's plan, its refusal and its `chunk_fts` filter; the dual writes inside `add` and `remove` and the `rebuild` table writes; the unavailable notice; STO-092 splitting, STO-095 filters | Tasks 19, 21 |
+| R5 Lease and approvals | 8, 12 | Opus high | Check-then-act windows of the takeover, the heartbeat-time lock take, its conditional flag write and the runner-side due flag, and `before_lock_release` on every path that frees the lock; fencing; thread and process locks; the approval compare-and-set and expiry | Task 18 |
 | R6 Embeddings in SQLite | 17 | Opus high | Normalization and cast (D-051), orphan replacement and id reuse (STO-109, STO-120), the epoch reasons, the contract suite | Tasks 18, 19, 20 |
 | R7 Epoch guard and query log | 10, 11 | Opus high | The authorizer-based guard (STO-345), the busy requeue rule, the no-wait query-log open, thread and process locks (R-30), error classes | Task 21 |
 | R8 Vector files | 18 | Opus high | Crash safety, mapped files on three systems, the `seq` protocol, choice 2 and STO-343 (the write lock, the re-check, the release hook, per-attempt `.tmp` names), exactness (STO-121), the enqueue classes and the non-disk-full `OSError` rule | Tasks 21, 23, 24 (not Task 20, which calls no Task 18 method) |
 | R9 Indexing and propagation | 19, 20 | Opus high | DAT-160 atomicity, the lost and affected sets, the audit, epoch reasons, the dual writes during a keyword rebuild, TIR-026's `embed` rule | Task 21 |
-| R10 Rebuilds, originals, noticing, usage | 21, 22, 23, 24 | Opus high | Jobs under the lease, swaps and dual writes (STO-283), lease-start checks and their order, choice 3 and the `purge-*` rule (STO-343, STO-279), relocation under the lease, the deferral bound, usage categories | phase close |
+| R10 Rebuilds, noticing, usage | 21, 23, 24 | Opus high | Jobs under the lease, swaps, progress-row keys and restarts (STO-283), lease-start checks and their order, the runner-side vector-file checks and the claim's kinds (STO-111, RR-4, RR-5), the `purge-*` and `*.vec.*.tmp` rules (STO-279, STO-280, STO-281), relocation under the lease, usage categories | phase close |
+| R11 Originals purge and release | 22 | Opus high | Choice 3: the fence read and heartbeat rule before any move, the purge mutex, the per-version `release_originals`, `recover_moved` and `moved_pending` (STO-143, STO-197, STO-198, STO-343); the protocol additions | Tasks 20, 21 |
 
 Every unit is reviewed with Opus at high effort: each touches concurrency, crash safety or a
 public interface (skill section 3), and none is plainly simple. Task 1 is reviewed by the
@@ -458,6 +514,8 @@ The detail of each task (files, interfaces consumed and produced, the failing te
 the steps) follows the M0 plan's form.
 
 ### Task 1: Spec clarifications (spec 02 open points 1, 8, 14, 17; specs 01, 04, 15)
+
+**Status:** done (commits dc34ccf, fadc349; review and re-review in `docs/plans/reviews/m1-p1-spec-clarifications-review.md`). The text below is the brief as written; the specs as reviewed govern.
 
 **Agents:** `spec-writer` (Opus, high), then `spec-reviewer` (Opus, high). Committed before
 Task 4 starts.
@@ -510,6 +568,8 @@ The encoding of `input_fingerprint` is not among them: it is an owner decision (
 - [ ] **Step 4: Commit** `M1 P1 task 1: spec clarifications (spec 02 open points 1, 8, 14, 17)`.
 
 ### Task 2: Phase-map and trace tooling
+
+**Status:** done.
 
 **Files:**
 - Change: `tools/trace_check.py`, `tests/tools/test_trace_check.py`,
@@ -610,6 +670,8 @@ The encoding of `input_fingerprint` is not among them: it is an owner decision (
 
 ### Task 3: `numpy`
 
+**Status:** done (D-107 to D-109 recorded; `numpy` in the lock).
+
 **Agent:** the coordinator, after the owner answers point 1 at stop 1.
 
 **Files:**
@@ -639,10 +701,10 @@ The encoding of `input_fingerprint` is not among them: it is an owner decision (
   `src/retrellysrag/storage/migrations/registry/0002_m1.sql`,
   `tests/storage/test_m1_schema.py`
 - Modify: `src/retrellysrag/storage/migrate.py` (the `keyword_rebuild_pending` row; the
-  no-wait `open_for_write`),
-  `src/retrellysrag/storage/corpus.py` (the `open` path and `VISIBLE_TABLES`),
+  no-wait `open_for_write`; `open_for_read(migrate=False)` and `MigrationPending`),
+  `src/retrellysrag/storage/corpus.py` (the `open` path with `migrate`, and `VISIBLE_TABLES`),
   `src/retrellysrag/storage/registry.py` (directory creation in `create_corpus`, and
-  `require_current_schema`), `src/retrellysrag/security/files.py` (SEC-220 modes)
+  `require_version`), `src/retrellysrag/security/files.py` (SEC-220 modes)
 - Modify (M0 tests that pin schema version 1): `tests/storage/test_schema.py`,
   `tests/support/schema_fixtures.py`, `tests/storage/test_corpus_store.py`
 
@@ -662,19 +724,35 @@ allocator). `security/files.py` only creates; its docstring defers the modes to 
   table "The M1 visible set, table by table" at the end of this task.
 - Produces:
   ```python
-  # storage/migrations/corpus/0002_m1.sql, header:
+  # storage/migrations/corpus/0002_m1.sql, header (RR-3: it creates chunk_fts, so it declares
+  # the rebuild; STO-255, STO-257):
   #   -- additive: true
-  #   -- rebuilds: none
+  #   -- rebuilds: chunk_fts
   # storage/migrations/registry/0002_m1.sql, header:
   #   -- additive: true
-  # storage/migrate.py: for a corpus script that declares `-- rebuilds: chunk_fts`, the runner
-  #   writes INSERT OR REPLACE INTO corpus_meta(key, value) VALUES ('keyword_rebuild_pending',
-  #   '<the script's version>') inside that script's transaction (STO-255: the pending state is
-  #   durable; Task 21 enqueues the job at acquire and its swap deletes the row)
+  # storage/migrate.py: for a corpus script that declares `-- rebuilds: chunk_fts`, in that
+  #   script's own transaction, when the run did not start at version 0 (STO-255: a new corpus
+  #   holds no chunk and gets no pending row), the runner writes INSERT OR REPLACE INTO
+  #   corpus_meta(key, value) VALUES ('keyword_rebuild_pending', '<the script's version>'),
+  #   deletes any `keyword_rebuild` row and drops `chunk_fts_new` and `chunk_trgm_new` if they
+  #   exist (a rebuild in progress was building the old schema; STO-283 "Discarding a
+  #   rebuild"). The pending state is durable; Task 21 enqueues the job at acquire and its swap
+  #   deletes the row
   REBUILD_PENDING_KEY = "keyword_rebuild_pending"              # storage/migrate.py
   # storage/migrate.py
   class MigrationDeferred(Exception): ...            # internal to storage, never a tool result
   class MigrationLockHeld(MigrationDeferred): ...     # mutex or migrate.lock held, by this process or another
+  class MigrationPending(MigrationDeferred):          # RR-1: the database needs a migration this open may not run
+      found: int; expected: int                       # never a catalogue code (as LeaseLost, STO-195); Task 11 reuses it
+  def probe_version(path: Path) -> tuple[int, int]   # (application_id, user_version) without a lock (RR-1):
+      # no `-wal` file, or an empty one: read from the header (user_version bytes 60 to 63,
+      # application_id bytes 68 to 71, big-endian); otherwise a read-only connection
+      # (`mode=ro` URI, `query_only`) that uses the existing `-wal` and `-shm`. A missing, empty
+      # or foreign file: STO_NOT_OUR_DB (STO-250); a newer one follows STO-252
+  class Migrator:
+      def open_for_read(self, path, cfg, *, migrate: bool = True) -> sqlite3.Connection
+      # migrate=False (a report-only read): probe_version first; below the code's version raise
+      # MigrationPending, reading nothing else and creating no file; current: open as M0 does
   class Migrator:
       def open_for_write(self, path, cfg, *, backup_dir, wait: bool = True) -> sqlite3.Connection
       # wait=False: a database that needs no work opens as M0 does, taking no lock. Otherwise
@@ -690,17 +768,27 @@ allocator). `security/files.py` only creates; its docstring defers the modes to 
   CORPUS_SUBDIRS: tuple[str, ...] = ("vectors", "evals")
   class SqliteCorpusStore:
       @classmethod
-      def open(cls, record: CorpusRecord, mode: Literal["read", "write"], cfg: ConfigService) -> SqliteCorpusStore
-      # read mode, database older than the code: migrate first through
-      # open_for_write(wait=False), close, then open for read (choice 4). The lock held:
+      def open(cls, record: CorpusRecord, mode: Literal["read", "write"], cfg: ConfigService,
+               *, migrate: bool = True) -> SqliteCorpusStore
+      # read mode, migrate=True (an ordinary read), database older than the code: migrate first
+      # through open_for_write(wait=False), close, then open for read (choice 4), before any
+      # read while user_version is below the code's (SR-12). The lock held:
       # STO_DB_BUSY (retryable, message "being upgraded"). The file or its directory not
       # writable, or SQLite reports a read-only database: STO_SCHEMA_TOO_NEW. The registry's
-      # writability plays no part (STO-034).
+      # writability plays no part (STO-034). Any other migration error reaches the read as it is.
+      # read mode, migrate=False (a report-only read, RR-1): open_for_read(migrate=False);
+      # MigrationPending propagates to the caller (P5's status and doctor report the corpus
+      # pending). write mode ignores `migrate` (a write-open always migrates, STO-253).
       # write mode: also ensures CORPUS_SUBDIRS through private_dir.
-  # storage/registry.py
+  # storage/registry.py (SR-11)
   class SqliteRegistry:
-      def require_current_schema(self) -> None   # STO_SCHEMA_TOO_NEW when registry.db is below
-                                                  # the code's version (choice 4, registry part)
+      def require_version(self, needed: int) -> None   # STO_SCHEMA_TOO_NEW when registry.db's
+                                                        # user_version is below `needed`
+  # Each registry repository declares the registry version it needs as a module constant
+  # `REGISTRY_VERSION_NEEDED` and calls require_version(REGISTRY_VERSION_NEEDED) at the start of
+  # every operation: the lease (Task 8) 2 (`released_at`), approvals (Task 12) 1, P3's
+  # profiles, audit and snapshots 2. Below it every operation of that repository is refused
+  # and nothing is written; the M0 reads (list_corpora, get_corpus) need version 1.
   # security/files.py
   def private_dir(path: Path) -> Path    # each directory it creates, parents included: 0o700
   def private_file(path: Path) -> Path   # a file it creates: 0o600; existing paths untouched
@@ -746,12 +834,16 @@ value differs, the lease holder enqueues `rebuild_keyword_index` at lease start 
 that job creates `chunk_trgm` as choice 1 defines it, with its one column named `text`
 (an external-content table reads its column from `chunks` by name; probed on SQLite 3.53.1).
 
-Why the header says `-- rebuilds: none`: no M0 corpus holds chunks (M0 had no ingestion), so
-the new `chunk_fts` misses no row, and a new corpus has none either. The runner's
-`keyword_rebuild_pending` row exists for later scripts that change `chunk_fts`: written in the
-script's own transaction, it survives a crash between the migration and the enqueue, so
-lexical search reports itself unavailable (STO-255) until Task 21's job swaps the table and
-deletes the row.
+Why the header says `-- rebuilds: chunk_fts` (RR-3; the plan said `none` until 2026-11-30):
+the script creates `chunk_fts`, and an older corpus with `indexed` chunks (an M0 corpus holds
+none in practice, but STO-257's test builds one) would be left with indexed chunks that have no
+keyword row. The runner therefore writes `keyword_rebuild_pending` in the script's own
+transaction when it migrates an existing corpus, so lexical search reports itself unavailable
+(STO-255) until Task 21's job builds the rows, swaps the table and deletes the row. A run that
+starts at version 0 (a new corpus, no chunk) writes no pending row, so a new corpus's keyword
+search is never off. The script also inserts `keyword_options`, so a migrated corpus and a new
+one both record the options; a corpus whose row is missing is treated as differing (STO-097,
+Task 21).
 
 Why `-- additive: true`: the scripts add tables, columns, indexes, two triggers and two
 `corpus_meta` rows, and change no existing column, so an M0 plugin can still read the
@@ -785,8 +877,8 @@ From this task on, every transaction that writes one of these tables raises the 
 
 | Database | A process that reads it below the code's version |
 |---|---|
-| `corpus.db` | Before the first read, tries the migration without waiting (`open_for_write(wait=False)`, STO-253), then reads. Lock free: it migrates, so the first query after an upgrade pays the one-time migration, backup copy included. Lock held: that read is refused with `STO_DB_BUSY` (retryable), whose message says the corpus is being upgraded; nothing waits. Whether it may migrate depends only on the corpus file and its directory (writable by `os.access`, and no read-only error from SQLite), never on the registry: with a read-only registry (STO-034) a writable corpus is still migrated. The file or directory not writable, or a read-only file system: every read of that corpus is refused with `STO_SCHEMA_TOO_NEW`; other corpora are unaffected |
-| `registry.db` | The same rule on the registry's own file: a registry whose file and directory are writable is migrated by `SqliteRegistry.__init__` (M0, at process start, where M0's wait is acceptable). One that is not writable (file, directory or file system) opens as it is (M0): the M0 tables keep answering (`list_corpora`, `get_corpus`, the corpus paths), so queries over existing corpora still run as STO-034 intends, and leases and approvals are already refused with `STO_REGISTRY_READONLY`. Every operation that reads an M1 registry table or column (profiles, audit events, snapshots, `released_at`, the lifecycle columns) first calls `require_current_schema()`, which raises `STO_SCHEMA_TOO_NEW`. The registry owner tasks (8, 12, P3) call it; Task 4 provides it and tests it |
+| `corpus.db` | Before any ordinary read while `user_version` is below the code's (every read but a report-only read, `migrate=False`), tries the migration without waiting (`open_for_write(wait=False)`, STO-253), then reads. Lock free: it migrates, so the first query after an upgrade pays the one-time migration, backup copy included. Lock held: that read is refused with `STO_DB_BUSY` (retryable), whose message says the corpus is being upgraded; nothing waits. Whether it may migrate depends only on the corpus file and its directory (writable by `os.access`, and no read-only error from SQLite), never on the registry: with a read-only registry (STO-034) a writable corpus is still migrated. The file or directory not writable, or a read-only file system: every read of that corpus is refused with `STO_SCHEMA_TOO_NEW`; other corpora are unaffected |
+| `registry.db` | The same rule on the registry's own file: a registry whose file and directory are writable is migrated by `SqliteRegistry.__init__` (M0, at process start, where M0's wait is acceptable). One that is not writable (file, directory or file system) opens as it is (M0): the M0 tables keep answering (`list_corpora`, `get_corpus`, the corpus paths), so queries over existing corpora still run as STO-034 intends, and leases and approvals are already refused with `STO_REGISTRY_READONLY`. Each registry repository declares the version it needs (`REGISTRY_VERSION_NEEDED`) and calls `require_version` before each operation, which raises `STO_SCHEMA_TOO_NEW` when the registry is below it (SR-11). The registry owner tasks (8, 12, P3) declare and call it; Task 4 provides it and tests it |
 | `logs/queries.db` | P1 adds no query-log migration. The rule for the first phase that does: the writer migrates it at process start (STO-346) and never on the query path; a log that cannot be migrated (file, directory or file system not writable) drops its batches and counts them as write failures (STO-271, EVL-003); a reader of it (spec 14) follows the corpus rule: a no-wait migration when the file is writable, `STO_DB_BUSY` while the lock is held, `STO_SCHEMA_TOO_NEW` when it is not writable |
 
 **Error boundary (choice 4):**
@@ -796,7 +888,8 @@ From this task on, every transaction that writes one of these tables raises the 
 | The file or directory not writable, or SQLite's read-only error | fail (that corpus only) | `STO_SCHEMA_TOO_NEW`, not retryable; the hint already says to reopen for writing; nothing written |
 | The read-path migration fails creating its backup copy (`migrations-backup/` or its `.tmp`) or the source's journal: a `PermissionError` or `OSError` with `EACCES`, `EPERM` or `EROFS`, or SQLite's "unable to open database file" or read-only error at that point, with the source's `user_version` and bytes unchanged | fail (that corpus only) | `STO_SCHEMA_TOO_NEW`, not `STO_MIGRATION_FAILED`: nothing changed and the source is untouched. This covers a read-only directory on Windows, which `os.access` does not report |
 | `MigrationLockHeld` (another process or thread holds `migrate.lock` or its mutex) | retry | `STO_DB_BUSY`, retryable, raised at once: the catalogue's code, retryable flag and hint, with the message `The corpus is being upgraded by another process; retry shortly.` and `detail = {"reason": "migrating"}`; nothing written |
-| A read-only registry below the code's version, for an M1 registry table | fail (that operation) | `STO_SCHEMA_TOO_NEW` from `require_current_schema`; M0 registry reads still answer |
+| A read-only registry below the version a repository declares | fail (that repository's operation) | `STO_SCHEMA_TOO_NEW` from `require_version`; M0 registry reads still answer |
+| A report-only read (`migrate=False`) of an older corpus | report | `MigrationPending(found, expected)`; no lock taken, no file created or changed |
 | `STO_MIGRATION_NO_SPACE` | retry after freeing space | raised as is; retryable |
 | `STO_MIGRATION_FAILED`, `STO_DB_CORRUPT` | halt (doctor) | raised as is; not retryable |
 
@@ -820,12 +913,21 @@ From this task on, every transaction that writes one of these tables raises the 
     `integrity_check` is `ok`; `foreign_key_check` is empty; `artifact_seq_high` is `7`; the
     M1 tables are empty.
   - `test_m1_script_headers__STO_251__STO_252__STO_255`: `Migrator("corpus").known()[1]` has
-    `additive` true, `rebuilds_fts` false (header `none`), `foreign_keys_off` false; the
-    registry `0002` has `additive` true and `rebuilds_fts` None; after migrating a version-1
-    corpus, `min_compatible_version` is still `1` and `pending_rebuilds` is empty; a copy of
-    the corpus `0002` with its `-- rebuilds:` line removed, in a scratch scripts directory, is
-    refused by `known()` with `STO_MIGRATION_FAILED` naming it (the real script names
-    `chunk_fts`).
+    `additive` true, `rebuilds_fts` true (header `chunk_fts`, RR-3), `foreign_keys_off` false;
+    the registry `0002` has `additive` true and `rebuilds_fts` None; after migrating a
+    version-1 corpus, `min_compatible_version` is still `1` (the triggers that refuse writes
+    and the new `corpus_meta` rows count as additive, STO-252's M1 part) and
+    `pending_rebuilds` names `0002`; a copy of the corpus `0002` with its `-- rebuilds:` line
+    removed, in a scratch scripts directory, is refused by `known()` with
+    `STO_MIGRATION_FAILED` naming it (the real script names `chunk_fts`).
+  - `test_m0_corpus_with_indexed_chunks_gets_rebuild_pending__STO_257` (STO-257's M1 part,
+    the migration side; the acquire side is Task 21's): a `0001`-only corpus with three
+    `indexed` chunks migrates to version 2 and holds `keyword_rebuild_pending = '2'` and
+    `keyword_options` equal to `{"split_identifiers": true, "trigram": false}`, written in the
+    script's transaction; a corpus created new (a run from version 0) holds the same
+    `keyword_options` and no `keyword_rebuild_pending`; with a `keyword_rebuild` row and
+    `chunk_fts_new` planted in a version-1 corpus (by raw SQL), the migration deletes the row
+    and drops the table in the same transaction.
   - `test_rebuild_pending_row_is_durable__STO_255`: in a scratch scripts directory holding the
     real `0001` and `0002` and a fixture `0003` that declares `-- rebuilds: chunk_fts`,
     migrating a version-2 corpus writes `corpus_meta.keyword_rebuild_pending = '3'` in the
@@ -864,7 +966,21 @@ From this task on, every transaction that writes one of these tables raises the 
   - `test_older_corpus_read_migrates_first__STO_253`: a corpus left at version 1 (built from
     the `0001`-only scripts directory, then registered): `SqliteCorpusStore.open(record,
     "read", cfg)` returns a store whose reads of `corpus_settings` succeed; the file is at
-    version 2 afterwards and `migrations-backup/corpus.db.v1.bak` exists.
+    version 2 afterwards and `migrations-backup/corpus.db.v1.bak` exists. The same process
+    then closes the store, puts a version-1 copy of the file back (as a restore would), and
+    its next read open migrates it again: the rule is "before any read while below", never a
+    once-per-process memo (SR-12).
+  - `test_report_only_read_leaves_older_corpus_unchanged__STO_253` (RR-1): the same
+    version-1 corpus; the SHA-256 of `corpus.db` and a listing of every file in the corpus
+    directory (names, sizes, modification times) are recorded; `SqliteCorpusStore.open(record,
+    "read", cfg, migrate=False)` raises `MigrationPending` with `found == 1` and `expected ==
+    2`; afterwards the digest and the listing are identical (no `-wal`, `-shm`,
+    `migrate.lock` write or backup copy) and no lock was taken (a spy on `OsLock.try_acquire`
+    and `acquire` sees no call). With a `-wal` that holds a committed write (a raw writer
+    connection left open with `wal_autocheckpoint = 0`), the probe reads the version through
+    the read-only connection and gives the same result. A foreign file gives `STO_NOT_OUR_DB`;
+    a current corpus opens with `migrate=False` and reads. An ordinary read afterwards
+    migrates the corpus.
   - `test_older_corpus_read_refused_when_migration_impossible__STO_253`: the same corpus with
     `corpus.db` read-only (the `read_only_file` helper: POSIX mode, Windows attribute)
     raises `STO_SCHEMA_TOO_NEW` with `retryable` false and leaves the file's bytes unchanged;
@@ -891,9 +1007,11 @@ From this task on, every transaction that writes one of these tables raises the 
     `finally`.
   - `test_readonly_older_registry_answers_m0_reads__STO_034__STO_253`: a registry left at
     version 1 with one corpus, made read-only: `SqliteRegistry` opens it, `list_corpora` and
-    `get_corpus` answer, `require_current_schema()` raises `STO_SCHEMA_TOO_NEW` (not
-    retryable), and the file's bytes are unchanged; on the writable registry (migrated)
-    `require_current_schema()` returns.
+    `get_corpus` answer, and a query over the corpus (a store opened `"read"`) answers;
+    `require_version(2)` raises `STO_SCHEMA_TOO_NEW` (not retryable) and `require_version(1)`
+    returns; an operation of a test-only repository declaring `REGISTRY_VERSION_NEEDED = 2`
+    is refused with `STO_SCHEMA_TOO_NEW` and writes nothing; the file's bytes are unchanged;
+    on the writable registry (migrated) `require_version(2)` returns (SR-11).
   - M0 tests brought to the M1 schema: `tests/support/schema_fixtures.py` gains
     representative-row inserters for the M1 tables and takes the `migration_test`
     registrations of both versions (`("corpus", 2)` and `("registry", 2)` point at the upgrade
@@ -914,11 +1032,15 @@ From this task on, every transaction that writes one of these tables raises the 
   such table: corpus_settings` on M0 code (scratch worktree); the refusal test fails because
   M0 opens the old database without error; the no-wait test fails with `TypeError` (no
   `wait` keyword) and, on M0 code, the read open neither migrates nor refuses; the registry
-  test fails with `AttributeError` (`require_current_schema`).
+  test fails with `AttributeError` (`require_version`); the report-only test fails with
+  `TypeError` (no `migrate` keyword); the STO-257 test fails because the script is missing
+  and, once it exists with M0's runner, no pending row is written.
 - [ ] **Step 3: Implement the schema.** The two scripts as tabled; header lines first,
   comments after them; the corpus script mentions `chunk_fts` only in statements and the
-  header. In `migrate.py`, `_apply_script` adds the `keyword_rebuild_pending` statement for a
-  `corpus` script with `rebuilds_fts` true, before the bookkeeping statements, in the same
+  header. In `migrate.py`, `_apply_script` adds, for a `corpus` script with `rebuilds_fts`
+  true and a run that did not start at version 0, the `keyword_rebuild_pending` statement,
+  `DELETE FROM corpus_meta WHERE key = 'keyword_rebuild'` and `DROP TABLE IF EXISTS` of
+  `chunk_fts_new` and `chunk_trgm_new`, before the bookkeeping statements, in the same
   transaction.
 - [ ] **Step 4: Update the visible set.** In `storage/corpus.py`, `VISIBLE_TABLES` gains the
   six tables of the table at the end of this task (nothing else in the guard changes in this
@@ -932,12 +1054,14 @@ From this task on, every transaction that writes one of these tables raises the 
     their modes. On Windows the mode calls are skipped (the access list is inherited,
     SEC-221). `data.permissions.enforce` (SEC-222) wraps these calls in P3.
   - `registry.create_corpus`: after `_check_dir(directory)` and before `_make_database`,
-    `private_dir` each name of `CORPUS_SUBDIRS`. `require_current_schema` compares
-    `user_version` of `registry.db` with the highest known registry migration.
-  - `migrate.py`: `open_for_write(wait=False)` as in Interfaces; the two exception classes.
-    The `wait=True` path is unchanged.
+    `private_dir` each name of `CORPUS_SUBDIRS`. `require_version(needed)` compares
+    `user_version` of `registry.db`, read once at open, with `needed`.
+  - `migrate.py`: `open_for_write(wait=False)` as in Interfaces; the three exception classes;
+    `probe_version` and `open_for_read(migrate=False)`. The `wait=True` path is unchanged.
   - `SqliteCorpusStore.open`: in write mode, after the path check and before the database
-    opens, `private_dir` each of `CORPUS_SUBDIRS`. In read mode, read
+    opens, `private_dir` each of `CORPUS_SUBDIRS`. In read mode with `migrate=False`, call
+    `open_for_read(migrate=False)` and let `MigrationPending` propagate. In read mode with
+    `migrate=True`, read
     `inspect_database(db_path).user_version`; when it is below the highest known migration,
     refuse with `STO_SCHEMA_TOO_NEW` if `os.access` says the file or the directory is not
     writable; otherwise call `migrator.open_for_write(..., wait=False)` and close the
@@ -1032,13 +1156,16 @@ The table set is M0's eight plus `tables`, `table_cells`, `chunk_fts`, `chunk_tr
   @dataclass(frozen=True)
   class DeleteSpaceReport: fingerprint: str; rows_deleted: int; files_removed: tuple[str, ...]
       files_kept: tuple[str, ...]
+  @dataclass(frozen=True)
+  class GenerationSweep: removed: tuple[str, ...]; kept: tuple[str, ...]; bytes_freed: int   # moved here from Task 18
   @runtime_checkable
   class KeywordIndex(Protocol):     # the skeleton's SqliteKeywordIndex methods
       def add(self, txn: WriteTxn, index_id: int, fields: KeywordFields, *,
               table: KeywordTable = "live") -> None: ...
       def remove(self, txn: WriteTxn, index_ids: Iterable[int], *, table: KeywordTable = "live") -> None: ...
       def search(self, txn: ReadTxn, expression: str, *, weights: tuple[float, float, float, float, float],
-                 limit: int, filters: KeywordFilters | None = None) -> list[tuple[int, float]]: ...
+                 limit: int, filters: KeywordFilters | None = None,
+                 notices: list[Notice] | None = None) -> list[tuple[int, float]]: ...
       def trigram_search(self, txn: ReadTxn, substring: str, *, limit: int) -> list[int]: ...
       def count(self, txn: ReadTxn) -> int: ...
       def available(self, txn: ReadTxn) -> bool: ...
@@ -1046,11 +1173,20 @@ The table set is M0's eight plus `tables`, `table_cells`, `chunk_fts`, `chunk_tr
   class VectorIndex(Protocol):      # the skeleton's SqliteVectorIndex methods; no build_beside,
       ...                           # activate_space, reopen_space, abort_build (M3)
       # ensure_space, add, find_vector, copy_vector, get_vectors, orphan, wanting, coverage,
-      # publish(lease: LeaseToken, ...), tombstone, rebuild, delete_space, and
+      # publish(lease: LeaseToken, ...), tombstone, rebuild, delete_space,
+      # tombstone_stale(lease, fingerprint) -> int and sweep_leftovers(lease) -> GenerationSweep
+      # (the two worker.lock-holder methods spec 02 section 18 lists; SR-26), and
       def search_dense(self, txn: ReadTxn, fingerprint: str, query: bytes, k: int,
                        allowed: frozenset[int] | None = None, *,
                        notices: list[Notice] | None = None) -> list[tuple[int, float]]: ...
   ```
+  The M1 methods of `OriginalsStore` (`release`, `recover_moved`, `moved_pending`) and of
+  `Maintenance` (`collect_orphans`, `rebuild_keyword_index`, `recover_moved_hook`,
+  `vector_file_checks`), which spec 02 section 18 also lists (SR-26), are added to those
+  protocols by Tasks 22 and 21, which implement them: M0's
+  `test_storage_defaults_satisfy_protocols__MST_040` checks each M0 default against its
+  protocol, so adding them here would fail it until then. `VectorIndex` has no default before
+  Task 17, so its two methods are declared here.
   `LeaseToken` in these signatures is the `Protocol` of `storage/corpus.py`. The docstrings of
   `publish`, `tombstone`, `rebuild` and `delete_space` state choice 2: a holder writes vector
   files only while it also holds `worker.lock` (`holds_os_lock`); otherwise the call writes no
@@ -1061,7 +1197,7 @@ The table set is M0's eight plus `tables`, `table_cells`, `chunk_fts`, `chunk_tr
   `CorpusStore`, "later"); a protocol with one implementation and no contract suite would
   add nothing. `KeywordTable` is `Literal["live", "rebuild"]`: `"rebuild"` writes
   `chunk_fts_new` and `chunk_trgm_new` while STO-283's rebuild runs (Tasks 16, 19, 21).
-  `storage/__init__.py` exports the two protocols, `KeywordTable` and the eight value types by
+  `storage/__init__.py` exports the two protocols, `KeywordTable` and the nine value types by
   name through its lazy table, but does not add the protocols to its `PROTOCOLS` tuple;
   Tasks 16 and 17 add each one there, with its default and contract suite.
 - Produces (`config/keys_m1.py`): `M1_SPECS: tuple[KeySpec, ...]`, every key P1 reads, with
@@ -1078,6 +1214,7 @@ The table set is M0's eight plus `tables`, `table_cells`, `chunk_fts`, `chunk_tr
   | `ingest.history.retention_days` | int | 365 | `[CAL]` | Task 20 (expiry, DAT-076); 0 is no limit; layers U C, class B, `Aq` n |
   | `data.keyword.split_identifiers` | bool | true | none | Task 21 (compared with the recorded value; 16 reads only the recorded one); takes effect `job` |
   | `data.keyword.trigram` | bool | false | none | Task 21 (as above); takes effect `job` |
+  | `data.keyword.rebuild_batch_ids` | int | 10000 | `[CAL]` | Task 21 (index ids per keyword-rebuild unit, chunk and artifact ranges alike; STO-283, RR-6); layers U, class A, `Aq` n, as its spec 12 row |
   | `data.vectors.db_dtype` | enum `float16`, `float32` | `float16` | none | Task 17 (at space creation); takes effect `job` |
   | `data.vectors.headroom_pct` | int | 10 | `[CAL]` | Task 18; takes effect `job` |
   | `data.vectors.compact_tombstone_pct` | int | 20 | `[CAL]` | Task 18, 21; takes effect `job` |
@@ -1112,7 +1249,8 @@ The table set is M0's eight plus `tables`, `table_cells`, `chunk_fts`, `chunk_tr
     - `test_index_protocols_exported_and_runtime_checkable__STO_320`: `KeywordIndex` and
       `VectorIndex` are in `storage.__all__`, live in `retrellysrag.storage.protocols`, are
       runtime-checkable, and an object with none of the methods is not an instance; the
-      M3 methods are absent from `VectorIndex`.
+      M3 methods are absent from `VectorIndex`; `tombstone_stale` and `sweep_leftovers` are
+      present on it, and `KeywordIndex.search` takes `notices` (SR-26, SR-15).
     - `test_protocol_annotations_name_no_numpy_or_sqlite3_type__MST_041__STO_320`: for every
       public method of every protocol in `protocols.py` (the M0 seven and the two new ones),
       `typing.get_type_hints` of parameters and return resolve, and no type reachable through
@@ -1120,7 +1258,7 @@ The table set is M0's eight plus `tables`, `table_cells`, `chunk_fts`, `chunk_tr
       the module's AST imports neither. The checker itself refuses a planted class whose
       `__module__` is `numpy` and refuses `sqlite3.Row`.
     - `test_index_protocol_returns_are_allowed_types__MST_041`: the M0 `_allowed` check
-      applied to the returns of the two new protocols, with the eight value types added to
+      applied to the returns of the two new protocols, with the nine value types added to
       `STORAGE_RESULT_TYPES` on purpose.
     - The M0 tests over `PROTOCOL_NAMES` (defaults, contract binding) keep their M0 list;
       the two new names sit in a local `M1_INDEX_PROTOCOLS` tuple until Tasks 16 and 17 move
@@ -1220,6 +1358,16 @@ affects queries. Neither touches a row it was not asked about (unknown rows surv
 `corpus_settings` is outside the visible-table set (Task 4): only flagged writes
 raise the epoch.
 
+**Discarding a keyword rebuild** (STO-053's M1 part, STO-283, RR-7). When `set` or `unset`
+changes the effective stored value of the switch key `tiers.switches."index.lexical"` (a new
+value, or a row removed), the same transaction also runs `DELETE FROM corpus_meta WHERE key =
+'keyword_rebuild'` and `DROP TABLE IF EXISTS` of `chunk_fts_new` and `chunk_trgm_new`. Any
+process may do it: it is part of the settings write STO-053 lets any process make, so it
+needs no lease and no fence. The three statements are inline in `storage/settings.py` (Task 16's
+module is not imported, so Task 6 does not wait for it); they write no visible table and raise
+no epoch of their own. Task 21's job, finding its row gone, starts over. P1 does not register
+the switch key (P3 does), so the test declares it as a test-only key.
+
 **Error boundary (CFG-352):**
 
 | Error | Class | Behaviour |
@@ -1281,6 +1429,12 @@ raise the epoch.
   - `test_cross_key_rule_on_corpus_over_user__CFG_352`: a corpus row that breaks the pair's
     rule against the user layer's value is ignored as `invalid_value` and the user values
     apply.
+  - `test_lexical_switch_write_discards_keyword_rebuild__STO_053`: with a `keyword_rebuild`
+    row and `chunk_fts_new` and `chunk_trgm_new` planted by raw SQL, a `set` of the test-only
+    key `tiers.switches."index.lexical"` to a new value, made by a store that holds no lease,
+    deletes the row and drops both tables in its own transaction (a failure injected after
+    `set` and before commit leaves all three); a `set` of the same value, or of another key,
+    leaves them; an `unset` of the switch row discards them too.
 - [ ] **Step 2: Run them and see them fail.** Expected: `ModuleNotFoundError` for
   `retrellysrag.config.corpus_layer` and `retrellysrag.storage.settings`; on M0's resolver
   (scratch worktree) `AttributeError: 'ConfigSnapshot' object has no attribute
@@ -1298,7 +1452,8 @@ raise the epoch.
 ### Task 7: Reopen after a crash on Windows
 
 **Files:**
-- Change: `src/retrellysrag/storage/sqlite.py`, `tests/support/procs.py` (helpers only)
+- Change: `src/retrellysrag/storage/sqlite.py`, `src/retrellysrag/storage/jobs.py`
+  (`requeue_after_open_failure` only), `tests/support/procs.py` (helpers only)
 - Create: `tests/storage/test_reopen_after_crash.py`
 
 **Interfaces:**
@@ -1316,6 +1471,17 @@ raise the epoch.
   `_apply_settings`, whose `journal_mode = WAL` is the first statement that touches the
   `-wal` and `-shm` files). `inspect_database` is the first open of a database on every
   write-open path (`Migrator.open_for_write` calls it before `connect`), so both must retry.
+- Produces, in `storage/jobs.py` (STO-341, STO-166; RR-11):
+  ```python
+  class SqliteJobQueue:
+      def requeue_after_open_failure(self, lease: LeaseToken, job_id: str, *, message: str,
+                                     subject_kind: str | None = None, subject: str | None = None) -> JobState
+      # one fenced write (STO-197): crash_resumes + 1 and state `queued`; or, when crash_resumes
+      # reaches data.worker.max_crash_resumes, state `failed` with error_code STO_DB_BUSY and
+      # `message` (STO-168); in the same transaction, a dead letter (step `open`, code
+      # STO_DB_BUSY) when subject_kind is `document`, `work_item` or `artifact` (STO-167).
+      # Returns the new state. Task 10's worker calls it.
+  ```
 - Produces, in `tests/support/procs.py`: `wait_for(predicate: Callable[[], bool], *, timeout:
   float, what: str, interval: float = 0.1) -> None` (raises `AssertionError` naming `what`
   on timeout). Later tasks (8, 11, 12, 23) use it in place of bare sleeps.
@@ -1325,8 +1491,12 @@ or whose message says `disk i/o error`; on Windows also `SQLITE_CANTOPEN` (14) a
 `OSError` whose `winerror` is 32 (sharing violation) or 33 (lock violation). Each retry waits
 a random delay in 50 to 200 ms; the next attempt is not started when it would end after 5 s
 from the first attempt; then the last error is raised as `STO_DB_BUSY` (retryable; the
-original error chained as `__cause__`), so a worker step or job retries it at the next tick
-instead of failing (ruling of 2026-11-29; Task 1 adds the sentence to STO-341). Not retried: busy (it has its own
+original error chained as `__cause__`), whose message names the I/O error (its SQLite error
+name or `winerror`, never a path) and says to run `doctor` if it persists, with `detail =
+{"reason": "open_failed"}` so the worker can tell it from an ordinary busy (STO-341 as
+reviewed, RR-11). For a running job each such failure is a failed attempt: Task 10's worker
+counts it in `crash_resumes` through `requeue_after_open_failure` at its next successful open,
+so a persistent error ends the job `failed` instead of retrying it forever (STO-166's M1 part). Not retried: busy (it has its own
 timeout and the retries of STO-055), corruption, not-a-database, disk full, a missing file
 on a read open, and `SQLITE_CANTOPEN` on POSIX (a missing directory there is not transient).
 A success after one or more retries logs one info line with the database kind and the retry
@@ -1343,9 +1513,17 @@ count (no path, STO-289); giving up logs one warning with the kind and the count
     and no code.
   - `test_open_gives_up_after_the_budget__STO_341`: a connect that always fails with a disk
     I/O error raises `RagError` with code `STO_DB_BUSY` and `retryable` true, whose
-    `__cause__` is the disk I/O error; the fake clock shows the total of the sleeps at most
-    5.0 s and above 4.8 s; one warning log line names the kind and the count and no path. The
-    same for a Windows sharing error (branch by platform).
+    `__cause__` is the disk I/O error, whose message names the I/O error and `doctor` and holds
+    no path, and whose `detail.reason` is `open_failed`; the fake clock shows the total of the
+    sleeps at most 5.0 s and above 4.8 s; one warning log line names the kind and the count and
+    no path. The same for a Windows sharing error (branch by platform).
+  - `test_open_failure_requeue_counts_crash_resumes__STO_341__STO_166`: a `running` job with
+    `crash_resumes` 0 and a document subject: `requeue_after_open_failure` makes it `queued`
+    with `crash_resumes` 1 and records a dead letter with step `open` and code `STO_DB_BUSY`;
+    with `data.worker.max_crash_resumes = 3` and `crash_resumes` 2, the next call makes it
+    `failed` with `error_code = STO_DB_BUSY` and the given message; a call with a token of an
+    older generation changes no row and raises `LeaseLost`; a job with no subject writes no
+    dead letter.
   - `test_retry_covers_the_first_settings_statement__STO_341`: a connection whose
     `PRAGMA journal_mode = WAL` raises a disk I/O error once is closed, reopened, and the
     second connection is returned (the failed one is closed: a spy on `close`).
@@ -1378,7 +1556,9 @@ count (no path, STO-289); giving up logs one warning with the kind and the count
   `_apply_settings`, closing a half-opened connection before the next attempt) and in
   `inspect_database`. `is_reopen_retryable` reads `sqlite_errorcode & 0xFF` first and the
   message second, and `winerror` only on Windows. When the budget is spent, raise
-  `storage_error("STO_DB_BUSY")` from the last error. Add `wait_for` to `procs.py`.
+  `storage_error("STO_DB_BUSY", ...)` from the last error with the message and detail above.
+  Add `requeue_after_open_failure` to `jobs.py` (one fenced write through M0's fence check) and
+  `wait_for` to `procs.py`.
 - [ ] **Step 4: Run** `uv run pytest tests/storage -q` and `uv run --isolated --python 3.12
   pytest tests/storage -q` (both print their exit status), ruff. Commit: `M1 P1 task 7:
   Reopen after a crash on Windows`.
@@ -1397,8 +1577,17 @@ count (no path, STO-289); giving up logs one warning with the kind and the count
   ```python
   class WorkerLease:
       on_os_lock: list[Callable[[LeaseToken], None]]   # beside on_acquire; Task 21 adds the vector-file checks
+  REGISTRY_VERSION_NEEDED = 2                           # `released_at` (SR-11; Task 4's require_version)
   def os_lock_held(token: LeaseToken) -> bool
       # this process holds the lease of `token` and `worker.lock`, and holds_os_lock = 1 is committed
+  def os_lock_checks_due(token: LeaseToken) -> bool
+      # the per-corpus flag of STO-111: set by the heartbeat thread when it gets the lock,
+      # cleared once the on_os_lock list has returned on the runner thread
+  def run_due_os_lock_hooks(token: LeaseToken) -> bool
+      # called on the runner thread (RR-4): when the flag is set, runs the on_os_lock list in
+      # order on the calling thread, then clears the flag; returns file_writes_allowed(token).
+      # Task 21's worker calls it before each claim and after each checkpoint; Task 18's write
+      # guard calls it before the first vector-file write
   def file_writes_allowed(token: LeaseToken) -> bool
       # os_lock_held(token), and every on_os_lock hook has returned without error since the lock was taken
   before_lock_release: list[Callable[[LeaseToken], AbstractContextManager[None]]]
@@ -1431,8 +1620,9 @@ count (no path, STO-289); giving up logs one warning with the kind and the count
   - A holder that holds `worker.lock` from step 3 runs `on_acquire` and then `on_os_lock` at
     step 6, on the thread that called `try_acquire`. An `on_acquire` hook that raises gives
     the lease back and re-raises (M0's rule). An `on_os_lock` hook that raises keeps the
-    lease: it is logged, `file_writes_allowed` stays false, and the list runs again in a hook
-    thread at a later heartbeat, as after a heartbeat-time take; only `LeaseLost` and
+    lease: it is logged, `file_writes_allowed` stays false, the due flag stays set, and the
+    list runs again on the runner thread at its next `run_due_os_lock_hooks` call, as after a
+    heartbeat-time take; only `LeaseLost` and
     `STO_DB_CORRUPT` propagate (give the lease up; halt). A vector-file check must never stop
     the corpus's other jobs. `os_lock_held` and
     `file_writes_allowed` are then true.
@@ -1443,27 +1633,28 @@ count (no path, STO-289); giving up logs one warning with the kind and the count
     thread never waits for the mutex). It first checks `lock.held`: a lock this process
     already holds through another object is never taken over (`OsLock.try_acquire` would
     return True for it; R-30). On success it sets `holds_os_lock = 1` in one registry
-    `BEGIN IMMEDIATE` `UPDATE ... WHERE corpus_uid = ? AND holder_id = ? AND generation = ?`
-    (the registry's fence: it changes nothing once the lease was taken). Zero rows: the lease
-    is lost; the lock just taken is released and `_mark_lost` runs. One row: the hold records
-    the lock (so Release frees it), `os_lock_held` becomes true, `os lock taken` is logged at
-    info, and the `on_os_lock` list is started in a separate short-lived thread
-    (`os-lock-hooks`), so the heartbeat never waits on a file check. Task 18's per-corpus
-    file-write lock makes the hooks safe against the runner thread; hooks open their own
-    connections and never use the runner's store connection.
-  - When every hook of the list returns, `file_writes_allowed` becomes true. A hook that
-    raises is logged at warning with its name and the corpus; the rest of the list is not run,
-    `file_writes_allowed` stays false, and the whole list runs again in a new short-lived
-    thread at a later heartbeat, never two at once for one hold. The lease is kept meanwhile
-    (the delta serves). A hook thread that finds the lease lost stops without running the
-    rest. Release and `_drop` wait for a running hook thread (with the heartbeat's join
-    timeout) before freeing the lock, except when they are called on the hook thread itself
-    (a hook's fenced write refused, `_mark_lost` then `_drop` on that thread): then they skip
-    the join, as M0's `_release_held` does for the heartbeat thread (`thread is not
-    threading.current_thread()`), and free the lock.
-  - **The lock is never freed in the middle of a file mutation (STO-343).** Every path that
-    frees `worker.lock` (`release`, and `_drop` from any thread, the heartbeat thread
-    included) first marks the hold lost or released in the predicates' map, so
+    `BEGIN IMMEDIATE` conditional `UPDATE worker_leases SET holds_os_lock = 1 WHERE
+    corpus_uid = ? AND holder_id = ? AND generation = ?` (the registry's fence: it changes
+    nothing once the lease was taken, SR-8). Zero rows: `LeaseLost` (STO-195); the lock just
+    taken is freed through the release path below (the `before_lock_release` hooks first) and
+    `_mark_lost` runs. One row: the hold records the lock (so Release frees it),
+    `os_lock_held` becomes true, `os lock taken` is logged at info, and the heartbeat thread
+    sets the per-corpus due flag (`os_lock_checks_due`) and does nothing more; it keeps its
+    interval throughout and never runs a file check (STO-111 as reviewed, RR-4).
+  - **The runner runs the checks** (RR-4). `run_due_os_lock_hooks(token)`, called on the
+    runner thread (Task 21's worker: before each claim and after each checkpoint; Task 18's
+    write guard: before its first vector-file write), runs the `on_os_lock` list on the
+    calling thread when the flag is set, then clears it. When every hook returns,
+    `file_writes_allowed` becomes true. A hook that raises is logged at warning with its name
+    and the corpus; the rest of the list is not run, `file_writes_allowed` stays false, the flag
+    stays set, and the whole list runs again at the next call. The lease is kept meanwhile (the
+    delta serves). `LeaseLost` and `STO_DB_CORRUPT` propagate to the runner (give the lease up;
+    halt). No hook thread exists, so Release and `_drop` never join one.
+  - **The lock is never freed in the middle of a file mutation (STO-343, SR-23).** Every path
+    that frees `worker.lock` (`release`, `_drop` from any thread, the heartbeat thread
+    included, the give-up of a lost lease, and the give-up after `STO_DB_CORRUPT` of STO-288,
+    which the M0 worker's `_halt` reaches through `release` or `_drop`) goes through one
+    private `_free_lock` and first marks the hold lost or released in the predicates' map, so
     `os_lock_held(token)` is false from then on; then enters every `before_lock_release` hook
     for the token (an `ExitStack`), frees `worker.lock`, and exits the hooks. Task 18's hook
     takes the per-corpus file-write lock, so a free waits at most for the one mutation step a
@@ -1485,9 +1676,10 @@ in step 5: nothing written to the registry, the error raised (M0). Heartbeat-tim
 lock not free, retry at the next heartbeat; the flag write busy or failing (`STO_DB_BUSY`,
 `STO_REGISTRY_READONLY`, `sqlite3.Error`): the lock is released again, so the row and the
 lock agree, and the try repeats at the next heartbeat; zero rows: lease lost (STO-195). An `on_os_lock` hook that raises after a
-heartbeat-time take: logged, the list retried in a new hook thread at a later heartbeat,
-`file_writes_allowed` false (no file written) meanwhile. A `before_lock_release` hook that
-raises: logged at warning; the lock is still freed.
+heartbeat-time take: logged, the list retried at the runner's next `run_due_os_lock_hooks`
+call, `file_writes_allowed` false (no file written) meanwhile. A `before_lock_release` hook
+that raises: logged at warning; the lock is still freed. Every lease operation first calls
+`registry.require_version(REGISTRY_VERSION_NEEDED)` (SR-11).
 
 - [ ] **Step 1: Write the failing tests.** A local fixture builds the M0 lease test
   environment (registry with `heartbeat_s = 1`, `lapse_s = 3`, `election_poll_s = 2`
@@ -1521,18 +1713,33 @@ raises: logged at warning; the lock is still freed.
   - `test_released_row_newer_than_lapse_is_not_taken__STO_342`: as the takeover test, but
     the test sets `released_at` to now on each poll for `2 * lapse_s`: C never acquires.
   In `tests/storage/test_lease_os_lock_retry.py` (C is a `WorkerLease` in this process with a
-  stand-in `on_os_lock` hook that counts its calls and records the thread it ran on):
+  stand-in `on_os_lock` hook that counts its calls and records the thread it ran on; a
+  stand-in runner thread of the test calls `run_due_os_lock_hooks(token)` every 0.2 s, as
+  Task 21's worker does at its unit boundaries):
   - `test_step_5_holder_takes_the_lock_once_the_stalled_owner_dies__STO_342__STO_343`: A
     acquires and is suspended; C takes over by step 5; for three heartbeats `holds_os_lock`
-    stays 0, the hook has not run, and `os_lock_held(token)` and `file_writes_allowed(token)`
-    are False. A's whole tree is killed (`stop`); `wait_for` (timeout 15 s) sees
-    `holds_os_lock = 1` and then the hook's call; the hook ran once, on a thread that is
-    neither the heartbeat thread nor the test's; both functions are then True. Ten more
-    heartbeats run it no more. A `lock_proc` child cannot take the lock. After C's release
-    the lock is free, the row's `holds_os_lock` is 0 and both functions give False.
+    stays 0, the hook has not run, `os_lock_checks_due(token)` is False, and
+    `os_lock_held(token)` and `file_writes_allowed(token)` are False. A's whole tree is killed
+    (`stop`); `wait_for` (timeout 15 s) sees `holds_os_lock = 1`, then the due flag, then the
+    hook's call; the hook ran once, on the stand-in runner thread (never the heartbeat
+    thread); the flag is then cleared and both functions are True. Ten more heartbeats run
+    it no more. A `lock_proc` child cannot take the lock. After C's release the lock is free,
+    the row's `holds_os_lock` is 0 and both functions give False.
   - `test_released_row_takeover_also_retries_the_lock__STO_342__STO_343`: the STO-342 path
     (A stalled, B's clean exit, C acquires after the lapse), then A is resumed and gives the
-    lock up (STO-195): C's heartbeats take it, set the flag, and the hook runs once.
+    lock up (STO-195): C's heartbeats take it, set the flag, and the hook runs once on the
+    runner thread.
+  - `test_late_flag_write_after_a_further_takeover_changes_no_row__STO_111` (SR-8, STO-111's
+    test sentence): C holds by step 5; the heartbeat's lock try is made to succeed only after
+    the test has moved the row to holder D with a higher generation (a seam between the lock
+    take and the flag write); the conditional `UPDATE` changes no row, D's row keeps
+    `holds_os_lock` as D wrote it, C's lease is lost, `worker.lock` is freed (a `lock_proc`
+    child takes it, `wait_for` 15 s) after the `before_lock_release` stand-in was entered, and
+    the due flag was never set.
+  - `test_heartbeat_thread_runs_no_file_check__STO_111` (RR-4): after a heartbeat-time take,
+    with no runner call, the hook does not run for `3 * heartbeat_s` while the flag stays set
+    and `file_writes_allowed` stays False; the first `run_due_os_lock_hooks` call runs it on
+    the calling thread and returns True.
   - `test_holder_with_the_lock_runs_os_lock_hooks_once_at_acquire__STO_343`: a step-3
     acquire runs the `on_acquire` stand-in, then the `on_os_lock` stand-in, each once, in that
     order, on the calling thread, before `try_acquire` returns; both functions are True; ten
@@ -1542,21 +1749,20 @@ raises: logged at warning; the lock is still freed.
     fresh): the hook never runs, `holds_os_lock` stays 0, both functions stay False.
   - `test_file_write_functions_follow_the_hook_outcome__STO_343`: after a heartbeat-time take,
     the hook raises on its first run: one warning names the hook, `os_lock_held` is True,
-    `file_writes_allowed` is False, and C still holds the lease; at a later heartbeat the list
-    runs again in a new thread, returns, and `file_writes_allowed` becomes True. Two hook
-    threads never run at once (the stand-in records overlap). A raising `on_os_lock` hook at a
-    step-3 acquire keeps the lease (row and lock held), leaves `file_writes_allowed` False and
-    is retried at a later heartbeat; one raising `LeaseLost` gives the lease up. A hook,
-    run in the `os-lock-hooks` thread after a heartbeat-time take, whose fenced write is
-    refused (the test raises the corpus fence first) gives the lease up on that thread: no
-    `RuntimeError` from a self-join is logged, `lock_for` `held` becomes False, and a
-    `lock_proc` child then takes `worker.lock` (`wait_for`, 15 s). Both
+    `file_writes_allowed` is False, the due flag is still set, and C still holds the lease;
+    the next runner call runs the list again, it returns, and `file_writes_allowed` becomes
+    True. A raising `on_os_lock` hook at a step-3 acquire keeps the lease (row and lock held),
+    leaves `file_writes_allowed` False and the flag set, and is retried at the next runner
+    call; one raising `LeaseLost` gives the lease up. A hook, run by the runner after a
+    heartbeat-time take, whose fenced write is refused (the test raises the corpus fence
+    first) raises `LeaseLost` to the runner, which gives the lease up: `lock_for` `held`
+    becomes False, and a `lock_proc` child then takes `worker.lock` (`wait_for`, 15 s). Both
     functions give False for a token of another holder, of an older generation, and of a
     lease found lost.
   - `test_heartbeat_is_not_delayed_by_a_slow_hook__STO_343`: a hook that blocks on an event
-    for `2 * lapse_s` after a heartbeat-time take: the row's `heartbeat_at` keeps advancing
-    each interval meanwhile and the lease is not lost; the event is set and the hook thread
-    ends; `file_writes_allowed` then becomes True.
+    for `2 * lapse_s`, run by the stand-in runner after a heartbeat-time take: the row's
+    `heartbeat_at` keeps advancing each interval meanwhile and the lease is not lost; the
+    event is set and the hook returns; `file_writes_allowed` then becomes True.
   - `test_flag_write_that_finds_the_lease_taken_frees_the_lock__STO_342`: C holds by step 5;
     the test moves the row to another holder and generation (as a successor would) and then
     kills A's tree; C's next heartbeat finds the beat or the flag write matching no row: C's
@@ -1570,7 +1776,10 @@ raises: logged at warning; the lock is still freed.
     heartbeat_s` never takes `worker.lock`; the event is set, the hook exits, and `wait_for`
     (timeout 15 s) sees the child take the lock. (2) The same with `release()` called by the
     test thread. (3) A hook that raises on entry: one warning names it and the lock is freed
-    (the child takes it). The hook is removed from the list in `finally`.
+    (the child takes it). (4) SR-23: the give-up after `STO_DB_CORRUPT` (the M0 worker's
+    `_halt`, driven by a test kind that raises it) and the give-up of a lost lease found by a
+    fenced write both enter the hook before `worker.lock` is freed (the recorded order: mark,
+    hook entered, lock freed, hook exited). The hook is removed from the list in `finally`.
 - [ ] **Step 2: Run** them; on the M0 lease (in a scratch worktree at `HEAD`, with the M1
   registry migration applied by Task 4's commit) the released-at tests fail (`released_at`
   stays null; C never acquires while A is suspended) and the OS-lock tests fail
@@ -1578,9 +1787,9 @@ raises: logged at warning; the lock is still freed.
   M0 never retries the lock, and M0's `_drop` frees the lock at once).
 - [ ] **Step 3: Implement** as in Interfaces. The age test of `released_at` uses `_age` and
   the wall clock of STO-198, so a laptop sleep counts as it does for heartbeats. `_Held`
-  gains `has_lock`, `files_ok` and `hook_thread`; Release frees the lock when `has_lock`, in
+  gains `has_lock`, `files_ok` and `checks_due`; Release frees the lock when `has_lock`, in
   the order mark, hooks entered, lock freed, hooks exited, through one private `_free_lock`
-  that `release` and `_drop` share.
+  that every freeing path shares (SR-23).
 - [ ] **Step 4: Run** `tests/storage/test_lease.py` and both new files on Python 3.13 and
   3.12 (the M0 lease tests must stay green: `test_generation_never_repeats__STO_196` runs the
   same A, B, C sequence with A resumed first), ruff. Commit: `M1 P1 task 8: Lease after a
@@ -1708,9 +1917,19 @@ cascades.
     `crash_resumes` is unchanged, and the next tick may claim it again. One warning per
     requeue names the job and the code. `STO_DISK_FULL` (pause), `STO_DB_CORRUPT` (halt),
     `LeaseLost` (stop) and other errors (fail) keep M0's classes.
-  - Ownership exception (recorded): Task 21 (wave 6) adds one line to `storage/worker.py`,
-    `register_lease_hooks(self.lease, self.registry, self.cfg)`, beside M0's
-    `self.lease.on_acquire.extend(...)`. Task 10 leaves that spot as it is.
+  - **Open failures count** (STO-341, STO-166's M1 part; RR-11). An `STO_DB_BUSY` whose
+    `detail.reason` is `open_failed` (Task 7) is a failed attempt, not a plain busy: the
+    runner stops the unit and, at its next successful open of the corpus store, calls Task
+    7's `requeue_after_open_failure(lease, job_id, message=<the error's message>,
+    subject_kind=..., subject=...)`, which adds 1 to `crash_resumes` and requeues the job, or
+    fails it with `STO_DB_BUSY` at `data.worker.max_crash_resumes` and records the dead
+    letter. While no open succeeds the job stays `running` and each failed open is logged at
+    warning; a later holder's recovery counts it (STO-166).
+  - Ownership exception (recorded): Task 21 (wave 6) changes `storage/worker.py` in three
+    places (File ownership): the `register_lease_hooks(self.lease, self.registry, self.cfg)`
+    call beside M0's `self.lease.on_acquire.extend(...)`, the runner's
+    `run_due_os_lock_hooks` calls, and the claim's kinds. Task 10 leaves those spots as they
+    are.
 
 **The guard (STO-345).** Choice: SQLite's authorizer (`Connection.set_authorizer`) learns
 which tables a statement may write, and `total_changes` with the statement's own row count
@@ -1792,13 +2011,21 @@ pause; `STO_DB_CORRUPT` halt; `LeaseLost` stop; anything else fail (M0).
     redone, `crash_resumes` is 0, and one warning names the job and `STO_DB_BUSY`. A kind
     that raises `STO_DB_CORRUPT`, `STO_DISK_FULL` or another code still halts, pauses or fails
     as in M0.
+  - `test_open_failure_ends_the_job_at_the_crash_limit__STO_341__STO_166`: a test kind on a
+    document subject whose every run raises Task 7's `STO_DB_BUSY` with `detail.reason =
+    open_failed`, with `data.worker.max_crash_resumes = 3`: `run_worker` (in this process,
+    `idle_exit_s` 1) claims it three times, `crash_resumes` reads 1, 2, 3, and the job ends
+    `failed` with `error_code = STO_DB_BUSY` and a message naming the I/O error; the dead
+    letter has step `open`; a plain `STO_DB_BUSY` kind in the same run is still only
+    requeued with `crash_resumes` 0.
 - [ ] **Step 2: Run** them; on the M0 code (scratch worktree at `HEAD` with Task 4's schema)
   the trigger, cascade, cached-statement and schema-scan tests fail (the guard sees only
   statement text), `wal_checkpoint` and `_virtual_table` are missing, and the busy test fails: M0's `_run` turns a
   `STO_DB_BUSY` from a handler into `failed` (`JobOutcome("failed", None, {}, exc.code)`).
 - [ ] **Step 3: Implement** `_WriteWatch` in `corpus.py` as above; move `_wal_checkpoint`
   into the store; in `worker._run` map `STO_DB_BUSY` to `requeue` beside M0's
-  `STO_DB_CORRUPT` and `STO_DISK_FULL` branches.
+  `STO_DB_CORRUPT` and `STO_DISK_FULL` branches, and an `open_failed` one to
+  `requeue_after_open_failure`.
 - [ ] **Step 4: Run** `uv run pytest tests/storage tests/tiers tests/ingest -q`, both
   Pythons (each run prints its exit status), ruff. Commit: `M1 P1 task 10: Epoch guard
   through triggers and cascades, WAL-checkpoint method, busy requeue`.
@@ -1813,12 +2040,11 @@ pause; `STO_DB_CORRUPT` halt; `LeaseLost` stop; anything else fail (M0).
 **Interfaces:**
 - Consumes: `tests.support.lock_proc hold <lock_path>` (M0), `wait_for` (Task 7),
   `NoticeLog` (M0); from Task 4, `Migrator.open_for_write(..., wait=False)`,
-  `MigrationDeferred` and `MigrationLockHeld` (the no-wait take of the mutex and
-  `migrate.lock`, which releases only holds it took).
+  `MigrationDeferred`, `MigrationLockHeld` and `MigrationPending` (the no-wait take of the
+  mutex and `migrate.lock`, which releases only holds it took; the internal pending error).
 - Produces:
   ```python
-  # storage/migrate.py
-  class MigrationPending(MigrationDeferred): ...      # the database needs a migration this open may not run
+  # storage/migrate.py (MigrationPending is Task 4's, RR-1; this task raises it from the write open too)
   class Migrator:
       def open_for_write(self, path, cfg, *, backup_dir, wait: bool = True,
                          migrate: bool = True) -> sqlite3.Connection
@@ -1830,9 +2056,10 @@ pause; `STO_DB_CORRUPT` halt; `LeaseLost` stop; anything else fail (M0).
   ```
   `open_for_write(wait=False, migrate=False)`: Task 4's no-wait take of the mutex and the lock
   (`MigrationLockHeld` when either is held). Holding both, re-read the state: now current,
-  open; still a missing or empty file (version 0), initialize it as M0 does (STO-270: the
-  writer creates the log; no backup, one short script); a schema below the code's, release
-  both and raise `MigrationPending` (a migration runs at process start, STO-346).
+  open; still a missing or empty file (version 0), create it by applying every query-log
+  script from `0001` in order, with no backup copy, so a new log is at the code's version
+  (STO-270, STO-346 as reviewed, SR-10); a schema below the code's, release both and raise
+  `MigrationPending` (a migration runs at process start, STO-346).
   `migrate=True` (the default) keeps Task 4's behaviour, which runs the migration; `wait=True`
   is M0's path unchanged (60 s, STO-253). `QueryLogWriter` opens every connection (the
   constructor's and each thread's first) with `wait=False, migrate=False`; a
@@ -1874,6 +2101,10 @@ and starts without a query log (its writer then drops batches until a later open
     `user_version` stays 1, and no backup file appears; `migrate_query_log_at_start` with
     the same migrator brings it to 2 (with its backup in `backups/`), and the next batch on
     a new thread is written.
+  - `test_new_log_gets_every_script__STO_346` (SR-10): with a `Migrator` over a fixture
+    directory holding `0001` and `0002` and no `queries.db`, the first `write_batch` creates
+    the log at `user_version` 2 with both scripts' tables and `schema_migrations` rows for 1
+    and 2, writes the batch, and leaves no file in `backups/`.
   - `test_drop_raises_the_notice_and_never_logs_values__STO_346`: a dropped batch whose
     parameters hold a marker string: `caplog` has one warning with the reason and the drop
     count, and neither the marker nor the statement.
@@ -1902,6 +2133,7 @@ and starts without a query log (its writer then drops batches until a later open
   `pending_approvals` (M0 table), `to_utc_text`, `parse_utc_text`.
 - Produces, in `storage/approvals.py`:
   ```python
+  REGISTRY_VERSION_NEEDED = 1          # pending_approvals is an M0 table (SR-11; every function calls require_version)
   ApprovalState = Literal["pending", "approved", "denied", "expired", "done", "failed"]
   FailReason = Literal["job_cancelled", "job_gone", "corpus_deleted"]
   @dataclass(frozen=True)
@@ -2228,14 +2460,11 @@ caller's transaction rolls back.
 - `input_fingerprint`: `sha256_hex(canonical_json(["input_fingerprint", pairs,
   generator_fingerprint]).encode("utf-8"))`, where `pairs` is the sorted list of the
   `[input_id, input_hash]` pairs of all links, one per link, duplicates kept (one input linked
-  in two roles appears twice). This is the literal reading of spec 01 section 8.1 ("the sorted
-  (`input_id`, `input_hash`) of all links, plus the generator fingerprint"), in D-101's style (a
-  kind tag and a compact JSON array). **It is the proposal of owner point 4, awaiting the
-  owner's ruling at stop 1** and recorded as a decision by Task 3: spec 01 names the inputs
-  but not the bytes, and the value is stored and recomputed, so changing it later marks every
-  artifact stale. The alternative considered was distinct pairs only (a link's role does not
-  change the inputs' content), which departs from "of all links". If the owner rules
-  otherwise, only this function and the test's hand computation change.
+  in two roles appears twice), sorted by `input_id` and then by `input_hash`, comparing
+  strings by Unicode code point (Python's default `str` order, never a locale collation).
+  The value is `sha256_hex`'s full 64 lowercase hex characters, not truncated as an
+  identifier is. Settled by D-109 and spec 01 section 8.1 as reviewed (SR-24): the value is
+  stored and recomputed, so changing it later would mark every artifact stale.
 - `create` (DAT-140, DAT-146): refuses with `ValueError`, writing nothing, an artifact with no
   link, links naming another `artifact_id`, an `artifact_id` other than
   `model.ids.artifact_id(kind, distinct input ids, generator_fingerprint, item_key)`, or an
@@ -2302,7 +2531,10 @@ caller's transaction rolls back.
     (a fixture edit) it is false; after the input chunk is deleted `recompute` returns
     `None`; the function equals a hand computation of the documented encoding; an artifact
     whose one input chunk is linked twice (roles `support` and `context`) has that pair twice
-    in the encoded list, and its fingerprint differs from the one with a single link; the
+    in the encoded list, and its fingerprint differs from the one with a single link; the value
+    is 64 lowercase hex characters; links given in any order give the same value; pairs whose
+    `input_id`s start with `"Z"`, `"a"` and `"é"` are encoded in that (code-point) order, and
+    two pairs with one `input_id` are ordered by `input_hash` (D-109, SR-24); the
     module imports nothing from `models`, `tiers`, `storage.chunks` or a provider (AST check).
   - `test_artifact_id_never_changes__DAT_146`: `UPDATE derived_artifacts SET artifact_id =
     ...` and an update of `generator_fingerprint` raise `sqlite3.IntegrityError`; `set_status`
@@ -2310,7 +2542,9 @@ caller's transaction rolls back.
     artifact whose `artifact_id` does not match its kind, inputs, generator and item key
     raises `ValueError`.
   - `test_index_ids_and_seq_never_reused__STO_108`: two artifacts get seqs 1 and 2 and index
-    ids `2**62 + 1` and `2**62 + 2`; after the row of seq 2 is deleted by SQL (a fixture
+    ids `2**62 + 1` and `2**62 + 2`, and `corpus_meta.artifact_seq_high` reads `2`, written in
+    the same transaction as each `create` (a failure injected after `create` leaves neither
+    the row nor the raised high, SR-16); after the row of seq 2 is deleted by SQL (a fixture
     edit), the next `create` gets seq 3.
   - `test_tombstone_erases_text_keeps_identity__DAT_163`: `set_status(..., "tombstoned")`
     sets `text` null and keeps id, kind, generator, fingerprint and links; `rewrite` of a
@@ -2335,25 +2569,31 @@ caller's transaction rolls back.
   `tests/storage/contracts/keyword_index_contract.py`
 - Change: `src/retrellysrag/storage/__init__.py` (`KeywordIndex` added to `PROTOCOLS` and the
   default to the exports), `tests/storage/test_protocols.py` (`KeywordIndex` in
-  `PROTOCOL_NAMES`, the default in the defaults map, the contract binding)
+  `PROTOCOL_NAMES`, the default in the defaults map, the contract binding),
+  `src/retrellysrag/storage/codes.py` (the notice `STO_KEYWORD_REBUILDING`, as spec 02's
+  catalogue row: notice, not retryable, its message and hint)
 
 **Interfaces:**
 - Consumes: `ReadTxn`, `WriteTxn`, `SqliteCorpusStore` (M0); the `chunk_fts` table and the
   `corpus_meta.keyword_options` row of Task 4; `KeywordFields`, `KeywordFilters` and the
-  `KeywordIndex` protocol of Task 5.
+  `KeywordIndex` protocol of Task 5; `make_notice` (M0).
 - Produces (the skeleton's signatures, plus the additions marked):
   ```python
   @dataclass(frozen=True)
   class KeywordOptions:                     # addition: the recorded options (STO-097)
       split_identifiers: bool; trigram: bool
-  def recorded_options(txn: ReadTxn) -> KeywordOptions      # addition: reads corpus_meta.keyword_options
+  def recorded_options(txn: ReadTxn) -> KeywordOptions | None   # addition: corpus_meta.keyword_options;
+                                                                # None when the row is missing (RR-3: counts as differing)
   REBUILD_STATE_KEY = "keyword_rebuild"     # addition: STO-283's progress row (Task 21 writes it)
   @dataclass(frozen=True)
-  class KeywordRebuild:                     # addition: the parsed row
-      chunk_seq_max: int; artifact_seq_max: int; covered_upto: int; options: KeywordOptions
+  class RebuildOptions:                     # addition: the row's `options` (STO-283, RR-7)
+      split_identifiers: bool; trigram: bool; lexical: bool
+  @dataclass(frozen=True)
+  class KeywordRebuild:                     # addition: the parsed row, keys of STO-283 (SR-14)
+      chunk_seq_bound: int; artifact_seq_bound: int; covered_upto: int; options: RebuildOptions
       def dual_write(self, index_id: int) -> bool
-          # index_id <= covered_upto, or a chunk id above chunk_seq_max,
-          # or an artifact id above ARTIFACT_INDEX_BASE + artifact_seq_max
+          # index_id <= covered_upto, or a chunk id above chunk_seq_bound,
+          # or an artifact id above ARTIFACT_INDEX_BASE + artifact_seq_bound
   def rebuild_state(txn: ReadTxn | WriteTxn) -> KeywordRebuild | None   # addition; None without the row
   def create_rebuild_tables(txn: WriteTxn, options: KeywordOptions) -> None
       # addition: drops any leftover chunk_fts_new and chunk_trgm_new, then creates chunk_fts_new
@@ -2365,13 +2605,16 @@ caller's transaction rolls back.
       def add(self, txn: WriteTxn, index_id: int, fields: KeywordFields, *, table: KeywordTable = "live") -> None
       def remove(self, txn: WriteTxn, index_ids: Iterable[int], *, table: KeywordTable = "live") -> None
       def search(self, txn: ReadTxn, expression: str, *, weights: tuple[float, float, float, float, float],
-                 limit: int, filters: KeywordFilters | None = None) -> list[tuple[int, float]]
+                 limit: int, filters: KeywordFilters | None = None,
+                 notices: list[Notice] | None = None) -> list[tuple[int, float]]
       def trigram_search(self, txn: ReadTxn, substring: str, *, limit: int) -> list[int]
       def count(self, txn: ReadTxn) -> int
       def available(self, txn: ReadTxn) -> bool
   def split_identifiers(text: str) -> str
   ARTIFACT_INDEX_BASE = 2**62               # STO-108; an index id at or above it is an artifact's
   ```
+  `create_rebuild_tables` takes `KeywordOptions` (the two table options); the row's `lexical`
+  is Task 21's.
 - Behaviour fixed here:
   - `add` writes one `chunk_fts` row with `rowid = index_id`; `ident` is
     `split_identifiers(heading + header + prefix + body)` when the **recorded**
@@ -2379,14 +2622,23 @@ caller's transaction rolls back.
     is a chunk's, it also writes the `chunk_trgm` row. `add` of an id that already has a row
     replaces it (delete, insert) in the same transaction, so a changed prefix replaces the row
     (STO-093). The configured `data.keyword.*` values are never read here (STO-097).
-  - `table="rebuild"` (STO-283's dual writes and the rebuild's own units): `add` and `remove`
-    act on `chunk_fts_new` and, when the rebuild's options say trigram, `chunk_trgm_new`,
-    with `ident` and the trigram row decided by `rebuild_state(txn).options` (the configured
-    values the rebuild started with), not by the recorded options. Without a
+  - **Dual writes live in `add` and `remove`** (STO-283 as reviewed, SR-4). With
+    `table="live"`, each call reads `rebuild_state(txn)`; when a row exists, every id whose
+    `dual_write(index_id)` is true is also added to (or removed from) `chunk_fts_new` and,
+    when the row's options say trigram, `chunk_trgm_new`, built with the row's `options`.
+    So every caller (the indexing entry point, TIR-025; an artifact becoming or ceasing to be
+    `valid`, STO-096; an accepted work item, STO-169; a replaced prefix, STO-093) gets the dual
+    write without code of its own. Ids between `covered_upto` and the start bounds are left to
+    the units. The remove side runs for every id whatever the options say, so no row outlives
+    its entry; trigram deletes keep the old-text rule.
+  - `table="rebuild"` (the rebuild's own units, Task 21): `add` and `remove`
+    act on `chunk_fts_new` and, when the rebuild's options say trigram, `chunk_trgm_new`
+    only, with `ident` and the trigram row decided by `rebuild_state(txn).options` (the
+    configured values the rebuild started with), not by the recorded options. Without a
     `keyword_rebuild` row, `table="rebuild"` raises `RuntimeError` (a caller error). These
-    writes need no epoch raise: no query reads the new tables before the swap. `rebuild_state`
-    parses the JSON row `{"chunk_seq_max", "artifact_seq_max", "covered_upto",
-    "split_identifiers", "trigram"}`.
+    writes, and the dual writes, need no epoch raise: no query reads the new tables before the
+    swap. `rebuild_state` parses the JSON row `{"chunk_seq_bound", "artifact_seq_bound",
+    "options": {"split_identifiers", "trigram", "lexical"}, "covered_upto"}` (SR-14).
   - `chunk_trgm` is external-content over `chunks` (choice 1). FTS5 requires the column name
     of an external-content table to match the content table's column, so the column is
     `text`, not `body` (probed on SQLite 3.53.1). Its row is deleted with the FTS5 `delete`
@@ -2420,10 +2672,22 @@ caller's transaction rolls back.
     row by row and closed once `limit` rows have passed, so the statement carries no `LIMIT`.
     FTS5's `MATCH` cannot be used: with `detail = none` a term longer than three characters is
     a phrase, which FTS5 refuses (probed 2026-11-29). With trigram off (recorded) it returns
-    `[]`.
+    `[]`. **Refusal and filter** (STO-094 as reviewed, SR-5): a substring with no run of 3 or
+    more characters free of `%` and `_` raises `ValueError` before any statement runs (a
+    programming error; the caller uses `search` for such a term), because without that run
+    the pattern reads every chunk through the content table; and a row is kept only when its
+    chunk has a `chunk_fts` row (the statement joins `chunk_fts` on the rowid), so a chunk
+    that is not indexed is never returned.
   - `available` is false while a migration's keyword rebuild is pending (STO-255): the
     `corpus_meta` row `keyword_rebuild_pending` exists (Task 4's runner writes it for a script
-    declaring `-- rebuilds: chunk_fts`; Task 21's swap deletes it).
+    declaring `-- rebuilds: chunk_fts`; Task 21's swap deletes it). While it is false,
+    `search` returns `[]` without running `MATCH` and appends the notice
+    `STO_KEYWORD_REBUILDING` to `notices` when given (STO-255 as reviewed, SR-15); P4's
+    keyword leg passes the notice on.
+  - A missing `keyword_options` row (RR-3: it counts as differing, so Task 21 enqueues a
+    rebuild) makes `recorded_options` return `None`, and `add` then uses the options a new
+    corpus records (`split_identifiers` true, `trigram` false) until the rebuild's swap
+    writes the row.
   - `count` is `SELECT count(*) FROM chunk_fts`.
   - `add` and `remove` raise no epoch: they run inside the caller's transaction, which raises
     it with its own reason (`document`, `propagation` or `artifact`, STO-151); `chunk_fts` and
@@ -2472,9 +2736,13 @@ caller's transaction rolls back.
   - `test_trigram_table_written_and_searched__STO_094`: with recorded `trigram` true, `add`
     writes `chunk_trgm`; `trigram_search("SONDecodeErr")` finds the chunk; the match ignores
     ASCII case (`sondecodeerr` finds it) and a non-ASCII case variant (`É` against `é`) does
-    not match, as with `LIKE`; a substring of two characters still returns the right chunks;
+    not match, as with `LIKE`; a substring of two characters (`js`), and `a%b_c`, which has
+    no run of 3 characters free of `%` and `_`, each raise `ValueError` and run no statement
+    (a statement spy records none), while `abc%` is accepted (SR-5);
     `%` and `_` in the substring are literal (`json_decode` does not return a chunk holding
-    only `jsonXdecode`, and `50%` does not return one holding only `500`); with `limit=2` and
+    only `jsonXdecode`, and `500%` does not return one holding only `5000`); a chunk that holds
+    the substring but has no `chunk_fts` row (its `chunks` row exists, it is not indexed) is
+    never returned (SR-5); with `limit=2` and
     five matching chunks two are returned, the first two by `chunk_seq`; `remove` deletes the
     trigram row before the chunk row goes, and
     deleting the chunk afterwards leaves no stale match; with recorded `trigram` false, no
@@ -2494,15 +2762,33 @@ caller's transaction rolls back.
   - `test_keyword_writes_need_the_callers_epoch_raise__STO_093__STO_151`: `add` inside a write
     that raises no epoch is rolled back with `RuntimeError` and leaves no row; the same write
     raising `document` commits and `last_reason` is `document`.
-  - `test_unavailable_while_migration_rebuild_pending__STO_255`: with the
-    `keyword_rebuild_pending` row present `available` is false, without it true.
+  - `test_unavailable_while_migration_rebuild_pending__STO_255` (STO-255's test sentence,
+    SR-15): with the `keyword_rebuild_pending` row present `available` is false, and `search`
+    for a term an indexed chunk holds returns `[]` and appends exactly one
+    `STO_KEYWORD_REBUILDING` notice to the given list (severity notice, not retryable, the
+    catalogue's message); without the row `available` is true and the same search returns
+    the chunk with no notice.
+  - `test_missing_keyword_options_row_uses_new_corpus_options__STO_097`: with the
+    `keyword_options` row deleted, `recorded_options` returns `None` and `add` fills `ident`
+    and writes no trigram row.
+  - `test_dual_writes_inside_add_and_remove__STO_283` (SR-4): with the tables of
+    `create_rebuild_tables(txn, KeywordOptions(False, True))` and a `keyword_rebuild` row
+    planted by SQL (`chunk_seq_bound` 10, `artifact_seq_bound` 2, `covered_upto` 4, options
+    `split_identifiers` false, `trigram` true, `lexical` true) while the recorded options say
+    `true` and `false`: plain `add` (`table="live"`) of chunks 3, 7 and 12 and of artifact
+    `2**62 + 3` writes all four to `chunk_fts`, and to `chunk_fts_new` only 3, 12 and
+    `2**62 + 3` (7 lies between `covered_upto` and the bound), the new rows with an empty
+    `ident` and, for the chunks, a `chunk_trgm_new` row; a plain `remove` of 3 deletes it from
+    both tables; without the row the same calls leave the new tables untouched. The writes
+    commit with the caller's single `bump_epoch`.
   - `test_rebuild_table_writes_follow_the_rebuild_row__STO_283`: `create_rebuild_tables(txn,
     KeywordOptions(False, True))` creates `chunk_fts_new` with the same `sqlite_master` SQL as
     `chunk_fts` apart from the name, and `chunk_trgm_new` with choice 1's options; called
     again it drops and recreates both (a planted row is gone); with `trigram` false it creates
     no `chunk_trgm_new` and drops a leftover one. With those tables and a `keyword_rebuild` row planted by
-    SQL (`chunk_seq_max` 10, `artifact_seq_max` 2, `covered_upto` 4, `split_identifiers`
-    false, `trigram` true) while the recorded options say `true` and `false`: `add(...,
+    SQL (`chunk_seq_bound` 10, `artifact_seq_bound` 2, `covered_upto` 4, options
+    `split_identifiers` false, `trigram` true, `lexical` true) while the recorded options say
+    `true` and `false`: `add(...,
     table="rebuild")` writes `chunk_fts_new` with an empty `ident` and a `chunk_trgm_new` row,
     and leaves `chunk_fts` untouched; `remove(..., table="rebuild")` deletes both new rows
     (the trigram delete passes the chunk's text) and leaves `chunk_fts`; a `remove(...,
@@ -2536,9 +2822,10 @@ caller's transaction rolls back.
   through `SqliteKeywordIndex`; its direct SQL statements are the platform check and pass.
 - [ ] **Step 3: Implement** `storage/keyword.py`: the SQL above; `split_identifiers` with one
   compiled pattern and the boundary regex `(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])|(?<=[A-Z])(?=[A-Z][a-z])`;
-  `recorded_options` parses the JSON row and treats a missing row as an error
-  (`RuntimeError`: Task 4's migration inserts it); no transaction opened, no commit, no epoch
-  raise (the caller's, STO-151).
+  `recorded_options` parses the JSON row and returns `None` for a missing row (RR-3); the
+  notice through `make_notice("STO_KEYWORD_REBUILDING")` with the code added to
+  `storage/codes.py`; no transaction opened, no commit, no epoch raise (the caller's,
+  STO-151).
 - [ ] **Step 4: Run (PASS) on 3.13 and 3.12, ruff, commit** `M1 P1 task 16: keyword index`.
 
 ### Task 17: Embeddings in SQLite
@@ -2599,7 +2886,10 @@ caller's transaction rolls back.
   - No method opens a transaction, commits or raises the epoch. `embeddings` and
     `embedding_spaces` are visible tables (Task 4), so the caller raises it: `embeddings` for
     an embed batch, the caller's reason for an `orphan` call inside propagation, and `space`
-    for the `ensure_space` that creates the first space (STO-101, STO-104, STO-151).
+    for the `ensure_space` that creates the first space (STO-101, STO-104, STO-151). Every
+    space operation raises `space` (STO-151 as reviewed, SR-19): in P1 these are the creation
+    here and Task 18's `delete_space`; activation, reopening and abort arrive with M3's
+    `build_beside` and raise it then.
 
 - [ ] **Step 1: Write the failing tests** in `tests/storage/test_embeddings.py`.
   - `test_vectors_normalized_then_cast__STO_100`: `[3, 4, 0, ...]` is stored as the float16
@@ -2681,9 +2971,10 @@ caller's transaction rolls back.
 **Interfaces:**
 - Consumes: Task 17; `fsync_file`, `fsync_dir`, `replace_with_retry` (`storage/durable.py`);
   `SqliteJobQueue.enqueue` (M0, any process); `storage_error`, `is_disk_full`
-  (`storage/sqlite.py`); `RebuildReport`, `DeleteSpaceReport` (Task 5); from Task 8,
-  `os_lock_held(token) -> bool`, `file_writes_allowed(token) -> bool` and the list
-  `before_lock_release` in `storage/lease.py`.
+  (`storage/sqlite.py`); `RebuildReport`, `DeleteSpaceReport`, `GenerationSweep` (Task 5);
+  from Task 8, `os_lock_held(token) -> bool`, `file_writes_allowed(token) -> bool`,
+  `run_due_os_lock_hooks(token) -> bool` and the list `before_lock_release` in
+  `storage/lease.py`.
 - Produces:
   ```python
   # on SqliteVectorIndex (skeleton signatures; `notices` is the keyword argument Task 5 adds)
@@ -2693,18 +2984,22 @@ caller's transaction rolls back.
                    allowed: frozenset[int] | None = None, *, notices: list[Notice] | None = None) -> list[tuple[int, float]]
   def rebuild(self, lease: LeaseToken, fingerprint: str, *, compact: bool = False) -> RebuildReport
   def delete_space(self, lease: LeaseToken, fingerprint: str) -> DeleteSpaceReport
+  def tombstone_stale(self, lease: LeaseToken, fingerprint: str) -> int     # delegates to tombstone_stale_ids (SR-26)
+  def sweep_leftovers(self, lease: LeaseToken) -> GenerationSweep            # delegates to vecfile.sweep_leftovers (SR-26)
   # storage/vecfile.py
   HEADER_BYTES = 4096; MAGIC = b"RTRVEC01"; SEQ_TRIES = 100
+  class FileWritesStopped(Exception): ...   # internal: a rebuild attempt stopped because the
+                                            # process no longer holds worker.lock (RR-5); Task 21 requeues
   @dataclass(frozen=True) class VecHeader: dim: int; capacity_rows: int; generation: int
       corpus_uid: str; fingerprint: str; ids_offset: int
   @dataclass(frozen=True) class Counters: row_count: int; live_count: int; high_water: int; epoch: int; seq: int
-  @dataclass(frozen=True) class GenerationSweep: removed: tuple[str, ...]; kept: tuple[str, ...]; bytes_freed: int
+  # GenerationSweep is Task 5's value type in storage/protocols.py
   @dataclass(frozen=True) class FileState: fingerprint: str; file_name: str | None; seq_odd: bool; valid: bool
   def vec_file_name(fingerprint: str, generation: int) -> str            # "<fp>.<g>.vec", unchanged (STO-113)
   def read_counters(view: memoryview, *, tries: int = SEQ_TRIES) -> Counters | None   # the seq protocol
   def file_state(store: SqliteCorpusStore, fingerprint: str) -> FileState              # odd seq, header validity
   def tombstone_stale_ids(store: SqliteCorpusStore, lease: LeaseToken, fingerprint: str) -> int   # STO-115, lease start
-  def sweep_below_current(store: SqliteCorpusStore) -> GenerationSweep                  # any process (STO-116)
+  def sweep_below_current(store: SqliteCorpusStore) -> GenerationSweep                  # no worker.lock (STO-116); collect_orphans runs it under the lease
   def sweep_leftovers(store: SqliteCorpusStore, lease: LeaseToken) -> GenerationSweep   # lock holder (STO-116)
   class VectorFileCache:   # one per process; LRU of hardware.max_open_vector_files mappings (STO-123)
       def open_count(self) -> int
@@ -2712,11 +3007,11 @@ caller's transaction rolls back.
   def on_epoch_change(corpus_uid: str, old: EpochState, new: EpochState) -> None   # EpochWatch callback (Task 23 registers)
   def forget_corpus(corpus_uid: str) -> None                                        # relocation (Task 23 calls)
   def vector_file_checks(store: SqliteCorpusStore, lease: LeaseToken) -> VectorCheckReport   # Task 21 registers on on_os_lock
-  @dataclass(frozen=True) class VectorCheckReport: enqueued: tuple[str, ...]; tombstoned: int; removed: tuple[str, ...]; kept: tuple[str, ...]
+  @dataclass(frozen=True) class VectorCheckReport: enqueued: tuple[str, ...]; tombstoned: int; appended: int
+      removed: tuple[str, ...]; kept: tuple[str, ...]
   def write_lock(corpus_uid: str) -> threading.Lock                     # the per-corpus file-write lock of this process
   def hold_writes_for_release(token: LeaseToken) -> AbstractContextManager[None]   # appended to lease.before_lock_release at import
-  def enqueue_rebuild(store: SqliteCorpusStore, fingerprint: str, *, compact: bool = False,
-                      not_before: str | None = None, defer_s: float | None = None) -> str | None
+  def enqueue_rebuild(store: SqliteCorpusStore, fingerprint: str, *, compact: bool = False) -> str | None
       # one rebuild_vector_file unless one for the fingerprint is queued, running or paused; the job id or None
   # storage/jobs.py (M0 file; these three names only)
   PRIORITY_NORMAL = 0; PRIORITY_BACKGROUND = -10          # the names of spec 02 section 12
@@ -2740,9 +3035,15 @@ caller's transaction rolls back.
   - **`vector_file_checks`** are the vector part of acquire step 6, run once when the holder
     first holds `worker.lock`: per space with a file, an odd `seq` or an invalid header enqueues
     one `rebuild_vector_file` (STO-111, STO-110); `tombstone_stale_ids` (STO-115); a compacting
-    rebuild is enqueued when tombstones pass `compact_tombstone_pct`; then `sweep_leftovers`
-    (STO-116). The function lives here because it is vector-file logic; Task 21 registers it on
-    Task 8's `WorkerLease.on_os_lock` list.
+    rebuild is enqueued when tombstones pass `compact_tombstone_pct`; `sweep_leftovers`
+    (STO-116); then the delta is appended (an append as `publish` makes it) to each file that
+    is valid, has an even `seq` and has room, so rows a holder committed while it lacked the
+    lock reach the file (acquire step 6 as reviewed, SR-1); a file without room is skipped and
+    one rebuild enqueued (STO-112). The function lives here because it is vector-file logic;
+    Task 21 registers it on Task 8's `WorkerLease.on_os_lock` list. It runs on the thread that
+    calls it: the acquiring thread at step 6, or the runner thread through Task 8's
+    `run_due_os_lock_hooks` after a heartbeat-time take (RR-4); the heartbeat thread never
+    runs it.
   - **Counters** are read only through `read_counters`: `seq`, then the four counters, then
     `seq`; accepted only when both reads are equal and even; up to `SEQ_TRIES` attempts, then
     `None`, which search treats as an unusable file (SQLite rows, the notice, a rebuild
@@ -2750,10 +3051,17 @@ caller's transaction rolls back.
   - **Who writes files (choice 2).** `publish`, `tombstone`, `rebuild` and `delete_space`'s
     file removal write only when `file_writes_allowed(lease)` is true: the process holds the
     lease **and** `worker.lock`, and the `on_os_lock` hooks have returned since it got the lock
-    (Task 8 sets it). Otherwise they write no file and
+    (Task 8 sets it). Before deciding, each of them calls `run_due_os_lock_hooks(lease)` on
+    its own thread, so checks a heartbeat made due run before the first vector-file write
+    (STO-111, RR-4); the checks append through the internal append step, never through
+    `publish`, so the call does not recurse. Otherwise they write no file and
     return: the rows are served from the delta (STO-120) and rows that should be tombstoned
-    are dropped at confirmation (STO-117). `tombstone_stale_ids` and `sweep_leftovers`, which
-    are those checks, need only `os_lock_held(lease)`.
+    are dropped at confirmation (STO-117). `tombstone_stale_ids`, `sweep_leftovers` and the
+    delta append of `vector_file_checks`, which are those checks, need only
+    `os_lock_held(lease)`. Which operations need `worker.lock` (SR-2): creating, appending to,
+    tombstoning, rebuilding or renaming a file, and removing a file at or above its space's
+    current generation or a `*.vec.*.tmp`; removing a generation below the current one does
+    not.
   - **The write lock and the re-check (STO-343).** `write_lock(corpus_uid)` is a per-corpus
     `threading.Lock` of this process; it serializes file writes of one process (the checks may
     run on a lease thread while the runner publishes) and keeps `worker.lock` held during a
@@ -2770,14 +3078,18 @@ caller's transaction rolls back.
     Task 8's `before_lock_release` once at import, so `_drop` and `release` never free
     `worker.lock` while a step runs. No step calls into the lease except `os_lock_held`. The
     rule covers the holder's writes (`publish`, `tombstone`, `rebuild`, `delete_space`'s file
-    removal, `tombstone_stale_ids`, `sweep_leftovers`); `sweep_below_current`, which any
-    process may run on files below the current generation (STO-116), takes no lock and makes
+    removal, `tombstone_stale_ids`, `sweep_leftovers`); `sweep_below_current`, which removes
+    only files below the current generation and needs no `worker.lock` (STO-116; it runs
+    inside `collect_orphans`, a job under the lease, STO-282), takes no write lock and makes
     no re-check.
   - **Append** (STO-111): ordinary file I/O, never the mapping: rows, then ids, then
     `seq + 1` at 160, the 32-byte counters at 128, `seq + 2` at 160. Tombstone: `-1` in the
     id array, then `live_count` published the same way.
-  - **`publish`** reads, in one read transaction, the non-orphan rows with `embedding_id`
-    above the file's `high_water`, converts them to float32 once and appends them. It writes
+  - **`publish`** reads, in one read transaction, every non-orphan row of the space with
+    `embedding_id` above the file's `high_water`, in `embedding_id` order (the whole delta,
+    including rows the delta served while no file write was allowed, so no row falls below
+    the new `high_water` without being in the file; STO-111 and STO-120 as reviewed, SR-1),
+    converts them to float32 once and appends them. It writes
     nothing when writes are not allowed, `seq` is odd, or the file is invalid. It enqueues one
     `rebuild_vector_file` job (STO-113) when there is no file and the space has at least
     `data.vectors.sqlite_scan_rows` non-orphan rows, or the append would pass `capacity_rows`
@@ -2793,7 +3105,9 @@ caller's transaction rolls back.
     `high_water` = the largest `embedding_id` of the space in the read snapshot. Before each
     batch is written (the seam `_between_batches()` runs first, then the re-check),
     `os_lock_held(lease)` is re-checked; a false re-check stops the attempt: it closes its
-    handle, leaves the file for the lock holder's `sweep_leftovers`, and raises `LeaseLost`.
+    handle, leaves the file for the lock holder's `sweep_leftovers`, and raises
+    `FileWritesStopped` (RR-5; Task 21's handler returns the job to `queued` with no failure
+    counted).
     Then header, `fsync_file`, and the rename of that file to `<fp>.<g+1>.vec` with
     `replace_with_retry` as a mutation step (write lock and re-check; a false re-check refuses
     the rename and leaves the `.tmp`), `fsync_dir` on POSIX, then one fenced write
@@ -2822,7 +3136,7 @@ caller's transaction rolls back.
        SQLite scan. Tombstones lag in normal operation (between a commit and its
        `tombstone`), so this holds whoever writes the file;
     6. return the top `k` `(index_id, score)`, descending.
-  - **Collectors.** `sweep_below_current` deletes, in any process, a file of a space whose
+  - **Collectors.** `sweep_below_current` deletes, without `worker.lock`, a file of a space whose
     generation is below that space's `file_generation` read in a committed snapshot, and
     `*.vec` files of no space row; a Windows sharing error keeps the file, lists it in `kept`
     and logs at warning (retried at the next collection). `sweep_leftovers` (lock holder,
@@ -2848,8 +3162,8 @@ caller's transaction rolls back.
     `tombstone` or `vector_file_checks`) goes through `enqueue_rebuild`: cost class `free`,
     priority `PRIORITY_BACKGROUND` (-10), estimate `row_estimate(rows, rebuild_batch_rows)`
     with `rows` the space's non-orphan `embeddings` rows counted in the caller's snapshot
-    (`rebuild_batch_rows` is 50,000 `[CAL]`), parameters `{"fingerprint", "compact"}` (and
-    `defer_s` when given). Any process may call it (STO-160).
+    (`rebuild_batch_rows` is 50,000 `[CAL]`), parameters `{"fingerprint", "compact"}`. Any
+    process may call it (STO-160).
   - **`delete_space`** refuses the `active` space (`ValueError`), deletes the `embeddings` rows
     in batches of `rebuild_batch_rows` (one fenced write each, epoch reason `space`), then
     the space row in a fenced write, then its files when writes are allowed (otherwise
@@ -2878,7 +3192,7 @@ caller's transaction rolls back.
   <data home> <corpus uid>` (as `publish-stall`, but runs `rebuild` with `_between_batches`
   replaced to print `between` and its `.tmp` path after the first batch and block on standard
   input, wraps `os.replace` and `replace_with_retry` in a spy, then reports `stopped` on
-  `LeaseLost` or `renamed`, and answers `lost?` and `renames?`).
+  `FileWritesStopped` or `renamed`, and answers `lost?` and `renames?`).
   - `test_header_layout__STO_110`: a built file has every field at the offsets of the table,
     `ids_offset` a multiple of 4,096, length `ids_offset + capacity_rows * 8`, `static_crc32`
     over bytes 0 to 75, and the name `<fp>.<generation>.vec`.
@@ -2975,19 +3289,27 @@ caller's transaction rolls back.
   - STO-343 under choice 2, five tests with real lease processes (`heartbeat_s=1`,
     `lapse_s=3`; every child tree stopped in `finally`; waits are `wait_for` on the registry
     row or a child's line, 30 s limits):
-    - `test_holder_without_os_lock_writes_no_file__STO_343` (a): child A acquires (with the
+    - `test_holder_without_os_lock_writes_no_file__STO_343__STO_230` (a; STO-230's M1 part:
+      only the process that holds `worker.lock` writes a vector file): child A acquires (with the
       lock), builds a file and is suspended (tree); after the lapse the test process's
       `WorkerLease` B acquires at step 5 (`holds_os_lock = 0`); B commits a batch and orphans
       two filed ids; B's `publish` and `tombstone` write nothing (the file's SHA-256 is
       unchanged and no `.tmp` appears in `vectors/`); `search_dense` equals brute force over
       B's committed rows (new rows from the delta, orphaned ones dropped).
-    - `test_holder_gets_lock_at_heartbeat_then_checks_then_publishes__STO_343` (b): as (a),
-      then the test kills A's tree; within 30 s B's heartbeat holds `worker.lock`, the
-      registry row shows `holds_os_lock = 1`, and a recording hook appended to B's
-      `on_os_lock` list has run once; the hook's call precedes the first file write (a spy on
-      `_before_file_write` records order); B's next `publish` appends the delta and `tombstone`
-      writes the two ids; results still equal brute force.
-    - `test_resumed_lock_owner_append_leaves_file_correct__STO_343` (c): child A runs
+    - `test_holder_gets_lock_at_heartbeat_then_checks_then_publishes__STO_343__STO_111` (b;
+      STO-111's test sentence, SR-1, RR-4): as (a), with `vector_file_checks` and a recording
+      hook appended to B's `on_os_lock` list, then the test kills A's tree; within 30 s B's
+      heartbeat holds `worker.lock` and the registry row shows `holds_os_lock = 1`, while no
+      check has run yet on the heartbeat thread; B's runner (the test thread calling
+      `publish`) runs the checks first: the recording hook's call precedes the first file
+      write (a spy on `_before_file_write` records order, and the thread is the test's);
+      after the checks the file's `row_count` covers every row B committed while it lacked the
+      lock, its `high_water` is the space's highest `embedding_id`, and the delta is empty,
+      before any further `publish`; the two filed ids are tombstoned by the stale-id check;
+      results still equal brute force.
+    - `test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195` (c; STO-195's
+      M1 part: the stalled first holder appends no row it did not commit before the
+      successor's raise, and the successor writes no vector file until it holds the lock): child A runs
       `publish-stall` and prints `at-write` (its batch committed, the fence and lock checks
       passed); the test suspends A's tree; after the lapse B acquires without the lock, commits
       a second batch and orphans some of A's rows; the test resumes A (without sending `go`)
@@ -2998,9 +3320,10 @@ caller's transaction rolls back.
       (it reports `appended`), the `lock_proc` child takes `worker.lock` once A has reported
       `appended` (`wait_for`, 15 s), and A's next `write` returns `LeaseLost`; B's `search_dense` equals
       brute force over B's committed state (A's rows from the file, B's from the delta, the
-      orphans dropped); B then gets the lock at a heartbeat and its `publish` appends exactly
+      orphans dropped); B then gets the lock at a heartbeat and its checks append exactly
       B's rows after A's.
-    - `test_lock_not_freed_during_a_file_write__STO_343` (d): a `WorkerLease` A in this
+    - `test_lock_not_freed_during_a_file_write__STO_343__STO_198` (d; STO-198's M1 part: the
+      check repeated under the file-write lock, and the lock never freed during a mutation): a `WorkerLease` A in this
       process holds the lease and `worker.lock` (step 3) with a built file. A stand-in writer
       thread takes `write_lock(uid)`, re-checks `os_lock_held` (true), and blocks on an event
       inside the lock. The test moves the registry row to another holder and generation (as a
@@ -3019,7 +3342,7 @@ caller's transaction rolls back.
       suspends A's tree; after the lapse B (this process) acquires at step 5 without the lock
       and commits a batch; the test resumes A and waits until A answers `lost?` with true,
       then sends `go`. A's re-check finds `os_lock_held` false: A reports `stopped`
-      (`LeaseLost`), writes no further byte (the `.tmp` file's SHA-256 equals the recorded one,
+      (`FileWritesStopped`), writes no further byte (the `.tmp` file's SHA-256 equals the recorded one,
       read again after A reports), and renames nothing (no `<fp>.<g+1>.vec` from A; a
       `rename` spy in the child records none). A is then killed (tree). B's heartbeat gets the
       lock; `vector_file_checks` removes A's `.tmp`; B's `rebuild` writes its own `.tmp` (a
@@ -3041,8 +3364,15 @@ caller's transaction rolls back.
     set).
   - `test_vector_file_checks__STO_111__STO_115__STO_116`: with `os_lock_held` true, the checks
     enqueue one rebuild for an odd-`seq` file, tombstone stale ids, remove a file above the
-    current generation and a `.tmp`, and leave the current file's rows unchanged; with
-    `os_lock_held` false they write nothing.
+    current generation and a `.tmp`, and leave the current file's earlier rows unchanged;
+    they append the delta of a valid file with room (`appended` counts it, the delta is then
+    empty) and skip, enqueuing one rebuild, a file without room (SR-1, STO-112); with
+    `os_lock_held` false they write nothing. A `*.vec` below the current generation is not
+    removed by them (that is `sweep_below_current`'s, SR-2).
+  - `test_rebuild_stopped_without_the_lock_raises_file_writes_stopped__STO_113`: a `rebuild`
+    whose `os_lock_held` turns false at the second batch (patched predicate) raises
+    `FileWritesStopped`, not `LeaseLost`; its `.tmp` keeps the first batch only and nothing
+    is renamed.
   - Add to `VectorIndexContract`: `test_contract_search_exact__STO_121`,
     `test_contract_search_allowed__STO_121`, `test_contract_publish_then_search__STO_111`.
 - [ ] **Step 2: Run them and see them fail**; quote the run.
@@ -3063,8 +3393,8 @@ caller's transaction rolls back.
 
 **Interfaces:**
 - Consumes: `KeywordIndex`, `VectorIndex`, `KeywordFields`, `KeywordTable` (Task 5;
-  implementations Tasks 16, 17); `rebuild_state`, `KeywordRebuild.dual_write` and, in a
-  test, `create_rebuild_tables` (Task 16);
+  implementations Tasks 16, 17); in a test only, `create_rebuild_tables` (Task 16), whose
+  `add` and `remove` carry the dual writes themselves (SR-4);
   `ChunkRepo` (Task 14); `ArtifactRepo`, `INDEX_ID_BASE` (Task 15); `sha256_hex` (M0).
 - Produces (the skeleton's, plus):
   ```python
@@ -3094,14 +3424,12 @@ artifacts_removed)`:**
 4. For removed chunks and artifacts: `keyword.remove(txn, ids)` (always, whatever
    `ctx.lexical`, so no row outlives its entry) and `vectors.orphan(txn, ids)` (all spaces,
    STO-103).
-5. **Dual writes during a keyword rebuild (STO-283).** `state = rebuild_state(txn)` is read
-   once per call. When it is not `None`, every keyword add of steps 2 and 3 and every remove
-   of step 4 whose index id satisfies `state.dual_write(index_id)` (at or below
-   `covered_upto`, or created after the rebuild began: above its start bounds) is also
-   applied with `table="rebuild"`; ids between `covered_upto` and the start bounds are left to
-   the rebuild's units, which read the current state when they reach them. The remove side
-   runs whatever `ctx.lexical`, like step 4; trigram deletes keep the old-text rule (the
-   chunk's text is still in `chunks`). With no row, nothing more happens.
+5. **Dual writes during a keyword rebuild (STO-283).** None of this function's own: the
+   keyword adds of steps 2 and 3 and the removes of step 4 go through `KeywordIndex.add` and
+   `remove` (`table="live"`), which apply each change to the new tables as well while a
+   `keyword_rebuild` row exists (Task 16; STO-283 and TIR-025 as reviewed, SR-4), so every
+   other caller of the index gets the same behaviour. The removes of step 4 run before any
+   `chunks` row is deleted, so the trigram old-text rule holds.
 6. Graph rows: none exist in M1 (`GraphStore` is M5); nothing is called. The M5 task adds
    `GraphStore.remove_for_chunks` here.
 7. `wanting_vector` (TIR-026): when `ctx.dense`, the added index ids (chunks and indexable
@@ -3120,7 +3448,7 @@ artifacts_removed)`:**
 10. No epoch raise: `chunk_fts`, `chunk_trgm` and `embeddings` are visible tables (Task 4), so
     the caller's transaction raises the epoch with its own reason (`document`, `propagation`
     or `artifact`, STO-151); a caller that forgets it is rolled back by the guard. The dual
-    writes of step 5 touch only the new tables, which are not visible (Task 10).
+    writes inside the index touch only the new tables, which are not visible (Task 10).
 
 `build_index_text` follows TIR-027 exactly: lines (1) `" > ".join(heading_path)`, (2)
 `index_header`, (3) `prefix`, each omitted when empty, joined by `\n`; then, when any line is
@@ -3157,9 +3485,12 @@ rolls back; the calling unit fails (P2 classifies it).
     `embed`; a vector only under another fingerprint still wants one; `eager =
     {"graph.entities"}` adds `graph_update` after `embed`; the same switch lazy adds nothing;
     no added chunk: no eager job.
-  - `test_dual_writes_while_keyword_rebuild_runs__STO_283`: `chunk_fts_new` created by Task
-    16's `create_rebuild_tables` and a `keyword_rebuild` row planted by SQL (`chunk_seq_max` 10,
-    `artifact_seq_max` 0, `covered_upto` 4). One call adds chunks 3 and 12 (12 created after
+  - `test_dual_writes_while_keyword_rebuild_runs__STO_283` (through the real
+    `SqliteKeywordIndex`, whose `add` and `remove` carry the dual writes; `indexing.py` reads
+    no `keyword_rebuild` row, an AST scan finds no `rebuild_state` there): `chunk_fts_new`
+    created by Task 16's `create_rebuild_tables` and a `keyword_rebuild` row planted by SQL
+    (`chunk_seq_bound` 10, `artifact_seq_bound` 0, `covered_upto` 4, options with `lexical`
+    true). One call adds chunks 3 and 12 (12 created after
     the start) and 7 (between), and removes chunk 2: `chunk_fts_new` then holds rows 3 and 12,
     no row 7, and chunk 2's row (planted beforehand, as a unit would have written it) is
     gone; `chunk_fts` holds 3, 7 and 12 and not 2. A changed prefix of chunk 3 in a second call
@@ -3202,8 +3533,8 @@ rolls back; the calling unit fails (P2 classifies it).
 **Interfaces:**
 - Consumes: `DocumentRepo` (13), `ChunkRepo` (14), `ArtifactRepo` (15), `index_changes`,
   `IndexingContext`, `AddedChunk` (19), `CorpusStore.bump_epoch` (M0), `JobContext`,
-  `JobOutcome`, `JobHandler` (M0 `storage/worker.py`), `DirOriginalsStore.purge` (M0; Task 22
-  changes its inside, not its signature).
+  `JobOutcome`, `JobHandler` (M0 `storage/worker.py`), `OriginalsStore.release` (Task 22,
+  wave 4, reviewed in R11: the per-version `release_originals` of STO-143, SR-7).
 - Produces (the skeleton's, plus):
   ```python
   @dataclass(frozen=True)
@@ -3216,7 +3547,7 @@ rolls back; the calling unit fails (P2 classifies it).
       now: str                           # UTC timestamp used for every status time of the call
   # The three settings are read by the caller from its snapshot with the corpus layer
   # (`ConfigSnapshot.with_corpus`, Task 6), keys of Task 5's `keys_m1.py`.
-  # PropagationReport gains originals_releasable: tuple[str, ...] = ()
+  # PropagationReport gains releasable_versions: tuple[str, ...] = ()   (source_version_ids, SR-7)
   #   and ledger_event_id becomes str | None (None for the history job, which changes no status)
   def unsearch_superseded(txn: WriteTxn, ctx: CommitContext, source_id: str) -> PropagationReport
   def history_unsearchable_handler(build: Callable[[JobContext], CommitContext]) -> JobHandler
@@ -3256,11 +3587,16 @@ Other rules:
   the source beyond the newest `retention_versions` (by `superseded_at`, else `removed_at`),
   and those non-current for longer than `retention_days` before `now`; 0 disables a limit. All
   due versions expire in the caller's one transaction; the epoch is raised once.
-- `originals_releasable` lists each `content_sha256` of an expired version whose other
-  versions with `original_state = 'stored'` are all `expired`. `release_originals` runs after
-  the commit and passes them to `OriginalsStore.purge` (STO-143: the purge sets
-  `original_state = 'purged'` and writes `original_purged` events, so `ref_count` reaches zero
-  as STO-072 computes it).
+- `releasable_versions` (DAT-077 and STO-143 as reviewed, SR-7) lists the `source_version_id`
+  of each version expired in this call whose `original_state` is `stored`, and of every
+  `expired` version of the source still `stored` from an earlier pass (a crash between an
+  expiry commit and its release leaves one; the next expiry pass releases it).
+  `release_originals` runs after the commit and passes those ids to
+  `OriginalsStore.release(source_version_ids, lease=...)`, Task 22's per-version form: each
+  named version gets `original_state = 'purged'` and its own `original_purged` event, and an
+  object is moved and deleted only when no version outside the named ones still holds it as
+  `stored` (its `ref_count`, STO-072, is then zero); a shared object keeps its file and row,
+  and that version's event has `bytes_freed` 0.
 - `unsearch_superseded` (DAT-074): sets `searchable = 0` on the source's superseded versions,
   runs steps 4, 8 and 12 (nothing is lost: the lost set was handled at supersession), with
   reason `propagation` and no ledger event (no status changes).
@@ -3307,7 +3643,7 @@ Other rules:
 | same | `STO_DISK_FULL` | pause | the worker pauses the job with `pause_reason = 'disk'` (M0) |
 | same | `STO_DB_CORRUPT` | halt | the worker halts the corpus (M0) |
 | same | `LeaseLost`, `JobStopped` | stop | propagate; the next holder resumes from the checkpoints |
-| `release_originals` | `LeaseLost` or a refused purge transaction | stop | the purge's own rule (Task 22, choice 3); objects not purged stay listed by `check_corpus` |
+| `release_originals` | `LeaseLost` or a refused release transaction | stop | the release's own rule (Task 22, choice 3); versions not released stay `expired` and `stored`, and the next expiry pass releases them |
 
 - [ ] **Step 1: Write the fixture builders** in `tests/support/records.py` (no `test_*`
   names):
@@ -3383,10 +3719,18 @@ Other rules:
     'expired'` and `expired_at`; its placements, regions, tables, cells, secret findings and
     extracted text are gone; its version row, date candidates and origin record remain; its
     chunks with no other retained placement are deleted and their vectors orphaned; the
-    `expired` event is written; `originals_releasable` names its content hash when no other
-    stored version shares it and is empty when the current version shares it;
-    `release_originals` after the commit removes the object file and sets
-    `original_state = 'purged'`.
+    `expired` event is written; `releasable_versions` names the version; `release_originals`
+    after the commit removes the object file when no other version holds it as `stored`, sets
+    the version's `original_state = 'purged'` and writes its `original_purged` event after the
+    `expired` one; when the current version shares the object, the file and its `originals`
+    row stay, the expired version is still `purged`, and its event has `bytes_freed` 0.
+  - `test_expiry_release_resumed_after_crash__DAT_077` (DAT-077's test sentence, SR-7): a
+    child process commits an expiry and is killed (tree) before `release_originals` (a seam
+    after the commit prints `committed` and blocks); the version is `expired` with
+    `original_state = 'stored'`; the next `expire_versions` pass for the source, though it
+    expires nothing new, lists that version in `releasable_versions`, and its
+    `release_originals` sets `original_state = 'purged'` and writes the `original_purged`
+    event. The child is stopped in `finally`.
   - `test_lost_chunk_removes_index_and_stales_dependents__DAT_160__DAT_072`: in one
     transaction a lost chunk leaves `chunk_fts`, its vector is orphaned, and its dependent
     artifact becomes `stale` or `tombstoned`; there is no state in between visible to a reader
@@ -3443,28 +3787,35 @@ Other rules:
 - Create: `src/retrellysrag/storage/rebuild.py`, `src/retrellysrag/engine/jobkinds.py`,
   `tests/storage/test_rebuild.py`, `tests/storage/test_lease_start_checks.py`
 - Change: `src/retrellysrag/storage/maintenance.py` (`collect_orphans`; `collect_tmp` skips
-  `tmp/purge-*`; `check_corpus` reports pending moved objects)
-- Wave 6, after Tasks 16, 18, 20, 22 and review units R4, R7, R8 and R9. The one call that
-  installs the hooks sits where the worker builds its `WorkerLease` (`storage/worker.py`,
-  Task 10's file), a one-line ownership exception recorded under File ownership; P6's server
-  makes the same call where it builds its lease.
+  `tmp/purge-*` and `*.vec.*.tmp`; `check_corpus` reports pending moved objects and stale ids
+  awaiting `worker.lock`; `check_data_home` reports `purge-*` files apart),
+  `src/retrellysrag/storage/protocols.py` (`Maintenance` gains its M1 methods, SR-26),
+  `tests/storage/test_protocols.py` (`OrphanReport` added to `STORAGE_RESULT_TYPES`)
+- Wave 6, after Tasks 16, 18, 20, 22 and review units R4, R7, R8, R9 and R11. Three small
+  changes sit in `storage/worker.py` (Task 10's file; the ownership exception recorded under
+  File ownership): the call that installs the hooks where the worker builds its
+  `WorkerLease`, the runner's `run_due_os_lock_hooks` calls before each claim and after each
+  checkpoint (RR-4), and the claim's kinds, which leave out `rebuild_vector_file` while
+  `file_writes_allowed(token)` is false (RR-5, STO-111's `:handled_kinds`). P6's server makes
+  the same calls where it builds its lease and runs jobs.
 
 **Interfaces:**
 - Consumes: Tasks 16 (`SqliteKeywordIndex.add(..., table="rebuild")`, `rebuild_state`,
-  `REBUILD_STATE_KEY`), 17, 18 (`vector_file_checks`, `sweep_below_current`,
-  `enqueue_rebuild`, `PRIORITY_BACKGROUND`, `row_estimate`); `JobContext`, `JobOutcome`,
+  `REBUILD_STATE_KEY`, `RebuildOptions`, `create_rebuild_tables`), 17, 18
+  (`vector_file_checks`, `sweep_below_current`, `enqueue_rebuild`, `FileWritesStopped`,
+  `PRIORITY_BACKGROUND`, `row_estimate`); `JobContext`, `JobOutcome`,
   `JobHandler`, `run_worker` (M0 `storage/worker.py`, with Task 10's busy rule);
-  `WorkerLease.on_acquire` (M0) and `WorkerLease.on_os_lock` (Task 8); `SqliteJobQueue` (M0);
+  `WorkerLease.on_acquire` (M0), `WorkerLease.on_os_lock`, `run_due_os_lock_hooks` and
+  `file_writes_allowed` (Task 8); `SqliteJobQueue` (M0);
   `Maintenance.collect_tmp_hook` (M0); Task 20's `history_unsearchable` handler in
-  `ingest/propagate.py`; Task 22's `DirOriginalsStore.recover_moved` and `moved_pending`.
+  `ingest/propagate.py`; Task 22's `DirOriginalsStore.recover_moved` and `moved_pending`;
+  `data.keyword.rebuild_batch_ids` (Task 5).
 - Produces:
   ```python
   # storage/rebuild.py
-  KEYWORD_REBUILD_BATCH = 1000                                          # [CAL]
   ORPHAN_BATCH = 1000                                                   # [CAL]
-  VECTOR_DEFER_MAX_S = 600.0                                            # [CAL]
   def rebuild_keyword_index_job(ctx: JobContext) -> JobOutcome          # STO-283, STO-097
-  def rebuild_vector_file_job(ctx: JobContext) -> JobOutcome            # STO-113, STO-114; parameters {"fingerprint", "compact", "defer_s"?}
+  def rebuild_vector_file_job(ctx: JobContext) -> JobOutcome            # STO-113, STO-114; parameters {"fingerprint", "compact"}
   def collect_orphans_job(ctx: JobContext) -> JobOutcome                # STO-282
   def enqueue_keyword_rebuild(store: SqliteCorpusStore, queue: SqliteJobQueue) -> str | None
   def enqueue_collect_orphans(store: SqliteCorpusStore, queue: SqliteJobQueue) -> str | None
@@ -3473,77 +3824,100 @@ Other rules:
   def rebuild_derived(store: SqliteCorpusStore, queue: SqliteJobQueue) -> list[str]   # STO-284: enqueues, returns job ids
   def keyword_checks(store: SqliteCorpusStore, queue: SqliteJobQueue, cfg: ConfigService) -> tuple[str, ...]  # job ids enqueued
   def register_lease_hooks(lease: WorkerLease, registry: SqliteRegistry, cfg: ConfigService) -> None
-      # inserts at the front of lease.on_acquire: recover_moved (before M0's collect_tmp hook);
-      # appends to lease.on_acquire: keyword_checks (STO-097, STO-255);
-      # appends to lease.on_os_lock: vecfile.vector_file_checks (STO-111, STO-115, STO-116)
+      # inserts at the front of lease.on_acquire: recover_moved_hook (before M0's collect_tmp hook);
+      # appends to lease.on_acquire: keyword_checks (STO-097, STO-255, STO-283);
+      # appends to lease.on_os_lock: vector_file_checks (STO-111, STO-115, STO-116), run by the
+      # thread that took the lock at step 3, or by the runner after a heartbeat-time take (RR-4)
   @dataclass(frozen=True) class OrphanReport: applied: bool; bytes_by_category: dict[str, int]; counts: dict[str, int]
       kept: tuple[str, ...]                                              # files a deletion could not remove
-  # storage/maintenance.py
+  # storage/maintenance.py; the four new methods are added to the Maintenance protocol (SR-26)
   class Maintenance:
-      def collect_orphans(self, corpus_uid: str, *, lease: LeaseToken | None = None, apply: bool = False) -> OrphanReport
-      # collect_tmp (M0) gains the purge-* exception; check_corpus (M0) gains the finding `moved_original_pending`
+      def collect_orphans(self, corpus_uid: str, *, lease: LeaseToken, apply: bool = False) -> OrphanReport
+      def rebuild_keyword_index(self, corpus_uid: str) -> str | None     # enqueue_keyword_rebuild
+      def recover_moved_hook(self, token: LeaseToken) -> None            # the step 6 hook before collect_tmp
+      def vector_file_checks(self, token: LeaseToken) -> None            # the step 6 vector-file steps
+      # collect_tmp (M0) gains the purge-* and *.vec.*.tmp exceptions (STO-279); check_corpus (M0)
+      # gains the findings `moved_original_pending` (item 6) and `stale_ids_awaiting_lock`
+      # (item 5, SR-28); check_data_home (M0) reports `tmp/purge-*` files apart as
+      # `moved_original_pending`, never among leftover *.tmp (STO-280, RR-8)
   # engine/jobkinds.py
   def production_kinds() -> dict[str, JobHandler]
       # {"rebuild_keyword_index", "rebuild_vector_file", "collect_orphans", "history_unsearchable"}
   ```
 - Behaviour fixed here:
-  - **`rebuild_keyword_index`** (STO-283): units are batches of `KEYWORD_REBUILD_BATCH` chunk
-    ids in `chunk_seq` order up to the start bound, then one artifact unit. A chunk unit writes
-    one row per `indexed` chunk of its range, whose `prefix` field is the text of that
-    chunk's `valid` `context_prefix` artifact (`ArtifactRepo.valid_context_prefix`, MST-064);
-    a `context_prefix` artifact never gets a row of its own. The artifact unit writes rows
-    only for `valid` `table_summary` and `figure_description` artifacts
-    (`INDEXABLE_ARTIFACT_KINDS`, as Task 19 step 3 does) up to the artifact start bound. The
-    first unit's checkpoint transaction calls Task 16's `create_rebuild_tables(txn,
+  - **`rebuild_keyword_index`** (STO-283 as reviewed, SR-3, SR-14, RR-6, RR-7). The first
+    unit's checkpoint transaction calls Task 16's `create_rebuild_tables(txn,
     KeywordOptions(<configured split_identifiers>, <configured trigram>))`, which drops a
     leftover `chunk_fts_new` and `chunk_trgm_new` and creates them with the one DDL, and
-    writes the `corpus_meta` row `keyword_rebuild` = `{"chunk_seq_max": MAX(chunk_seq),
-    "artifact_seq_max": corpus_meta.artifact_seq_high, "covered_upto": 0,
-    "split_identifiers": <configured>, "trigram": <configured>}`, all read in that
-    transaction. **A unit's read, its writes and its `covered_upto` raise are one write
-    transaction**: all three run inside the `apply` of its `ctx.checkpoint(...)`, in the
-    checkpoint's `BEGIN IMMEDIATE` transaction, never in an earlier read transaction. The
-    unit reads the current state of its id range (indexed chunks, valid artifacts, current
-    prefixes), writes its rows with `SqliteKeywordIndex.add(..., table="rebuild")`, and raises
-    `covered_upto` to the highest index id of its range. With the single writer, every content
-    commit therefore falls either before the unit (its read sees it) or after it (the commit
-    sees the raised `covered_upto` and dual-writes). A resumed job continues from its
-    checkpoints. Between units, ingestion and
-    propagation may commit (STO-165: they outrank this job): Task 19's `index_changes` applies
-    their keyword changes to the new tables for ids at or below `covered_upto` or above the
-    start bounds, and the units cover the ids between, so the swapped tables hold exactly the
-    indexed set. These batches raise no epoch: the new tables are not in the visible set
-    (Task 10) and no query reads them. The swap is one fenced write (`exempt="swap"`): drop
-    `chunk_fts` (and `chunk_trgm`), rename the new tables, write `keyword_options` with the
-    row's options, delete `keyword_rebuild` and `keyword_rebuild_pending`, raise the epoch with
-    reason `index`. Queries use the old tables until it commits. A job that ends `failed` or
-    `cancelled` leaves the row and the tables (dual writes keep them current); the next
-    `keyword_checks` enqueues a new rebuild, whose first unit starts over.
-  - **`rebuild_vector_file`**: when writes are allowed, the file is valid with an even `seq`,
-    room remains and `compact` is false, it runs `publish` (a sync, STO-120); otherwise
-    `rebuild(lease, fingerprint, compact=...)`. When writes are not allowed (a holder without
-    `worker.lock`, choice 2) it ends `succeeded` with `result = {"deferred": "no_os_lock"}`
-    and keeps at most one deferred job per space: unless another `rebuild_vector_file` for
-    the fingerprint is `queued`, `running` or `paused`, it enqueues one (`enqueue_rebuild`)
-    with `defer_s = min(2 * previous defer_s, VECTOR_DEFER_MAX_S)` (the first deferral uses
-    `election_poll_s`) and `not_before` = now + `defer_s`, so a holder stalled for hours adds
-    one row per wait, not one every 30 s, and the job neither fails nor spins.
+    writes the `corpus_meta` row `keyword_rebuild` = `{"chunk_seq_bound": MAX(chunk_seq),
+    "artifact_seq_bound": corpus_meta.artifact_seq_high, "options": {"split_identifiers":
+    <configured>, "trigram": <configured>, "lexical": <the corpus's index.lexical>},
+    "covered_upto": 0}`, all read in that transaction. **Units** take consecutive index-id
+    ranges of `data.keyword.rebuild_batch_ids` ids (10,000 `[CAL]`) in order up to the start
+    bounds: chunk ranges from 1 to `chunk_seq_bound`, then artifact ranges from `2^62 + 1` to
+    `2^62 + artifact_seq_bound`, each unit keyed by its range's first id. **`covered_upto`**
+    is the upper end of the range the last committed unit processed, whether or not every id
+    in it had a row, and advances through the artifact ranges the same way. While
+    `options.lexical` is true, a chunk unit writes one row per `indexed` chunk of its range,
+    whose `prefix` field is the text of that chunk's `valid` `context_prefix` artifact
+    (`ArtifactRepo.valid_context_prefix`, MST-064), and an artifact unit writes rows only for
+    `valid` `table_summary` and `figure_description` artifacts (`INDEXABLE_ARTIFACT_KINDS`, as
+    Task 19 step 3 does); a `context_prefix` artifact never gets a row of its own; while it is
+    false, units write no rows (STO-093). **A unit's read, its writes and its `covered_upto`
+    raise are one write transaction**: all three run inside the `apply` of its
+    `ctx.checkpoint(...)`, in the checkpoint's `BEGIN IMMEDIATE` transaction, never in an
+    earlier read transaction. The unit first reads the `keyword_rebuild` row: **when the row is
+    missing** (an `index.lexical` settings write, Task 6, or a migration writing
+    `keyword_rebuild_pending`, Task 4, discarded it), the unit deletes the job's own
+    `job_checkpoints` rows in the same transaction and runs the first unit instead, so the new
+    tables follow the current `index.lexical` and options (RR-7). Otherwise it reads the
+    current state of its id range (indexed chunks, valid artifacts, current prefixes), writes
+    its rows with `SqliteKeywordIndex.add(..., table="rebuild")`, and raises `covered_upto`
+    to its range's upper end. With the single writer, every content commit therefore falls
+    either before the unit (its read sees it) or after it (the commit sees the raised
+    `covered_upto` and dual-writes). A resumed job continues from its checkpoints. Between
+    units, ingestion, propagation and artifact changes may commit (STO-165: they outrank this
+    job): Task 16's `add` and `remove` apply their keyword changes to the new tables for ids
+    at or below `covered_upto` or above the start bounds, whoever calls them, and the units
+    cover the ids between, so the swapped tables hold exactly the indexed set. These batches
+    raise no epoch: the new tables are not in the visible set (Task 10) and no query reads
+    them. The swap is one fenced write (`exempt="swap"`): drop `chunk_fts` (and `chunk_trgm`,
+    also when the options now say no trigram), rename the new tables, write `keyword_options`
+    with the row's `split_identifiers` and `trigram`, delete `keyword_rebuild` and
+    `keyword_rebuild_pending`, raise the epoch with reason `index`. Queries use the old tables
+    until it commits, except while `keyword_rebuild_pending` exists (Task 16: no rows, the
+    notice). A job that ends `failed` or `cancelled` leaves the row and the tables (dual writes
+    keep them current); at the next acquire `keyword_checks` sees a `keyword_rebuild` row with
+    no rebuild `queued`, `running` or `paused` and enqueues one (SR-14), whose first unit
+    starts over.
+  - **`rebuild_vector_file`** (RR-5). It is claimed only while `file_writes_allowed(token)` is
+    true: the worker's claim leaves the kind out of its kinds otherwise, so a holder without
+    `worker.lock` leaves such jobs `queued` (STO-111, STO-114). When claimed and the file is
+    valid with an even `seq`, room remains and `compact` is false, it runs `publish` (a sync,
+    STO-120); otherwise `rebuild(lease, fingerprint, compact=...)`. When the attempt stops
+    because the process lost `worker.lock` between batches (`FileWritesStopped`), the handler
+    returns the job to `queued` in a fenced write as at preemption (STO-165): no dead letter,
+    no `failed` state, `crash_resumes` unchanged; when the lease is lost too, that write
+    raises `LeaseLost` and the successor's recovery requeues the job (STO-166).
   - **Enqueue classes and estimates** (TIR-028). Every job P1 enqueues is cost class `free`
     and priority `PRIORITY_BACKGROUND` (-10), with `estimate = row_estimate(rows,
     batch_rows)`, counted in one read transaction: `rebuild_keyword_index`, rows = indexed
     chunks plus `valid` `table_summary` and `figure_description` artifacts (the rows the
     rebuild writes; a `context_prefix` artifact is a field of its chunk's row), batch
-    `KEYWORD_REBUILD_BATCH`; `rebuild_vector_file` (Task 18's `enqueue_rebuild`), rows =
+    `data.keyword.rebuild_batch_ids`; `rebuild_vector_file` (Task 18's `enqueue_rebuild`), rows =
     non-orphan `embeddings` rows of the space, batch `data.vectors.rebuild_batch_rows`;
     `collect_orphans`, rows = orphaned `embeddings` rows plus `chunks` rows with no placement
     in a retained version, batch `ORPHAN_BATCH`; `history_unsearchable`, rows = sources with
     a superseded `searchable = 1` version, batch 1 (one unit per source). P1 enqueues the
-    first two (`keyword_checks`, `rebuild_derived`, the deferral); the other two helpers serve
-    P3 (DAT-074's switch turning off) and P5 (maintenance), so their class is fixed here. The
-    `normal` priority of TIR-028 for `index.lexical` turning on is P3's enqueue.
-  - **`collect_orphans`** (STO-282): `recover_moved` of the originals store (choice 3: a
+    first two (`keyword_checks`, `rebuild_derived`, Task 18's vector enqueues); the other two
+    helpers serve P3 (DAT-074's switch turning off) and P5 (maintenance), so their class is
+    fixed here. The `normal` priority of TIR-028 for `index.lexical` turning on is P3's
+    enqueue; it goes through `enqueue_keyword_rebuild`, which adds none while one is `queued`,
+    `running` or `paused` (STO-283 "One job at a time").
+  - **`collect_orphans`** (STO-282 as reviewed, SR-20): a job under the lease; `lease` is
+    required. `recover_moved` of the originals store (choice 3: a
     moved object whose content is still `stored` goes back before anything is collected);
-    `collect_tmp` (which skips `tmp/purge-*`); `sweep_below_current`; originals object
+    `collect_tmp` (which skips `tmp/purge-*` and `*.vec.*.tmp`); `sweep_below_current`; originals object
     files with no `originals` row (crops: no `figures` table until M7), each deleted with the
     file retry rule of STO-140 (a Windows sharing error retried up to 5 times `[CAL]` with
     random 50 to 200 ms `[CAL]` delays) and, when it still fails, listed in `kept`, logged at
@@ -3551,34 +3925,49 @@ Other rules:
     orphaned longer than `data.vectors.reuse_grace_hours` (0: every orphan); chunks with no
     placement in a retained version (DAT-011); then `PRAGMA incremental_vacuum`. Row deletions
     are fenced writes under `lease`, in batches, each raising the epoch with reason `orphans`
-    (Task 1 adds it to STO-151); without `lease`, or with `apply=False`, rows are counted, not
-    deleted, and only the any-process file steps run with `apply=True`; without `lease` it
-    also skips `recover_moved`, which is fenced (a pending `purge-` file is left for the next
-    lease start and still reported by `check_corpus`). It never touches
+    (Task 1 adds it to STO-151); with `apply=False` rows and files are counted, not deleted,
+    and `recover_moved` is not run. It never touches
     `ledger_events`, `origin_records` or `extracted_texts`. Bytes are reported per category:
     `tmp`, `vector_files`, `originals`, `embeddings`, `chunks`, `vacuum`.
   - **Acquire checks on `on_acquire`** (step 6, after the fence raise and recovery; the M0
     worker's `collect_tmp` and passive checkpoint hooks stay). `register_lease_hooks` inserts
     `recover_moved` of the originals store at the front of the list, before M0's
     `collect_tmp` hook (choice 3), so a moved object is back before any collection runs; it
-    then appends `keyword_checks`: the recorded `keyword_options` against the configured
-    `data.keyword.*` (STO-097), the `keyword_rebuild_pending` row that Task 4's runner writes
-    for a later script declaring `-- rebuilds: chunk_fts` (STO-255; `0002_m1.sql` declares
-    `-- rebuilds: none` and inserts `keyword_options`), and a `keyword_rebuild` row left by a
-    rebuild that ended without its swap; any of them enqueues one `rebuild_keyword_index`
-    (`enqueue_keyword_rebuild`) unless one is `queued`, `running` or `paused`.
-  - **`tmp/purge-*` files** (choice 3, STO-279). `collect_tmp` skips every file of a corpus's
-    `tmp/` whose name starts with `purge-`, whatever its age and whichever corpus's lease
-    start runs it: only `recover_moved` (Task 22) handles them. `check_corpus` reports each
-    pending one (Task 22's `moved_pending`) as the finding `moved_original_pending` (M0's
-    findings form: the content hash and the file's age as the example, and the hint that the
-    next lease start of the corpus puts it back).
+    then appends `keyword_checks` (acquire step 6 as reviewed, SR-15): the recorded
+    `keyword_options` against the configured `data.keyword.*`, a missing `keyword_options`
+    row counting as differing (STO-097, RR-3), the `keyword_rebuild_pending` row that Task 4's
+    runner writes for a script declaring `-- rebuilds: chunk_fts` (STO-255; `0002_m1.sql` is
+    one, so an older corpus migrated to M1 gets its keyword rows this way), and a
+    `keyword_rebuild` row with no `rebuild_keyword_index` job `queued`, `running` or `paused`
+    (a rebuild that ended `failed` or `cancelled`, SR-14); any of them enqueues one
+    `rebuild_keyword_index` (`enqueue_keyword_rebuild`) unless one is `queued`, `running` or
+    `paused`.
+  - **`tmp/purge-*` and `*.vec.*.tmp` files** (choice 3, STO-279, SR-21). `collect_tmp` skips
+    every file of a corpus's `tmp/` whose name starts with `purge-`, and every `*.vec.*.tmp`
+    of `vectors/`, whatever their age and whichever corpus's lease start runs it: only
+    `recover_moved` (Task 22) handles the first, and only `sweep_leftovers`, run by a holder
+    that holds `worker.lock`, removes the second. `check_corpus` reports each pending
+    `purge-` file (Task 22's `moved_pending`) as the finding `moved_original_pending` (M0's
+    findings form: the content hash, size and age as the example, and the hint that the
+    next lease start of the corpus puts it back). `check_data_home` (STO-280, RR-8) lists the
+    same files apart, from `moved_pending()`, under `moved_original_pending`, and never among
+    the leftover `*.tmp` files it reports.
+  - **Stale ids while the lock is elsewhere** (STO-281 item 5, SR-28). `check_corpus` reports
+    vector-file ids without a non-orphan row as `stale_ids_awaiting_lock` (information, not
+    damage) when the corpus's `worker_leases` row has `holds_os_lock = 0`, and as damage
+    otherwise.
   - **Vector checks on `on_os_lock`** (Task 8 runs the list once when the holder first holds
-    `worker.lock`: at step 6 for a normal acquire, at the heartbeat that gets the lock after a
-    step-5 or STO-342 takeover): `vector_file_checks(store, token)` of Task 18 (odd `seq`,
-    invalid header, stale ids tombstoned as STO-115 says, compaction queued, files above the
-    current generation removed as STO-116 says). The hook opens the corpus store from the
-    token's registry record and closes it after.
+    `worker.lock`: at step 6 on the acquiring thread for a normal acquire; after a step-5 or
+    STO-342 takeover, on the runner thread at its first `run_due_os_lock_hooks` call after the
+    heartbeat that got the lock, RR-4): `vector_file_checks(store, token)` of Task 18 (odd
+    `seq`, invalid header, stale ids tombstoned as STO-115 says, compaction queued, files above
+    the current generation and `*.vec.*.tmp` removed as STO-116 says, the delta appended). The
+    hook opens the corpus store from the token's registry record and closes it after.
+  - **The runner side in `storage/worker.py`** (the recorded exception). `_claim_and_run`
+    calls `run_due_os_lock_hooks(token)` before each claim, and `JobContext.checkpoint` calls
+    it after each committed unit (STO-111: "at its next unit boundary, a claim or a
+    checkpoint"). The kinds passed to `claim_next` leave out `rebuild_vector_file` while
+    `file_writes_allowed(token)` is false (STO-111's `:handled_kinds`).
   - The `recover_moved` hook never raises a file error: Task 22 applies STO-140's file retry
     rule per file, and a file whose move back or deletion still fails (a sharing error, any
     other `OSError`) is logged at warning, left in place and reported by `check_corpus`; the
@@ -3587,7 +3976,8 @@ Other rules:
     give the lease back (M0's rule for a raising `on_acquire` hook).
   - A hook that raises `STO_DB_BUSY` is logged and the other checks of its list still run;
     the check runs again at the next acquire (or, for `on_os_lock`, Task 8 leaves
-    `file_writes_allowed` false and retries the list at the next heartbeat). `LeaseLost` and
+    `file_writes_allowed` false and the flag set, and the runner's next
+    `run_due_os_lock_hooks` call retries the list). `LeaseLost` and
     `STO_DB_CORRUPT` propagate (the M0 lease gives the lease up; the worker halts the corpus).
 
 | Boundary | Error | Class | Who acts |
@@ -3596,9 +3986,11 @@ Other rules:
 | Rebuild and collection handlers | `STO_DISK_FULL` | pause, `pause_reason = disk` | worker (M0) |
 | Rebuild and collection handlers | `STO_DB_CORRUPT` | halt the corpus | worker (M0) |
 | Rebuild and collection handlers | `LeaseLost` at a checkpoint or swap | stop; the next holder resumes from the checkpoints | worker (M0) |
-| `rebuild_vector_file` without `worker.lock` | not an error | deferred: at most one deferred job per space, its wait doubling from `election_poll_s` up to `VECTOR_DEFER_MAX_S` (600 s `[CAL]`) | handler |
+| `rebuild_vector_file` without `worker.lock` | not an error | not claimed: the kind is left out of the claim, the job stays `queued` (RR-5) | worker (this task's change) |
+| `rebuild_vector_file` stopped by `FileWritesStopped` | not a failure | returned to `queued` in a fenced write as at preemption; no dead letter, `crash_resumes` unchanged; `LeaseLost` from that write: the successor requeues it | handler |
+| `rebuild_keyword_index` unit finding no `keyword_rebuild` row | not an error | start over: its `job_checkpoints` rows deleted and the first unit run, in one transaction (RR-7) | handler |
 | `collect_orphans` deleting an originals object | Windows sharing error | the file retry rule of STO-140; still failing: listed in `kept`, logged at warning, retried at the next collection | handler |
-| `on_acquire` and `on_os_lock` hooks | `STO_DB_BUSY` | logged; retried at the next acquire or heartbeat | hooks, Task 8 |
+| `on_acquire` and `on_os_lock` hooks | `STO_DB_BUSY` | logged; retried at the next acquire, or at the runner's next `run_due_os_lock_hooks` call | hooks, Task 8 |
 | `on_acquire` and `on_os_lock` hooks | `LeaseLost`, `STO_DB_CORRUPT` | propagate: give the lease up; halt | lease (M0), worker |
 | `recover_moved` hook | a move back or deletion fails after the file retry rule (sharing error, other `OSError`) | logged at warning; the file stays and `check_corpus` reports it; the hook does not raise, the lease is kept | Task 22's `recover_moved` |
 
@@ -3610,7 +4002,7 @@ Other rules:
       `{"split_identifiers": true, "trigram": false}`, configured trigram true: one acquire
       enqueues one `rebuild_keyword_index`, with cost class `free`, priority -10 and
       `estimate_json` equal to `row_estimate(<indexed chunks + valid table_summary and
-      figure_description artifacts>, 1000)` (a corpus that also holds a valid `context_prefix`
+      figure_description artifacts>, 10000)` (`data.keyword.rebuild_batch_ids`; a corpus that also holds a valid `context_prefix`
       artifact, which is not counted); a release and second acquire add no other while it
       is queued; until it runs `add` writes no trigram row; after it runs `chunk_trgm` exists,
       `trigram_search` finds every indexed chunk, `keyword_options` holds the configured values,
@@ -3621,6 +4013,18 @@ Other rules:
       open `keyword_rebuild_pending` exists, the keyword table is empty and `available` is
       false; the next acquire enqueues one `rebuild_keyword_index`; once the worker runs it,
       the row is gone, `available` is true and the earlier results return.
+    - `test_m1_migration_rebuild_indexes_every_chunk__STO_257` (STO-257's M1 part, acquire
+      side; RR-3): a `0001`-only corpus with 25 `indexed` chunks is migrated by the real
+      scripts (Task 4 writes `keyword_rebuild_pending`); the next acquire enqueues exactly one
+      `rebuild_keyword_index`; once the worker runs it, every indexed chunk has a `chunk_fts`
+      row and `keyword_rebuild_pending` is gone. A corpus created new enqueues none at
+      acquire. A corpus whose `keyword_options` row was deleted gets one rebuild enqueued at
+      acquire, and after it the row holds the configured options.
+    - `test_failed_or_cancelled_rebuild_is_reenqueued_at_acquire__STO_283` (STO-283's test
+      sentence, SR-14): a rebuild cancelled after its first unit (its `keyword_rebuild` row
+      and new tables left) is re-enqueued by the next acquire, once; the new job starts over
+      (its first unit rewrites the row) and finishes, and the swapped table holds every
+      indexed chunk once; the same for a job ended `failed`.
     - `test_odd_seq_file_rebuilt_when_lock_held__STO_111__STO_113`: a file left with odd `seq`
       (Task 18's killed writer) makes the next acquire (with the lock) enqueue
       `rebuild_vector_file` through `on_os_lock`; search uses SQLite rows until the job runs;
@@ -3629,10 +4033,14 @@ Other rules:
     - `test_checks_wait_for_the_os_lock__STO_115__STO_116`: holder A (child, with the lock) is
       suspended with a file holding stale ids and a leftover `<fp>.<g+1>.vec`; B acquires at
       step 5 without the lock: no vector check runs (file bytes and leftover unchanged; no
-      rebuild job); after A's tree is killed, B's heartbeat gets the lock and the checks run
-      once: the stale ids are tombstoned, the leftover removed, and only then does B's
-      `publish` append (order recorded by a spy). On Windows a leftover mapped by a `hold`
-      child is kept and removed at the next check after the child stops (no skip).
+      rebuild job); a `rebuild_vector_file` job queued meanwhile stays `queued` through
+      several worker ticks (STO-111's test sentence, RR-5); after A's tree is killed, B's
+      heartbeat gets the lock and sets the flag, and the checks run once, on B's runner thread
+      at its next claim (the worker's thread, recorded by a spy, never the heartbeat thread):
+      the stale ids are tombstoned, the leftover and a `*.vec.*.tmp` removed, the delta of
+      B's committed rows appended (the delta is then empty), and only then is the queued
+      `rebuild_vector_file` claimed (order recorded by a spy). On Windows a leftover mapped by
+      a `hold` child is kept and removed at the next check after the child stops (no skip).
     - `test_hook_errors__STO_288`: a keyword check made to raise `STO_DB_BUSY` is logged and
       `recover_moved` and the vector checks still run; `STO_DB_CORRUPT` from a hook gives the
       lease up and halts the corpus. A pending `purge-` file whose move back fails every time
@@ -3641,7 +4049,7 @@ Other rules:
       acquire succeeds and keeps the lease, one warning names the file, the file is still in
       `tmp/`, `check_corpus` reports `moved_original_pending`, and a second acquire after a
       release also succeeds; once the handle is closed (or the seam restored) the next acquire
-      puts the object back. `collect_orphans` without `lease` leaves the file in place.
+      puts the object back. `collect_orphans` with `apply=False` leaves the file in place.
     - `test_moved_original_restored_after_a_day__STO_343__STO_279`: corpora A and B. Holder
       HA of A (a child) purges object O of version V1 with Task 22's `_after_move` seam
       replaced to print `moved` and block, and its tree is killed after `moved`: O is in A's
@@ -3656,9 +4064,14 @@ Other rules:
       lease start also restores O. A `tmp/` file not named `purge-` and older than 24 h is
       still collected in each case. Every child tree is stopped in `finally`.
   - In `tests/storage/test_rebuild.py`:
-    - `test_rebuild_keyword_index_job__STO_283`: on 3,500 indexed chunks and 3 valid indexable
-      artifacts the job builds `chunk_fts_new` in 4 chunk units plus the artifact unit, none
-      raising the epoch; a search between units (a second connection) returns the old table's
+    - `test_rebuild_keyword_index_job__STO_283`: with `data.keyword.rebuild_batch_ids = 1000`,
+      on 3,500 indexed chunks (seqs 1 to 3,500, a few gaps) and 3 valid indexable artifacts
+      the job builds `chunk_fts_new` in 4 chunk units (ranges 1 to 1,000, 1,001 to 2,000,
+      2,001 to 3,000 and 3,001 to 3,500, the last ending at `chunk_seq_bound`) plus one
+      artifact unit (`2^62 + 1` to `2^62 + artifact_seq_bound`), none raising the epoch; after
+      each unit `covered_upto` equals that range's upper end, also for a range whose last ids
+      have no chunk (SR-3, RR-6); the row holds the keys `chunk_seq_bound`,
+      `artifact_seq_bound`, `options` (with `lexical`) and `covered_upto` (SR-14); a search between units (a second connection) returns the old table's
       results; after the swap `chunk_fts_new` is gone, `count` equals indexed chunks plus valid
       indexable artifacts, results equal the old table's, and `last_reason` is `index`; with
       `trigram` now false `chunk_trgm` is dropped; a swap patched to skip `bump_epoch` raises
@@ -3670,16 +4083,23 @@ Other rules:
       `STO_DB_BUSY` once, the job is `queued` again (not `failed`, Task 10's rule) and succeeds
       at the next claim; `STO_DISK_FULL` leaves it `paused` with `pause_reason = 'disk'`;
       `STO_DB_CORRUPT` halts the corpus; a fence raised mid-job makes the next checkpoint raise
-      `LeaseLost`, the worker stops the job, and a new holder finishes it; a holder without
-      `worker.lock` defers `rebuild_vector_file` (succeeded with `deferred`, one new queued job
-      with a later `not_before`, no file written).
-    - `test_vector_rebuild_deferral_is_bounded__STO_113`: with `election_poll_s = 2` and a
-      holder that never gets `worker.lock`, five successive claims of the deferred job (the
-      test moves the clock past each `not_before`) give `defer_s` 2, 4, 8, 16, 32 and the
-      matching `not_before`; with `defer_s` already 400 the next is 600 and the one after
-      stays 600; at every moment at most one `rebuild_vector_file` for the fingerprint is
-      `queued`, and a deferral that finds another one queued enqueues none; every new job is
-      `free`, priority -10, with the row estimate.
+      `LeaseLost`, the worker stops the job, and a new holder finishes it.
+    - `test_vector_jobs_wait_for_the_lock_and_stop_without_failure__STO_113__STO_114` (RR-5):
+      a holder whose `file_writes_allowed` is false runs the worker for several ticks: a
+      queued `rebuild_vector_file` (and a compacting one) stays `queued`, unclaimed, while a
+      `collect_orphans` job is claimed and finishes; once writes are allowed the job is
+      claimed. A claimed rebuild whose handler meets `FileWritesStopped` (Task 18's predicate
+      patched false at its second batch) leaves the job `queued`, with no dead letter, no
+      `failed` state and `crash_resumes` unchanged; with the fence raised as well, the requeue
+      raises `LeaseLost` and a new holder's recovery requeues the job.
+    - `test_lexical_change_during_rebuild_restarts_it__STO_283` (STO-283's test sentence,
+      RR-7): a rebuild stopped after two units; Task 6's `CorpusSettings.set` writes a new
+      `index.lexical` value (from a store holding no lease), which deletes the row and the new
+      tables; the job, resumed, finds the row missing at its next unit, deletes its own
+      `job_checkpoints` rows in that unit's transaction and starts over, and the swapped
+      tables match the new value (no rows when `index.lexical` is now false; every indexed
+      chunk when true). A migration writing `keyword_rebuild_pending` while a rebuild is
+      stopped (the fixture `0003` of Task 4) has the same effect.
     - `test_keyword_rebuild_keeps_changes_between_units__STO_283__STO_093`: 2,500 indexed
       chunks, trigram on (configured and recorded). The job is run unit by unit through the
       worker with a test seam stopping it after its first unit. Then a supersession commits
@@ -3695,7 +4115,10 @@ Other rules:
       matches a word only in its new prefix and not one only in its old prefix;
       `trigram_search` returns no removed chunk and finds the new one; `keyword_rebuild` is
       gone; during the run `covered_upto` rose at each unit and the row held the start
-      bounds read at the first unit.
+      bounds read at the first unit. The changes cover index ids below and above
+      `covered_upto` at the time of their commit (STO-283's test sentence), and an artifact
+      made `valid` between units through `ArtifactRepo.set_status` and a direct
+      `KeywordIndex.add` (not through `index_changes`, SR-4) is in the swapped table.
     - `test_keyword_rebuild_unit_reads_inside_its_transaction__STO_283`: a seam inside a
       unit's `apply`, after its read and before its writes, signals and blocks on an event.
       While it blocks, a second thread with its own store tries a `commit_version` that makes
@@ -3712,6 +4135,21 @@ Other rules:
       enqueue one job of their kind with cost class `free`, priority -10 and the row estimate
       of the rule above (counts checked against SQL counts), and a second call while it is
       queued returns `None` and enqueues nothing.
+    - `test_collect_tmp_skips_vector_tmp_files__STO_279` (SR-21): a `vectors/<fp>.2.vec.1-0a1b2c3d.tmp`
+      and a `tmp/purge-<sha>-<uuid>.tmp`, both 48 h old, survive `collect_tmp(apply=True)`,
+      which still removes a 48-h-old `vectors/x.tmp` that is not a vector-rebuild file and a
+      plain `tmp/` file; the report counts only the removed ones.
+    - `test_check_data_home_reports_moved_objects_apart__STO_280` (RR-8): with a
+      `tmp/purge-*` file in a corpus and a leftover `backups/registry.db.v1.bak.tmp`,
+      `check_data_home` lists the backup file among leftover `*.tmp` files and the moved
+      object only under `moved_original_pending`, with its hash, size and age from
+      `moved_pending()` (the file's modification time); the moved file is not in the leftover
+      list, and no call removes it.
+    - `test_check_corpus_reports_moved_objects_and_awaiting_lock__STO_281` (SR-28): a pending
+      `purge-` file gives `moved_original_pending` (item 6) with hash, size and age; a vector
+      file holding ids with no non-orphan row gives `stale_ids_awaiting_lock` when the
+      `worker_leases` row has `holds_os_lock = 0`, and the damage finding of item 5 when it is
+      1.
     - `test_collect_orphans__STO_282__STO_103`: seeded: a generation below current, a file above
       current, an unreferenced originals object, an orphan embedding older than the grace and
       one younger, a chunk with no placement in a retained version, a `tmp/` file older than
@@ -3742,29 +4180,47 @@ Other rules:
   `test_moved_original_restored_after_a_day__STO_343__STO_279` fails there too (M0's
   `collect_tmp` deletes the day-old `purge-` file at B's lease start); quote the runs.
 - [ ] **Step 3: Implement** `rebuild.py`, `jobkinds.py` (imports the handlers; no other logic),
-  `collect_orphans`, the `collect_tmp` exception and the `check_corpus` finding in
-  `maintenance.py`, and the one `register_lease_hooks` call where the worker builds its lease.
+  `collect_orphans`, the `collect_tmp` exceptions, the `check_corpus` and `check_data_home`
+  findings and the four `Maintenance` methods in `maintenance.py`, their protocol entries in
+  `protocols.py`, and the three recorded changes in `storage/worker.py`.
 - [ ] **Step 4: Run (PASS) on 3.13 and 3.12, ruff, commit**
   `M1 P1 task 21: rebuilds, orphan collection and lease-start checks`.
 
 ### Task 22: Originals purge by a superseded holder
 
+Wave 4 (moved from wave 5 on 2026-11-30: Task 20's expiry calls `release`), after Tasks 1,
+4 and 5 and review unit R1; reviewed alone in R11 before Tasks 20 and 21.
+
 **Files:**
-- Change: `src/retrellysrag/storage/originals.py`
+- Change: `src/retrellysrag/storage/originals.py`, `src/retrellysrag/storage/protocols.py`
+  (`OriginalsStore` gains `release`, `recover_moved`, `moved_pending` and the value type
+  `MovedObject`; SR-26), `tests/storage/test_protocols.py` (`MovedObject` added to
+  `STORAGE_RESULT_TYPES`, so M0's `test_protocol_returns_are_model_dataclasses__MST_041`
+  accepts it)
 - Create: `tests/storage/test_purge_superseded_holder.py`
 
 **Interfaces:**
-- Consumes: M0 `DirOriginalsStore`, `SqliteCorpusStore.fence_check`, `replace_with_retry`.
+- Consumes: M0 `DirOriginalsStore`, `replace_with_retry`, and `SqliteCorpusStore.fence_check`,
+  which applies the heartbeat rule (STO-198, through the installed lease verifier) and reads
+  the fence (`corpus_meta.lease_generation`, STO-197) in a read transaction, outside any write
+  transaction (SR-17).
 - Produces:
   ```python
+  # storage/protocols.py
+  @dataclass(frozen=True)
+  class MovedObject: content_sha256: str; size: int; age_s: float     # age = now - the file's mtime (RR-15)
+  # storage/originals.py
   class DirOriginalsStore:
       def purge(self, content_hashes: Iterable[str], *, lease: LeaseToken | None = None) -> PurgeReport   # unchanged signature
+      def release(self, source_version_ids: Iterable[str], *, lease: LeaseToken) -> PurgeReport
+          # release_originals (STO-143 as reviewed, SR-7): the per-version form of the purge
       def recover_moved(self, lease: LeaseToken) -> int     # new: moved objects put back; Task 21 calls it at lease start
-      def moved_pending(self) -> list[tuple[str, float]]    # new: (content hash, age in s) of each tmp/purge-* file; any process
+      def moved_pending(self) -> list[MovedObject]          # new: every tmp/purge-* file; any process, no lock (RR-9)
   PURGE_PREFIX = "purge-"                                   # the moved-file name prefix collect_tmp skips (Task 21)
   ```
 - Ownership of choice 3's pieces: this task (`storage/originals.py`) owns the move, the
-  move-back, `recover_moved`, `moved_pending` and `PURGE_PREFIX`. Task 21
+  move-back, `release`, `recover_moved`, `moved_pending`, the purge mutex and
+  `PURGE_PREFIX`. Task 21
   (`storage/maintenance.py`, `storage/rebuild.py`) owns the `collect_tmp` exception for
   `PURGE_PREFIX` files, the `check_corpus` finding built on `moved_pending`, `recover_moved` at
   the front of `on_acquire` and inside `collect_orphans`, and the test of a holder killed after
@@ -3788,13 +4244,28 @@ Other rules:
      gone (a successor's `recover_moved` at its acquire put it back or deleted it while this
      holder stalled) counts as done, not as an error (`missing_ok`); then the error is
      re-raised (`LeaseLost`: the purge stops, the M0 lease gives the lease up);
-  6. `recover_moved` (fenced by `fence_check`) puts back every `tmp/purge-<sha256>-*.tmp`
+  6. `recover_moved` first runs `fence_check` (the fence read and the heartbeat rule, SR-17;
+     `LeaseLost` before any file is touched), then puts back every `tmp/purge-<sha256>-*.tmp`
      whose hash has a version with `original_state = 'stored'` (an object at the path wins,
-     as in 5), and deletes the others; `purge` runs it first. Each move back or deletion uses
+     as in 5), and deletes the others; `purge` and `release` run it first. Each move back or deletion uses
      STO-140's file retry rule; a file that still fails (a sharing error or any other
      `OSError`) is logged at warning with its hash, left in place (`moved_pending` keeps
      listing it, so `check_corpus` reports it) and skipped; the call goes on and returns the
      count put back. Only `LeaseLost` (the fence) and `STO_DB_CORRUPT` propagate.
+  7. **The purge mutex** (SR-17): one `threading.Lock` per corpus in the process, held by
+     `purge`, `release` and `recover_moved` from their first step to their last, so a
+     `collect_orphans` (or a lease start) in the same process never undoes a purge in flight.
+  8. **`release(source_version_ids, lease)`** (SR-7) runs steps 1 to 6 per version: step 3
+     sets `original_state = 'purged'` and writes one `original_purged` event for each named
+     version only; steps 2 and 4 move and delete an object only when no version outside the
+     named ones holds it as `stored` (its `ref_count` is zero after the commit), in which case
+     step 3 also deletes its `originals` row; an object another version still holds keeps
+     its file and row, and the named version's event has `bytes_freed` 0.
+  9. **`moved_pending()`** (RR-9, RR-15) lists every `tmp/purge-*` file of the corpus as a
+     `MovedObject`: the content hash from the name, the size, and the age (now minus the
+     file's modification time, which step 2 set to the time of the move). It reads the
+     directory only, takes no lock, mutex or lease, and changes nothing, so any process may
+     call it (`check_data_home`, `check_corpus`, P5's purge report).
   Error classes: `LeaseLost` at step 1 or 3 stops the purge (after step 5); `STO_DISK_FULL`
   in step 3 is handled as `LeaseLost` for the files (moved back) and re-raised; a sharing
   error in a move is retried by the file retry rule, then the object is reported `failed`.
@@ -3826,11 +4297,34 @@ Other rules:
     leave it (moved, no commit) is listed by `moved_pending` with its hash and age, is put back
     by `recover_moved` while its version is `stored`, and is deleted when no version is
     `stored`; afterwards `moved_pending` is empty; a `tmp/` file not named `purge-` is never
-    touched by `recover_moved`.
+    touched by `recover_moved`. With the fence raised above the token's generation,
+    `recover_moved` raises `LeaseLost` and touches no file (SR-17).
+  - `test_moved_pending_lists_hash_size_and_age__STO_143` (STO-143's test sentence, RR-9,
+    RR-15): after a move whose modification time the test sets 90 s back, `moved_pending()`
+    called from a second store object holding no lease, while another thread holds the purge
+    mutex, returns at once one `MovedObject` with the object's hash, its size and an age
+    between 90 and 100 s, and the directory listing is unchanged.
+  - `test_release_originals_per_version__STO_143` (STO-143's test sentence, SR-7): object O
+    held by versions V1 (`expired`) and V2 (`stored`, current): `release([V1])` keeps O's file
+    and `originals` row, sets V1 `purged` and writes V1's `original_purged` event with
+    `bytes_freed` 0, and leaves V2 `stored`; then with V2 expired as well, `release([V2])`
+    moves and deletes O, deletes its row, and V2's event has `bytes_freed` equal to O's size;
+    `release([V3, V4])` of two versions sharing one object deletes it once (the report's
+    `bytes_freed` counts it once, each event its whole size).
+  - `test_purge_reads_fence_before_moving__STO_143__STO_197` (STO-197's and STO-198's M1
+    parts, SR-17): with the fence raised to a successor's generation before `purge` starts,
+    `purge` raises `LeaseLost` with no file moved (the `_before_move` seam is never reached);
+    with the holder's own last heartbeat older than `lapse_s - heartbeat_s` and a successor
+    in the registry row, it raises `LeaseLost` the same way; with no successor, the stale
+    heartbeat is renewed first and the purge proceeds. While a `purge` blocks in
+    `_after_move`, a `recover_moved` on another thread of the same process waits for the
+    purge mutex and, once the purge commits, finds nothing to put back (the moved file
+    already deleted).
 - [ ] **Step 2: Run them and see them fail** on `HEAD` in a scratch worktree (M0 deletes the
   object before the transaction); quote the run.
-- [ ] **Step 3: Implement** the steps above in `originals.py`; keep `PurgeReport` and the M0
-  docstring updated to choice 3.
+- [ ] **Step 3: Implement** the steps above in `originals.py`, and the three methods and
+  `MovedObject` in the `OriginalsStore` protocol (`protocols.py`); keep `PurgeReport` and the
+  M0 docstring updated to choice 3.
 - [ ] **Step 4: Run (PASS) on 3.13 and 3.12 with `tests/storage/test_originals.py`, ruff,
   commit** `M1 P1 task 22: originals purge by a superseded holder`.
 
@@ -4130,7 +4624,7 @@ drop); the phase map's section 5 lists each such clause with its phase.
 | STO-302 | 24 | storage/test_usage.py::test_corpus_counts_in_one_snapshot__STO_302 |
 | STO-341 | 7 | storage/test_reopen_after_crash.py::test_open_right_after_killing_a_writer__STO_341 |
 | STO-342 | 8 | storage/test_lease_released_at.py::test_takeover_after_clean_exit_of_a_stalled_holders_successor__STO_342 |
-| STO-343 | 18 | storage/test_vecfile.py::test_resumed_lock_owner_append_leaves_file_correct__STO_343 |
+| STO-343 | 18 | storage/test_vecfile.py::test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195 |
 | STO-344 | 9 | config/test_relative_data_home.py::test_relative_argument_resolved_once_at_start__STO_344 |
 | STO-345 | 10 | storage/test_epoch_guard_m1.py::test_trigger_write_to_visible_table_needs_epoch__STO_345 |
 | STO-346 | 11 | storage/test_querylog_no_wait.py::test_query_log_open_never_waits_on_another_process_lock__STO_346 |
@@ -4148,8 +4642,10 @@ and 3.13:
    prints `untested: 0`.
 2. The requirement map check (Task 2) passes: every row names a collectable, unskipped test
    carrying its ID, and the rows are exactly the P1 IDs of the phase map.
-3. The M1 parts of STO-151, STO-255, STO-320 and CFG-053 have the passing tests the tasks
-   name.
+3. The M1 parts of M0-placed requirements (the tables under "Carry-forward from M0 placed in
+   P1": STO-053, STO-061, STO-143, STO-151, STO-166, STO-195, STO-197, STO-198, STO-230,
+   STO-252, STO-253, STO-255, STO-257, STO-279, STO-280, STO-281, STO-320, CFG-053, and
+   SEC-301's `numpy` part) have the passing tests the tasks name.
 4. `uv run pytest` and `uv run --isolated --python 3.12 pytest` pass; `uv run ruff check` and
    `uv run ruff format --check` pass; the spec check reports no problem.
 5. The licence scan, register check and lock checks pass with `numpy` in the lock.
