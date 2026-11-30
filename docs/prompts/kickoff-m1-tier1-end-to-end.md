@@ -4,7 +4,8 @@ Use this prompt to start a new session. M0 (Foundation) is complete (commit 3eee
 reconciled 2026-11-29). M1 is planned in seven phases
 (`docs/plans/2026-11-29-m1-phases.md`). The owner approved the phase map and the phase 1
 plan on 2026-11-29 (stop 1). **A session started from this prompt implements the current
-phase.** M1 is the first usable release: a person or agent adds documents and gets
+phase**, unless the owner says it is a planning session for the next phase (step 5 of
+"Implement the phase"). M1 is the first usable release: a person or agent adds documents and gets
 attributed, verified evidence back, with the safety, approval and recovery machinery in
 place (spec 16 section 4). It holds 1,009 requirement IDs.
 
@@ -134,23 +135,28 @@ starts in a new session (the rule above).
 ## Implement the phase
 
 1. **Waves.** Follow the plan's wave table. Dispatch each task to an `implementer` agent
-   with the plan file and the task number, at most four in flight, using the plan's model
-   and effort; small tasks you may do yourself. Each implementer writes its report to
+   with the plan file and the task number, at most four in flight, with the model and effort
+   you judge right (the plan's table is a suggestion; set both on the dispatch); small tasks
+   you may do yourself. Each implementer writes its report to
    `docs/plans/reports/m1-p1-task-NN.md` and does not commit.
 2. **After each wave**, run `uv run pytest`, `uv run --isolated --python 3.12 pytest`,
    `uv run ruff check` and `uv run ruff format --check` yourself, then commit each task's
    files with its own message (`M1 P1 task <N>: <name>`). Push after each wave and watch CI
    on the three systems (`gh run watch <id> --exit-status` in the background).
 3. **Review each unit** with the `code-reviewer` before connected work starts (the plan's
-   Review units table names each unit, its focus, its model and what waits for it). Write
+   Review units table names each unit, its focus, a suggested model and what waits for it). Write
    the review to `docs/plans/reviews/m1-p1-r<N>-<slug>.md`.
 4. **Audit every finding** (skill section 5): fix now (directly, or by an implementer whose
    fix is re-reviewed), defer to the end of the phase, place in a later milestone with its
    own requirement, or stop and ask the owner. Record the outcome in the review file and in
    the state tables below.
-5. **Plan the next phase** (P2) while P1's last waves and reviews run, as the phase map's
-   section 3 describes; approve it under the authority above; its implementation starts in a
-   new session.
+5. **The next phase is planned in its own session**, not this one (owner, 2026-11-30:
+   planning runs on Opus at high effort, implementation at medium). When P1 reaches wave 5,
+   tell the owner that P2's planning session can start. That session reads this prompt,
+   follows the "Planning" row of the table above and the phase map's section 3, and touches
+   only `docs/plans/`, the specs its clarifications name, and this prompt's P2 rows; it
+   commits a spec edit before telling this session, so the mapping tests stay green. It may
+   run while P1 is still being built (decision log, working agreements, 2026-11-29).
 
 ## Close the phase
 
