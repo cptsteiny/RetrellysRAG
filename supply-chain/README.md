@@ -42,7 +42,7 @@ Each prints its problems and a summary line, and exits 1 when there is a problem
 The locks are updated by a deliberate refresh, never as a side effect. A release younger than
 7 days is not adopted, so a compromised release has time to be found.
 
-Lock refresh date: 2026-11-20
+Lock refresh date: 2026-11-29
 
 The line above records the date of the last refresh. `lock_checks.py` reads it and fails when
 `exclude-newer` is less than 7 days before it (or before today, if the date is wrong), when an

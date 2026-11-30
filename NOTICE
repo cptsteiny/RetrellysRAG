@@ -31,3 +31,16 @@ references in documentation.
 The screening cannot see applications filed after about May 2025. It is not legal
 advice, and a pending application is not an enforceable patent. Anyone who
 distributes RetrellysRAG commercially should obtain legal review first.
+
+Third-party components of dependencies
+
+RetrellysRAG depends on packages that users install from the Python Package Index.
+It neither vendors nor modifies them. Some of their binary wheels bundle libraries
+under licences other than the package's own; the project owner accepted these
+(decision log). A distribution that ships a bundle containing these wheels carries
+the licence texts of the bundled libraries.
+
+- numpy (BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0). Its Linux and Windows
+  wheels bundle OpenBLAS (BSD-3-Clause), LAPACK (BSD-3-Clause-Open-MPI) and the GCC
+  Fortran runtime libgfortran (GPL-3.0-or-later WITH GCC-exception-3.1). Its macOS
+  arm64 wheel uses Apple Accelerate. Decision D-107.

@@ -12,7 +12,7 @@ dependencies = ["retrellysrag==0.1.0.dev0"]
 package = false
 python-preference = "only-managed"
 # The same date as the root project (SEC-303).
-exclude-newer = "2026-11-13T00:00:00Z"
+exclude-newer = "2026-11-22T00:00:00Z"
 no-build = true
 
 # M0: `retrellysrag` comes from a wheel built with
