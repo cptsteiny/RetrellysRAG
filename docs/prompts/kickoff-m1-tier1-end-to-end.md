@@ -212,7 +212,7 @@ approved under the working agreement, and anything that needs them.
 | SEC-302 register reviewed and enforced | done, 2026-11-29 (70183bb) |
 | Research for stop 1: `numpy` register review, `lxml` libiconv per platform | done, 2026-11-29 (`docs/research/supply-chain/2026-11-numpy-register.md`, `2026-11-lxml-libiconv.md`) |
 | M1 phase map | drafted, 2026-11-29: seven phases, every M1 ID placed once (`docs/plans/2026-11-29-m1-phases.md`) |
-| P1 plan | skeleton written; task detail being written in three sections (`docs/plans/drafts/`), then merged and reviewed |
+| P1 plan | task detail written in three sections and merged, 2026-11-29 (80cb6d0): 25 tasks, 90 IDs mapped; plan review of the map and P1 plan running (`docs/plans/reviews/m1-p1-plan-review.md`) |
 | Stop 1: owner approves phase map and P1 plan | not started |
 | P1 Storage and records: implementation | not started |
 | P2 Ingestion: plan (coordinator approval) / implementation | not started |
