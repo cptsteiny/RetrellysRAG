@@ -18,7 +18,13 @@ ROADMAP = ROOT / "docs/specs/16-roadmap.md"
 sys.path.insert(0, str(ROOT / "tools"))
 
 import spec_check  # noqa: E402
-from trace_check import collectable_tests, pytest_files  # noqa: E402
+from trace_check import (  # noqa: E402
+    collectable_tests,
+    phase_ids,
+    phase_map_problems,
+    phase_totals,
+    pytest_files,
+)
 
 _MILESTONE_HEADING = re.compile(r"^## (\d+)\. (M\d) - ", re.M)
 
@@ -276,6 +282,107 @@ def test_map_row_check_finds_planted_errors__RDM_203(tmp_path):
     }
     for label, (row, ok) in rows.items():
         assert (map_row_problems(table.format(row), tests) == []) is ok, label
+
+
+def phase_plan_problems(plan_text: str, phase_ids: set[str]) -> list[str]:
+    """The IDs of the plan's Requirement map against the phase's IDs, and each Task cell."""
+    start = plan_text.index("\n## Requirement map")
+    end = plan_text.index("\n## ", start + 1)
+    seen: dict[str, int] = {}
+    problems = []
+    for line in plan_text[start:end].splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not (len(cells) == 3 and re.fullmatch(r"[A-Z]{3}-\d{3}", cells[0])):
+            continue
+        requirement, task = cells[0], cells[1]
+        seen[requirement] = seen.get(requirement, 0) + 1
+        if seen[requirement] == 2:
+            problems.append(f"{requirement} is mapped twice")
+        if not re.fullmatch(r"\d+", task):
+            problems.append(f"{requirement}: Task cell {task!r} is not one task number")
+    problems += [f"{i} is missing from the map" for i in sorted(phase_ids - set(seen))]
+    problems += [f"{i} is not an ID of this phase" for i in sorted(set(seen) - phase_ids)]
+    return problems
+
+
+def completed_plan_row_problems(plan_text: str, tests_root: Path) -> list[str]:
+    """`map_row_problems` for a plan whose Status row says `complete`; a plan in progress maps
+    tests that do not exist yet, so its rows wait for the phase close."""
+    status = next(ln for ln in plan_text.splitlines() if ln.startswith("| Status |"))
+    return map_row_problems(plan_text, tests_root) if "complete" in status.lower() else []
+
+
+def _phase_map_path() -> Path:
+    return next((ROOT / "docs/plans").glob("*-m1-phases.md"))
+
+
+def _phase_plans() -> list[tuple[str, Path]]:
+    plans = []
+    for path in sorted((ROOT / "docs/plans").glob("*-m1-p*-*.md")):
+        if m := re.search(r"-m1-(p\d)-", path.name):
+            plans.append((m[1].upper(), path))
+    return plans
+
+
+def test_m1_phase_map_gives_every_m1_id_one_phase__RDM_203():
+    text = _phase_map_path().read_text(encoding="utf-8")
+    ids = spec_check.milestone_ids(ROOT / "docs/specs", "M1")
+    assert phase_map_problems(text, ids) == []
+    assert phase_totals(text)["Total"] == len(ids)
+
+
+def test_phase_plans_map_exactly_their_phase_ids__RDM_203():
+    text = _phase_map_path().read_text(encoding="utf-8")
+    ids = spec_check.milestone_ids(ROOT / "docs/specs", "M1")
+    plans = _phase_plans()
+    assert plans, "no phase plan found: was a plan file renamed?"
+    for phase, path in plans:
+        plan = path.read_text(encoding="utf-8")
+        assert phase_plan_problems(plan, phase_ids(text, ids, phase)) == [], path.name
+
+
+def test_complete_phase_plans_name_real_tests__RDM_203():
+    plans = _phase_plans()
+    assert plans, "no phase plan found: was a plan file renamed?"
+    for _phase, path in plans:
+        plan = path.read_text(encoding="utf-8")
+        assert completed_plan_row_problems(plan, ROOT / "tests") == [], path.name
+
+
+def test_phase_plan_map_check_finds_planted_errors__RDM_203(tmp_path):
+    ids = {"STO-001", "STO-002"}
+    head = "# P\n\n| | |\n|---|---|\n| Status | {} |\n\n## Requirement map\n\n"
+    head += "| ID | Task | Test |\n|---|---|---|\n{}\n## Next\n"
+    rows = {
+        "STO-001": "| STO-001 | 1 | x/test_a.py::test_a__STO_001 |\n",
+        "STO-002": "| STO-002 | 2 | x/test_a.py::test_b__STO_002 |\n",
+    }
+    clean = "".join(rows.values())
+    assert phase_plan_problems(head.format("draft", clean), ids) == []
+    planted = {
+        "missing": (rows["STO-001"], ["STO-002 is missing from the map"]),
+        "other phase": (
+            clean + "| STO-009 | 3 | x/test_a.py::test_c__STO_009 |\n",
+            ["STO-009 is not an ID of this phase"],
+        ),
+        "twice": (clean + rows["STO-001"], ["STO-001 is mapped twice"]),
+        "two tasks": (
+            rows["STO-001"] + "| STO-002 | 2, 7 | x/test_a.py::test_b__STO_002 |\n",
+            ["STO-002: Task cell '2, 7' is not one task number"],
+        ),
+    }
+    for label, (body, expected) in planted.items():
+        assert phase_plan_problems(head.format("draft", body), ids) == expected, label
+    tests = tmp_path / "tests"
+    (tests / "x").mkdir(parents=True)
+    (tests / "x" / "test_a.py").write_text("def test_a__STO_001():\n    pass\n", encoding="utf-8")
+    plan = head.format("complete", clean)
+    assert phase_plan_problems(plan, ids) == []
+    expected = ["STO-002: no collectable test test_b__STO_002 in x/test_a.py"]
+    assert completed_plan_row_problems(plan, tests) == expected
+    draft = head.format("draft", clean)
+    assert completed_plan_row_problems(draft, tests) == []
+    assert phase_plan_problems(draft, ids) == []
 
 
 def test_m0_order_of_work__RDM_210():

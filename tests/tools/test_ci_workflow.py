@@ -50,6 +50,12 @@ TOP_KEYS = {"name", "on", "permissions", "defaults", "env", "jobs"}
 TRIGGERS = {"push", "pull_request", "workflow_dispatch"}
 JOB_KEYS = {"name", "runs-on", "strategy", "env", "steps"}
 STEP_KEYS = {"name", "uses", "run", "with"}
+# R-25: `with:` keys on `uses:` steps. An action may carry only the keys listed here; both are
+# empty today. Adding a key is a deliberate edit of this table, with the reason in a comment.
+WITH_KEYS: dict[str, frozenset[str]] = {
+    "actions/checkout": frozenset(),
+    "astral-sh/setup-uv": frozenset(),
+}
 TOP_ENV = {"UV_PYTHON_PREFERENCE": "only-managed", "PYTHONUTF8": "1"}
 JOB_ENV = {"test": {"UV_PYTHON": "${{ matrix.python }}"}, "supply-chain": {"UV_PYTHON": "3.13"}}
 BYPASSES = ("||", "--report-only", "exit 0", "set +e", "continue-on-error", "; true")
@@ -168,6 +174,25 @@ def _unknown_keys(where: str, mapping: Any, allowed: set[str]) -> list[str]:
     return [f"{where} has the key {key!r}" for key in mapping if key not in allowed]
 
 
+def _with_problems(job: str, label: str, step: dict[str, Any]) -> list[str]:
+    """`with` on a `uses` step is a mapping of scalars whose keys WITH_KEYS lists for the action
+    (R-25). An action not in WITH_KEYS may not carry `with`."""
+    where = f"job {job}, step {label!r}"
+    action = str(step["uses"]).split("@")[0]
+    given = step["with"]
+    if not isinstance(given, dict):
+        return [f"{where} has `with` that is not a block mapping of scalars"]
+    problems = []
+    for key, value in given.items():
+        if action not in WITH_KEYS:
+            problems.append(f"{where} uses {action}, which is not in WITH_KEYS, and has {key!r}")
+        elif key not in WITH_KEYS[action]:
+            problems.append(f"{where} passes {key!r} to {action}, which WITH_KEYS does not allow")
+        if not isinstance(value, str | bool):
+            problems.append(f"{where} has {key!r} that is not a scalar")
+    return problems
+
+
 def workflow_problems(text: str) -> list[str]:
     """Every way `text` fails to be the CI workflow RDM-104 asks for; empty when it is sound."""
     problems: list[str] = []
@@ -230,6 +255,8 @@ def workflow_problems(text: str) -> list[str]:
                 for bypass in BYPASSES:
                     if bypass in step["run"]:
                         problems.append(f"job {name}, step {label!r} contains {bypass!r}")
+            if "with" in step and "uses" in step:
+                problems += _with_problems(name, label, step)
             if "uses" in step and not re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]):
                 problems.append(f"job {name}: {step['uses']} is not pinned by a commit hash")
         if runs != expected:
@@ -403,3 +430,45 @@ def test_ci_workflow_check_refuses_a_bypassed_gate__RDM_104__RDM_105(name):
     mutated = _mutations()[name]
     assert mutated != _text(), name
     assert workflow_problems(mutated), name
+
+
+def _with_mutations(text: str) -> dict[str, tuple[str, str, str]]:
+    """label -> (mutated text, step name, key that the problem must name)."""
+    checkout = "        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n"
+    uv = "        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3\n"
+    assert checkout in text and uv in text
+    other = (
+        "      - name: Other\n"
+        "        uses: actions/cache@0000000000000000000000000000000000000000\n"
+        "        with:\n          path: x\n"
+    )
+    return {
+        "ref on checkout": (
+            text.replace(checkout, checkout + "        with:\n          ref: other-branch\n", 1),
+            "Check out",
+            "ref",
+        ),
+        "version on uv": (
+            text.replace(uv, uv + "        with:\n          version: latest\n", 1),
+            "Set up uv",
+            "version",
+        ),
+        "action outside the allow-list": (
+            text.replace(uv, uv + "\n" + other, 1),
+            "Other",
+            "path",
+        ),
+        "nested mapping": (
+            text.replace(uv, uv + "        with:\n          cache:\n            key: x\n", 1),
+            "Set up uv",
+            "cache",
+        ),
+    }
+
+
+def test_with_keys_on_uses_steps_are_allowed_per_action__RDM_104():
+    assert workflow_problems(_text()) == []
+    for label, (mutated, step, key) in _with_mutations(_text()).items():
+        problems = workflow_problems(mutated)
+        named = [p for p in problems if repr(step) in p and repr(key) in p]
+        assert named, (label, problems)

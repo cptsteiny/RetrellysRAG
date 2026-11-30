@@ -10,6 +10,10 @@ Helper functions, nested functions, module docstrings and comments do not count.
 
 Run from the repository root:
 `uv run python tools/trace_check.py --milestone M0 [--report-only]`.
+
+With `--phase P<K> --phase-map <path>` the check lists the untested IDs of one phase of a
+milestone, as the phase map's section 4 assigns them (RDM-105). A map with problems is
+refused: each problem is printed and the exit status is 1, even with `--report-only`.
 """
 
 import argparse
@@ -17,6 +21,7 @@ import ast
 import re
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -177,6 +182,122 @@ def skipped_only_ids(tests_dir: Path) -> set[str]:
     return _collect(tests_dir)[1]
 
 
+# --- the phase map (RDM-105, RDM-203) ----------------------------------------------------------
+
+PHASES = tuple(f"P{k}" for k in range(1, 8))
+_ROW_HEADER = ["Phase", "Prefix", "From", "To", "IDs"]
+_TOTALS_HEADER = ["Phase", "IDs"]
+
+
+@dataclass(frozen=True)
+class PhaseRow:
+    phase: str
+    prefix: str
+    first: int
+    last: int
+    count: int
+
+    @property
+    def label(self) -> str:
+        return f"{self.phase} {self.prefix} {self.first:03}-{self.last:03}"
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _number(cell: str) -> int:
+    return int(cell.replace(",", ""))
+
+
+def _section_four(map_text: str) -> list[str]:
+    start = re.search(r"^## 4\.", map_text, re.M)
+    if start is None:
+        raise ValueError("the phase map has no section 4")
+    end = re.search(r"^## ", map_text[start.end() :], re.M)
+    body = map_text[start.end() : start.end() + end.start()] if end else map_text[start.end() :]
+    return body.splitlines()
+
+
+def _table(lines: list[str], header: list[str]) -> list[list[str]]:
+    """Body rows of the first table whose header cells are `header`, up to the next blank line."""
+    for i, line in enumerate(lines):
+        if line.startswith("|") and _cells(line) == header:
+            rows = []
+            for row in lines[i + 2 :]:
+                if not row.strip():
+                    break
+                rows.append(_cells(row))
+            return rows
+    raise ValueError(f"the phase map has no table with the header {' | '.join(header)}")
+
+
+def phase_rows(map_text: str) -> list[PhaseRow]:
+    """Section 4's assignment table."""
+    return [
+        PhaseRow(c[0], c[1], _number(c[2]), _number(c[3]), _number(c[4]))
+        for c in _table(_section_four(map_text), _ROW_HEADER)
+    ]
+
+
+def phase_totals(map_text: str) -> dict[str, int]:
+    """Section 4's second table: P1 to P7 and `Total`."""
+    return {c[0]: _number(c[1]) for c in _table(_section_four(map_text), _TOTALS_HEADER)}
+
+
+def row_ids(row: PhaseRow, ids: set[str]) -> set[str]:
+    """IDs of `ids` with the row's prefix and a number from `first` to `last`."""
+    return {
+        i
+        for i in ids
+        if i.startswith(f"{row.prefix}-") and row.first <= int(i.split("-")[1]) <= row.last
+    }
+
+
+def phase_ids(map_text: str, ids: set[str], phase: str) -> set[str]:
+    found: set[str] = set()
+    for row in phase_rows(map_text):
+        if row.phase == phase:
+            found |= row_ids(row, ids)
+    return found
+
+
+def phase_map_problems(map_text: str, ids: set[str]) -> list[str]:
+    """One line per way the map fails to give every ID of `ids` exactly one phase."""
+    try:
+        rows = phase_rows(map_text)
+        totals = phase_totals(map_text)
+    except ValueError as error:
+        return [str(error)]
+    problems: list[str] = []
+    owners: dict[str, list[str]] = {}
+    sums = dict.fromkeys(PHASES, 0)
+    for row in rows:
+        if row.phase not in PHASES:
+            problems.append(f"{row.label}: the phase is not P1 to P7")
+        else:
+            sums[row.phase] += row.count
+        if row.first > row.last:
+            problems.append(f"{row.label}: From is above To")
+            continue
+        covered = row_ids(row, ids)
+        if not covered:
+            problems.append(f"{row.label}: covers no M1 ID")
+            continue
+        if row.count != len(covered):
+            problems.append(f"{row.label}: count is {row.count}, the row covers {len(covered)}")
+        for i in covered:
+            owners.setdefault(i, []).append(row.label)
+    problems += [f"{i} is in no phase" for i in sorted(ids - set(owners))]
+    problems += [f"{i} is in more than one row" for i, o in sorted(owners.items()) if len(o) > 1]
+    for phase in PHASES:
+        if totals.get(phase) != sums[phase]:
+            problems.append(f"totals {phase}: {totals.get(phase)}, the rows sum to {sums[phase]}")
+    if totals.get("Total") != len(ids):
+        problems.append(f"Total: {totals.get('Total')}, M1 has {len(ids)} IDs")
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--milestone", required=True, choices=[f"M{i}" for i in range(8)])
@@ -187,9 +308,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--spec-dir", type=Path, default=Path("docs/specs"))
     parser.add_argument("--tests-dir", type=Path, default=Path("tests"))
+    parser.add_argument("--phase", choices=PHASES, help="list one phase's untested IDs")
+    parser.add_argument("--phase-map", type=Path, help="the phase map holding the assignment")
     args = parser.parse_args(argv)
+    if (args.phase is None) != (args.phase_map is None):
+        parser.error("--phase and --phase-map are used together")
 
-    untested = sorted(milestone_ids(args.spec_dir, args.milestone) - named_ids(args.tests_dir))
+    ids = milestone_ids(args.spec_dir, args.milestone)
+    if args.phase is not None:
+        map_text = args.phase_map.read_text(encoding="utf-8")
+        problems = phase_map_problems(map_text, ids)
+        if problems:
+            print(*problems, sep="\n")
+            return 1
+        ids = phase_ids(map_text, ids, args.phase)
+    untested = sorted(ids - named_ids(args.tests_dir))
     if untested:
         print(*untested, sep="\n")
         only_skipped = sorted(set(untested) & skipped_only_ids(args.tests_dir))
