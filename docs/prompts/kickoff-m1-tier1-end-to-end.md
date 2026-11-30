@@ -219,7 +219,7 @@ approved under the working agreement, and anything that needs them.
 | M1 phase map | drafted and reviewed, 2026-11-29: seven phases, every M1 ID placed once; MOD-075 moved to P2 and the audit writer to P3 by the plan review (`docs/plans/2026-11-29-m1-phases.md`) |
 | P1 plan | merged, reviewed twice and fixed, 2026-11-29: review 1 (9 must-fix, 15 should-fix), re-review of the fixes (1 must-fix, 9 should-fix), all fixed (`docs/plans/reviews/m1-p1-plan-review.md`, `m1-p1-plan-review-2.md`) |
 | Stop 1: owner approves phase map and P1 plan | done, 2026-11-29: approved with the recommendations; D-107 (`numpy`), D-108 (`lxml`), D-109 (`input_fingerprint` bytes); seven phases; Task 1's two reversed sentences approved |
-| P1 Storage and records: implementation | wave 0 started, 2026-11-29 (Tasks 1, 2, 3) |
+| P1 Storage and records: implementation | wave 0: Task 2 done (ae740e7), Task 3 done (7b6f4f0; numpy 2.5.5 in both locks); Task 1 spec edits written, spec review running; CI on 7b6f4f0 running |
 | P2 Ingestion: plan (coordinator approval) / implementation | not started |
 | P3 Corpora, configuration and models: plan / implementation | not started |
 | P4 Retrieval and query: plan / implementation | not started |
