@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-20 |
-| Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-037 (provenance parts); D-075, D-077 |
+| Last changed | 2026-11-29 |
+| Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-037 (provenance parts); D-075, D-077; D-109 |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
 
@@ -306,7 +306,7 @@ version and parser version are unchanged.
 | | `kind` | enum | `context_prefix`, `table_summary`, `figure_description`, `entity`, `relation`, `community_report`, `corpus_card`. `entity` and `relation` artifacts hold LLM-written descriptions (T5). Entity nodes and communities themselves are graph rows, not artifacts (spec 04, section 8.1). |
 | | `text`, `text_sha256` | text, hex | `text` is null after tombstoning. |
 | | `generator` | record | Below. |
-| | `input_fingerprint` | hex | SHA-256 over the sorted (`input_id`, `input_hash`) of all links, plus the generator fingerprint. |
+| | `input_fingerprint` | hex | SHA-256 over the sorted (`input_id`, `input_hash`) of all links, plus the generator fingerprint. The bytes are D-109's: the compact JSON array `["input_fingerprint", [[input_id, input_hash], ...], generator_fingerprint]` in D-101's form, the pairs of every link sorted with duplicates kept. |
 | | `status` | enum | `valid`, `stale`, `tombstoned`. |
 | | `generated_at`, `invalidated_at`, `invalid_reason` | | |
 | generator | `generator_kind` | enum | `llm`, `local_model`, `algorithm`. |

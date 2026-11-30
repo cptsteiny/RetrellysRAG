@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-20 |
-| Implements decisions | D-006, D-030, D-037, D-045; ingestion parts of D-016, D-017, D-020, D-032; D-075 to D-077 |
+| Last changed | 2026-11-29 |
+| Implements decisions | D-006, D-030, D-037, D-045; ingestion parts of D-016, D-017, D-020, D-032; D-075 to D-077; D-108 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
 
@@ -207,6 +207,10 @@ Bundled, permissively licensed, no model downloads (research 04, sections 2.2, 1
 | JSON, YAML, XML | stdlib `json`, `ruamel.yaml` (MIT), `lxml` | One block per top-level key, array element or root child, key as `heading_path`; `native` JSON pointer, YAML mark or XML line. |
 | Plain text, logs | stdlib | Paragraphs split at blank lines; offsets and lines exact. |
 | Source code | `tree-sitter` (MIT) + grammar wheels | Syntax-tree units (section 12). |
+
+`lxml`'s wheels statically link libiconv (LGPL-2.1); the owner accepted it with a third-party
+notice (D-108), whose exit, if ever needed, moves the formats that need it into an optional
+extra.
 
 | ID | Requirement |
 |---|---|

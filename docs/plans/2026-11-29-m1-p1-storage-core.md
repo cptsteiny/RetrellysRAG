@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Status | draft, for the owner's approval with the phase map (stop 1 of the M1 kickoff) |
+| Status | approved by the owner, 2026-11-29 (stop 1); owner points settled by D-107 (`numpy`), D-108 (`lxml`, for P2) and D-109 (`input_fingerprint`), and Task 1's clarifications approved |
 | Milestone | M1 - Tier 1 end to end (spec 16 section 4), phase P1 of `docs/plans/2026-11-29-m1-phases.md` |
 | Written | 2026-11-29 |
 | Requirement IDs | 90 (the P1 rows of the phase map, section 4), plus the M1 parts of STO-151, STO-255, STO-320 and CFG-053 |
