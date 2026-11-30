@@ -55,7 +55,8 @@ clarifications the plan names and their review, so the new session starts with c
      touch disjoint files and depend only on earlier waves;
    - name each task's suggested model and effort (Opus at high effort for
      concurrency, crash safety, security and public interfaces; Sonnet for clear,
-     contained work; Haiku for mechanical edits);
+     contained work; Haiku for mechanical edits). These are suggestions: the
+     coordinator decides at dispatch (CLAUDE.md, sub-agents);
    - put the test before the code in every task;
    - state, for every boundary that catches errors, which error means retry,
      pause, fail or halt;
@@ -99,13 +100,17 @@ ends a phase by updating the kickoff, and the next phase starts in a new session
 3. **Review each unit before the next connected unit starts.** When every task of
    a review unit is committed, dispatch the `code-reviewer` agent on it. Choose its
    model and effort to fit the review (Opus at high effort for concurrency, crash
-   safety, security or a public interface; Sonnet for simpler units). Give it the
+   safety, security or a public interface; Sonnet for simpler units), and set both
+   explicitly on the dispatch. Give it the
    unit's tasks, commits and the plan's focus for that unit. Independent units may
    be reviewed while later, unconnected work proceeds; a unit that later work
    builds on is reviewed first.
 4. **Audit every finding yourself.** Re-check the evidence against the spec and
-   the code; drop what does not hold, and say why in the review file. For each
-   confirmed finding decide one of:
+   the code; drop what does not hold, and say why in the review file. When a
+   finding about concurrency, crash safety, data loss or security is not
+   clear-cut at this session's effort (implementation sessions run at medium),
+   have a high-effort agent verify it first. For each confirmed finding decide one
+   of:
 
    | Outcome | When | How |
    |---|---|---|

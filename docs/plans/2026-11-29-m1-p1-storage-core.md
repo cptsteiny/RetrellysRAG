@@ -372,7 +372,10 @@ registers its lease hooks; the runner's call of `run_due_os_lock_hooks` before e
 after each checkpoint (STO-111, RR-4); and the claim's kinds, which leave out
 `rebuild_vector_file` while `file_writes_allowed(token)` is false (STO-111, RR-5).
 
-## Model and effort per task
+## Suggested model and effort per task
+
+Starting points: the coordinator chooses each agent's model and effort at dispatch by its own
+judgement (CLAUDE.md, sub-agents), and a different choice is not a deviation.
 
 | Task | Agent | Model, effort | Why |
 |---|---|---|---|

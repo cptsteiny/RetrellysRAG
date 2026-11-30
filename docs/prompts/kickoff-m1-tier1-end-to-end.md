@@ -8,6 +8,9 @@ phase.** M1 is the first usable release: a person or agent adds documents and ge
 attributed, verified evidence back, with the safety, approval and recovery machinery in
 place (spec 16 section 4). It holds 1,009 requirement IDs.
 
+**Session setting.** An implementation session runs the coordinator on Opus at medium
+effort; a planning session on Opus at high effort (owner, 2026-11-30).
+
 ## How sessions follow each other (owner, 2026-11-29)
 
 Planning and implementation are separate sessions (CLAUDE.md rule 2; the `start-milestone`
@@ -163,10 +166,15 @@ complete in spec 16 and write M1's lessons file.
 ## Sub-agents: model and effort
 
 At most four in flight, where dependencies allow. Every agent writes its output to a file in
-the repository and returns a short summary. Prefer Sonnet where it is enough: the sessions
-hit usage limits.
+the repository and returns a short summary. You choose each agent's type, model and effort
+by your own judgement of the work, quality first and then cost, and set the model and effort
+explicitly on every dispatch (CLAUDE.md, sub-agents). Opus, Sonnet or Haiku; Fable only when
+you run on Fable. The table and the plan's model table are starting points, and departing
+from them needs no record. When a finding about concurrency, crash safety, data loss or
+security is not clear-cut to audit at this session's effort, have a high-effort agent check
+it before you decide.
 
-| Work | Agent | Model and effort |
+| Work | Agent | Suggested model and effort |
 |---|---|---|
 | Audits, merging, small tasks | you | |
 | A task of the plan | `implementer` | The plan's model table (Opus high for storage, concurrency, crash safety, security and public interfaces; extra-high for lease, fence and recovery; Sonnet for contained work) |

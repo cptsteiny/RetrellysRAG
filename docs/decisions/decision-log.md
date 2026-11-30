@@ -137,6 +137,14 @@ decision changes, add a new entry that supersedes the old one rather than editin
   finishes a plan, or a phase plan of a phased milestone, ends by writing or updating the kickoff
   prompt and starts no implementation; implementation starts in a new session from that prompt.
   Procedure: the `start-milestone` skill and CLAUDE.md rule 2.
+- From 2026-11-30 (owner): the coordinator chooses every sub-agent's type, model and effort by
+  its own judgement, quality first and then cost, and sets model and effort explicitly on each
+  dispatch; models named in plans, kickoffs and agent files are suggestions and defaults.
+  Sub-agents run on Opus, Sonnet or Haiku; Fable only when the coordinator itself runs on
+  Fable. The owner runs the coordinator on Opus, high effort for planning, design and spec
+  work, medium effort for implementation; a finding about concurrency, crash safety, data
+  loss or security whose audit is not clear-cut is checked by a high-effort agent before the
+  coordinator decides (the `start-milestone` skill, section 5).
 - Research reports are written to `docs/research/` so they survive session limits.
 - Development machine from 2026-11-19: an Apple Silicon Mac (arm64, 18 cores, 48 GB
   unified memory), which is the `apple` profile. It is never used to calibrate a value

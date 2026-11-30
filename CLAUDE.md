@@ -66,10 +66,17 @@ Current status: check `docs/specs/README.md` for spec status and
 ## Sub-agents
 
 - At most four in flight, when the work's dependencies allow running them in
-  parallel (tasks whose inputs are done and whose files do not overlap). Use Opus,
-  Sonnet or Haiku, matched to the task.
-- The coordinator picks each implementer's and reviewer's model and effort to fit
-  the complexity of the task and the review (owner, 2026-11-21).
+  parallel (tasks whose inputs are done and whose files do not overlap).
+- Models: Opus, Sonnet or Haiku. Fable only when the coordinator itself runs on
+  Fable (owner, 2026-11-30).
+- The coordinator chooses every sub-agent's type, model and effort by its own
+  judgement of the work, quality first and then cost, and sets the model and the
+  effort explicitly on every dispatch. The model and effort in a plan, a kickoff
+  or an agent file are suggestions and defaults, not rules (owner, 2026-11-21 and
+  2026-11-30).
+- The owner runs the coordinator on Opus at high effort for planning, design and
+  spec work, and at medium effort for implementation. Each kickoff prompt states
+  which one its session expects.
 - Research briefs are web-only and give a time target.
 - Every sub-agent writes its output to a file in the repo and returns a short
   summary, so work survives a session limit.
