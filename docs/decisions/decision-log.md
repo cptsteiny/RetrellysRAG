@@ -133,6 +133,10 @@ decision changes, add a new entry that supersedes the old one rather than editin
   plan is approved by the coordinator once a plan review by a sub-agent finds no must-fix
   issue and the plan stays inside the approved specs and decisions; the owner is told and can
   stop it. The milestone's exit criteria are checked at its end, as before (D-043).
+- From 2026-11-29 (owner): planning and implementation are separate sessions. The session that
+  finishes a plan, or a phase plan of a phased milestone, ends by writing or updating the kickoff
+  prompt and starts no implementation; implementation starts in a new session from that prompt.
+  Procedure: the `start-milestone` skill and CLAUDE.md rule 2.
 - Research reports are written to `docs/research/` so they survive session limits.
 - Development machine from 2026-11-19: an Apple Silicon Mac (arm64, 18 cores, 48 GB
   unified memory), which is the `apple` profile. It is never used to calibrate a value

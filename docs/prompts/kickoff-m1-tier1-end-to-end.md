@@ -1,239 +1,280 @@
-# Kickoff: milestone M1 (Tier 1 end to end), planned and built in phases
+# Kickoff: milestone M1 (Tier 1 end to end), built in phases
 
 Use this prompt to start a new session. M0 (Foundation) is complete (commit 3eee113,
-reconciled 2026-11-29). This session, and the ones after it, plan M1 in phases and
-implement them. M1 is the first usable release: a person or agent adds documents and
-gets attributed, verified evidence back, with the safety, approval and recovery
-machinery in place (spec 16 section 4). It holds 1,009 requirement IDs, 993 not yet
-covered by a test; M0 held 222.
+reconciled 2026-11-29). M1 is planned in seven phases
+(`docs/plans/2026-11-29-m1-phases.md`). The owner approved the phase map and the phase 1
+plan on 2026-11-29 (stop 1). **A session started from this prompt implements the current
+phase.** M1 is the first usable release: a person or agent adds documents and gets
+attributed, verified evidence back, with the safety, approval and recovery machinery in
+place (spec 16 section 4). It holds 1,009 requirement IDs.
+
+## How sessions follow each other (owner, 2026-11-29)
+
+Planning and implementation are separate sessions (CLAUDE.md rule 2; the `start-milestone`
+skill; decision log, working agreements).
+
+| Session | Does | Ends by |
+|---|---|---|
+| Planning | Writes a phase plan, its plan review and fixes, and the spec clarifications it names with their review; the owner (P1) or the coordinator (P2 onward) approves it | Updating this prompt for that phase, and stopping. It starts no implementation |
+| Implementation | Builds the current phase from its approved plan, wave by wave, with reviews | Closing the phase (section "Close the phase") and updating this prompt |
+
+The next phase's plan may be drafted and reviewed while the current phase is built (decision
+log, working agreements, 2026-11-29); its implementation starts in a new session after this
+prompt is updated for it.
 
 ## Authority (from the owner, 2026-11-29)
 
 The owner authorises the following without asking again:
 
-- Every step of this kickoff, in the order it gives.
-- Writing the M1 phase map and every phase plan, and the coordinator's approval of
-  the plans for phases 2 onward once the `plan-reviewer` finds no must-fix issue
-  (decision log, working agreements, 2026-11-29). The phase map and the phase 1
-  plan are the exception: the owner approves them (stop 1 below).
 - Every task, wave, review and fix of an approved phase plan, including dispatching
   sub-agents, committing locally and pushing to the private remote `origin`.
-- Deviations from a plan that are logical, low in risk and in the spirit of M1's
-  goals and requirements: reordering, splitting or merging tasks; changing a test's
-  design while it still verifies its requirement; adding helper code a task needs;
-  fixing a defect found along the way; moving a task to another wave or phase when a
-  dependency demands it. Record each deviation in the task report and the state
-  table.
-- Spec clarifications that describe behaviour chosen while building, without
-  changing a decision: write them (spec writer), check them (spec reviewer), record
-  them, and tell the owner in the next progress report.
+- Writing the plans of phases 2 to 7 and approving each once the `plan-reviewer` finds no
+  must-fix issue and it stays inside the approved specs and decisions; tell the owner, who
+  can stop it.
+- Deviations from a plan that are logical, low in risk and in the spirit of M1's goals and
+  requirements: reordering, splitting or merging tasks; changing a test's design while it
+  still verifies its requirement; adding helper code a task needs; fixing a defect found
+  along the way; moving a task to another wave or phase when a dependency demands it.
+  Record each deviation in the task report and the state table.
+- Spec clarifications that describe behaviour chosen while building, without changing a
+  decision: write them (spec writer), check them (spec reviewer), record them, and tell the
+  owner in the next progress report.
 - Placing deferred work in a later milestone with its own requirement ID.
 
 Come to the owner only for these:
 
-1. **Planned stop.** The phase map and the phase 1 plan, for approval (owner's
-   choice, 2026-11-29). Present them with a short summary and the plan review.
-2. **Ask first** (CLAUDE.md rule 8 and the decisions): any model or dataset
-   download, including the floor embedder; running benchmarks (the `[CAL]` figures
-   of STO-340, RDM-114); installing anything outside the project's uv environment;
-   making the repository public (D-047) and the release build (SEC-306); manual
-   runs on the owner's machines or a rented cloud machine (RDM-110, spec 02 open
-   point 10). State the time and disk needed each time.
-3. **Decisions.** Anything that conflicts with or changes an entry of
-   `docs/decisions/decision-log.md` (use the `change-decision` skill), a licence
-   outside SEC-301's allow-list (the first one is known: `lxml`, below), and a
-   blocker or a finding that risks data loss or safety (CLAUDE.md rule 11).
-4. **A material departure** from an approved plan: dropping or postponing a
-   requirement the plan delivers, changing a public interface other phases rely
-   on, or a change of scope.
-5. **Truly blocked.** Always raise it, with what you tried, the options, and your
-   recommendation for the way forward.
+1. **Ask first** (CLAUDE.md rule 8 and the decisions): any model or dataset download,
+   including the floor embedder; running benchmarks (the `[CAL]` figures of STO-340,
+   RDM-114); installing anything outside the project's uv environment, including the plugin
+   into a host on the owner's machine; making the repository public (D-047) and the release
+   build (SEC-306); manual runs on the owner's machines or a rented cloud machine (RDM-110,
+   spec 02 open point 10). State the time and disk needed each time.
+2. **Decisions.** Anything that conflicts with or changes an entry of
+   `docs/decisions/decision-log.md` (use the `change-decision` skill), a licence outside
+   SEC-301's allow-list, and a blocker or a finding that risks data loss or safety
+   (CLAUDE.md rule 11).
+3. **A material departure** from an approved plan: dropping or postponing a requirement the
+   plan delivers, changing a public interface other phases rely on, or a change of scope.
+4. **Truly blocked.** Always raise it, with what you tried, the options, and your
+   recommendation.
 
 ## Start here
 
-1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md` (all 17 files
-   approved), the whole of `docs/decisions/decision-log.md` (D-001 to D-106 and the
-   working agreements; the next entry is D-107), `docs/plans/m0-lessons.md`,
-   `.claude/rules/testing.md` and the `start-milestone` skill (section 3 has the
-   phased-plan rules).
-2. Run `git status`, `git log --oneline -15`, `uv --version` and
-   `uv run pytest -q` (about three minutes; 1,127 tests pass at the start).
-3. Read spec 16 section 4 (M1) and run
-   `uv run python tools/trace_check.py --milestone M1 --report-only` for the list
-   of IDs. Read `docs/plans/2026-11-20-m0-foundation.md` for the shape of a plan
-   (requirement map, tasks, review units) and `docs/plans/reviews/m0-audit.md`.
-4. Note the 2026-11-29 reconciliation: specs 00, 02, 11, 12 and 16 gained
-   clarifications describing what M0 built, three M1 requirements (STO-344 to
-   STO-346), and decisions D-104 to D-106 (chunk occurrence numbers; what a held
-   key keeps). The record is `docs/plans/reviews/m0-spec02-reconciliation-changes.md`
-   and `docs/plans/m0-lessons.md`.
-5. Tell the owner in a few lines what this session will produce, then begin
-   stage A.
+1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md`, the whole of
+   `docs/decisions/decision-log.md` (D-001 to D-109 and the working agreements; the next
+   entry is D-110), `docs/plans/m0-lessons.md`, `.claude/rules/testing.md`,
+   `.claude/rules/python.md` and the `start-milestone` skill (sections 5 and 6 drive this
+   session).
+2. Read the phase map `docs/plans/2026-11-29-m1-phases.md` (section 1 rules for every
+   phase; sections 5 and 5.1 list clauses a phase must test) and the whole P1 plan
+   `docs/plans/2026-11-29-m1-p1-storage-core.md` (global constraints, choices, interfaces,
+   waves, file ownership, error boundaries, review units, the tasks).
+3. Read the reviews behind it: `docs/plans/reviews/m1-p1-plan-review.md`,
+   `m1-p1-plan-review-2.md` and `m1-p1-spec-clarifications-review.md`.
+4. Run `git status`, `git log --oneline -15`, `uv --version`, `uv run pytest -q` (about
+   three minutes; 1,138 tests pass at the pause) and
+   `uv run python tools/trace_check.py --milestone M1 --phase P1 --phase-map docs/plans/2026-11-29-m1-phases.md --report-only`
+   (87 of P1's 90 IDs untested at the pause).
+5. Read the state tables at the end of this file. If the row "Planning remainder" is not
+   done, finish it first (next section); it is planning, and the session that finishes it
+   ends by updating this prompt (the rule above). Otherwise tell the owner in a few lines
+   what this session will build, and start the first wave that is not done.
 
-## What M1 delivers
+## Planning remainder before wave 1
 
-Spec 16 section 4 lists it by spec. In short: the data model of chunks, origins,
-originals, versions, dates, propagation and citations (spec 01); the keyword index,
-embeddings and vector files, table cells and the M0 follow-ups STO-341 to STO-346
-(spec 02); the nine-step ingestion pipeline with every base format, code grammars,
-secret scan, metadata and chunking (spec 03); the retriever interface, T0 `scan`,
-`lexical`, `dense`, `hybrid` with `rrf`, and the embed job (spec 04); query stages at
-T0 and T1, fusion, packaging, paging, cache and explain (spec 05); corpus lifecycle,
-subscriptions, project file, profiles and access (spec 07); the embedding provider,
-catalogue, hardware detection, download approval and fingerprints (spec 09); the
-server, 13 query tools and the M1 admin tools, plugin, hook, skills, commands and
-the corpus and project configuration layers (specs 10 to 12); jobs, consent,
-approvals, audit, `status`, `doctor`, export, import, snapshots, purge and upgrades
-(spec 13); the query log, feedback, metrics and golden runs (spec 14); and the M1
-security controls (spec 15). Exit criteria: RDM-110 to RDM-114.
+The session that wrote this prompt paused while two planning steps of P1 were still open.
+Both are planning, not implementation.
 
-## Stage A: phase map and phase 1 plan (ends at stop 1)
+1. **Re-review Task 1's spec fixes.** The spec review of Task 1
+   (`docs/plans/reviews/m1-p1-spec-clarifications-review.md`, SR-1 to SR-30) found 10
+   must-fix issues. Every finding was applied: specs 01, 02 and 04 by the spec writer, specs
+   03, 11, 13, 15 and 16 by the coordinator (the commit after 17b7796 in `git log`).
+   Dispatch the `spec-reviewer` (Opus, high) on the change since commit 7c54e30 to specs 01,
+   02, 03, 04, 11, 13, 15 and 16, checking that each SR finding is resolved and nothing new
+   conflicts. The reviewer writes no file: record its findings and your audit in a
+   "Re-review" section of that review file, fix every must-fix finding, run
+   `uv run python tools/spec_check.py` and `uv run pytest tests/docs tests/tools`, and commit
+   `M1 P1 task 1: spec clarifications reviewed`.
+2. **Align the P1 plan with the reviewed specs.** The SR findings changed what some tasks
+   must build. Dispatch one `general-purpose` agent (Opus, high) to edit only the P1 plan,
+   then check it mechanically (90 map rows equal the P1 IDs; each test named inside its own
+   task; no wave holds two tasks changing one file). Record the change in the plan's status
+   row as a deviation agreed under the authority above, and tell the owner.
 
-1. **Phase map** `docs/plans/<date>-m1-phases.md`. Give every M1 ID to exactly one
-   phase, in dependency order, with each phase's goal, entry conditions, exit
-   checks and the phases it may overlap with. A starting proposal, to refine
-   against the specs:
+   | Finding | Tasks |
+   |---|---|
+   | SR-1 (append writes every non-orphan row above `high_water`; acquire step 6 appends the delta) | 18, 21 |
+   | SR-2 (which file operations need `worker.lock`) | 18, 21 |
+   | SR-3 (`covered_upto` is the end of the processed id range; consecutive ranges) | 21 |
+   | SR-4 (dual writes inside `KeywordIndex.add` and `remove`, whoever calls them) | 16, 19 |
+   | SR-5 (`trigram_search` refuses a substring with no 3-character literal run; keeps only chunks with a `chunk_fts` row) | 16 |
+   | SR-7 (`release_originals` per version; the next expiry pass releases an expired version still `stored`) | 20, 22 |
+   | SR-8 (the late `holds_os_lock = 1` write is conditional) | 8 |
+   | SR-10 (a version-0 query log gets every script) | 11 |
+   | SR-11, SR-12 (registry repositories declare the version they need; "before any read") | 4 |
+   | SR-14, SR-15 (the progress row's keys; the enqueue at acquire; units only while `index.lexical` is on; the notice `STO_KEYWORD_REBUILDING`) | 16, 21 |
+   | SR-16, SR-24 (`artifact_seq` allocation; `input_fingerprint` full 64 hex, pairs sorted by `input_id` then `input_hash`) | 4, 15 |
+   | SR-17 (fence read; `recover_moved` checks the fence first; a per-corpus purge mutex) | 22 |
+   | SR-19 (every space operation raises the epoch with reason `space`) | 17, 18 |
+   | SR-20, SR-21 (`collect_orphans` is a job under the lease; `collect_tmp` skips `*.vec.*.tmp`) | 21 |
+   | SR-22 (M1 parts of STO-061, STO-143, STO-195, STO-197, STO-198, STO-230, STO-252, STO-253, STO-279, STO-281: each has a named test) | carry-forward table; 4, 8, 18, 21, 22 |
+   | SR-23 (every path that frees `worker.lock` takes the file-write lock first, STO-288's included) | 8, 18 |
+   | SR-26 (`recover_moved` and `sweep_leftovers` in the protocols) | 5 |
+   | SR-28 (`check_corpus` reports stale ids as awaiting `worker.lock`) | 21 |
 
-   | Phase | Content | Depends on |
-   |---|---|---|
-   | P1 Data and storage core | Spec 01 records and identifiers; spec 02 keyword index, embeddings and vector files, table cells, golden and eval tables, `pending_approvals` rules, `disk_usage`; STO-341 to STO-346; M1 parts of DAT-003 and STO-255 | M0 |
-   | P2 Ingestion | Spec 03 pipeline, sync and dry run, roots, formats, code grammars, metadata, chunking, hand-off; spec 15 secret scan and parser hardening | P1 |
-   | P3 Models, retrieval and query | Spec 09 embedding provider, catalogue, hardware detection, download approval, fingerprints; spec 04 retrievers and embed job; spec 05 stages, fusion, packaging, paging, cache, explain | P1; tests use fixture data, so it can overlap P2 |
-   | P4 Corpora, configuration and operations | Spec 07; spec 12 corpus and project layers and `config`; spec 13 jobs, consent, approvals, audit, `status`, `doctor`, export, import, snapshots, purge, upgrades; spec 15 permissions, credentials, egress, export gate | P1; parts can overlap P2 and P3 |
-   | P5 Interfaces and evaluation | Spec 10 server, tools, elicitation, resources; spec 11 plugin, hook, skills, commands, `retrellys worker`; spec 14 query log, feedback, metrics, golden runs; spec 15 envelope and injection check | P2 to P4 |
-   | P6 Release and exit | RDM-110 to RDM-114, the `[CAL]` benchmarks, first-start measurement, public repository and release build (all ask first) | P5 |
+When both are done, update this prompt's state and stop the session: P1's implementation
+starts in a new session (the rule above).
 
-   Refined in stage A to seven phases (`docs/plans/2026-11-29-m1-phases.md`): P1 Storage
-   and records; P2 Ingestion; P3 Corpora, configuration and models; P4 Retrieval and query;
-   P5 Operations and evaluation; P6 Interfaces; P7 Release and exit. The phase map is the
-   reference from here on.
+## Implement the phase
 
-2. **Phase 1 plan** `docs/plans/<date>-m1-p1-<slug>.md`, following the
-   `start-milestone` skill section 3: requirement map, tasks in waves of at most four
-   with disjoint files, the suggested model and effort per task, tests first,
-   error-boundary tables, new dependencies with licence and register entry, review
-   units with their focus, carry-forward items from `docs/plans/m0-lessons.md`
-   section 2 that belong to P1, and the phase's completion checks.
-3. **Drafting in parallel.** Write the phase map and the plan's skeleton yourself
-   (interfaces, waves, review units). Then up to three `general-purpose` agents on
-   Opus at high effort may each write the task detail of disjoint sections, from a
-   brief that names the section, the IDs, the interfaces it must use and the plan
-   template; you merge and make the whole consistent.
-4. Dispatch the `plan-reviewer` (Opus, high) on the phase map and the P1 plan. Fix
-   every must-fix finding and record the review.
-5. **Stop 1.** Bring the owner the phase map and P1 plan with a summary, the
-   review outcome, and the open owner questions below. Wait for approval.
+1. **Waves.** Follow the plan's wave table. Dispatch each task to an `implementer` agent
+   with the plan file and the task number, at most four in flight, using the plan's model
+   and effort; small tasks you may do yourself. Each implementer writes its report to
+   `docs/plans/reports/m1-p1-task-NN.md` and does not commit.
+2. **After each wave**, run `uv run pytest`, `uv run --isolated --python 3.12 pytest`,
+   `uv run ruff check` and `uv run ruff format --check` yourself, then commit each task's
+   files with its own message (`M1 P1 task <N>: <name>`). Push after each wave and watch CI
+   on the three systems (`gh run watch <id> --exit-status` in the background).
+3. **Review each unit** with the `code-reviewer` before connected work starts (the plan's
+   Review units table names each unit, its focus, its model and what waits for it). Write
+   the review to `docs/plans/reviews/m1-p1-r<N>-<slug>.md`.
+4. **Audit every finding** (skill section 5): fix now (directly, or by an implementer whose
+   fix is re-reviewed), defer to the end of the phase, place in a later milestone with its
+   own requirement, or stop and ask the owner. Record the outcome in the review file and in
+   the state tables below.
+5. **Plan the next phase** (P2) while P1's last waves and reviews run, as the phase map's
+   section 3 describes; approve it under the authority above; its implementation starts in a
+   new session.
 
-## Stage B onward: build each phase
+## Close the phase
 
-For each phase, in order:
+Run the P1 plan's completion checks, including the phase trace (`untested: 0`), the
+requirement map check, and the tests the phase map's sections 5 and 5.1 give P1. Every
+deferred finding is fixed or placed. CI is green on all jobs. Update the plan's status, the
+phase map's P1 row and this prompt (set the next phase as current), commit, push, and tell
+the owner. The next phase starts in a new session.
 
-1. **Implement in waves.** Dispatch the wave's tasks to `implementer` agents, at
-   most four in flight, using the plan's model and effort. Small tasks you may do
-   yourself. After each wave, run `uv run pytest`, `uv run ruff check` and
-   `uv run ruff format --check` yourself, then commit each task's files with its own
-   message (`M1 P<K> task <N>: <name>`). Push after each wave; watch CI on the three
-   systems.
-2. **Review each unit** with the `code-reviewer` before connected work continues
-   (skill section 5): Opus at high effort for concurrency, crash safety, security
-   and public interfaces; Sonnet at high effort for simpler units; a short re-review
-   for a fix. Independent units may be reviewed while unconnected waves proceed.
-3. **Audit every finding** and pick one outcome: fix now (directly, or by an
-   implementer whose fix is re-reviewed), defer to the end of the phase or milestone,
-   place in a later milestone with its own requirement, or stop and ask the owner.
-4. **Plan the next phase** while the current phase's last waves and reviews run:
-   write the plan, run the `plan-reviewer`, fix must-fix findings, approve it under
-   the working agreement and tell the owner in the progress report.
-5. **Close the phase**: every phase requirement has a passing test (trace check on
-   the phase's IDs), deferred findings are fixed or placed, CI is green, and the
-   state table and the phase plan's status are updated.
-
-When P7 is done, run M1's completion checks (RDM-100 rule, RDM-110 to RDM-114),
-record M1 complete in spec 16 and write M1's lessons file.
+When P7 is done, run M1's completion checks (RDM-100 rule, RDM-110 to RDM-114), record M1
+complete in spec 16 and write M1's lessons file.
 
 ## Sub-agents: model and effort
 
-At most four in flight, where dependencies allow. Every agent writes its output to a
-file in the repository and returns a short summary.
+At most four in flight, where dependencies allow. Every agent writes its output to a file in
+the repository and returns a short summary. Prefer Sonnet where it is enough: the sessions
+hit usage limits.
 
 | Work | Agent | Model and effort |
 |---|---|---|
-| Phase map, plan skeleton, merging, audits | you | |
-| Task detail of a plan section | `general-purpose` | Opus, high |
+| Audits, merging, small tasks | you | |
+| A task of the plan | `implementer` | The plan's model table (Opus high for storage, concurrency, crash safety, security and public interfaces; extra-high for lease, fence and recovery; Sonnet for contained work) |
+| Unit review | `code-reviewer` | The plan's review-units table |
+| Plan of the next phase: task detail of a section | `general-purpose` | Opus, high |
 | Plan review | `plan-reviewer` | Opus, high |
-| Storage, migrations, jobs, lease, recovery, concurrency | `implementer` | Opus, high (extra-high for lease, fence and recovery) |
-| Security boundaries: egress, permissions, credentials, approvals, secret scan, parser hardening, export gate | `implementer` | Opus, high |
-| Format parsers, chunking, retrievers, query stages, tool and CLI wrappers with clear specs | `implementer` | Sonnet, high |
-| Fixtures, catalogue tables, register entries, documentation | `implementer` | Sonnet, medium (Haiku for purely mechanical edits) |
-| Unit review | `code-reviewer` | Opus, high (concurrency, safety, security, public interfaces); Sonnet, high (simpler) |
-| Licence and release-history checks of a new dependency | `researcher` | Sonnet, high (web only) |
 | Spec change or clarification | `spec-writer`, then `spec-reviewer` | Opus, high |
-
-Prefer Sonnet where it is enough: the M0 sessions hit the weekly usage limit.
-
-## Open owner questions to bring at stop 1
-
-- **`lxml`.** Its own licence is BSD-3-Clause, but its binary wheels bundle libiconv
-  under LGPL-2.1 (`docs/research/supply-chain/2026-11-register-release-history.md`,
-  register entry `lxml`). If a P1 or P2 parser needs it (DOCX and PPTX libraries
-  usually do), bring the options: accept with a recorded note, make the formats that
-  need it an optional extra, or use parsers without it. Research which platforms'
-  wheels contain libiconv first (`researcher`, web only).
-- Any other new dependency whose licence or bundled code falls outside SEC-301.
+| Licence and release-history checks of a new dependency | `researcher` | Sonnet, high (web only) |
 
 ## Rules that bite hardest
 
-- Decisions are binding (rule 1). Spec, then plan, then code (rule 2): no task
-  starts before its phase plan is approved.
-- Test first, traced to the spec (rule 3); the report quotes the red run.
-- Every new dependency: licence checked (rule 5), a register entry with its release
-  history read before it is added (`register_check.py` fails otherwise).
+- Decisions are binding (rule 1). Spec, then plan, then code, with implementation in its own
+  session (rule 2).
+- Test first, traced to the spec (rule 3); the report quotes the red run; a test of M0 code
+  is shown to fail on the old code in a scratch worktree, never with `git stash`.
+- Every new dependency: licence checked (rule 5), a register entry with its release history
+  read before it is added (`register_check.py` fails otherwise). A lock change moves the
+  cutoff and the refresh date together (`supply-chain/README.md`); the first-party wheel
+  needs `uv lock --project plugin/runtime --refresh-package retrellysrag` after a rebuild.
 - Tests never download a model or call a paid API; use fakes behind the protocols.
 - Shared working tree: never `git stash`, `git checkout -- <path>`, `git reset` or
   `git clean`; tasks in a wave touch disjoint files.
-- No personal names, email addresses or local user paths in committed files
-  (rule 10); this includes third-party maintainers' names in research notes.
+- No personal names, email addresses or local user paths in committed files (rule 10).
+- Spec 16 holds no dates (RDM-004), and every map row marked `parts` is listed in its open
+  points (RDM-003).
 
 ## Session limits and stalls
 
-- When a session or usage limit stops work, the next session reads this file's
-  state table, runs `git status`, and resumes each stopped agent with SendMessage
-  (its work so far is saved) instead of starting a new one.
-- An agent can wait on a permission prompt that only the owner can answer. When
-  that happens, tell the owner at once which agent is waiting.
+- When a usage limit stops work, the next session reads the state tables below, runs
+  `git status`, and re-dispatches the stopped task from its report and the files on disk
+  (agents of an earlier session cannot be resumed from a new one; within one session, resume
+  a stopped agent with SendMessage).
+- An agent can wait on a permission prompt that only the owner can answer. Tell the owner at
+  once which agent is waiting.
 - Never claim an agent's result before its notification arrives.
 
 ## Progress reports
 
-After each wave and at each phase's end, update the state table below and commit
-it. Tell the owner briefly: what landed, review outcomes, deviations taken, plans
-approved under the working agreement, and anything that needs them.
+After each wave and at each phase's end, update the state tables below and commit them. Tell
+the owner briefly: what landed, review outcomes, deviations taken, plans approved under the
+working agreement, and anything that needs them.
 
 ## State
 
 | Step | Status |
 |---|---|
 | M0 complete and reconciled | done, 2026-11-29 (3eee113; reconciliation commits after it) |
-| SEC-302 register reviewed and enforced | done, 2026-11-29 (70183bb) |
-| Research for stop 1: `numpy` register review, `lxml` libiconv per platform | done, 2026-11-29 (`docs/research/supply-chain/2026-11-numpy-register.md`, `2026-11-lxml-libiconv.md`) |
-| M1 phase map | drafted and reviewed, 2026-11-29: seven phases, every M1 ID placed once; MOD-075 moved to P2 and the audit writer to P3 by the plan review (`docs/plans/2026-11-29-m1-phases.md`) |
-| P1 plan | merged, reviewed twice and fixed, 2026-11-29: review 1 (9 must-fix, 15 should-fix), re-review of the fixes (1 must-fix, 9 should-fix), all fixed (`docs/plans/reviews/m1-p1-plan-review.md`, `m1-p1-plan-review-2.md`) |
-| Stop 1: owner approves phase map and P1 plan | done, 2026-11-29: approved with the recommendations; D-107 (`numpy`), D-108 (`lxml`), D-109 (`input_fingerprint` bytes); seven phases; Task 1's two reversed sentences approved |
-| P1 Storage and records: implementation | wave 0: Task 2 done (ae740e7), Task 3 done (7b6f4f0; numpy 2.5.5 in both locks); Task 1 spec edits written, spec review running; CI on 7b6f4f0 running |
-| P2 Ingestion: plan (coordinator approval) / implementation | not started |
-| P3 Corpora, configuration and models: plan / implementation | not started |
-| P4 Retrieval and query: plan / implementation | not started |
-| P5 Operations and evaluation: plan / implementation | not started |
-| P6 Interfaces: plan / implementation | not started |
+| Stage A: phase map and P1 plan | done, 2026-11-29: phase map (seven phases, every M1 ID placed once), P1 plan (25 tasks, 90 IDs), two plan reviews fixed; owner approved at stop 1 with D-107 (`numpy`), D-108 (`lxml`), D-109 (`input_fingerprint` bytes) (c5e581b) |
+| Planning remainder (Task 1 re-review; plan aligned with the reviewed specs) | open: see "Planning remainder before wave 1" |
+| **Current phase** | **P1 Storage and records** (`docs/plans/2026-11-29-m1-p1-storage-core.md`) |
+| P2 Ingestion | plan not started |
+| P3 Corpora, configuration and models | not started |
+| P4 Retrieval and query | not started |
+| P5 Operations and evaluation | not started |
+| P6 Interfaces | not started |
 | P7 Release and exit (ask-first items) | not started |
 | M1 complete | not started |
+
+### P1 tasks
+
+Wave 0 was started in the planning session, before the owner set the separate-sessions
+rule; it is done apart from Task 1's re-review.
+
+| Task | Wave | Status |
+|---|---|---|
+| 1 Spec clarifications | 0 | spec edits and the spec review's fixes applied and committed; re-review open (planning remainder) |
+| 2 Phase-map and trace tooling | 0 | done, ae740e7 (report `docs/plans/reports/m1-p1-task-02.md`) |
+| 3 `numpy` | 0 | done, 7b6f4f0; CI green on all jobs (report `m1-p1-task-03.md`) |
+| 4 Schema, visible set, private directories, read path | 1 | not started |
+| 5 Record types, protocols, P1 keys | 1 | not started |
+| 7 STO-341 reopen after a crash | 1 | not started |
+| 9 STO-344 relative data home | 1 | not started |
+| 13 Document records | 2 | not started |
+| 14 Texts, chunks, placements, tables | 2 | not started |
+| 15 Derived artifacts | 2 | not started |
+| 16 Keyword index | 2 | not started |
+| 6 Corpus configuration layer | 3 | not started |
+| 8 STO-342 lease after a stalled holder; OS-lock retry | 3 | not started |
+| 12 STO-032 pending-approval rules | 3 | not started |
+| 17 Embeddings in SQLite | 3 | not started |
+| 10 STO-345 guard; busy requeue; WAL checkpoint | 4 | not started |
+| 11 STO-346 query-log open without waiting | 4 | not started |
+| 18 Vector files and exact search | 4 | not started |
+| 19 `index_changes` | 4 | not started |
+| 20 Document commit and propagation | 5 | not started |
+| 22 Originals purge by a superseded holder | 5 | not started |
+| 23 Epoch noticing and relocation | 5 | not started |
+| 24 Disk usage and counts | 5 | not started |
+| 21 Rebuilds, orphan collection, lease-start checks | 6 | not started |
+| 25 Phase completion | 7 | not started |
 
 ### Reviews
 
 | Unit | Reviewer | Outcome |
 |---|---|---|
+| Plan review of the phase map and P1 plan | `plan-reviewer`, Opus high | 9 must-fix, 15 should-fix, 3 notes; all fixed but PR-25 (deferred) (`docs/plans/reviews/m1-p1-plan-review.md`) |
+| Re-review of the plan fixes | `plan-reviewer`, Opus high | 1 must-fix, 9 should-fix, 4 notes; all fixed (`m1-p1-plan-review-2.md`) |
+| Spec review of Task 1 | `spec-reviewer`, Opus high | 10 must-fix, 16 should-fix, 4 notes; all applied; re-review open (`m1-p1-spec-clarifications-review.md`) |
+| R1 Schema and interfaces (4, 5) | Opus high | not started |
+| R2 Open and path follow-ups (7, 9) | Opus high | not started |
+| R3 Records and corpus layer (13, 14, 15, 6) | Opus high | not started |
+| R4 Keyword index (16) | Opus high | not started |
+| R5 Lease and approvals (8, 12) | Opus high | not started |
+| R6 Embeddings (17) | Opus high | not started |
+| R7 Guard and query log (10, 11) | Opus high | not started |
+| R8 Vector files (18) | Opus high | not started |
+| R9 Indexing and propagation (19, 20) | Opus high | not started |
+| R10 Rebuilds, files, noticing, usage (21, 22, 23, 24) | Opus high | not started |
 
 ### Deferred findings
 
 | Finding | Outcome |
 |---|---|
+| PR-25: spec 16 RDM-102 names "the M0 parts of PLG-912", whose row is not marked `parts` | Deferred to the next spec 16 change; no effect on M1 |

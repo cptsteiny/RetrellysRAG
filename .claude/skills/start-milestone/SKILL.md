@@ -8,6 +8,15 @@ description: Start work on a roadmap milestone (M0 to M7) for RetrellysRAG. Use 
 Work on a milestone follows a fixed order: specs approved, plan approved, kickoff
 prompt written, implementation. Do not skip a step.
 
+**Planning and implementation are separate sessions** (owner, 2026-11-29). The session
+that writes and gets approval for a plan ends by writing or updating the kickoff prompt
+(section 4) and stops: it does not start implementation, not even a small task, however
+broad the authority the plan or an earlier kickoff gives. Implementation starts in a new
+session that reads the kickoff prompt cold. For a phased milestone the same holds at each
+phase: when a phase plan is approved, the kickoff is updated for that phase and its
+implementation starts in a new session. Planning finishes first, including the spec
+clarifications the plan names and their review, so the new session starts with code.
+
 ## 1. Confirm the milestone and its scope
 
 1. Read `docs/specs/16-roadmap.md` and find the milestone. Note the requirement
@@ -75,6 +84,10 @@ read, the rules in `CLAUDE.md` that bite hardest, how to dispatch tasks (the
 `implementer` agent, at most four in flight where dependencies allow), the review
 units and the review cycle of section 5, and how to report progress. Its state
 table has one row per task, one per review, and a "Deferred findings" list.
+
+Then stop the session and tell the user the kickoff prompt is ready for a new session.
+The kickoff's own instructions say the same: a session started from it implements; it
+ends a phase by updating the kickoff, and the next phase starts in a new session.
 
 ## 5. Implement
 

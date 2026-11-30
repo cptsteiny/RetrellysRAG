@@ -79,4 +79,6 @@ the entry it supersedes. Specs must agree with the log.
 | Research report | `NN-topic.md` | `01-rag-algorithms.md` |
 
 **Order of work for any milestone:** spec approved, then plan written and approved,
-then kickoff prompt written, then implementation.
+then kickoff prompt written, then implementation, which starts in a new session from the
+kickoff prompt. The planning session ends when the kickoff prompt is written. A phased
+milestone repeats this at each phase.

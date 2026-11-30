@@ -30,7 +30,9 @@ Current status: check `docs/specs/README.md` for spec status and
    an existing entry. Use the `change-decision` skill.
 2. **Spec, then plan, then code.** No implementation work on a milestone until its
    specs are approved and its plan in `docs/plans/` is approved. Use the
-   `start-milestone` skill.
+   `start-milestone` skill. Planning and implementation are separate sessions: the
+   session that finishes a plan (or a phase plan) updates the kickoff prompt in
+   `docs/prompts/` and stops; implementation starts in a new session from that prompt.
 3. **Test first, traced to the spec.** Write the test before the code it covers.
    Every test names the requirement ID it verifies (for example `ING-012`). A
    milestone is complete only when every requirement it covers has a passing test.
