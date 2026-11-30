@@ -199,6 +199,7 @@ is not repeated. A default shown without a mark is `[CAL]`; a mark `[LIT]` is th
 | `data.sqlite.busy_timeout_ms`, `.read_txn_max_s`, `.wal_truncate_bytes` | int, number, int | 30000 `[LIT]` (research 04, 9.1), 2, 268435456 | U | A | n |
 | `data.text.compression_level` | int | 6 | U | A | n |
 | `data.keyword.split_identifiers`, `.trigram` | bool | true, false | U | A | n |
+| `data.keyword.rebuild_batch_ids` | int | 10000 | U | A | n |
 | `data.tmp.max_age_hours` | int | 24 | U | A | n |
 | `data.vectors.db_dtype` | enum `float16`, `float32` | `float16` | U | A | n |
 | `data.vectors.headroom_pct`, `.compact_tombstone_pct`, `.search_block_rows`, `.delta_max_rows`, `.rebuild_batch_rows`, `.reuse_grace_hours`, `.sqlite_scan_rows` | int | 10, 20, 65536, 50000, 50000, 24, 20000 | U | A | n |

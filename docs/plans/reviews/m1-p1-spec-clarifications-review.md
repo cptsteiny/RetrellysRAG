@@ -60,3 +60,54 @@ programming error its caller avoids by using the keyword search), and SR-20's sk
 | The P1 plan's tasks affected (8, 11, 15, 16, 18, 19, 20, 21, 22; phase map section 5) | the plan-fix agent, after the specs settle |
 
 Then a short re-review of the changed text.
+
+## Re-review (2026-11-29)
+
+| | |
+|---|---|
+| Files | specs 01, 02, 03, 04, 11, 13, 15, 16, change since 7c54e30 (the diff was given to the reviewer as a file) |
+| Reviewer | `spec-reviewer` (Opus, high); recorded by the coordinator |
+| Result | SR-1 to SR-30: 28 resolved, 2 partly resolved (SR-6, SR-25; closed by RR-1, RR-2 and RR-9). New: 1 must-fix, 11 should-fix, 7 notes |
+
+| # | Severity | Where | Finding | Fix |
+|---|---|---|---|---|
+| RR-1 | must-fix | 02 section 14 read path against 13 `status` (OPS-223, OPS-225), `doctor` (OPS-227) | Migrating "before any read" makes `status`, the session-start hook and `doctor`'s dry run take `migrate.lock`, copy and migrate, breaking "takes no lock, writes nothing" | A report-only read never migrates: it probes `application_id` and `user_version` only and reports the corpus as pending; an explicit option of the read open; test that `status` leaves an older corpus byte for byte unchanged |
+| RR-2 | should-fix | 13 OPS-250 | How a later open finds a migration whose audit event was deferred | Compare each corpus's `schema_migrations` rows with the `system.migrate` events; write one `deferred` event per missing one; test |
+| RR-3 | should-fix | 02 section 6, STO-093, STO-097 | The M1 migration creating `chunk_fts` leaves indexed chunks without rows; no first `keyword_options` | The migration declares `-- rebuilds: chunk_fts`; it and corpus creation write `keyword_options`; a missing row counts as "differs" |
+| RR-4 | should-fix | 02 STO-111 | Which thread runs the late vector-file steps | The heartbeat takes the lock and writes the flag; the runner runs `vector_file_checks` |
+| RR-5 | should-fix | 02 STO-112 to STO-114 | Vector-file jobs of a holder without `worker.lock` | Not claimed while `holds_os_lock = 0`; a stopped attempt returns to `queued` without a failure; an over-capacity append is skipped |
+| RR-6 | should-fix | 02 STO-283 | No unit size; one artifact unit | `data.keyword.rebuild_batch_ids` (10,000 `[CAL]`, specs 02 and 12) for chunk and artifact ranges |
+| RR-7 | should-fix | 02 STO-283, STO-255, 04 TIR-028 | A change of `index.lexical`, or a new pending migration, during a rebuild leaves stale new tables | `lexical` in the row's options; either event discards the row and the new tables; a job whose row is missing starts over; TIR-028's enqueue is de-duplicated |
+| RR-8 | should-fix | 02 STO-280, 13 section 14 | `doctor`'s "remove `*.tmp`" could delete moved originals | `purge-*` reported apart and never removed by `doctor` |
+| RR-9 | should-fix | 02 section 18, 13 OPS-192 | `moved_pending()` undefined; the report lacks the pending count | Define it in STO-143; `objects_pending_deletion` in the report; `bytes_freed` counts a file once deleted |
+| RR-10 | should-fix | 15 SEC-301, 16 map | SEC-301's new clause can only be met in M1 | Map row `parts`; spec 16 open point 6; spec 15 section 22 M1 row |
+| RR-11 | should-fix | 02 STO-341 | A persistent I/O error retried forever as `STO_DB_BUSY` | The message names the I/O error; each failure counts as a failed attempt, so a persistent one ends the job |
+| RR-12 | should-fix | 02 STO-111, STO-143, STO-255, STO-283; 01 DAT-077 | New mechanisms have no test sentence | Test sentences added |
+| RR-13 | note | 02 STO-230 | Contradicts STO-198 | "only the process that holds `worker.lock`" |
+| RR-14 | note | 02 STO-111, STO-116 | "any process may do it" | "needs no `worker.lock`"; done under the lease (STO-282) |
+| RR-15 | note | 02 STO-143 step 2 | Modification time has no use | It is the age `moved_pending()` reports |
+| RR-16 | note | 02 STO-283 | "Queries use the old tables" against STO-255 | Exception for `keyword_rebuild_pending` |
+| RR-17 | note | 02 section 14, STO-346 | Owner approvals recorded only in specs | No log entry: they settle spec rules, not decisions (the reversed STO-253 sentence traces to no decision); the specs, the plan and the kickoff record them |
+| RR-18 | note | 02 STO-120 | Orphaning also removes a row from the delta | Reworded |
+| RR-19 | note | 02 STO-094; 15 header | No consumer of `trigram_search`; header wording | Open point in spec 02; "implements D-107 and D-108 (SEC-301)" |
+
+### Audit (coordinator)
+
+Every finding holds; the coordinator checked RR-1 against spec 13 section 14 and OPS-225,
+RR-6 against section 20, and RR-17 against the decision log. All are accepted as proposed,
+with three choices: RR-1's report-only readers are `status`, the hook and `doctor` without
+`--apply`; RR-11 keeps `STO_DB_BUSY` rather than adding a code; RR-15 keeps the modification
+time and gives it a use. RR-17 needs no action. Spec 02 was fixed by the `spec-writer`
+(Opus, high); specs 01, 04, 11, 12, 13, 15 and 16 by the coordinator.
+
+Choices the spec writer made, checked and accepted by the coordinator:
+
+| Choice | Where |
+|---|---|
+| The report-only option is `migrate=False` on `CorpusStore.open` and `open_for_read`; an older corpus raises the internal `MigrationPending`. The probe reads the file header when no `-wal` exists, otherwise a `mode=ro` connection | 02 section 14, section 18 |
+| A migration run from version 0 (a new corpus) writes no `keyword_rebuild_pending`, so a new corpus's keyword search is never off | 02 STO-255, STO-257 |
+| STO-341 failures count in `crash_resumes` against `data.worker.max_crash_resumes` (no job-level attempt limit exists); the job then ends `failed` with `STO_DB_BUSY`. A database that never reopens leaves the job `running`, each failed open logged | 02 STO-341, STO-166 |
+| The discard of a keyword rebuild runs inside the `corpus_settings` write, so STO-053's exceptions name it; no decision fixes the single-writer list | 02 STO-053, STO-283 |
+| The P1 plan's "M1 migration declares `-- rebuilds: none`" now contradicts STO-255 and STO-257 | Fixed by the plan alignment |
+
+`spec_check.py`: 0 undefined, 0 range problems. `pytest tests/docs tests/tools`: 320 passed.
