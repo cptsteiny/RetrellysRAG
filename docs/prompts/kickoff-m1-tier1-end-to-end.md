@@ -103,6 +103,11 @@ security controls (spec 15). Exit criteria: RDM-110 to RDM-114.
    | P5 Interfaces and evaluation | Spec 10 server, tools, elicitation, resources; spec 11 plugin, hook, skills, commands, `retrellys worker`; spec 14 query log, feedback, metrics, golden runs; spec 15 envelope and injection check | P2 to P4 |
    | P6 Release and exit | RDM-110 to RDM-114, the `[CAL]` benchmarks, first-start measurement, public repository and release build (all ask first) | P5 |
 
+   Refined in stage A to seven phases (`docs/plans/2026-11-29-m1-phases.md`): P1 Storage
+   and records; P2 Ingestion; P3 Corpora, configuration and models; P4 Retrieval and query;
+   P5 Operations and evaluation; P6 Interfaces; P7 Release and exit. The phase map is the
+   reference from here on.
+
 2. **Phase 1 plan** `docs/plans/<date>-m1-p1-<slug>.md`, following the
    `start-milestone` skill section 3: requirement map, tasks in waves of at most four
    with disjoint files, the suggested model and effort per task, tests first,
@@ -143,7 +148,7 @@ For each phase, in order:
    the phase's IDs), deferred findings are fixed or placed, CI is green, and the
    state table and the phase plan's status are updated.
 
-When P6 is done, run M1's completion checks (RDM-100 rule, RDM-110 to RDM-114),
+When P7 is done, run M1's completion checks (RDM-100 rule, RDM-110 to RDM-114),
 record M1 complete in spec 16 and write M1's lessons file.
 
 ## Sub-agents: model and effort
