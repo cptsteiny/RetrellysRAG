@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-20 |
+| Last changed | 2026-11-29 |
 | Implements decisions | D-011, D-012, D-022, D-042; tier parts of D-033 (adaptive embedder, backfill); observes D-006, D-010, D-020, D-032, D-036, D-039; D-098 |
 | Requirement prefix | `TIR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `09-models-and-providers.md`; interfaces to 05, 06, 07, 08, 13, 14, 15 (section 15) |
@@ -124,9 +124,9 @@ The base pipeline that always runs (D-036) is `scan` for a T0 corpus and `hybrid
 
 | ID | Requirement |
 |---|---|
-| TIR-025 | `index_changes` makes no model call, reads no file and opens no transaction of its own. Inside `txn` it: builds index text for added chunks (TIR-027) and artifacts (TIR-029, TIR-204, TIR-235); writes keyword rows when `index.lexical` is on (STO-093); orphans vectors of removed chunks (STO-103); removes their graph rows (`GraphStore.remove_for_chunks`, DAT-072). |
+| TIR-025 | `index_changes` makes no model call, reads no file and opens no transaction of its own. Inside `txn` it: builds index text for added chunks (TIR-027) and artifacts (TIR-029, TIR-204, TIR-235); writes keyword rows when `index.lexical` is on (STO-093), through `KeywordIndex.add` and `remove`, which also apply each change to the new tables while a keyword rebuild runs (STO-283); orphans vectors of removed chunks (STO-103); removes their graph rows (`GraphStore.remove_for_chunks`, DAT-072). |
 | TIR-026 | `IndexDelta.jobs` names, for each switch in `eager` mode, the job of TIR-028 for the added chunks; it always names `embed` when `index.dense` is on and a chunk wants a vector. Lazy switches name nothing (ING-251). |
-| TIR-027 | **Index text** (MST-064) is these lines, each omitted when empty, joined by `\n`: (1) heading path joined by ` > ` (empty for a code chunk, ING-244); (2) the index header as spec 03 supplies it, which for code holds the repository-relative path, symbol path and enclosing signature (ING-241, ING-244) and for a table the repeated header rows (ING-142); (3) the valid context prefix; then an empty line and the chunk's `text`. `index_text_sha256` is the SHA-256 of its UTF-8 bytes. The keyword fields are line 1 (`heading`), line 2 (`header`), line 3 (`prefix`), `text` (`body`) and the split identifiers (`ident`, STO-092). |
+| TIR-027 | **Index text** (MST-064) is these lines, each omitted when empty, joined by `\n`: (1) heading path joined by ` > ` (empty for a code chunk, ING-244); (2) the index header as spec 03 supplies it, which for code holds the repository-relative path, symbol path and enclosing signature (ING-241, ING-244) and for a table the repeated header rows (ING-142); (3) the valid context prefix; then an empty line and the chunk's `text`. With an empty heading path, no index header and no prefix, the index text is the chunk's `text` alone, with no leading empty line. `index_text_sha256` is the SHA-256 of its UTF-8 bytes. The keyword fields are line 1 (`heading`), line 2 (`header`), line 3 (`prefix`), `text` (`body`) and the split identifiers (`ident`, STO-092). |
 | TIR-028 | Each job below is a job (MST-090) with a cost class, an estimate before it runs, checkpoints per unit (MST-092) and a run report (MST-093). Priority is `background` unless the switch is `eager`, which uses `normal`; ingestion outranks all of them (STO-165). When `index.lexical` turns on (a corpus leaving T0, ESC-021), the switch change enqueues spec 02's `rebuild_keyword_index` (STO-283) at `normal` priority to build the keyword rows; when `index.dense` turns on it enqueues `embed` for every chunk wanting a vector. |
 
 | Job | Unit | Cost class |

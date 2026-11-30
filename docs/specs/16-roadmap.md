@@ -88,7 +88,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 | M1 is the largest milestone, most of all requirements | The plan orders work as pipeline, index, query, tools, plugin, and each step ends with its tests green |
 | The repository must be public, and the marketplace file in place, when M1 ships (D-047) | The M1 plan's last tasks are making the repository public (asked first) and the release build (SEC-306) |
 | First start builds an environment and may exceed the host's server timeout | Measured at M1 (RDM-114); the fallback is the `retrellys setup` prebuild step |
-| Contentless FTS5 and the counter write behave differently on the bundled SQLite (spec 02 open points 1 and 6) | Tests named by the M0 and M1 plans run first; STO-093 falls back to an external-content table |
+| Contentless FTS5 and the counter write behave differently on the bundled SQLite (spec 02 open points 1 and 6) | Tests named by the M0 and M1 plans run first. Settled: `chunk_fts` stays contentless; only `chunk_trgm` is external-content (spec 02 open point 1) |
 | Windows access-list check has no method for every locale (SEC-221) | Method chosen in the M1 plan; `doctor` reports the check as unverified rather than passing |
 
 ## 5. M2 - Precision and conflicts
@@ -282,7 +282,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | DAT | 080 | 999 | M1 | coordinates, propagation, citation, verification, tools |
 | STO | 001 | 031 | M0 | data home; registry |
 | STO | 032 | 032 | M1 | pending approvals table |
-| STO | 033 | 072 | M0 | connections; base tables |
+| STO | 033 | 072 | M0 | connections; base tables (parts: the move-aside purge order of STO-061 is M1) |
 | STO | 073 | 074 | M1 | embeddings table |
 | STO | 075 | 075 | M0 | text compression |
 | STO | 076 | 076 | M2 | conflict tables |
@@ -293,7 +293,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 124 | 124 | M3 | activate or retire a space |
 | STO | 125 | 129 | M1 | search fallback |
 | STO | 130 | 139 | M7 | approximate index |
-| STO | 140 | 144 | M0 | originals store |
+| STO | 140 | 144 | M0 | originals store (parts: STO-143's move aside, `recover_moved` and `release_originals` are M1) |
 | STO | 145 | 145 | M7 | figure crops |
 | STO | 146 | 152 | M0 | epoch (parts: STO-151, the reasons of later features) |
 | STO | 153 | 153 | M1 | processes notice epoch (parts) |
@@ -301,7 +301,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 155 | 159 | M1 | relocation |
 | STO | 160 | 168 | M0 | jobs |
 | STO | 169 | 169 | M4 | work items |
-| STO | 170 | 281 | M0 | lease; multi-process; migrations; query-log db; checks (parts: STO-255, enqueuing the rebuild job and lexical search reporting itself unavailable, is M1) |
+| STO | 170 | 281 | M0 | lease; multi-process; migrations; query-log db; checks (parts: STO-255, enqueuing the rebuild job and lexical search reporting itself unavailable, is M1; so are the vector-file clauses of STO-195, STO-197, STO-198 and STO-230 under `worker.lock`, the additive cases of STO-252, the read path of STO-253, STO-279's skip of moved originals and vector temporary files, and STO-281's report of moved objects) |
 | STO | 282 | 284 | M1 | orphan collection; index rebuilds |
 | STO | 285 | 300 | M0 | repair; copy primitive |
 | STO | 301 | 319 | M1 | disk usage; counts |
@@ -744,7 +744,7 @@ open point 10). Each needs a decision and a requirement before it can be placed.
 3. **`tier_set` above the milestone's top tier.** Settled: ESC-184 refuses a tier or switch the installed version does not offer with `ESC_TIER_INVALID`.
 4. **T0 cannot be selected in M1.** Settled by D-093: T0 is selectable from M2.
 5. **`RetrievalStats` milestone.** Settled: spec 04 section 15 and TIR-105 deliver the lexical, dense and fused fields in M1 and the rerank fields in M2. TIR-101 (LLM phrasings) is M4 and TIR-231 (community key) M5 in the map, as spec 04 now says.
-6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part (each map row marked `parts`): DAT-003, STO-255, CFG-053 (its relative-redirect clause is M1, STO-344), CFG-057 (its `RETRELLYSRAG_DEFAULT_PROVIDER` clause is M4), STO-151, STO-153, STO-320, ING-032, ING-043, ING-061, COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089, the rows `OPS 136-179`, SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906. OPS-261 is no longer in this list: it is one M3 row. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
+6. **`worker` command and parts.** Settled: M0 delivers the worker loop (spec 02), which tests and a Python entry point start; the `retrellys worker` command that wraps it is spec 11's and arrives in M1, where MST-034 is placed. Requirements delivered in parts and placed at the first part (each map row marked `parts`): DAT-003, STO-061, STO-143, STO-195, STO-197, STO-198, STO-230, STO-252, STO-253, STO-255, STO-279, STO-281 (their M1 parts come from the M1 P1 plan's spec 02 clarifications), CFG-053 (its relative-redirect clause is M1, STO-344), CFG-057 (its `RETRELLYSRAG_DEFAULT_PROVIDER` clause is M4), STO-151, STO-153, STO-320, ING-032, ING-043, ING-061, COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089, the rows `OPS 136-179`, SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906. OPS-261 is no longer in this list: it is one M3 row. A second part of each is exercised by its later milestone's exit criteria, not by a second placement.
 7. **Estimates in M3.** Settled: ESC-100 is delivered in parts. Its time estimate (units and `time_s`, from spec 09's `estimate`, MOD-064) arrives in M3 with `leave_t0` and the `free` and `cpu-heavy` recommendations; its cost fields and ESC-101 to ESC-104 arrive in M4. Spec 06 section 20 says so.
 8. **Owner questions that change milestone content** (numbers are those of `docs/prompts/kickoff-owner-questions.md`). None remain: every owner question that moved milestone content is settled (D-045 to D-099).
 9. **Stand-ins for spec 06 before M3.** Settled by D-095 (c): the stand-ins as described.

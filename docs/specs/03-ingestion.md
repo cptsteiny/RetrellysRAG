@@ -209,8 +209,9 @@ Bundled, permissively licensed, no model downloads (research 04, sections 2.2, 1
 | Source code | `tree-sitter` (MIT) + grammar wheels | Syntax-tree units (section 12). |
 
 `lxml`'s wheels statically link libiconv (LGPL-2.1); the owner accepted it with a third-party
-notice (D-108), whose exit, if ever needed, moves the formats that need it into an optional
-extra.
+notice (D-108). Its exit, if ever needed, moves the formats that need it into an optional
+extra, with HTML parsed by `beautifulsoup4` and the standard-library parser and XML by the
+standard library with `defusedxml`.
 
 | ID | Requirement |
 |---|---|
