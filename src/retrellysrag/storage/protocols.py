@@ -352,7 +352,11 @@ class VectorRow:
 
 @dataclass(frozen=True)
 class StoredVector:
-    """A stored `embeddings` row found by index-text hash (STO-102); `vector` is as stored."""
+    """A stored `embeddings` row found by index-text hash (STO-102).
+
+    `vector` is little-endian float32 bytes, `dim` values, like every vector that crosses a
+    protocol (STO-320), whatever `db_dtype` the space stores; `copy_vector` stores it again.
+    """
 
     embedding_id: int
     index_id: int
@@ -479,7 +483,9 @@ class VectorIndex(Protocol):
 
     def get_vectors(
         self, txn: ReadTxn, fingerprint: str, index_ids: Iterable[int]
-    ) -> dict[int, bytes]: ...
+    ) -> dict[int, bytes]:
+        """Vectors as little-endian float32 bytes, whatever the stored dtype (STO-106)."""
+        ...
 
     def orphan(self, txn: WriteTxn, index_ids: Iterable[int]) -> int: ...
 

@@ -1,0 +1,162 @@
+# M1 P1 review unit R2: open and path follow-ups (Tasks 7 and 9)
+
+Reviewer: `code-reviewer`, adversarial. Commits under review: `52abf5e` (Task 7, STO-341 and
+the STO-166 part) and `6d4bbd8` (Task 9, STO-344 and the CFG-053 relative-redirect clause).
+Standard: spec 02 (STO-011, STO-164, STO-166 to STO-168, STO-271, STO-289, STO-341, STO-344,
+STO-346), spec 12 (CFG-053, CFG-056), the decision log, the plan's Task 7 and Task 9 and its
+"Error boundaries" table.
+
+Probes were written under `tests/_review_r2/`, run on macOS with Python 3.13, and deleted.
+
+## Summary
+
+| ID | Class | Severity | Status | Title |
+|---|---|---|---|---|
+| R2-F1 | must-fix | major | confirmed | The corpus read open after a crash is not retried: its first open is `probe_version`, which raises a raw `sqlite3.OperationalError` |
+| R2-F2 | should-fix | major | confirmed | Every query-log batch on the query path now waits about 5 s on a disk I/O error (STO-271: a log failure never slows a query) |
+| R2-F3 | should-fix | minor | confirmed (reasoning) | A Windows drive-relative `--data-home C:dir` from a working directory on another drive stays relative |
+| R2-F4 | note | minor | confirmed (reasoning) | The 5 s budget is per call, not per open: `open_for_write` can retry for about 10 s |
+| R2-F5 | note | minor | confirmed (reading) | STO-164 lists the requeue paths a pending control applies on; the open-failure requeue is not among them |
+| R2-F6 | note | minor | confirmed (reading) | `_data_home.py --hook` has no caller yet |
+
+No blocker. Two findings need the coordinator's decision on ownership, because the code to
+change is in `storage/migrate.py` and `storage/querylog.py` (Tasks 4 and 11).
+
+---
+
+## R2-F1: the corpus read open after a crash is not retried
+
+| Field | Content |
+|---|---|
+| ID | R2-F1 |
+| Class | must-fix |
+| Severity | major |
+| Status | confirmed (probe) |
+| Requirement | STO-341 ("The first open of a database after a process holding it was killed retries an open that fails with a disk I/O or sharing error ... After that budget the error is `STO_DB_BUSY`"); STO-253 and choice 4 (read path); MST-100 (the error contract) |
+| Where | `src/retrellysrag/storage/corpus.py:204` (`_migrate_before_read` calls `probe_version` first, catches only `RagError`); `src/retrellysrag/storage/migrate.py:179-198` (`_probe_through_wal`: bare `sqlite3.connect(..., mode=ro)` and pragmas, `translate` returns `None` for `SQLITE_IOERR`, so the raw error is raised); `src/retrellysrag/storage/corpus.py:394-398` (both read branches) |
+| Scenario | A writer (server or worker) is killed mid-run on Windows. Its `corpus.db-wal` is not empty, which is the normal state after a kill mid-write. The next process answers a query: `SqliteCorpusStore.open(record, "read", cfg)` (with `migrate=True`, or `migrate=False` for `status`, the hook and `doctor`). The first open of the database is `probe_version`, which sees a non-empty `-wal` and opens a read-only connection through `_probe_through_wal`, outside `_open_with_retry`. The disk I/O error that M0 saw on Windows (`docs/research/benchmarks/m0-platform-measurements.md`, "First open after a killed process on Windows") is raised at once as a raw `sqlite3.OperationalError`, not retried and not `STO_DB_BUSY`. Only the write path (`open_for_write` calls the retried `inspect_database` first) is covered. |
+| Evidence | Probe: a corpus held open by a write store with one committed write (`-wal` size > 0), `sqlite3.connect` patched to raise one `SQLITE_IOERR_FSTAT` and then succeed, the `_sleep`/`_monotonic` seams faked. `SqliteCorpusStore.open(record, "read", cfg, migrate=True)` and `migrate=False` both raised `OperationalError: disk I/O error after 1 connect(s), sleeps=[]`. The same pattern on `connect` or `inspect_database` alone is retried (the unit's own tests). The plan's claim that `inspect_database` "is the first open of a database on every write-open path" is true, but the read path's first open is `probe_version` (added by Task 4 in the same wave). Task 7's kill test opens in `"write"` mode only, so it cannot catch this, and it passes on POSIX either way. |
+| Suggested fix | Run `_probe_through_wal`'s open and pragmas through `_open_with_retry` (export it, or a small public wrapper, from `storage/sqlite.py`), and translate a non-retryable error as the other opens do. Add a unit test of the read open with a non-empty `-wal`, and a `"read"` round in the kill test. `migrate.py` belongs to Tasks 4 and 11; the coordinator assigns it. |
+
+## R2-F2: a query-log batch now waits about 5 s on a disk I/O error
+
+| Field | Content |
+|---|---|
+| ID | R2-F2 |
+| Class | should-fix |
+| Severity | major |
+| Status | confirmed (probe) |
+| Requirement | STO-271 ("A log failure never fails or slows a query"); STO-346 (the query path never waits on the query-log open); STO-341 |
+| Where | `src/retrellysrag/storage/sqlite.py:253-275` (`_open_with_retry`, applied to every `connect` and `inspect_database`); `src/retrellysrag/storage/querylog.py:53-66` (`_connection` reopens through `Migrator.open_for_write` on every batch while the thread has no connection); `src/retrellysrag/storage/migrate.py:447,460` (`inspect_database`, then `connect`) |
+| Scenario | `queries.db` returns a disk I/O error that lasts (a damaged sector, a scanner, or the seconds after a crash on Windows). Each `write_batch` on the query path finds no connection, calls `open_for_write`, whose `inspect_database` retries for the full 5 s budget before `STO_DB_BUSY`, which the writer catches and drops. Every query's log batch, on every thread, adds about 5 s to the query. Before Task 7 the same batch was dropped at once. Task 7's report names the risk ("Every open now retries ... Task 11 may want to know") but nothing prevents it. |
+| Evidence | Probe: an existing `queries.db`, `sqlite3.connect` patched to always raise `SQLITE_IOERR`, fake clock. The constructor slept 4.9 s and one `write_batch` slept 4.93 s (42 and 40 retries in the warning lines) before returning `False`. The assertion "a dropped batch sleeps under 0.5 s" failed. |
+| Suggested fix | Give `connect` and `inspect_database` a budget parameter (default `REOPEN_BUDGET_S`) and have the query-path open of the query log use 0 (one attempt, a failure is a drop), keeping the full budget for `migrate_query_log_at_start`. Task 11 owns `querylog.py` and `migrate.py`'s no-wait open, so this fits there; Task 11's tests should assert a dropped batch returns quickly under a persistent I/O error. Query-path corpus reads (R2-F1) are a different matter: a query that cannot read its corpus fails anyway, and waiting up to 5 s for STO-341 is what the spec asks. |
+
+## R2-F3: a Windows drive-relative `--data-home` stays relative
+
+| Field | Content |
+|---|---|
+| ID | R2-F3 |
+| Class | should-fix |
+| Severity | minor |
+| Status | confirmed (reasoning with `PureWindowsPath`/`ntpath`; Windows not run) |
+| Requirement | STO-344 ("A relative `--data-home` argument is resolved against the working directory ... and the process keeps that absolute path for its life") |
+| Where | `src/retrellysrag/config/process.py:285-289` |
+| Scenario | On Windows, the working directory is `D:\work` and the user passes `--data-home C:dir` (a drive-relative path). `Path("C:dir").is_absolute()` is false, so the code joins it: `D:\work / "C:dir"` is `C:dir` (a different drive replaces the base), and `normpath` keeps `C:dir`. `settings.data_home` is still relative, so its meaning depends on the per-drive current directory of `C:`, which is what STO-344 forbids. The same input from a working directory on `C:` resolves correctly. |
+| Evidence | `ntpath.normpath(str(PureWindowsPath("D:/work") / "C:dir"))` is `C:dir`, `is_absolute()` False; from `C:/work` it is `C:\work\dir`, True; `\rooted` from `D:/work` is `D:\rooted`, True (so the rooted-without-drive case of the plan is handled). No test covers a drive-relative argument. |
+| Suggested fix | After the join, use `os.path.abspath` (which on Windows resolves `C:dir` against that drive's working directory) when the result is still not absolute, or refuse it with `UsageError`; add a Windows-branch case (`C:dir` from a directory on the same drive at least, and the check `is_absolute()` on the result). |
+
+## R2-F4: the budget is per call, not per open
+
+| Field | Content |
+|---|---|
+| ID | R2-F4 |
+| Class | note |
+| Severity | minor |
+| Status | confirmed (reasoning) |
+| Requirement | STO-341 ("for up to 5 s in total") |
+| Where | `src/retrellysrag/storage/migrate.py:447` and `:460` (`open_for_write`: `inspect_database`, then `connect`, each with its own `_open_with_retry`); `sqlite.py:258` |
+| Scenario | After a crash, `inspect_database` needs retries for 4.9 s and succeeds; then `connect`'s `journal_mode = WAL` meets the error again and retries for a fresh 5 s. One write open can retry for about 10 s, plus the time of each attempt (deviation 5 already says the wall time can pass 5 s by the length of the last attempt). The kill test's 8 s bound would then fail on Windows. |
+| Evidence | Each call sets `started = _monotonic()` on entry; nothing carries the start across the two calls. |
+| Suggested fix | Acceptable as is if the coordinator reads "in total" per call; otherwise pass a shared deadline from `open_for_write` to both calls. Record the reading in the plan or spec 02 open point 10 (c) so the CI figure is judged against the right bound. |
+
+## R2-F5: STO-164's list of requeue paths
+
+| Field | Content |
+|---|---|
+| ID | R2-F5 |
+| Class | note |
+| Severity | minor |
+| Status | confirmed (reading) |
+| Requirement | STO-164 ("Whenever a job returns to `queued` with `control` set, by recovery (STO-166), preemption (STO-165) or release ..."); STO-341; deviation 1 of Task 7 |
+| Where | `src/retrellysrag/storage/jobs.py:636-721` |
+| Scenario | The open-failure requeue applies a pending `cancel` or `pause` in the same transaction. That is the only coherent behaviour (otherwise a `queued` job would carry a control no other path leaves), and it matches recovery's order exactly (cancel even at the limit; the limit beats a pause). But STO-164 enumerates the paths and does not name STO-341's requeue, so the behaviour rests on the implementer's reading. |
+| Evidence | Code and `test_open_failure_requeue_applies_pending_control__STO_341__STO_164` agree with `requeue_orphaned`'s rules line for line. |
+| Suggested fix | At milestone close, add "or the open-failure requeue (STO-341)" to STO-164's list (a wording change through spec review, no decision needed). |
+
+## R2-F6: `--hook` has no caller yet
+
+| Field | Content |
+|---|---|
+| ID | R2-F6 |
+| Class | note |
+| Severity | minor |
+| Status | confirmed (reading) |
+| Requirement | CFG-056 (the hook's data-home order, M1), STO-344 (a relative plugin option seen by the hook) |
+| Where | `plugin/bin/_data_home.py:84-125`; no hook script exists under `plugin/` |
+| Scenario | The helper's `--hook` mode is tested, but no hook invokes it, so CFG-056's relative-option clause is met only by the helper. When the hook is built (PLG-140 to PLG-193, CFG-056, M1), it must call `_data_home.py --hook` (or reuse the same rule) and not the launcher mode, which reads `RETRELLYSRAG_HOME`. |
+| Evidence | `grep -rn _data_home plugin` finds only the launcher, which calls it without `--hook`. |
+| Suggested fix | Nothing now; carry a line into the hook task's plan so its test runs the real hook with a relative `CLAUDE_PLUGIN_OPTION_DATA_HOME`. |
+
+---
+
+## Checked and found sound
+
+- **Retry classes (Task 7).** `is_reopen_retryable`: base code 10, or no code and the
+  message; on Windows `SQLITE_CANTOPEN` and `winerror` 32 and 33 only; busy, corrupt,
+  not-a-database, full, `winerror` 5, `FileNotFoundError` and POSIX `PermissionError` are not
+  retried, each with a test. The Windows branch runs on every system through `_WINDOWS`, and
+  the real-platform branch runs too; no skip.
+- **The give-up error.** `STO_DB_BUSY`, catalogue `retryable` and hint (the hint in
+  `storage/codes.py` already matches spec 02's table), `detail = {"reason": "open_failed"}`,
+  `__cause__` set, message built from `sqlite_errorname` or `WinError <n>` only, so no path or
+  text can reach it; one warning and one info line, kind and count only (STO-289). Tests
+  assert the message and the log line hold no separator.
+- **Half-open connections** are closed before the next attempt (spy test); the read-mode
+  settings do touch the file (`PRAGMA synchronous` and `cache_size` read the header: a probe on
+  a junk file raised `file is not a database` there), so the read `connect` retry is not empty.
+- **`requeue_after_open_failure`.** One lease-carrying, fence-checked write; `LeaseLost` with
+  no row changed (digest test); `crash_resumes + 1`; failure at the limit with `STO_DB_BUSY`,
+  the message cut to 300, `finished_at` and the run report listing the dead letter; the
+  dead-letter upsert matches `record_failure`'s STO-167 rules (resolved restarts at 1,
+  dismissed stays dismissed and counts); dead letter only for `document`, `work_item`,
+  `artifact`; `queued` clears the lease columns. Pending controls as recovery applies them.
+- **`wait_for`** raises an `AssertionError` naming what it waited for; the kill test uses it
+  with a 60 s timeout, kills the whole tree with `stop` in `finally`, uses a fresh corpus per
+  round, and records the retry count.
+- **Task 9 rules.** `~` and `~/` (and `~\` on Windows only) expand; `~user/...` does not;
+  absoluteness by the running system; the argument is joined once and normalised lexically;
+  a relative variable gives `CFG_ENV_INVALID` naming the variable only; a relative redirect
+  gives `CFG_KEY_IGNORED` with `data.home`, `user`, `invalid_value` and the default with source
+  `default`; an unparseable redirect still gives `None` (CFG-113); the notices reach callers
+  through `Engine` (`engine/facade.py:151`). The rooted-without-drive Windows case (`\dir`)
+  is relative in the source tests and resolves against the drive of the working directory
+  for an argument.
+- **The helper.** Standard library only; `--hook` reads `CLAUDE_PLUGIN_OPTION_DATA_HOME` and
+  never `RETRELLYSRAG_HOME`; standard output carries only the absolute path; the notice lines
+  go to standard error, which the launcher's `$(...)` does not capture; an unknown flag exits
+  2. The agreement test asserts `is_absolute()` too, so it cannot pass with both sides wrong.
+- **Test hygiene.** Absolute test paths come from `tmp_path`; TOML paths are literal strings;
+  the CFG-903 test no longer uses `/a` and `/e`; no skip in either new file; the unit's tests
+  pass on 3.13 locally (98 passed with `tests/config/test_process.py` and `tests/plugin`).
+
+## Audit (coordinator, 2026-12-01)
+
+| Finding | Outcome |
+|---|---|
+| R2-F1 | Confirmed (also R1-F1). Fix now by an implementer (fix batch FB-1), with a kill-then-read test; short re-review after |
+| R2-F2 | Confirmed regression against STO-271. FB-1 adds a budget parameter to the open (default STO-341's 5 s). Task 11, which rebuilds the query-log open, sets it to 0 on the query path and keeps 5 s for `migrate_query_log_at_start`; Task 11's dispatch names it. No query path exists before P4 |
+| R2-F3 | Confirmed by reading. Fix now in FB-1: a drive-relative Windows path is resolved against the drive's current directory (`os.path.abspath` semantics), in `config/process.py` and `plugin/bin/_data_home.py` alike |
+| R2-F4 | Note. FB-1 lets one `open_for_write` share a single budget if that is simple; otherwise accepted, since 10 s is still bounded |
+| R2-F5 | Agreed. STO-164's list of requeue paths names the open-failure requeue in the end-of-phase spec clarification |
+| R2-F6 | No action; the hook arrives in P6 |
