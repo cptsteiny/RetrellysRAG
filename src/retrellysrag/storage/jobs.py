@@ -633,6 +633,93 @@ class SqliteJobQueue:
             log.info("jobs recovered: corpus_uid=%s count=%d", self._uid, len(moved))
         return moved
 
+    def requeue_after_open_failure(
+        self,
+        lease: LeaseToken,
+        job_id: str,
+        *,
+        message: str,
+        subject_kind: str | None = None,
+        subject: str | None = None,
+    ) -> JobState:
+        """A running job whose unit stopped because its database could not be opened within
+        the budget of STO-341 (`STO_DB_BUSY` with `detail.reason = open_failed`): a failed
+        attempt, written by the runner at its next successful open.
+
+        One fenced write (STO-197): the job must be `running` under `lease`, else `LeaseLost`
+        and nothing changes. `crash_resumes` gains 1 (the one change to it besides recovery,
+        STO-166). When the subject is a document, work item or artifact it is first recorded
+        on the dead-letter list with step `open` and code `STO_DB_BUSY` (STO-167). Then, as in
+        recovery: a pending `cancel` cancels the job even at the crash limit; a job whose
+        `crash_resumes` reaches `data.worker.max_crash_resumes` fails with `STO_DB_BUSY` and
+        `message` and its run report (STO-168); a pending `pause` pauses it with its recorded
+        reason (STO-164); any other is `queued`. Returns the new state.
+        """
+        self._check_token(lease)
+        if (subject_kind is None) != (subject is None):
+            raise ValueError("subject_kind and subject are given together")
+        text = message[:MAX_MESSAGE_CHARS]
+        now = utc_now()
+        with self._store.write(name="job.open_failure", lease=lease, content=True) as txn:
+            control = self._running_control(txn, lease, job_id)
+            if subject_kind in ("document", "work_item", "artifact"):
+                # STO-167: the upsert of `record_failure`, in this transaction.
+                txn.execute(
+                    "INSERT INTO dead_letters (kind, subject, step, error_code, message,"
+                    " attempts, job_id, first_seen_at, last_seen_at, state)"
+                    " VALUES (?, ?, 'open', 'STO_DB_BUSY', ?, 1, ?, ?, ?, 'open')"
+                    " ON CONFLICT (kind, subject, step) DO UPDATE SET"
+                    " attempts = CASE WHEN state = 'resolved' THEN 1 ELSE attempts + 1 END,"
+                    " first_seen_at = CASE WHEN state = 'resolved' THEN excluded.first_seen_at"
+                    " ELSE first_seen_at END,"
+                    " state = CASE WHEN state = 'dismissed' THEN 'dismissed' ELSE 'open' END,"
+                    " error_code = excluded.error_code, message = excluded.message,"
+                    " job_id = excluded.job_id, last_seen_at = excluded.last_seen_at",
+                    (subject_kind, subject, text, job_id, now, now),
+                )
+            rows = txn.query(
+                "UPDATE jobs SET crash_resumes = crash_resumes + 1 WHERE job_id = ?"
+                " RETURNING crash_resumes",
+                (job_id,),
+            )
+            resumes = int(rows[0][0])
+            state: JobState
+            if control == "cancel":
+                self._cancel(txn, job_id, {})
+                state = "cancelled"
+            elif resumes >= self._max_crash_resumes:
+                txn.execute(
+                    "UPDATE jobs SET state = 'failed', finished_at = ?,"
+                    " error_code = 'STO_DB_BUSY', error_message = ?, control = 'none',"
+                    " pause_reason = NULL WHERE job_id = ?",
+                    (now, text, job_id),
+                )
+                self._write_report(txn, job_id, {})
+                state = "failed"
+            elif control == "pause":
+                txn.execute(
+                    "UPDATE jobs SET state = 'paused', control = 'none',"
+                    " pause_reason = COALESCE(pause_reason, ?), lease_holder = NULL,"
+                    " lease_generation = NULL WHERE job_id = ?",
+                    (USER_PAUSE_REASON, job_id),
+                )
+                state = "paused"
+            else:
+                txn.execute(
+                    "UPDATE jobs SET state = 'queued', lease_holder = NULL,"
+                    " lease_generation = NULL WHERE job_id = ?",
+                    (job_id,),
+                )
+                state = "queued"
+        log.info(
+            "job requeued after an open failure: corpus_uid=%s job_id=%s state=%s crash_resumes=%d",
+            self._uid,
+            job_id,
+            state,
+            resumes,
+        )
+        return state
+
     # --- control from any process ----------------------------------------------------------
 
     def set_control(self, job_id: str, control: Literal["pause", "cancel"]) -> JobRecord:

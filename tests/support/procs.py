@@ -10,11 +10,28 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import psutil
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def wait_for(
+    predicate: Callable[[], bool], *, timeout: float, what: str, interval: float = 0.1
+) -> None:
+    """Poll `predicate` every `interval` seconds until it is true (M1 P1 plan Task 7).
+
+    Raises `AssertionError` naming `what` when `timeout` seconds pass first. Tests that race
+    processes or threads use this, with a generous timeout, in place of a bare sleep.
+    """
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"timed out after {timeout} s waiting for {what}")
+        time.sleep(interval)
 
 
 def run_py(

@@ -4,6 +4,8 @@ The stdlib `sqlite3` module is imported only under `retrellysrag/storage/` (STO-
 
 * `check_sqlite` requires SQLite 3.43 with FTS5 and `RETURNING` (STO-002).
 * `connect` applies the settings table of spec 02 section 4 in one place (STO-050).
+* `connect` and `inspect_database` retry an open that fails with a disk I/O error, or on
+  Windows a sharing error, for up to 5 s, then raise `STO_DB_BUSY` (STO-341).
 * `write_txn`, `read_txn` and `nowait_write` follow STO-051, STO-052, STO-055 and STO-056.
 * Disk-full and corruption errors map to `STO_DISK_FULL` and `STO_DB_CORRUPT` (STO-288).
 
@@ -19,7 +21,7 @@ import random
 import sqlite3
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
@@ -27,7 +29,7 @@ from pathlib import Path
 from typing import Literal
 
 from retrellysrag.config.resolver import ConfigSnapshot
-from retrellysrag.model.errors import RagError, make_error
+from retrellysrag.model.errors import RagError, lookup, make_error
 from retrellysrag.security.files import private_file
 from retrellysrag.storage.oslock import long_path
 
@@ -52,13 +54,25 @@ CACHE_SIZE_KIB = -65536  # a negative value is a size in KiB: 64 MiB
 BUSY_RETRIES = 3
 BUSY_DELAY_RANGE_S = (0.05, 0.25)
 
+# STO-341 [CAL]: the first open after a crash retries a disk I/O or sharing error.
+REOPEN_BUDGET_S = 5.0
+REOPEN_DELAY_RANGE_S = (0.05, 0.2)
+
 _sleep = time.sleep
+_monotonic = time.monotonic
+_WINDOWS = sys.platform == "win32"
 
 _SQLITE_BUSY = 5
 _SQLITE_LOCKED = 6
+_SQLITE_IOERR = 10
 _SQLITE_CORRUPT = 11
 _SQLITE_FULL = 13
+_SQLITE_CANTOPEN = 14
 _SQLITE_NOTADB = 26
+
+# Windows `winerror` values of a file another process still holds (STO-341).
+_ERROR_SHARING_VIOLATION = 32
+_ERROR_LOCK_VIOLATION = 33
 
 _SYNCHRONOUS = {"NORMAL": "NORMAL", "FULL": "FULL"}
 
@@ -175,6 +189,99 @@ def translate(exc: BaseException, *, busy: bool = True) -> RagError | None:
     return None
 
 
+# --- reopen after a crash (STO-341) ----------------------------------------------------------
+
+
+def is_reopen_retryable(exc: BaseException) -> bool:
+    """True for an open error that a killed process can leave for a few seconds (STO-341).
+
+    A `sqlite3.Error` whose base result code is `SQLITE_IOERR`, or with no code a message that
+    says `disk I/O error`; on Windows also `SQLITE_CANTOPEN` and an `OSError` whose `winerror`
+    is a sharing or lock violation. Busy, corruption, not-a-database, disk full, a missing file
+    and, on POSIX, `SQLITE_CANTOPEN` (a missing directory) are not retried here.
+    """
+    if isinstance(exc, sqlite3.Error):
+        base = _base_code(exc)
+        if base == _SQLITE_IOERR:
+            return True
+        if base == _SQLITE_CANTOPEN:
+            return _WINDOWS
+        return base is None and "disk i/o error" in str(exc).lower()
+    if isinstance(exc, OSError):
+        winerror = getattr(exc, "winerror", None)
+        return _WINDOWS and winerror in (_ERROR_SHARING_VIOLATION, _ERROR_LOCK_VIOLATION)
+    return False
+
+
+_SQLITE_NAMES = {_SQLITE_IOERR: "SQLITE_IOERR", _SQLITE_CANTOPEN: "SQLITE_CANTOPEN"}
+
+
+def _io_error_name(exc: BaseException) -> str:
+    """The error's SQLite name or Windows error number, never its text (which may hold a
+    path)."""
+    if isinstance(exc, sqlite3.Error):
+        name = getattr(exc, "sqlite_errorname", None)
+        if isinstance(name, str) and name:
+            return name
+        base = _base_code(exc)
+        if base in _SQLITE_NAMES:
+            full = int(exc.sqlite_errorcode)
+            return _SQLITE_NAMES[base] if full == base else f"{_SQLITE_NAMES[base]} {full}"
+        return "disk I/O error"
+    return f"WinError {getattr(exc, 'winerror', None)}"
+
+
+def _open_failed(exc: BaseException, kind: str, retries: int) -> RagError:
+    """`STO_DB_BUSY` after the budget of STO-341: the catalogue's code, retryable flag and hint,
+    a message naming the I/O error, and `detail.reason = open_failed` so the worker can tell
+    it from an ordinary busy database. Logged once at warning (STO-289), with no path."""
+    name = _io_error_name(exc)
+    entry = lookup("STO_DB_BUSY")
+    message = (
+        f"The database could not be opened: {name}, still failing after "
+        f"{REOPEN_BUDGET_S:g} s. Retry; if it persists, run `retrellys doctor`."
+    )
+    log.warning(
+        "STO_DB_BUSY: database open failed after retries: kind=%s retries=%d error=%s",
+        kind,
+        retries,
+        name,
+    )
+    return RagError(entry.code, message, entry.retryable, entry.hint, {"reason": "open_failed"})
+
+
+def _open_with_retry[T](open_once: Callable[[], T], kind: str) -> T:
+    """Run `open_once` until it succeeds, retrying the errors of `is_reopen_retryable` with a
+    random delay in `REOPEN_DELAY_RANGE_S`. The next attempt is not started when it would
+    start more than `REOPEN_BUDGET_S` after the first; then `STO_DB_BUSY` is raised with the
+    last error as its cause. Any other error is raised at once, as it is."""
+    started = _monotonic()
+    retries = 0
+    while True:
+        try:
+            result = open_once()
+        except Exception as exc:
+            if not is_reopen_retryable(exc):
+                raise
+            delay = random.uniform(*REOPEN_DELAY_RANGE_S)
+            if _monotonic() + delay - started > REOPEN_BUDGET_S:
+                raise _open_failed(exc, kind, retries) from exc
+            _sleep(delay)
+            retries += 1
+            continue
+        if retries:
+            log.info("database opened after retries: kind=%s retries=%d", kind, retries)
+        return result
+
+
+def _translated(exc: BaseException) -> RagError | None:
+    """The storage error of an open's `exc` (STO-288), or None to raise it as it is. A
+    retryable open error stays as it is, so `_open_with_retry` sees it."""
+    if isinstance(exc, sqlite3.Error) and not is_reopen_retryable(exc):
+        return translate(exc)
+    return None
+
+
 # --- connections (STO-050) -------------------------------------------------------------------
 
 
@@ -220,24 +327,34 @@ def connect(
     A write connection creates the file when it is missing (through `private_file`). A read
     connection never creates it. Settings are read from `cfg` now and stay for the life of the
     connection (CFG-919).
+
+    The open (the file creation, the connection and the settings, whose `journal_mode = WAL`
+    is the first statement to touch the `-wal` and `-shm` files) is retried after a disk I/O
+    or Windows sharing error for up to `REOPEN_BUDGET_S`, then raises `STO_DB_BUSY` with
+    `detail.reason = open_failed` (STO-341). A half-opened connection is closed before the
+    next attempt.
     """
     check_sqlite()
     path = Path(path)
-    if mode == "write":
-        private_file(path)
-    elif not path.exists():
-        raise FileNotFoundError("database file does not exist")
     busy_ms = _busy_timeout_ms(kind, cfg)
-    conn = sqlite3.connect(long_path(path), timeout=busy_ms / 1000, isolation_level=None)
-    try:
-        _apply_settings(conn, kind, mode, cfg)
-    except BaseException as exc:
-        conn.close()
-        err = translate(exc) if isinstance(exc, sqlite3.Error) else None
-        if err is not None:
-            raise err from exc
-        raise
-    return conn
+
+    def open_once() -> sqlite3.Connection:
+        if mode == "write":
+            private_file(path)
+        elif not path.exists():
+            raise FileNotFoundError("database file does not exist")
+        conn = sqlite3.connect(long_path(path), timeout=busy_ms / 1000, isolation_level=None)
+        try:
+            _apply_settings(conn, kind, mode, cfg)
+        except BaseException as exc:
+            conn.close()
+            err = _translated(exc)
+            if err is not None:
+                raise err from exc
+            raise
+        return conn
+
+    return _open_with_retry(open_once, kind)
 
 
 @dataclass(frozen=True)
@@ -256,24 +373,39 @@ def inspect_database(path: Path) -> DbState:
     Nothing is written and the journal mode is not changed, so a foreign file stays as it was
     (STO-250). A missing or zero-length file is empty. A file that is not a database raises
     `STO_DB_CORRUPT` (STO-288).
+
+    It is the first open of a database on every write-open path, so it retries as `connect`
+    does (STO-341). The log names the kind from the file name (`corpus.db`, `registry.db`,
+    `queries.db`), never the path.
     """
     path = Path(path)
     if not path.exists() or path.stat().st_size == 0:
         return DbState(False, 0, 0, False)
-    conn = sqlite3.connect(long_path(path), isolation_level=None)
-    try:
-        conn.execute("PRAGMA query_only = ON")
-        app_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
-        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        tables = int(conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0])
-    except sqlite3.Error as exc:
-        err = translate(exc)
-        if err is not None:
-            raise err from exc
-        raise
-    finally:
-        conn.close()
-    return DbState(True, app_id, version, tables > 0)
+
+    def open_once() -> DbState:
+        conn = sqlite3.connect(long_path(path), isolation_level=None)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            app_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            tables = int(conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0])
+        except sqlite3.Error as exc:
+            err = _translated(exc)
+            if err is not None:
+                raise err from exc
+            raise
+        finally:
+            conn.close()
+        return DbState(True, app_id, version, tables > 0)
+
+    return _open_with_retry(open_once, _KIND_BY_NAME.get(path.name, "database"))
+
+
+_KIND_BY_NAME: Mapping[str, str] = {
+    "corpus.db": "corpus",
+    "registry.db": "registry",
+    "queries.db": "querylog",
+}
 
 
 # --- transactions (STO-051, STO-052, STO-055, STO-056) -----------------------------------------
