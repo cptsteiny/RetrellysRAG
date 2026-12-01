@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from retrellysrag.storage.copy import CopyOptions, CopyResult, copy_consistent
     from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore
+    from retrellysrag.storage.embeddings import SqliteVectorIndex
     from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
     from retrellysrag.storage.keyword import SqliteKeywordIndex
     from retrellysrag.storage.lease import WorkerLease as DefaultWorkerLease
@@ -61,12 +62,12 @@ PROTOCOLS = (
     "Maintenance",
     "Migrator",
     "KeywordIndex",  # M1 P1 Task 16: default `SqliteKeywordIndex`
+    "VectorIndex",  # M1 P1 Task 17: default `SqliteVectorIndex` (Task 18 adds the file methods)
 )
 
 # The index protocols of M1 and the values they take and return (spec 02 section 18). Tasks 16
-# and 17 move each protocol into `PROTOCOLS` when its default and contract suite arrive.
+# and 17 moved each protocol into `PROTOCOLS` when its default and contract suite arrived.
 INDEX_NAMES = (
-    "VectorIndex",
     "KeywordTable",
     "KeywordFields",
     "KeywordFilters",
@@ -86,6 +87,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "SqliteRegistry": ("registry", "SqliteRegistry"),
     "SqliteCorpusStore": ("corpus", "SqliteCorpusStore"),
     "SqliteKeywordIndex": ("keyword", "SqliteKeywordIndex"),
+    "SqliteVectorIndex": ("embeddings", "SqliteVectorIndex"),
     "DirOriginalsStore": ("originals", "DirOriginalsStore"),
     "SqliteJobQueue": ("jobs", "SqliteJobQueue"),
     "DefaultWorkerLease": ("lease", "WorkerLease"),
@@ -139,6 +141,7 @@ __all__ = [
     "SqliteJobQueue",
     "SqliteKeywordIndex",
     "SqliteRegistry",
+    "SqliteVectorIndex",
     "copy_consistent",
     "raise_open_file_limit",
 ]
@@ -170,6 +173,8 @@ def _load(module: str) -> ModuleType:
         from retrellysrag.storage import slots as loaded
     elif module == "keyword":
         from retrellysrag.storage import keyword as loaded
+    elif module == "embeddings":
+        from retrellysrag.storage import embeddings as loaded
     else:  # pragma: no cover - `_EXPORTS` names only the modules above
         raise AssertionError(module)
     return loaded

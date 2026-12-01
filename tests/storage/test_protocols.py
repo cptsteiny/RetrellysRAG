@@ -22,6 +22,7 @@ import retrellysrag
 import retrellysrag.storage as storage
 from retrellysrag.storage import protocols
 from retrellysrag.storage.corpus import SqliteCorpusStore, WriteTxn, set_lease_verifier
+from retrellysrag.storage.embeddings import SqliteVectorIndex
 from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
 from retrellysrag.storage.keyword import SqliteKeywordIndex
 from retrellysrag.storage.lease import WorkerLease as LeaseImpl
@@ -36,6 +37,7 @@ from tests.storage.contracts.maintenance_contract import MaintenanceContract
 from tests.storage.contracts.migrator_contract import MigratorContract
 from tests.storage.contracts.originals_store_contract import OriginalsStoreContract
 from tests.storage.contracts.registry_contract import RegistryContract
+from tests.storage.contracts.vector_index_contract import VectorIndexContract
 from tests.storage.contracts.worker_lease_contract import WorkerLeaseContract
 from tests.storage.test_keyword import seed_version
 from tests.support.maint_fixtures import Token, make_env
@@ -54,7 +56,26 @@ PROTOCOL_NAMES = (
     "Maintenance",
     "Migrator",
     "KeywordIndex",
+    "VectorIndex",
 )
+
+# Methods a default does not have yet, with the task that adds them. The defaults test checks
+# every other method of the protocol and that these are still absent, so the task that adds them
+# must also empty its entry, which restores the full `isinstance` check.
+PENDING_METHODS: dict[str, frozenset[str]] = {
+    # M1 P1 Task 18 adds the vector-file methods to `SqliteVectorIndex`.
+    "VectorIndex": frozenset(
+        {
+            "publish",
+            "tombstone",
+            "search_dense",
+            "rebuild",
+            "delete_space",
+            "tombstone_stale",
+            "sweep_leftovers",
+        }
+    ),
+}
 
 
 # --- the default implementations pass every contract suite (MST-040) ---------------------------
@@ -190,6 +211,45 @@ class TestKeywordIndexDefault(KeywordIndexContract):
         return factory
 
 
+class TestVectorIndexDefault(VectorIndexContract):
+    @pytest.fixture
+    def _env(self, data_home: Path, db_dtype: str):  # type: ignore[no-untyped-def]
+        _, cfg, record, store = make_env(data_home)
+        cfg.write_user("data.vectors.db_dtype", db_dtype, actor="test")
+        yield cfg, record, store
+        store.close()
+
+    @pytest.fixture
+    def _store(self, _env) -> SqliteCorpusStore:  # type: ignore[no-untyped-def]
+        return _env[2]
+
+    @pytest.fixture
+    def vector_index(self, _env) -> SqliteVectorIndex:  # type: ignore[no-untyped-def]
+        cfg, record, store = _env
+        return SqliteVectorIndex(store, cfg, record.path)
+
+    @pytest.fixture
+    def writer(self, _store: SqliteCorpusStore):  # type: ignore[no-untyped-def]
+        @contextmanager
+        def factory() -> Iterator[WriteTxn]:
+            with _store.write(name="contract") as txn:
+                yield txn
+                _store.bump_epoch(txn, "embeddings")
+
+        return factory
+
+    @pytest.fixture
+    def reader(self, _store: SqliteCorpusStore):  # type: ignore[no-untyped-def]
+        return _store.read
+
+    @pytest.fixture
+    def seed(self, _store: SqliteCorpusStore):  # type: ignore[no-untyped-def]
+        def factory(n: int) -> list[int]:
+            return seed_version(_store, [f"chunk {i}" for i in range(n)])[1]
+
+        return factory
+
+
 def test_storage_defaults_satisfy_protocols__MST_040(data_home: Path) -> None:
     registry, cfg, record, store = make_env(data_home)
     try:
@@ -202,13 +262,24 @@ def test_storage_defaults_satisfy_protocols__MST_040(data_home: Path) -> None:
             "Maintenance": MaintenanceImpl(registry, cfg),
             "Migrator": MigratorImpl("corpus"),
             "KeywordIndex": SqliteKeywordIndex(),
+            "VectorIndex": SqliteVectorIndex(store, cfg, record.path),
         }
         assert set(defaults) == set(PROTOCOL_NAMES)
+        assert set(PENDING_METHODS) <= set(PROTOCOL_NAMES)
         for name, instance in defaults.items():
             protocol = getattr(storage, name)
             assert getattr(protocols, name) is protocol
-            assert isinstance(instance, protocol), name
             assert not isinstance(object(), protocol), name  # the check is not vacuous
+            pending = PENDING_METHODS.get(name, frozenset())
+            if not pending:
+                assert isinstance(instance, protocol), name
+                continue
+            methods = {method for method, _ in _public_methods(protocol)}
+            assert pending < methods, name
+            for method in sorted(methods - pending):
+                assert callable(getattr(instance, method, None)), f"{name}.{method}"
+            # a pending method that now exists must leave the list (Task 18 empties it)
+            assert not [m for m in pending if hasattr(instance, m)], name
     finally:
         store.close()
         set_lease_verifier(None)
@@ -368,8 +439,8 @@ def test_index_protocols_exported_and_runtime_checkable__STO_320() -> None:
         assert protocol.__module__ == "retrellysrag.storage.protocols"
         assert getattr(protocol, "_is_runtime_protocol", False), f"{name} is not runtime_checkable"
         assert not isinstance(object(), protocol), name
-        # KeywordIndex has its default and contract suite (Task 16); VectorIndex not yet (17)
-        assert (name in storage.PROTOCOLS) is (name == "KeywordIndex"), name
+        # each has its default and contract suite (Tasks 16 and 17)
+        assert name in storage.PROTOCOLS, name
     for name in (*INDEX_VALUE_TYPES, "KeywordTable"):
         assert name in storage.__all__, name
         assert getattr(storage, name) is getattr(protocols, name), name
@@ -522,6 +593,7 @@ def test_importing_storage_is_cheap_and_cycle_free__MST_040() -> None:
         "limits",
         "codes",
         "keyword",
+        "embeddings",
     ):
         first = subprocess.run(
             [sys.executable, "-c", f"import retrellysrag.storage.{module}"],

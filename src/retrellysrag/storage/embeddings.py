@@ -1,0 +1,378 @@
+"""Embeddings in SQLite: spaces, vectors, orphans, reuse by index-text hash and coverage (spec 02
+section 7, STO-100 to STO-109; M1 P1 Task 17). Task 18 adds the vector-file methods.
+
+`SqliteVectorIndex` is the default `VectorIndex`. Every method of this part runs inside a
+transaction its caller opened and passes in; none opens, commits or raises the epoch.
+`embeddings` and `embedding_spaces` are visible tables (STO-151), so the caller raises it with its
+own reason: `embeddings` for an embed batch (STO-104), the caller's reason for an `orphan` inside
+propagation, and `space` for the `ensure_space` that creates the first space (STO-101, SR-19).
+A caller that forgets is rolled back by the store's guard.
+
+A vector crosses the protocol as little-endian float32 `bytes` of `dim` values (STO-320, MST-041),
+in both directions, whatever `embedding_spaces.db_dtype` stores. NumPy is used inside this module
+only and never returned.
+
+Errors: a vector of the wrong length, an unknown space, a `dim` that differs from the space's and
+a `copy_vector` whose source row is gone raise `ValueError`; a second fingerprint while a space is
+`active` raises `RuntimeError` (a second space is M3's `build_beside`). Each is a programming or
+input error the caller's transaction rolls back on; none is retryable. A vector with a non-finite
+value or a zero norm is not an error: it is skipped and its index id appended to `rejected`, so
+the embed job records it failed (STO-100, STO-167).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Sequence
+from pathlib import Path
+
+import numpy as np
+
+from retrellysrag.config.service import ConfigService
+from retrellysrag.model.timefmt import utc_now
+from retrellysrag.storage.artifacts import INDEX_ID_BASE
+from retrellysrag.storage.corpus import ReadTxn, SqliteCorpusStore, WriteTxn
+from retrellysrag.storage.protocols import Coverage, SpaceRecord, StoredVector, VectorRow
+
+__all__ = ["INDEXABLE_ARTIFACT_KINDS", "SqliteVectorIndex"]
+
+INDEXABLE_ARTIFACT_KINDS = ("table_summary", "figure_description")
+"""Artifact kinds that get an index entry and a vector (TIR-029); later milestones add kinds."""
+
+_NUMPY_DTYPE: dict[str, str] = {"float16": "<f2", "float32": "<f4"}
+_F32 = "<f4"
+_ID_BATCH = 500  # ids per `IN (...)` list, well under SQLite's variable limit
+
+_SPACE_COLUMNS = (
+    "model_fingerprint, state, dim, db_dtype, fingerprint_json, file_name, file_generation,"
+    " created_at, retired_at"
+)
+_KINDS_SQL = ", ".join(f"'{kind}'" for kind in INDEXABLE_ARTIFACT_KINDS)
+# Indexable artifacts (STO-108): `valid` and of an indexed kind.
+_ARTIFACTS_SQL = f"a.status = 'valid' AND a.kind IN ({_KINDS_SQL})"
+# A non-orphan row of the space for an index id, found by the unique index (STO-105). No
+# statement here names `vector` unless it returns it.
+_HAS_VECTOR_SQL = (
+    "EXISTS (SELECT 1 FROM embeddings AS e WHERE e.model_fingerprint = ?"
+    " AND e.chunk_seq = {id} AND e.orphaned_at IS NULL)"
+)
+
+
+def _batches(ids: Iterable[int]) -> Iterator[list[int]]:
+    batch: list[int] = []
+    for index_id in ids:
+        batch.append(int(index_id))
+        if len(batch) == _ID_BATCH:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
+def _placeholders(n: int) -> str:
+    return ", ".join("?" * n)
+
+
+def _space_record(row: tuple) -> SpaceRecord:
+    return SpaceRecord(
+        model_fingerprint=str(row[0]),
+        state=row[1],
+        dim=int(row[2]),
+        db_dtype=row[3],
+        fingerprint_json=str(row[4]),
+        file_name=None if row[5] is None else str(row[5]),
+        file_generation=int(row[6]),
+        created_at=str(row[7]),
+        retired_at=None if row[8] is None else str(row[8]),
+    )
+
+
+def _to_float32_bytes(stored: bytes, db_dtype: str) -> bytes:
+    """Stored values as little-endian float32 bytes (STO-106): `float32(stored value)`."""
+    if db_dtype == "float32":
+        return bytes(stored)
+    return np.frombuffer(stored, dtype=_NUMPY_DTYPE[db_dtype]).astype(_F32).tobytes()
+
+
+def _normalized(vector: bytes, db_dtype: str) -> bytes | None:
+    """L2-normalize in float32, then cast to `db_dtype` (STO-100, D-051). `None` for a vector
+    with a non-finite value or a zero norm, before or after the cast.
+
+    The values are first divided by their largest magnitude (in float32) so that the squares
+    neither overflow nor underflow; the result is the same unit vector."""
+    values = np.frombuffer(vector, dtype=_F32)
+    if not np.all(np.isfinite(values)):
+        return None
+    scale = np.max(np.abs(values)) if values.size else np.float32(0)
+    if scale == 0:
+        return None
+    scaled = values / scale
+    norm = np.sqrt(np.dot(scaled, scaled), dtype=np.float32)
+    if not np.isfinite(norm) or norm == 0:
+        return None
+    unit = (scaled / norm).astype(_F32)
+    cast_values = unit.astype(_NUMPY_DTYPE[db_dtype])
+    if not np.all(np.isfinite(cast_values)) or not np.any(cast_values):
+        return None
+    return cast_values.tobytes()
+
+
+class SqliteVectorIndex:
+    """The default `VectorIndex`, SQLite part (spec 02 section 7). Task 18 adds the files."""
+
+    def __init__(self, store: SqliteCorpusStore, cfg: ConfigService, corpus_dir: Path) -> None:
+        self._store = store
+        self._cfg = cfg
+        self._corpus_dir = corpus_dir  # `vectors/` lives here (Task 18)
+
+    # --- spaces (STO-101) ------------------------------------------------------------------
+
+    def _space(self, txn: ReadTxn, fingerprint: str) -> SpaceRecord | None:
+        rows = txn.query(
+            f"SELECT {_SPACE_COLUMNS} FROM embedding_spaces WHERE model_fingerprint = ?",
+            (fingerprint,),
+        )
+        return _space_record(rows[0]) if rows else None
+
+    def _required_space(self, txn: ReadTxn, fingerprint: str) -> SpaceRecord:
+        space = self._space(txn, fingerprint)
+        if space is None:
+            raise ValueError("no embedding space has this fingerprint")
+        return space
+
+    def ensure_space(
+        self, txn: WriteTxn, fingerprint: str, dim: int, fingerprint_json: str
+    ) -> SpaceRecord:
+        """The space of `fingerprint`, created `active` if the corpus has none (STO-101).
+
+        The new space takes `db_dtype` from `data.vectors.db_dtype` and keeps it for life. The
+        caller raises the epoch with reason `space` in the transaction that creates it."""
+        if dim <= 0:
+            raise ValueError("dim must be positive")
+        existing = self._space(txn, fingerprint)
+        if existing is not None:
+            if existing.dim != dim:
+                raise ValueError(f"the space has dim {existing.dim}, not {dim}")
+            return existing
+        active = txn.query("SELECT 1 FROM embedding_spaces WHERE state = 'active' LIMIT 1")
+        if active:
+            raise RuntimeError(
+                "another embedding space is active; a second space is `build_beside` (M3)"
+            )
+        db_dtype = str(self._cfg.snapshot().get("data.vectors.db_dtype"))
+        if db_dtype not in _NUMPY_DTYPE:
+            raise ValueError("data.vectors.db_dtype is float16 or float32")
+        txn.execute(
+            "INSERT INTO embedding_spaces (model_fingerprint, state, dim, db_dtype,"
+            " fingerprint_json, file_name, file_generation, created_at, retired_at)"
+            " VALUES (?, 'active', ?, ?, ?, NULL, 0, ?, NULL)",
+            (fingerprint, dim, db_dtype, fingerprint_json, utc_now()),
+        )
+        return self._required_space(txn, fingerprint)
+
+    # --- vectors (STO-100, STO-102, STO-109) -------------------------------------------------
+
+    def _insert(
+        self,
+        txn: WriteTxn,
+        fingerprint: str,
+        index_id: int,
+        stored: bytes,
+        index_text_sha256: str,
+        truncated: bool,
+    ) -> int:
+        """Replace whatever row the space holds for `index_id`, orphan or not, with a new row
+        and a new `embedding_id` (STO-109). An orphan is never revived (STO-120)."""
+        txn.execute(
+            "DELETE FROM embeddings WHERE model_fingerprint = ? AND chunk_seq = ?",
+            (fingerprint, index_id),
+        )
+        rows = txn.query(
+            "INSERT INTO embeddings (model_fingerprint, chunk_seq, vector, index_text_sha256,"
+            " truncated, embedded_at, orphaned_at) VALUES (?, ?, ?, ?, ?, ?, NULL)"
+            " RETURNING embedding_id",
+            (fingerprint, index_id, stored, index_text_sha256, int(truncated), utc_now()),
+        )
+        return int(rows[0][0])
+
+    def add(
+        self,
+        txn: WriteTxn,
+        fingerprint: str,
+        rows: Sequence[VectorRow],
+        *,
+        rejected: list[int] | None = None,
+    ) -> list[int]:
+        """Store `rows` in the space; return the `embedding_id`s of the stored rows, in order.
+
+        Every length is checked before anything is written (`ValueError` naming the index id). A
+        vector with a non-finite value or a zero norm is not stored and its index id is appended
+        to `rejected` when given (STO-100)."""
+        space = self._required_space(txn, fingerprint)
+        size = 4 * space.dim
+        for vector_row in rows:
+            if len(vector_row.vector) != size:
+                raise ValueError(
+                    f"index id {vector_row.index_id}: the vector has {len(vector_row.vector)}"
+                    f" bytes, not {size} ({space.dim} float32 values)"
+                )
+        ids: list[int] = []
+        for vector_row in rows:
+            stored = _normalized(vector_row.vector, space.db_dtype)
+            if stored is None:
+                if rejected is not None:
+                    rejected.append(int(vector_row.index_id))
+                continue
+            ids.append(
+                self._insert(
+                    txn,
+                    fingerprint,
+                    int(vector_row.index_id),
+                    stored,
+                    vector_row.index_text_sha256,
+                    vector_row.truncated,
+                )
+            )
+        return ids
+
+    def find_vector(
+        self, txn: ReadTxn, fingerprint: str, index_text_sha256: str
+    ) -> StoredVector | None:
+        """A row of the space with this index-text hash, an orphan included (STO-102); a
+        non-orphan row, and then the newest, is preferred."""
+        space = self._space(txn, fingerprint)
+        if space is None:
+            return None
+        rows = txn.query(
+            "SELECT embedding_id, chunk_seq, vector, index_text_sha256, orphaned_at"
+            " FROM embeddings WHERE model_fingerprint = ? AND index_text_sha256 = ?"
+            " ORDER BY orphaned_at IS NOT NULL, embedding_id DESC LIMIT 1",
+            (fingerprint, index_text_sha256),
+        )
+        if not rows:
+            return None
+        embedding_id, index_id, vector, text_sha, orphaned_at = rows[0]
+        return StoredVector(
+            embedding_id=int(embedding_id),
+            index_id=int(index_id),
+            vector=_to_float32_bytes(vector, space.db_dtype),
+            index_text_sha256=str(text_sha),
+            orphaned=orphaned_at is not None,
+        )
+
+    def copy_vector(self, txn: WriteTxn, stored: StoredVector, index_id: int) -> int:
+        """Insert a row for `index_id` with the stored bytes, hash and truncation of the row
+        `stored` names, in its space (STO-102); returns the new `embedding_id`.
+
+        The source row is read first, so copying a chunk's own orphan back to it replaces the
+        orphan (STO-109). `ValueError` when the source row no longer exists."""
+        rows = txn.query(
+            "SELECT model_fingerprint, vector, index_text_sha256, truncated FROM embeddings"
+            " WHERE embedding_id = ?",
+            (stored.embedding_id,),
+        )
+        if not rows:
+            raise ValueError(f"embedding {stored.embedding_id} no longer exists")
+        fingerprint, vector, text_sha, truncated = rows[0]
+        return self._insert(
+            txn, str(fingerprint), int(index_id), bytes(vector), str(text_sha), bool(truncated)
+        )
+
+    def get_vectors(
+        self, txn: ReadTxn, fingerprint: str, index_ids: Iterable[int]
+    ) -> dict[int, bytes]:
+        """The non-orphan vectors of the space as little-endian float32 bytes (STO-106). An id
+        with no such row is absent; nothing is computed for it."""
+        space = self._space(txn, fingerprint)
+        if space is None:
+            return {}
+        found: dict[int, bytes] = {}
+        for batch in _batches(index_ids):
+            rows = txn.query(
+                "SELECT chunk_seq, vector FROM embeddings WHERE model_fingerprint = ?"
+                f" AND chunk_seq IN ({_placeholders(len(batch))}) AND orphaned_at IS NULL",
+                (fingerprint, *batch),
+            )
+            for index_id, vector in rows:
+                found[int(index_id)] = _to_float32_bytes(vector, space.db_dtype)
+        return found
+
+    # --- orphans (STO-103) -----------------------------------------------------------------
+
+    def orphan(self, txn: WriteTxn, index_ids: Iterable[int]) -> int:
+        """Set `orphaned_at` on the rows of every space for these ids; return how many rows
+        changed (rows already orphaned are left as they are)."""
+        ids = [int(i) for i in index_ids]
+        if not ids:
+            return 0
+        now = utc_now()
+        spaces = [str(r[0]) for r in txn.query("SELECT model_fingerprint FROM embedding_spaces")]
+        changed = 0
+        for fingerprint in spaces:
+            for batch in _batches(ids):
+                changed += txn.execute(
+                    "UPDATE embeddings SET orphaned_at = ? WHERE model_fingerprint = ?"
+                    f" AND chunk_seq IN ({_placeholders(len(batch))}) AND orphaned_at IS NULL",
+                    (now, fingerprint, *batch),
+                )
+        return changed
+
+    # --- wanting and coverage (STO-105, STO-108) ---------------------------------------------
+
+    def wanting(self, txn: ReadTxn, fingerprint: str, *, limit: int) -> list[int]:
+        """Index ids wanting a vector in the space, lowest first: indexed chunks, then
+        indexable artifacts, with no non-orphan row. Reads no `vector`."""
+        if limit <= 0:
+            return []
+        chunk_has = _HAS_VECTOR_SQL.format(id="c.chunk_seq")
+        ids = [
+            int(r[0])
+            for r in txn.query(
+                f"SELECT c.chunk_seq FROM chunks AS c WHERE c.indexed = 1 AND NOT {chunk_has}"
+                " ORDER BY c.chunk_seq LIMIT ?",
+                (fingerprint, limit),
+            )
+        ]
+        if len(ids) < limit:
+            artifact_has = _HAS_VECTOR_SQL.format(id="? + a.artifact_seq")
+            ids += [
+                int(r[0])
+                for r in txn.query(
+                    f"SELECT ? + a.artifact_seq FROM derived_artifacts AS a WHERE {_ARTIFACTS_SQL}"
+                    f" AND NOT {artifact_has} ORDER BY a.artifact_seq LIMIT ?",
+                    (INDEX_ID_BASE, fingerprint, INDEX_ID_BASE, limit - len(ids)),
+                )
+            ]
+        return ids
+
+    def coverage(self, txn: ReadTxn, fingerprint: str) -> Coverage:
+        """What STO-105 reports, in the caller's snapshot. Until Task 18's file exists every
+        non-orphan row is delta (STO-120). `share` is the chunks' share; artifacts are counted
+        apart (STO-108). Reads no `vector`."""
+        chunk_has = _HAS_VECTOR_SQL.format(id="c.chunk_seq")
+        indexed, with_vector = txn.query(
+            f"SELECT count(*), COALESCE(SUM({chunk_has}), 0) FROM chunks AS c WHERE c.indexed = 1",
+            (fingerprint,),
+        )[0]
+        artifact_has = _HAS_VECTOR_SQL.format(id="? + a.artifact_seq")
+        artifacts, artifacts_with_vector = txn.query(
+            f"SELECT count(*), COALESCE(SUM({artifact_has}), 0) FROM derived_artifacts AS a"
+            f" WHERE {_ARTIFACTS_SQL}",
+            (fingerprint, INDEX_ID_BASE),
+        )[0]
+        live, truncated = txn.query(
+            "SELECT count(*), COALESCE(SUM(truncated), 0) FROM embeddings"
+            " WHERE model_fingerprint = ? AND orphaned_at IS NULL",
+            (fingerprint,),
+        )[0]
+        indexed, with_vector = int(indexed), int(with_vector)
+        return Coverage(
+            indexed=indexed,
+            with_vector=with_vector,
+            file_rows=0,
+            file_live_rows=0,
+            delta_rows=int(live),
+            truncated=int(truncated),
+            share=float(with_vector / indexed) if indexed else 0.0,
+            artifacts_indexed=int(artifacts),
+            artifacts_with_vector=int(artifacts_with_vector),
+        )
