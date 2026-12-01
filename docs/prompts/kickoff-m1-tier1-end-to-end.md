@@ -253,10 +253,10 @@ rule; it is done apart from Task 1's re-review.
 | 5 Record types, protocols, P1 keys | 1 | done, 1a73a9e (report `m1-p1-task-05.md`); deviation: M0 key tests and RDM-101's planted keys updated for the M1 keys (planted keys now M2 or later) |
 | 7 STO-341 reopen after a crash | 1 | done, 52abf5e (report `m1-p1-task-07.md`). For Task 10: the worker detects `STO_DB_BUSY` with `detail.reason = open_failed` and calls `requeue_after_open_failure` at its next open. For Task 11: every open, the query log's included, now retries up to 5 s on an I/O error |
 | 9 STO-344 relative data home | 1 | done, 6d4bbd8 (report `m1-p1-task-09.md`); deviation: CFG-903's test uses absolute temporary paths (Windows) |
-| 13 Document records | 2 | not started |
-| 14 Texts, chunks, placements, tables | 2 | not started |
-| 15 Derived artifacts | 2 | not started |
-| 16 Keyword index | 2 | not started |
+| 13 Document records | 2 | queued (starts when a slot frees) |
+| 14 Texts, chunks, placements, tables | 2 | running |
+| 15 Derived artifacts | 2 | running |
+| 16 Keyword index | 2 | running (Opus high) |
 | 6 Corpus configuration layer | 3 | not started |
 | 8 STO-342 lease after a stalled holder; OS-lock retry | 3 | not started |
 | 12 STO-032 pending-approval rules | 3 | not started |
@@ -280,8 +280,8 @@ rule; it is done apart from Task 1's re-review.
 | Re-review of the plan fixes | `plan-reviewer`, Opus high | 1 must-fix, 9 should-fix, 4 notes; all fixed (`m1-p1-plan-review-2.md`) |
 | Spec review of Task 1 | `spec-reviewer`, Opus high | 10 must-fix, 16 should-fix, 4 notes; all applied (`m1-p1-spec-clarifications-review.md`) |
 | Re-review of Task 1's spec fixes | `spec-reviewer`, Opus high | SR-1 to SR-30 resolved; 1 must-fix, 11 should-fix, 7 notes; all applied (same file, "Re-review") |
-| R1 Schema and interfaces (4, 5) | Opus high | running (`docs/plans/reviews/m1-p1-r1-schema-interfaces.md`) |
-| R2 Open and path follow-ups (7, 9) | Opus high | running (`docs/plans/reviews/m1-p1-r2-open-path.md`) |
+| R1 Schema and interfaces (4, 5) | Opus high | 0 must-fix, 3 should-fix, 6 notes; F1 and F2 in fix batch FB-1, F3 fixed (9fda99e), F4/F8/F9 passed to tasks, F5/F6/F7 deferred (`m1-p1-r1-schema-interfaces.md`, Audit) |
+| R2 Open and path follow-ups (7, 9) | Opus high | 1 must-fix, 2 should-fix, 3 notes; F1, F3 and F2's budget parameter in FB-1 (running), F2's query-log part to Task 11, F5 deferred (`m1-p1-r2-open-path.md`, Audit) |
 | R3 Records and corpus layer (13, 14, 15, 6) | Opus high | not started |
 | R4 Keyword index (16) | Opus high | not started |
 | R5 Lease and approvals (8, 12) | Opus high | not started |
@@ -298,3 +298,9 @@ rule; it is done apart from Task 1's re-review.
 |---|---|
 | PR-25: spec 16 RDM-102 names "the M0 parts of PLG-912", whose row is not marked `parts` | Deferred to the next spec 16 change; no effect on M1 |
 | CI red since fadc349: the reviewed spec 02 added `STO_KEYWORD_REBUILDING` and reworded the `STO_DB_BUSY` hint, but the catalogue lagged (STO-287 test) | Fixed, 42b8f47 (brings forward Task 16's `codes.py` line) |
+| R1-F5: DAT-165 and the trigger freeze `input_fingerprint` for an artifact regenerated in place (M6) | Deferred to the end of P1; settle before P7 freezes `0002_m1.sql` |
+| R1-F6: a registry in a read-only directory fails at start with a raw error (M0 behaviour; choice 4's directory clause) | Deferred to the end of P1 |
+| R1-F4 (part): harden `derived_artifacts_fixed` and `origin_records_keep` against `INSERT OR REPLACE` | Deferred to the end of P1 (Tasks 13 and 15 told to avoid REPLACE) |
+| R1-F7, R2-F5: spec 02 section 18 (no `KeywordIndex.rebuild`, `compact` is `rebuild(compact=True)`) and STO-164 (open-failure requeue) wording | End-of-P1 spec clarification |
+| R1-F8: batch and size keys accept 0 | Tasks 18 and 21 clamp to at least 1 (tell them at dispatch) |
+| R2-F2: the query-log open's budget 0 on the query path | Task 11 (tell it at dispatch); FB-1 adds the parameter |
