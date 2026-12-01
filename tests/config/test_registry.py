@@ -5,6 +5,7 @@ from datetime import date
 
 import pytest
 
+from retrellysrag.config.keys_m1 import M1_SPECS
 from retrellysrag.config.registry import (
     CONFLICT_TYPES,
     ROLES,
@@ -17,6 +18,7 @@ from retrellysrag.config.registry import (
 from retrellysrag.model.errors import RagError
 from tests.support.spec_tables import (
     CONFIG_SPEC,
+    SPECS,
     STORAGE_SPEC,
     code_names,
     master_conflict_types,
@@ -47,6 +49,10 @@ M0_KEYS = {
     "data.check.sample_pct",
     "data.querylog.busy_timeout_ms",
 }
+
+# The keys registered so far: M0's and those M1 P1 adds (`keys_m1`, spec 12 section 13).
+REGISTERED_KEYS = M0_KEYS | {s.key for s in M1_SPECS}
+DATA_SPEC = SPECS / "01-data-model-and-provenance.md"
 
 
 def _code(exc: pytest.ExceptionInfo[RagError]) -> str:
@@ -103,8 +109,15 @@ def _parse_default(token: str) -> tuple[str, bool]:
 
 def _spec_12_rows() -> dict[str, dict[str, object]]:
     rows: dict[str, dict[str, object]] = {}
-    for cells in table_rows(section_lines(CONFIG_SPEC, "### 5.1 ")):
-        keys = _expand_keys(cells[0])
+    lines = [
+        line
+        for heading in ("### 5.1 ", "### 5.2 ", "### 5.3 ")
+        for line in section_lines(CONFIG_SPEC, heading)
+    ]
+    for cells in table_rows(lines):
+        if not cells[0].startswith("`"):
+            continue  # the header rows of 5.2 and 5.3
+        keys = _expand_keys(cells[0].split(" (")[0])
         if cells[1].startswith("enum"):
             types: list[tuple[str, tuple[str, ...] | None, str | None]] = [
                 _parse_type(cells[1])
@@ -119,10 +132,15 @@ def _spec_12_rows() -> dict[str, dict[str, object]]:
             defaults = [(cells[2], False)] * len(keys)
         else:
             defaults = [_parse_default(t) for t in _split_top(cells[2])]
+            # an owner's note on the value ("0 no limit", "derived") is not the default
+            defaults = [(re.sub(r"\s*\([^)]*\)$", "", d), lit) for d, lit in defaults]
             if len(defaults) == 1:
                 defaults = defaults * len(keys)
         layers = set(re.findall(r"\b[UCPQ]\b", cells[3].split("(")[0]))
-        assert len(types) == len(keys) == len(defaults), cells
+        if not len(types) == len(keys) == len(defaults):
+            # a row of a later milestone in a shape this parser does not read
+            assert not set(keys) & REGISTERED_KEYS, cells
+            continue
         for key, ty, de in zip(keys, types, defaults, strict=True):
             rows[key] = {
                 "type": ty[0],
@@ -449,9 +467,9 @@ def test_takes_effect_table__CFG_007() -> None:
     for s in reg.keys():
         if s.key.startswith("data.sqlite.") or s.key == "data.querylog.busy_timeout_ms":
             expected = "connection"
-        elif s.key.startswith("data.text."):
+        elif s.key.startswith(("data.text.", "data.keyword.", "data.vectors.", "ingest.")):
             expected = "job"
-        elif s.key.startswith("data.worker."):
+        elif s.key.startswith(("data.worker.", "hardware.")):
             expected = "restart"
         else:
             expected = "call"
@@ -462,9 +480,9 @@ def test_registry_matches_spec_12__CFG_905() -> None:
     reg = default_registry()
     rows = _spec_12_rows()
     keys = {s.key for s in reg.keys()}
-    assert keys == M0_KEYS
-    # Registry and section 5.1 agree for the M0 set; the other rows of the section belong to
-    # later milestones (spec 12 section 13) and are not in the registry yet.
+    assert keys == REGISTERED_KEYS
+    # Registry and section 5 agree for the registered set; the other rows belong to later
+    # milestones or phases (spec 12 section 13) and are not in the registry yet.
     assert keys <= set(rows)
     for key in sorted(keys):
         spec = reg.lookup(key)
@@ -476,8 +494,10 @@ def test_registry_matches_spec_12__CFG_905() -> None:
         assert {_layer_letter(layer) for layer in spec.layers - {"default"}} == row["layers"], key
         assert spec.klass == row["class"], key
         assert ("y" if spec.aq else "n") == row["aq"], key
-        if isinstance(spec.default, Derived):
+        if isinstance(spec.default, Derived) and spec.type == "text":
             assert spec.default.rule == row["default"], key
+        elif isinstance(spec.default, Derived):  # a number shown with "(derived)"
+            assert spec.default.rule.startswith(f"{row['default']} ("), key
         else:
             # Every LIT and CAL default parses in its type and equals the row.
             assert spec.default == _typed_default(spec.type, str(row["default"])), key
@@ -507,11 +527,23 @@ def test_spec_02_keys_present_in_spec_12__CFG_060() -> None:
             assert key in in_registry
 
 
+def _spec_01_rows() -> dict[str, tuple[str, str, bool]]:
+    """Key rows of spec 01 section 14, with its `integer` written as `int`."""
+    rows: dict[str, tuple[str, str, bool]] = {}
+    for cells in table_rows(section_lines(DATA_SPEC, "## 14. ")):
+        names = code_names(cells[0])
+        if not names or "." not in names[0]:
+            continue
+        default, lit = _parse_default(cells[2])
+        rows[names[0]] = ({"integer": "int"}.get(cells[1], cells[1]), default, lit)
+    return rows
+
+
 def test_owner_table_decides__CFG_061() -> None:
     reg = default_registry()
-    rows_02 = _spec_02_rows()
+    rows_02 = {**_spec_02_rows(), **_spec_01_rows()}
     for spec in reg.keys():
-        assert re.search(r"spec (02|12) section", spec.owner), spec.key
+        assert re.search(r"spec (01|02|12) section", spec.owner), spec.key
         type_02, default_02, _ = rows_02[spec.key]
         assert spec.type == type_02, spec.key
         if isinstance(spec.default, Derived):
@@ -559,8 +591,7 @@ def test_numeric_defaults_are_labelled__MST_026() -> None:
     reg = default_registry()
     rows = _spec_12_rows()
     for spec in reg.keys():
-        default = spec.default
-        numeric = isinstance(default, int | float) and not isinstance(default, bool)
+        numeric = spec.type in ("int", "number")  # a derived count is labelled too
         if numeric:
             assert spec.basis in {"LIT", "CAL"}, spec.key
             assert (spec.basis == "LIT") == bool(rows[spec.key]["lit"]), spec.key

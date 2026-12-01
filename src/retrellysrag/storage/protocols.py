@@ -1,4 +1,4 @@
-"""The storage `Protocol`s of M0 (spec 02 section 18, MST-040, STO-320).
+"""The storage `Protocol`s (spec 02 section 18, MST-040, STO-320).
 
 Callers program against these and import them from `retrellysrag.storage`. Each follows the
 public methods of its default class; a second implementation must pass the contract suite of
@@ -10,12 +10,19 @@ handles, `ReadTxn` and `WriteTxn`, are the exception: they are what `CorpusStore
 `write` hand to the code that runs statements. They return plain tuples, never `sqlite3.Row`.
 `Migrator.open_for_read` and `open_for_write` return a `sqlite3.Connection`, so they are not
 part of the `Migrator` protocol; only the default `Registry` and `CorpusStore` call them.
+
+M1 adds the two index protocols, `KeywordIndex` and `VectorIndex`, and the value types they take
+and return, defined here so that the implementations (`storage/keyword.py`,
+`storage/embeddings.py`, `storage/vecfile.py`) import them and define none of their own. A
+vector crosses these protocols as `bytes` (little-endian float32, `dim` values), never as a
+NumPy array (MST-041).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal, Protocol, runtime_checkable
 
@@ -38,11 +45,23 @@ from retrellysrag.storage.originals import OriginalRecord, PurgeReport, PutResul
 
 __all__ = [
     "CorpusStore",
+    "Coverage",
+    "DeleteSpaceReport",
+    "GenerationSweep",
     "JobQueue",
+    "KeywordFields",
+    "KeywordFilters",
+    "KeywordIndex",
+    "KeywordTable",
     "Maintenance",
     "Migrator",
     "OriginalsStore",
+    "RebuildReport",
     "Registry",
+    "SpaceRecord",
+    "StoredVector",
+    "VectorIndex",
+    "VectorRow",
     "WorkerLease",
 ]
 
@@ -277,3 +296,240 @@ class Migrator(Protocol):
     def known(self) -> list[Migration]: ...
 
     def current_version(self, path: Path) -> int: ...
+
+
+# --- the index protocols of M1 (spec 02 sections 6 to 8 and 18) -------------------------------
+
+KeywordTable = Literal["live", "rebuild"]
+"""Which keyword tables a write goes to: `"live"` is `chunk_fts` (and `chunk_trgm`);
+`"rebuild"` is `chunk_fts_new` and `chunk_trgm_new` while STO-283's rebuild runs."""
+
+
+@dataclass(frozen=True)
+class KeywordFields:
+    """The text columns of one keyword row (spec 02 section 6); `ident` is computed from
+    them (STO-092)."""
+
+    heading: str
+    header: str
+    prefix: str
+    body: str
+
+
+@dataclass(frozen=True)
+class KeywordFilters:
+    """SQL filters applied to keyword search (STO-095)."""
+
+    source_ids: frozenset[str] | None = None
+    searchable_only: bool = True
+
+
+@dataclass(frozen=True)
+class SpaceRecord:
+    """One `embedding_spaces` row (STO-101)."""
+
+    model_fingerprint: str
+    state: Literal["building", "active", "retired"]
+    dim: int
+    db_dtype: Literal["float16", "float32"]
+    fingerprint_json: str
+    file_name: str | None
+    file_generation: int
+    created_at: str
+    retired_at: str | None
+
+
+@dataclass(frozen=True)
+class VectorRow:
+    """A vector to store under an index id (STO-100, STO-108): `vector` is little-endian
+    float32, `dim` values."""
+
+    index_id: int
+    vector: bytes
+    index_text_sha256: str
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class StoredVector:
+    """A stored `embeddings` row found by index-text hash (STO-102); `vector` is as stored."""
+
+    embedding_id: int
+    index_id: int
+    vector: bytes
+    index_text_sha256: str
+    orphaned: bool
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """What `coverage` reports for one space (STO-105, STO-108)."""
+
+    indexed: int
+    with_vector: int
+    file_rows: int
+    file_live_rows: int
+    delta_rows: int
+    truncated: int
+    share: float
+    artifacts_indexed: int
+    artifacts_with_vector: int
+
+
+@dataclass(frozen=True)
+class RebuildReport:
+    """What one vector-file rebuild wrote (STO-113, STO-114)."""
+
+    fingerprint: str
+    generation: int
+    file_name: str
+    rows: int
+    live_rows: int
+    compacted: bool
+    seconds: float
+
+
+@dataclass(frozen=True)
+class DeleteSpaceReport:
+    """What deleting a retired space removed (STO-107)."""
+
+    fingerprint: str
+    rows_deleted: int
+    files_removed: tuple[str, ...]
+    files_kept: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class GenerationSweep:
+    """What `sweep_leftovers` removed and kept (STO-116)."""
+
+    removed: tuple[str, ...]
+    kept: tuple[str, ...]
+    bytes_freed: int
+
+
+@runtime_checkable
+class KeywordIndex(Protocol):
+    """The keyword index (spec 02 section 6, STO-090 to STO-097). Every method runs inside a
+    transaction its caller opened (TIR-025). `add` and `remove` with `table="live"` also apply
+    the change to the rebuild tables while a keyword rebuild is in progress, whoever calls them
+    (STO-283)."""
+
+    def add(
+        self,
+        txn: WriteTxn,
+        index_id: int,
+        fields: KeywordFields,
+        *,
+        table: KeywordTable = "live",
+    ) -> None: ...
+
+    def remove(
+        self, txn: WriteTxn, index_ids: Iterable[int], *, table: KeywordTable = "live"
+    ) -> None: ...
+
+    def search(
+        self,
+        txn: ReadTxn,
+        expression: str,
+        *,
+        weights: tuple[float, float, float, float, float],
+        limit: int,
+        filters: KeywordFilters | None = None,
+        notices: list[Notice] | None = None,
+    ) -> list[tuple[int, float]]:
+        """`(index_id, score)` pairs. While a migration's keyword rebuild is pending it returns
+        no rows and appends `STO_KEYWORD_REBUILDING` to `notices` when given (STO-255)."""
+        ...
+
+    def trigram_search(self, txn: ReadTxn, substring: str, *, limit: int) -> list[int]:
+        """Index ids whose chunk text contains `substring` (STO-094). `ValueError` when it has
+        no run of 3 characters free of `%` and `_`."""
+        ...
+
+    def count(self, txn: ReadTxn) -> int: ...
+
+    def available(self, txn: ReadTxn) -> bool:
+        """False while a migration's keyword rebuild is pending (STO-255)."""
+        ...
+
+
+@runtime_checkable
+class VectorIndex(Protocol):
+    """Embeddings in SQLite and the mapped vector files (spec 02 sections 7 and 8). The M3
+    methods (`build_beside`, `activate_space`, `reopen_space`, `abort_build`) are not here yet.
+
+    The methods that take a `txn` run inside a transaction their caller opened. The methods
+    that take a `lease` write vector files after a commit; a holder writes vector files only
+    while it also holds `worker.lock` (`worker_leases.holds_os_lock`, STO-111). Without it such
+    a call writes no file, and the SQLite delta serves the rows meanwhile (STO-120, STO-117).
+    """
+
+    def ensure_space(
+        self, txn: WriteTxn, fingerprint: str, dim: int, fingerprint_json: str
+    ) -> SpaceRecord: ...
+
+    def add(self, txn: WriteTxn, fingerprint: str, rows: Sequence[VectorRow]) -> list[int]: ...
+
+    def find_vector(
+        self, txn: ReadTxn, fingerprint: str, index_text_sha256: str
+    ) -> StoredVector | None: ...
+
+    def copy_vector(self, txn: WriteTxn, stored: StoredVector, index_id: int) -> int: ...
+
+    def get_vectors(
+        self, txn: ReadTxn, fingerprint: str, index_ids: Iterable[int]
+    ) -> dict[int, bytes]: ...
+
+    def orphan(self, txn: WriteTxn, index_ids: Iterable[int]) -> int: ...
+
+    def wanting(self, txn: ReadTxn, fingerprint: str, *, limit: int) -> list[int]: ...
+
+    def coverage(self, txn: ReadTxn, fingerprint: str) -> Coverage: ...
+
+    def publish(self, lease: StoreLeaseToken, fingerprint: str) -> None:
+        """Append the committed rows above the file's `high_water` (STO-111). Writes no file
+        unless the holder also holds `worker.lock`; the delta serves the rows meanwhile."""
+        ...
+
+    def tombstone(self, lease: StoreLeaseToken, fingerprint: str, index_ids: Iterable[int]) -> None:
+        """Tombstone file rows after the commit that unindexed them (STO-115). Writes no file
+        unless the holder also holds `worker.lock`; confirmation drops the rows meanwhile
+        (STO-117)."""
+        ...
+
+    def search_dense(
+        self,
+        txn: ReadTxn,
+        fingerprint: str,
+        query: bytes,
+        k: int,
+        allowed: frozenset[int] | None = None,
+        *,
+        notices: list[Notice] | None = None,
+    ) -> list[tuple[int, float]]:
+        """Exact top `k` `(index_id, score)` pairs by cosine (STO-121). Appends
+        `STO_VECTOR_FILE_INVALID` or `STO_VECTOR_DELTA_LARGE` to `notices` when given."""
+        ...
+
+    def rebuild(
+        self, lease: StoreLeaseToken, fingerprint: str, *, compact: bool = False
+    ) -> RebuildReport:
+        """Build the next file generation from SQLite (STO-113, STO-114). Only a holder that
+        also holds `worker.lock` writes it; otherwise it writes no file."""
+        ...
+
+    def delete_space(self, lease: StoreLeaseToken, fingerprint: str) -> DeleteSpaceReport:
+        """Delete a retired space's rows and files (STO-107). Its files are removed only while
+        the holder also holds `worker.lock`; otherwise no file is written or removed."""
+        ...
+
+    def tombstone_stale(self, lease: StoreLeaseToken, fingerprint: str) -> int:
+        """Tombstone ids the file holds that have no non-orphan row (STO-115). For a holder
+        that holds `worker.lock`."""
+        ...
+
+    def sweep_leftovers(self, lease: StoreLeaseToken) -> GenerationSweep:
+        """Remove files above the current generation and `*.vec.*.tmp` files (STO-116). For a
+        holder that holds `worker.lock`."""
+        ...

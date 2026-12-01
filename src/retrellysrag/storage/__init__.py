@@ -29,11 +29,23 @@ if TYPE_CHECKING:
     from retrellysrag.storage.originals import DirOriginalsStore
     from retrellysrag.storage.protocols import (
         CorpusStore,
+        Coverage,
+        DeleteSpaceReport,
+        GenerationSweep,
         JobQueue,
+        KeywordFields,
+        KeywordFilters,
+        KeywordIndex,
+        KeywordTable,
         Maintenance,
         Migrator,
         OriginalsStore,
+        RebuildReport,
         Registry,
+        SpaceRecord,
+        StoredVector,
+        VectorIndex,
+        VectorRow,
         WorkerLease,
     )
     from retrellysrag.storage.registry import SqliteRegistry
@@ -49,9 +61,27 @@ PROTOCOLS = (
     "Migrator",
 )
 
+# The index protocols of M1 and the values they take and return (spec 02 section 18). Tasks 16
+# and 17 move each protocol into `PROTOCOLS` when its default and contract suite arrive.
+INDEX_NAMES = (
+    "KeywordIndex",
+    "VectorIndex",
+    "KeywordTable",
+    "KeywordFields",
+    "KeywordFilters",
+    "SpaceRecord",
+    "VectorRow",
+    "StoredVector",
+    "Coverage",
+    "RebuildReport",
+    "DeleteSpaceReport",
+    "GenerationSweep",
+)
+
 # exported name -> (module, attribute)
 _EXPORTS: dict[str, tuple[str, str]] = {
     **{name: ("protocols", name) for name in PROTOCOLS},
+    **{name: ("protocols", name) for name in INDEX_NAMES},
     "SqliteRegistry": ("registry", "SqliteRegistry"),
     "SqliteCorpusStore": ("corpus", "SqliteCorpusStore"),
     "DirOriginalsStore": ("originals", "DirOriginalsStore"),
@@ -79,6 +109,18 @@ __all__ = [
     "WorkerLease",
     "Maintenance",
     "Migrator",
+    "KeywordIndex",
+    "VectorIndex",
+    "KeywordTable",
+    "KeywordFields",
+    "KeywordFilters",
+    "SpaceRecord",
+    "VectorRow",
+    "StoredVector",
+    "Coverage",
+    "RebuildReport",
+    "DeleteSpaceReport",
+    "GenerationSweep",
     "CheckReport",
     "CollectReport",
     "CopyOptions",

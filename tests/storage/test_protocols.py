@@ -201,6 +201,16 @@ STORAGE_RESULT_TYPES = frozenset(
         "CheckReport",
         "CollectReport",
         "Migration",
+        # M1 P1 Task 5: the value types of the index protocols (STO-320).
+        "KeywordFields",
+        "KeywordFilters",
+        "SpaceRecord",
+        "VectorRow",
+        "StoredVector",
+        "Coverage",
+        "RebuildReport",
+        "DeleteSpaceReport",
+        "GenerationSweep",
     }
 )
 TRANSACTION_HANDLES = frozenset({"ReadTxn", "WriteTxn"})
@@ -265,6 +275,173 @@ def test_protocols_live_in_storage_with_contract_suites__STO_320() -> None:
     # every name in `__all__` resolves (the lazy table has no typo)
     for exported in storage.__all__:
         assert getattr(storage, exported) is not None
+
+
+# --- the index protocols of M1 (STO-320, MST-041; M1 P1 Task 5) -------------------------------
+
+# They have no default and no contract suite yet: Tasks 16 and 17 move each into
+# `PROTOCOL_NAMES` with its default and its suite.
+M1_INDEX_PROTOCOLS = ("KeywordIndex", "VectorIndex")
+INDEX_VALUE_TYPES = (
+    "KeywordFields",
+    "KeywordFilters",
+    "SpaceRecord",
+    "VectorRow",
+    "StoredVector",
+    "Coverage",
+    "RebuildReport",
+    "DeleteSpaceReport",
+    "GenerationSweep",
+)
+VECTOR_INDEX_M1_METHODS = frozenset(
+    {
+        "ensure_space",
+        "add",
+        "find_vector",
+        "copy_vector",
+        "get_vectors",
+        "orphan",
+        "wanting",
+        "coverage",
+        "publish",
+        "tombstone",
+        "search_dense",
+        "rebuild",
+        "delete_space",
+        "tombstone_stale",
+        "sweep_leftovers",
+    }
+)
+VECTOR_INDEX_M3_METHODS = frozenset(
+    {"build_beside", "activate_space", "reopen_space", "abort_build"}
+)
+KEYWORD_INDEX_METHODS = frozenset(
+    {"add", "remove", "search", "trigram_search", "count", "available"}
+)
+
+
+def test_index_protocols_exported_and_runtime_checkable__STO_320() -> None:
+    for name in M1_INDEX_PROTOCOLS:
+        assert name in storage.__all__, name
+        protocol = getattr(storage, name)
+        assert protocol is getattr(protocols, name)
+        assert protocol.__module__ == "retrellysrag.storage.protocols"
+        assert getattr(protocol, "_is_runtime_protocol", False), f"{name} is not runtime_checkable"
+        assert not isinstance(object(), protocol), name
+        assert name not in storage.PROTOCOLS  # no default yet (Tasks 16, 17)
+    for name in (*INDEX_VALUE_TYPES, "KeywordTable"):
+        assert name in storage.__all__, name
+        assert getattr(storage, name) is getattr(protocols, name), name
+    for name in INDEX_VALUE_TYPES:
+        cls = getattr(protocols, name)
+        assert dataclasses.is_dataclass(cls), name
+        assert cls.__dataclass_params__.frozen, name  # type: ignore[attr-defined]
+    assert typing.get_args(protocols.KeywordTable) == ("live", "rebuild")
+
+    vector = {name for name, _ in _public_methods(protocols.VectorIndex)}
+    assert vector == VECTOR_INDEX_M1_METHODS
+    assert not vector & VECTOR_INDEX_M3_METHODS  # M3 methods are absent (MOD-152)
+    keyword = {name for name, _ in _public_methods(protocols.KeywordIndex)}
+    assert keyword == KEYWORD_INDEX_METHODS
+    # KeywordIndex.search and VectorIndex.search_dense take `notices` (SR-15, STO-120).
+    for protocol, method in (
+        (protocols.KeywordIndex, "search"),
+        (protocols.VectorIndex, "search_dense"),
+    ):
+        parameter = inspect.signature(getattr(protocol, method)).parameters["notices"]
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameter.default is None
+    hints = typing.get_type_hints(protocols.VectorIndex.sweep_leftovers)
+    assert hints["return"] is protocols.GenerationSweep
+
+    # A class with the methods is an instance; one missing a method is not.
+    # (a separate class for each case: the ABC machinery caches a class's result)
+    def stub(methods: frozenset[str]) -> object:
+        return type("Stub", (), {m: lambda self, *a, **k: None for m in methods})()
+
+    assert isinstance(stub(KEYWORD_INDEX_METHODS), protocols.KeywordIndex)
+    assert not isinstance(stub(KEYWORD_INDEX_METHODS - {"available"}), protocols.KeywordIndex)
+    assert isinstance(stub(VECTOR_INDEX_M1_METHODS), protocols.VectorIndex)
+    assert not isinstance(
+        stub(VECTOR_INDEX_M1_METHODS - {"sweep_leftovers"}), protocols.VectorIndex
+    )
+
+
+FORBIDDEN_TYPE_MODULES = ("numpy", "sqlite3", "_sqlite3")
+
+
+def _forbidden_types(tp: object) -> list[str]:
+    """Types reachable from an annotation (through unions, containers, callables and literals)
+    whose module is NumPy's or SQLite's."""
+    if isinstance(tp, list):  # the parameter list of a `Callable`
+        return [bad for arg in tp for bad in _forbidden_types(arg)]
+    origin = typing.get_origin(tp)
+    if origin is typing.Literal:
+        return []
+    found: list[str] = []
+    if origin is not None:
+        found += _forbidden_types(origin)
+        for arg in typing.get_args(tp):
+            if arg is not Ellipsis:
+                found += _forbidden_types(arg)
+        return found
+    module = getattr(tp, "__module__", "") or ""
+    if module.split(".")[0] in FORBIDDEN_TYPE_MODULES:
+        found.append(f"{module}.{getattr(tp, '__qualname__', tp)}")
+    return found
+
+
+def test_protocol_annotations_name_no_numpy_or_sqlite3_type__MST_041__STO_320() -> None:
+    checked = 0
+    for protocol_name in (*PROTOCOL_NAMES, *M1_INDEX_PROTOCOLS):
+        protocol = getattr(protocols, protocol_name)
+        for name, method in _public_methods(protocol):
+            hints = typing.get_type_hints(method)  # every annotation resolves
+            parameters = set(inspect.signature(method).parameters) - {"self"}
+            assert parameters <= set(hints), f"{protocol_name}.{name} has an unannotated parameter"
+            assert "return" in hints, f"{protocol_name}.{name} has no return annotation"
+            for label, hint in hints.items():
+                assert _forbidden_types(hint) == [], f"{protocol_name}.{name} {label}: {hint}"
+            checked += 1
+    assert checked > 60
+    # the module imports neither
+    tree = ast.parse(Path(protocols.__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots = {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            roots = {(node.module or "").split(".")[0]}
+        else:
+            continue
+        assert not roots & set(FORBIDDEN_TYPE_MODULES), roots
+    # the checker refuses what it should
+    import sqlite3
+
+    planted = type("ndarray", (), {"__module__": "numpy"})
+    assert _forbidden_types(planted)
+    assert _forbidden_types(list[planted] | None)  # type: ignore[valid-type]
+    assert _forbidden_types(typing.Callable[[planted], None])  # type: ignore[valid-type]
+    assert _forbidden_types(sqlite3.Row)
+    assert _forbidden_types(dict[str, sqlite3.Connection])
+    assert _forbidden_types(typing.Literal["numpy"]) == []
+    assert _forbidden_types(bytes) == []
+
+
+def test_index_protocol_returns_are_allowed_types__MST_041() -> None:
+    checked = 0
+    for protocol_name in M1_INDEX_PROTOCOLS:
+        protocol = getattr(protocols, protocol_name)
+        for name, method in _public_methods(protocol):
+            hints = typing.get_type_hints(method)
+            assert "return" in hints, f"{protocol_name}.{name} has no return annotation"
+            assert _allowed(hints["return"]), f"{protocol_name}.{name} returns {hints['return']}"
+            checked += 1
+    assert checked == len(KEYWORD_INDEX_METHODS) + len(VECTOR_INDEX_M1_METHODS)
+    # a storage dataclass not named in STORAGE_RESULT_TYPES is refused
+    planted = dataclasses.make_dataclass("Unlisted", [("x", int)], frozen=True)
+    planted.__module__ = "retrellysrag.storage.protocols"
+    assert not _allowed(planted)
+    assert _allowed(protocols.Coverage)
 
 
 def _snake(name: str) -> str:

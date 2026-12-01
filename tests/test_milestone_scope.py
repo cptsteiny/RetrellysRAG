@@ -1,7 +1,9 @@
-"""RDM-101: no forward dependency. M0 holds no capability the map places in a later milestone.
+"""RDM-101: no forward dependency. The code holds no capability the map places in a later
+milestone than the one being built.
 
-The production tool catalog is empty, the configuration registry holds only the M0 keys, and
-the suite runs with no package extra installed.
+The production tool catalog is empty, the configuration registry holds only the M0 keys and
+the M1 keys registered so far (M1 is the milestone being built), and the suite runs with no
+package extra installed.
 """
 
 from __future__ import annotations
@@ -60,6 +62,33 @@ M0_KEYS = frozenset(
 )
 
 
+# Keys of milestone M1 registered so far: the keys M1 phase P1 reads (P1 plan, Task 5), each
+# placed in M1 by spec 12 section 13 (`ingest.*`, the other `data.*`, `hardware.*`). An explicit
+# list, like `M0_KEYS`, not read from `keys_m1`: a key of a later milestone added there must
+# fail this check. A later M1 task adds its keys here on purpose.
+M1_KEYS = frozenset(
+    {
+        "ingest.history.searchable",
+        "ingest.history.retention_versions",
+        "ingest.history.retention_days",
+        "data.keyword.split_identifiers",
+        "data.keyword.trigram",
+        "data.keyword.rebuild_batch_ids",
+        "data.vectors.db_dtype",
+        "data.vectors.headroom_pct",
+        "data.vectors.compact_tombstone_pct",
+        "data.vectors.search_block_rows",
+        "data.vectors.delta_max_rows",
+        "data.vectors.rebuild_batch_rows",
+        "data.vectors.reuse_grace_hours",
+        "data.vectors.sqlite_scan_rows",
+        "hardware.search_threads",
+        "hardware.max_open_vector_files",
+    }
+)
+ALLOWED_KEYS = M0_KEYS | M1_KEYS
+
+
 def tool_milestones() -> dict[str, str]:
     """Tool name to milestone, read from the table of spec 10 section 10."""
     found: dict[str, str] = {}
@@ -76,7 +105,7 @@ def later_tools(catalog: Catalog, milestones: dict[str, str]) -> list[str]:
 
 
 def later_keys(registry: KeyRegistry) -> list[str]:
-    return sorted(s.key for s in registry.keys() if s.key not in M0_KEYS)
+    return sorted(s.key for s in registry.keys() if s.key not in ALLOWED_KEYS)
 
 
 def installed_extra_packages(names: tuple[str, ...] = EXTRA_PACKAGES) -> list[str]:
@@ -109,20 +138,8 @@ def test_scope_checks_fail_on_planted_later_capabilities__RDM_101(tmp_path: Path
 
     from retrellysrag.config.registry import KeySpec
 
-    spec = KeySpec(
-        key="tiers.tier",
-        type="text",
-        default="t0",
-        basis="none",
-        layers=frozenset({"default", "user"}),
-        klass="A",
-        aq=False,
-        takes_effect="call",
-    )
-    assert later_keys(KeyRegistry([spec])) == ["tiers.tier"]
-    # R3-F19: a `data.*` key of a later milestone is not an M0 key either.
-    for key in ("data.keyword.trigram", "data.vectors.db_dtype", "data.ann.min_recall"):
-        planted_key = KeySpec(
+    def planted(key: str) -> KeySpec:
+        return KeySpec(
             key=key,
             type="bool",
             default=False,
@@ -132,6 +149,26 @@ def test_scope_checks_fail_on_planted_later_capabilities__RDM_101(tmp_path: Path
             aq=False,
             takes_effect="call",
         )
-        assert later_keys(KeyRegistry([planted_key])) == [key]
+
+    # Keys spec 12 section 13 places in M2 (`data.neardup.max_clusters`, `tiers.t2.*`,
+    # `models.provenance`), M3 (`tiers.pin`) and M4 (`budgets.*`). R3-F19: a `data.*` key of a
+    # later milestone is not allowed either.
+    later = (
+        "data.neardup.max_clusters",
+        "tiers.t2.original_weight",
+        "models.provenance",
+        "tiers.pin",
+        "budgets.monthly.cap_usd",
+    )
+    for key in later:
+        assert key not in ALLOWED_KEYS
+        assert later_keys(KeyRegistry([planted(key)])) == [key]
+        # Added to the shipped registry, a later key is found among the allowed ones.
+        assert later_keys(KeyRegistry([*default_registry().keys(), planted(key)])) == [key]
+    # The allowed set is the explicit M0 and M1 lists, not a prefix: an M1-looking key that
+    # no M1 task registered is still refused.
+    assert later_keys(KeyRegistry([planted("data.keyword.not_a_key")])) == [
+        "data.keyword.not_a_key"
+    ]
 
     assert installed_extra_packages(("pytest", "not-a-package-of-this-project")) == ["pytest"]

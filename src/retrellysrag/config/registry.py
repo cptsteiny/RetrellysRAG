@@ -423,7 +423,8 @@ class KeyRegistry:
 
 
 def default_registry() -> KeyRegistry:
-    """The registry of the M0 keys (``keys_m0``)."""
+    """The registry of the keys shipped so far: M0's (``keys_m0``) and M1's (``keys_m1``)."""
     from retrellysrag.config.keys_m0 import M0_SPECS
+    from retrellysrag.config.keys_m1 import M1_SPECS
 
-    return KeyRegistry(M0_SPECS)
+    return KeyRegistry([*M0_SPECS, *M1_SPECS])
