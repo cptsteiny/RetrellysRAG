@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from retrellysrag.storage.copy import CopyOptions, CopyResult, copy_consistent
     from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore
     from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
+    from retrellysrag.storage.keyword import SqliteKeywordIndex
     from retrellysrag.storage.lease import WorkerLease as DefaultWorkerLease
     from retrellysrag.storage.limits import raise_open_file_limit
     from retrellysrag.storage.maintenance import CheckReport, CollectReport, Finding
@@ -59,12 +60,12 @@ PROTOCOLS = (
     "WorkerLease",
     "Maintenance",
     "Migrator",
+    "KeywordIndex",  # M1 P1 Task 16: default `SqliteKeywordIndex`
 )
 
 # The index protocols of M1 and the values they take and return (spec 02 section 18). Tasks 16
 # and 17 move each protocol into `PROTOCOLS` when its default and contract suite arrive.
 INDEX_NAMES = (
-    "KeywordIndex",
     "VectorIndex",
     "KeywordTable",
     "KeywordFields",
@@ -84,6 +85,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     **{name: ("protocols", name) for name in INDEX_NAMES},
     "SqliteRegistry": ("registry", "SqliteRegistry"),
     "SqliteCorpusStore": ("corpus", "SqliteCorpusStore"),
+    "SqliteKeywordIndex": ("keyword", "SqliteKeywordIndex"),
     "DirOriginalsStore": ("originals", "DirOriginalsStore"),
     "SqliteJobQueue": ("jobs", "SqliteJobQueue"),
     "DefaultWorkerLease": ("lease", "WorkerLease"),
@@ -135,6 +137,7 @@ __all__ = [
     "LeaseToken",
     "SqliteCorpusStore",
     "SqliteJobQueue",
+    "SqliteKeywordIndex",
     "SqliteRegistry",
     "copy_consistent",
     "raise_open_file_limit",
@@ -165,6 +168,8 @@ def _load(module: str) -> ModuleType:
         from retrellysrag.storage import limits as loaded
     elif module == "slots":
         from retrellysrag.storage import slots as loaded
+    elif module == "keyword":
+        from retrellysrag.storage import keyword as loaded
     else:  # pragma: no cover - `_EXPORTS` names only the modules above
         raise AssertionError(module)
     return loaded

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import typing
 from collections.abc import Iterable, Iterator
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from types import UnionType
 
@@ -21,8 +21,9 @@ import pytest
 import retrellysrag
 import retrellysrag.storage as storage
 from retrellysrag.storage import protocols
-from retrellysrag.storage.corpus import SqliteCorpusStore, set_lease_verifier
+from retrellysrag.storage.corpus import SqliteCorpusStore, WriteTxn, set_lease_verifier
 from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
+from retrellysrag.storage.keyword import SqliteKeywordIndex
 from retrellysrag.storage.lease import WorkerLease as LeaseImpl
 from retrellysrag.storage.maintenance import Maintenance as MaintenanceImpl
 from retrellysrag.storage.migrate import Migrator as MigratorImpl
@@ -30,11 +31,13 @@ from retrellysrag.storage.originals import DirOriginalsStore
 from retrellysrag.storage.registry import SqliteRegistry
 from tests.storage.contracts.corpus_store_contract import CorpusStoreContract
 from tests.storage.contracts.job_queue_contract import JobQueueContract
+from tests.storage.contracts.keyword_index_contract import KeywordIndexContract
 from tests.storage.contracts.maintenance_contract import MaintenanceContract
 from tests.storage.contracts.migrator_contract import MigratorContract
 from tests.storage.contracts.originals_store_contract import OriginalsStoreContract
 from tests.storage.contracts.registry_contract import RegistryContract
 from tests.storage.contracts.worker_lease_contract import WorkerLeaseContract
+from tests.storage.test_keyword import seed_version
 from tests.support.maint_fixtures import Token, make_env
 from tests.support.procs import REPO_ROOT
 from tests.support.store_fixtures import make_registry
@@ -50,6 +53,7 @@ PROTOCOL_NAMES = (
     "WorkerLease",
     "Maintenance",
     "Migrator",
+    "KeywordIndex",
 )
 
 
@@ -151,6 +155,41 @@ class TestMigratorDefault(MigratorContract):
         return data_home / "nothing.db"
 
 
+class TestKeywordIndexDefault(KeywordIndexContract):
+    @pytest.fixture
+    def _store(self, data_home: Path) -> Iterator[SqliteCorpusStore]:
+        _, _, _, store = make_env(data_home)
+        yield store
+        store.close()
+
+    @pytest.fixture
+    def keyword_index(self) -> SqliteKeywordIndex:
+        return SqliteKeywordIndex()
+
+    @pytest.fixture
+    def writer(self, _store: SqliteCorpusStore):  # type: ignore[no-untyped-def]
+        @contextmanager
+        def factory() -> Iterator[WriteTxn]:
+            with _store.write(name="contract") as txn:
+                yield txn
+                _store.bump_epoch(txn, "document")
+
+        return factory
+
+    @pytest.fixture
+    def reader(self, _store: SqliteCorpusStore):  # type: ignore[no-untyped-def]
+        return _store.read
+
+    @pytest.fixture
+    def seed(self, _store: SqliteCorpusStore):  # type: ignore[no-untyped-def]
+        def factory(text: str, *, source_id: str, searchable: bool) -> int:
+            uri = f"file:{source_id}"
+            _, (seq,) = seed_version(_store, [text], uri=uri, searchable=searchable, sid=source_id)
+            return seq
+
+        return factory
+
+
 def test_storage_defaults_satisfy_protocols__MST_040(data_home: Path) -> None:
     registry, cfg, record, store = make_env(data_home)
     try:
@@ -162,6 +201,7 @@ def test_storage_defaults_satisfy_protocols__MST_040(data_home: Path) -> None:
             "WorkerLease": LeaseImpl(registry, cfg, holder_kind="worker"),
             "Maintenance": MaintenanceImpl(registry, cfg),
             "Migrator": MigratorImpl("corpus"),
+            "KeywordIndex": SqliteKeywordIndex(),
         }
         assert set(defaults) == set(PROTOCOL_NAMES)
         for name, instance in defaults.items():
@@ -328,7 +368,8 @@ def test_index_protocols_exported_and_runtime_checkable__STO_320() -> None:
         assert protocol.__module__ == "retrellysrag.storage.protocols"
         assert getattr(protocol, "_is_runtime_protocol", False), f"{name} is not runtime_checkable"
         assert not isinstance(object(), protocol), name
-        assert name not in storage.PROTOCOLS  # no default yet (Tasks 16, 17)
+        # KeywordIndex has its default and contract suite (Task 16); VectorIndex not yet (17)
+        assert (name in storage.PROTOCOLS) is (name == "KeywordIndex"), name
     for name in (*INDEX_VALUE_TYPES, "KeywordTable"):
         assert name in storage.__all__, name
         assert getattr(storage, name) is getattr(protocols, name), name
@@ -393,7 +434,7 @@ def _forbidden_types(tp: object) -> list[str]:
 
 def test_protocol_annotations_name_no_numpy_or_sqlite3_type__MST_041__STO_320() -> None:
     checked = 0
-    for protocol_name in (*PROTOCOL_NAMES, *M1_INDEX_PROTOCOLS):
+    for protocol_name in dict.fromkeys((*PROTOCOL_NAMES, *M1_INDEX_PROTOCOLS)):
         protocol = getattr(protocols, protocol_name)
         for name, method in _public_methods(protocol):
             hints = typing.get_type_hints(method)  # every annotation resolves
@@ -480,6 +521,7 @@ def test_importing_storage_is_cheap_and_cycle_free__MST_040() -> None:
         "copy",
         "limits",
         "codes",
+        "keyword",
     ):
         first = subprocess.run(
             [sys.executable, "-c", f"import retrellysrag.storage.{module}"],
