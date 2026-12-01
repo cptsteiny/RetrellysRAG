@@ -253,14 +253,14 @@ rule; it is done apart from Task 1's re-review.
 | 5 Record types, protocols, P1 keys | 1 | done, 1a73a9e (report `m1-p1-task-05.md`); deviation: M0 key tests and RDM-101's planted keys updated for the M1 keys (planted keys now M2 or later) |
 | 7 STO-341 reopen after a crash | 1 | done, 52abf5e (report `m1-p1-task-07.md`). For Task 10: the worker detects `STO_DB_BUSY` with `detail.reason = open_failed` and calls `requeue_after_open_failure` at its next open. For Task 11: every open, the query log's included, now retries up to 5 s on an I/O error |
 | 9 STO-344 relative data home | 1 | done, 6d4bbd8 (report `m1-p1-task-09.md`); deviation: CFG-903's test uses absolute temporary paths (Windows) |
-| 13 Document records | 2 | queued (starts when a slot frees) |
-| 14 Texts, chunks, placements, tables | 2 | running |
-| 15 Derived artifacts | 2 | running |
-| 16 Keyword index | 2 | running (Opus high) |
-| 6 Corpus configuration layer | 3 | not started |
-| 8 STO-342 lease after a stalled holder; OS-lock retry | 3 | not started |
+| 13 Document records | 2 | done, a3269c2 (report `m1-p1-task-13.md`) |
+| 14 Texts, chunks, placements, tables | 2 | done, 366823f (report `m1-p1-task-14.md`) |
+| 15 Derived artifacts | 2 | done, db9c92c (report `m1-p1-task-15.md`). For Task 20: `set_status` refuses `valid` on null text; a tombstoned artifact returns only through `rewrite` (R3-F1) |
+| 16 Keyword index | 2 | done, 1f7a808 (report `m1-p1-task-16.md`; Opus high) |
+| 6 Corpus configuration layer | 3 | done, 31eccb1 (report `m1-p1-task-06.md`) |
+| 8 STO-342 lease after a stalled holder; OS-lock retry | 3 | running (Opus extra-high) |
 | 12 STO-032 pending-approval rules | 3 | not started |
-| 17 Embeddings in SQLite | 3 | not started |
+| 17 Embeddings in SQLite | 3 | done, 1accdfa (report `m1-p1-task-17.md`). For Task 18: delete the `PENDING_METHODS` entry in `tests/storage/test_protocols.py` |
 | 10 STO-345 guard; busy requeue; WAL checkpoint | 4 | not started |
 | 18 Vector files and exact search | 4 | not started |
 | 19 `index_changes` | 4 | not started |
@@ -282,10 +282,10 @@ rule; it is done apart from Task 1's re-review.
 | Re-review of Task 1's spec fixes | `spec-reviewer`, Opus high | SR-1 to SR-30 resolved; 1 must-fix, 11 should-fix, 7 notes; all applied (same file, "Re-review") |
 | R1 Schema and interfaces (4, 5) | Opus high | 0 must-fix, 3 should-fix, 6 notes; F1 and F2 in fix batch FB-1, F3 fixed (9fda99e), F4/F8/F9 passed to tasks, F5/F6/F7 deferred (`m1-p1-r1-schema-interfaces.md`, Audit) |
 | R2 Open and path follow-ups (7, 9) | Opus high | 1 must-fix, 2 should-fix, 3 notes; F1, F3 and F2's budget parameter in FB-1 (running), F2's query-log part to Task 11, F5 deferred (`m1-p1-r2-open-path.md`, Audit) |
-| R3 Records and corpus layer (13, 14, 15, 6) | Opus high | not started |
-| R4 Keyword index (16) | Opus high | not started |
+| R3 Records and corpus layer (13, 14, 15, 6) | Opus high | 0 must-fix, 3 should-fix, 4 notes; F1 to F3 and F7 in fix batch FB-2 (running), F4 and F6 to the end-of-phase spec clarification, F5 to P3 (`m1-p1-r3-records-corpus-layer.md`, Audit) |
+| R4 Keyword index (16) | Opus high | running |
 | R5 Lease and approvals (8, 12) | Opus high | not started |
-| R6 Embeddings (17) | Opus high | not started |
+| R6 Embeddings (17) | Opus high | running |
 | R7 Guard and query log (10, 11) | Opus high | not started |
 | R8 Vector files (18) | Opus high | not started |
 | R9 Indexing and propagation (19, 20) | Opus high | not started |
@@ -304,3 +304,7 @@ rule; it is done apart from Task 1's re-review.
 | R1-F7, R2-F5: spec 02 section 18 (no `KeywordIndex.rebuild`, `compact` is `rebuild(compact=True)`) and STO-164 (open-failure requeue) wording | End-of-P1 spec clarification |
 | R1-F8: batch and size keys accept 0 | Tasks 18 and 21 clamp to at least 1 (tell them at dispatch) |
 | R2-F2: the query-log open's budget 0 on the query path | Task 11 (tell it at dispatch); FB-1 adds the parameter |
+| FB-1 (R1-F1, R1-F2, R2-F1 to R2-F4) | Fixed, 5771dfb; short re-review pending. Spec 02 section 14 should name `readonly_shm=1` and the header fallback when `-shm` is missing (end-of-phase spec clarification) |
+| R3-F4, R3-F6: spec 01 `line_count`; CFG-122 and CFG-251 order of the fixed-key check | End-of-P1 spec clarification |
+| R3-F5: a derived change of `index.lexical` (through `tiers.tier`) must also discard a keyword rebuild | P3 planning (tier and switch keys) |
+| Task 6 open point: P6's tools pass their snapshot to the write-time cross-key check (CFG-103) | P6 (FB-2 adds the argument) |
