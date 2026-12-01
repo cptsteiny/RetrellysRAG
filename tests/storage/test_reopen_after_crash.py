@@ -24,6 +24,7 @@ from retrellysrag.model.errors import RagError
 from retrellysrag.storage import sqlite as sq
 from retrellysrag.storage.corpus import SqliteCorpusStore, set_lease_verifier
 from retrellysrag.storage.jobs import LeaseLost, LeaseToken, SqliteJobQueue
+from retrellysrag.storage.migrate import Migrator
 from tests.support.db_fixtures import snapshot
 from tests.support.procs import read_line, run_py, stop, wait_for
 from tests.support.store_fixtures import make_registry
@@ -371,6 +372,134 @@ def test_retryable_classes__STO_341(monkeypatch: pytest.MonkeyPatch, windows: bo
     assert retryable(ValueError("x")) is False
 
 
+# --- the read open, the budget parameter and one budget per open (FB-1) --------------------
+
+
+class _AlwaysFails(list[BaseException]):
+    """A queue for `_patch_connect` that never runs out of disk I/O errors."""
+
+    def __bool__(self) -> bool:
+        return True
+
+    def pop(self, index: Any = -1) -> BaseException:  # type: ignore[override]
+        return _io_error()
+
+
+def _corpus_with_wal(data_home: Path) -> tuple[Any, Any, SqliteCorpusStore, Path]:
+    """A corpus held open by a write store with one committed write, so its `-wal` is not
+    empty and the read open's version probe reads through it."""
+    registry, cfg = make_registry(data_home)
+    record = registry.create_corpus("alpha")
+    db = record.path / "corpus.db"
+    writer = SqliteCorpusStore.open(record, "write", cfg)
+    with writer.write(name="probe-wal") as txn:
+        txn.execute("INSERT INTO corpus_meta (key, value) VALUES ('probe', '1')")
+    assert Path(f"{db}-wal").stat().st_size > 0
+    return record, cfg, writer, db
+
+
+@pytest.mark.parametrize("migrate", [True, False], ids=["ordinary", "report-only"])
+def test_read_open_after_a_crash_retries_the_probe__STO_341__STO_253(
+    data_home: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch, migrate: bool
+) -> None:
+    record, cfg, writer, _db_path = _corpus_with_wal(data_home)
+    try:
+        calls = _patch_connect(monkeypatch, [_io_error()])
+        store = SqliteCorpusStore.open(record, "read", cfg, migrate=migrate)
+        try:
+            with store.read() as txn:
+                rows = txn.query("SELECT value FROM corpus_meta WHERE key = 'probe'")
+            assert rows == [("1",)]
+        finally:
+            store.close()
+    finally:
+        writer.close()
+    assert len(clock.sleeps) == 1
+    # The first open is the probe: read-only, and read-only on `-shm` too (R1-F2).
+    assert "mode=ro" in calls[0] and "readonly_shm=1" in calls[0]
+    assert len(calls) >= 3  # the probe twice, then the read open itself
+
+
+@pytest.mark.parametrize("migrate", [True, False], ids=["ordinary", "report-only"])
+def test_read_open_gives_up_after_the_budget__STO_341__STO_253(
+    data_home: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch, migrate: bool
+) -> None:
+    record, cfg, writer, _db_path = _corpus_with_wal(data_home)
+    try:
+        _patch_connect(monkeypatch, _AlwaysFails())
+        with pytest.raises(RagError) as info:
+            SqliteCorpusStore.open(record, "read", cfg, migrate=migrate)
+    finally:
+        monkeypatch.undo()
+        writer.close()
+    assert info.value.code == "STO_DB_BUSY"
+    assert info.value.retryable is True
+    assert info.value.detail == {"reason": "open_failed"}
+    assert isinstance(info.value.__cause__, sqlite3.OperationalError)
+    _assert_pathless(info.value.message, data_home)
+    assert 4.8 < sum(clock.sleeps) <= sq.REOPEN_BUDGET_S
+
+
+def test_open_budget_parameter__STO_341(
+    data_home: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = snapshot(data_home)
+    path = _db(data_home)
+    seed = sqlite3.connect(path)
+    seed.execute("CREATE TABLE t (x)")
+    seed.close()
+    calls = _patch_connect(monkeypatch, _AlwaysFails())
+
+    # Budget 0: one attempt, then `STO_DB_BUSY` with reason `open_failed`.
+    with pytest.raises(RagError) as info:
+        sq.connect(path, "corpus", mode="write", cfg=cfg, budget_s=0)
+    assert (info.value.code, info.value.detail) == ("STO_DB_BUSY", {"reason": "open_failed"})
+    assert len(calls) == 1 and clock.sleeps == []
+    with pytest.raises(RagError) as info:
+        sq.inspect_database(path, budget_s=0)
+    assert (info.value.code, info.value.detail) == ("STO_DB_BUSY", {"reason": "open_failed"})
+    assert len(calls) == 2 and clock.sleeps == []
+
+    # A budget of 1 s bounds the retries to 1 s; the default stays STO-341's 5 s.
+    with pytest.raises(RagError) as info:
+        sq.connect(path, "corpus", mode="read", cfg=cfg, budget_s=1.0)
+    assert info.value.code == "STO_DB_BUSY"
+    assert 0.8 < sum(clock.sleeps) <= 1.0
+    clock.sleeps.clear()
+    with pytest.raises(RagError):
+        sq.inspect_database(path)
+    assert 4.8 < sum(clock.sleeps) <= 5.0
+
+
+def test_one_write_open_spends_one_budget__STO_341(
+    data_home: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`inspect_database` succeeds after 4.5 s of retries; `connect`'s first settings
+    statement then fails for good. The open gives up within one 5 s budget, not two (R2-F4)."""
+    registry, cfg = make_registry(data_home)
+    record = registry.create_corpus("alpha")
+    db = record.path / "corpus.db"
+    flaky = _flaky_settings(_io_error, times=10**6)
+    real = sqlite3.connect
+    started = clock.now
+
+    def fake(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if database != ":memory:":
+            if clock.now - started < 4.5:
+                raise _io_error()
+            kwargs["factory"] = flaky
+        return real(database, *args, **kwargs)
+
+    monkeypatch.setattr(sq.sqlite3, "connect", fake)
+    with pytest.raises(RagError) as info:
+        Migrator("corpus").open_for_write(
+            db, cfg.snapshot(), backup_dir=record.path / "migrations-backup"
+        )
+    assert (info.value.code, info.value.detail) == ("STO_DB_BUSY", {"reason": "open_failed"})
+    assert flaky.instances  # the connect was reached: inspect_database had succeeded
+    assert 4.5 <= sum(clock.sleeps) <= sq.REOPEN_BUDGET_S
+
+
 # --- the failed attempt of a running job (STO-341, STO-166) --------------------------------
 
 
@@ -558,7 +687,11 @@ def test_open_right_after_killing_a_writer__STO_341(
     registry, cfg = make_registry(data_home)
     snap = cfg.snapshot()
     retries: list[int] = []
-    for _round in range(5):
+    # The first open after the kill is a write open, an ordinary read or a report-only read:
+    # the read opens start with the version probe, which reads through the `-wal` (FB-1).
+    modes = ("write", "read", "report")
+    for _round in range(6):
+        mode = modes[_round % len(modes)]
         # A fresh corpus each round: `maint_writer` names its dead letters from zero, and the
         # open after the kill is then the first open of that database since the crash.
         corpus_id = f"round{_round}"
@@ -575,18 +708,29 @@ def test_open_right_after_killing_a_writer__STO_341(
                 what="the writer to commit 20 transactions",
             )
             stop(writer)  # kills the venv launcher's child interpreter too (Windows)
+            assert Path(f"{path}-wal").stat().st_size > 0  # the probe takes its WAL branch
             caplog.clear()
             began = time.monotonic()
-            store = SqliteCorpusStore.open(registry.get_corpus(corpus_id), "write", cfg)
+            store = SqliteCorpusStore.open(
+                registry.get_corpus(corpus_id),
+                "write" if mode == "write" else "read",
+                cfg,
+                migrate=mode != "report",
+            )
             assert time.monotonic() - began < 5.0 + 3.0  # STO-341's budget plus a margin
-            with store.write(name="after-kill") as txn:
-                txn.execute(
-                    "INSERT INTO dead_letters (kind, subject, step, error_code, message,"
-                    " first_seen_at, last_seen_at) VALUES ('document', ?, 'parse', 'X', 'm', ?, ?)",
-                    (f"after-kill-{_round}", NOW, NOW),
-                )
-                store.bump_epoch(txn, "ingest")
-            assert _epoch(path, snap) >= start + 21
+            if mode == "write":
+                with store.write(name="after-kill") as txn:
+                    txn.execute(
+                        "INSERT INTO dead_letters (kind, subject, step, error_code, message,"
+                        " first_seen_at, last_seen_at)"
+                        " VALUES ('document', ?, 'parse', 'X', 'm', ?, ?)",
+                        (f"after-kill-{_round}", NOW, NOW),
+                    )
+                    store.bump_epoch(txn, "ingest")
+                assert _epoch(path, snap) >= start + 21
+            else:
+                with store.read() as txn:
+                    assert int(txn.query("SELECT epoch FROM index_epoch")[0][0]) >= start + 20
             opened = [r for r in _sto_records(caplog, logging.INFO) if "retries" in r.getMessage()]
             retries.append(int(opened[0].args[-1]) if opened else 0)  # type: ignore[index]
         finally:
@@ -594,4 +738,4 @@ def test_open_right_after_killing_a_writer__STO_341(
             if store is not None:
                 store.close()
     record_property("reopen_retries", ",".join(map(str, retries)))
-    assert len(retries) == 5
+    assert len(retries) == 6

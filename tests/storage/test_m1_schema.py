@@ -16,6 +16,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -27,7 +28,7 @@ import pytest
 
 from retrellysrag.config.registry import default_registry
 from retrellysrag.config.service import ConfigService
-from retrellysrag.model.errors import RagError
+from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.ids import uuid7
 from retrellysrag.model.notices import NoticeLog
 from retrellysrag.model.records import CorpusRecord
@@ -42,7 +43,7 @@ from retrellysrag.storage.oslock import OsLock, lock_for
 from retrellysrag.storage.registry import SqliteRegistry
 from retrellysrag.storage.sqlite import APPLICATION_ID
 from tests.support.db_fixtures import config_service, snapshot
-from tests.support.procs import close_stdin, read_line, run_py, stop
+from tests.support.procs import close_stdin, finish, read_line, run_py, send_line, stop
 from tests.support.schema_fixtures import (
     KEYWORD_OPTIONS_DEFAULT,
     M1_CORPUS_TABLES,
@@ -139,6 +140,15 @@ def _listing(directory: Path) -> dict[str, tuple[int, int] | None]:
             info = path.stat()
             out[name] = (info.st_size, info.st_mtime_ns)
     return out
+
+
+def _file_digests(directory: Path) -> dict[str, str]:
+    """The SHA-256 of every file under `directory`, by relative name."""
+    return {
+        path.relative_to(directory).as_posix(): _digest(path)
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
 
 
 def _mode(path: Path) -> int:
@@ -1153,6 +1163,24 @@ def test_older_corpus_read_migrates_first__STO_253(older: Older) -> None:
     assert _version(older.db) == 2
 
 
+_SQL_RUNNER = """
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+for line in sys.stdin:
+    conn.execute(line.strip())
+    sys.stdout.write("ok\\n")
+    sys.stdout.flush()
+conn.close()
+"""
+
+
+def _run_sql(proc: subprocess.Popen[str], sql: str) -> None:
+    """Have the `_SQL_RUNNER` child run one statement and wait until it has."""
+    send_line(proc, sql)
+    assert read_line(proc) == "ok"
+
+
 def test_report_only_read_leaves_older_corpus_unchanged__STO_253(
     older: Older, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1179,25 +1207,37 @@ def test_report_only_read_leaves_older_corpus_unchanged__STO_253(
     assert lock_calls == []
     monkeypatch.undo()
 
-    # A `-wal` holding a committed write: the probe reads through a read-only connection.
-    writer = sqlite3.connect(older.db, isolation_level=None)
+    # A `-wal` holding a committed write, its writer still running: the probe reads through a
+    # read-only connection. The writer is another process, as it is in use (only a process of
+    # older code can hold an older corpus open); SQLite shares one `-shm` mapping between the
+    # connections of one process, so a writer in this process would let the probe through
+    # its read-write mapping.
+    writer = subprocess.Popen(
+        [sys.executable, "-c", _SQL_RUNNER, str(older.db)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
     try:
-        assert writer.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        writer.execute("PRAGMA wal_autocheckpoint = 0")
-        writer.execute("INSERT INTO corpus_meta (key, value) VALUES ('probe', '1')")
+        _run_sql(writer, "PRAGMA wal_autocheckpoint = 0")
+        _run_sql(writer, "INSERT INTO corpus_meta (key, value) VALUES ('probe', '1')")
         assert Path(f"{older.db}-wal").stat().st_size > 0
-        digest, names = _digest(older.db), set(_listing(directory))
+        files, listing = _file_digests(directory), _listing(directory)
         with pytest.raises(migrate.MigrationPending) as info:
             SqliteCorpusStore.open(older.record, "read", older.cfg, migrate=False)
         assert (info.value.found, info.value.expected) == (1, 2)
-        assert _digest(older.db) == digest and set(_listing(directory)) == names
+        # No file created, changed or removed: `-wal` and `-shm` included (R1-F2).
+        assert _file_digests(directory) == files and _listing(directory) == listing
         # A version held only in the `-wal` is the one the probe sees.
-        writer.execute("PRAGMA user_version = 2")
+        _run_sql(writer, "PRAGMA user_version = 2")
         assert int.from_bytes(older.db.read_bytes()[60:64], "big") == 1
         assert migrate.probe_version(older.db) == (APPLICATION_ID["corpus"], 2)
-        writer.execute("PRAGMA user_version = 1")
+        _run_sql(writer, "PRAGMA user_version = 1")
+        finish(writer)
     finally:
-        writer.close()
+        stop(writer)
     assert migrate.probe_version(older.db) == (APPLICATION_ID["corpus"], 1)
 
     # Foreign, missing and empty files are not ours.
@@ -1227,6 +1267,82 @@ def test_report_only_read_leaves_older_corpus_unchanged__STO_253(
     # An ordinary read afterwards migrates the older corpus.
     SqliteCorpusStore.open(older.record, "read", older.cfg).close()
     assert _version(older.db) == 2
+
+
+_CRASHED_WRITER = """
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+conn.execute("PRAGMA wal_autocheckpoint = 0")
+conn.execute("INSERT INTO corpus_meta (key, value) VALUES ('crashed', '1')")
+sys.stdout.write("written\\n")
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+def test_report_only_read_after_a_crash_changes_no_file__STO_253(older: Older) -> None:
+    """A writer of the older corpus ended without closing (its `-wal` not empty, no process
+    holding the `-shm`). The report-only read creates, changes and removes no file; with the
+    `-shm` gone it still creates none (R1-F2)."""
+    directory = older.db.parent
+    result = subprocess.run(
+        [sys.executable, "-c", _CRASHED_WRITER, str(older.db)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0 and result.stdout.strip() == "written", result.stderr
+    wal, shm = Path(f"{older.db}-wal"), Path(f"{older.db}-shm")
+    assert wal.stat().st_size > 0 and shm.exists()
+
+    files, listing = _file_digests(directory), _listing(directory)
+    with pytest.raises(migrate.MigrationPending) as info:
+        SqliteCorpusStore.open(older.record, "read", older.cfg, migrate=False)
+    assert (info.value.found, info.value.expected) == (1, 2)
+    assert _file_digests(directory) == files and _listing(directory) == listing
+
+    # A `-wal` without its `-shm` (a copy that left it out): nothing is created, and the
+    # version comes from the header, so the corpus is reported pending, never current.
+    shm.unlink()
+    files, listing = _file_digests(directory), _listing(directory)
+    with pytest.raises(migrate.MigrationPending) as info:
+        SqliteCorpusStore.open(older.record, "read", older.cfg, migrate=False)
+    assert (info.value.found, info.value.expected) == (1, 2)
+    assert _file_digests(directory) == files and _listing(directory) == listing
+    assert not shm.exists()
+
+    # An ordinary read then migrates it, the crashed write kept.
+    store = SqliteCorpusStore.open(older.record, "read", older.cfg)
+    try:
+        with store.read() as txn:
+            assert txn.query("SELECT value FROM corpus_meta WHERE key = 'crashed'") == [("1",)]
+    finally:
+        store.close()
+    assert _version(older.db) == 2
+
+
+@pytest.mark.parametrize("code", ["STO_DB_BUSY", "STO_DB_CORRUPT"])
+def test_read_path_never_swallows_a_probe_error__STO_253__STO_341(
+    older: Older, monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """Only `STO_NOT_OUR_DB` from the version probe falls through to the read open. Any other
+    error (STO-341's `STO_DB_BUSY` after its budget, a damaged file) reaches the read with its
+    own code, so an older corpus is never opened unmigrated (R1-F1)."""
+    raised = make_error(code)
+
+    def failing_probe(path: Path, **kwargs: object) -> tuple[int, int]:
+        raise raised
+
+    monkeypatch.setattr(corpus_module, "probe_version", failing_probe)
+    digest = _digest(older.db)
+    with pytest.raises(RagError) as info:
+        SqliteCorpusStore.open(older.record, "read", older.cfg)
+    assert info.value is raised
+    assert _digest(older.db) == digest and _version(older.db) == 1
+    assert not (older.db.parent / "migrations-backup" / "corpus.db.v1.bak").exists()
 
 
 def test_older_corpus_read_refused_when_migration_impossible__STO_253(

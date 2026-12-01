@@ -7,10 +7,12 @@ Windows backslash is an escape in a basic string.
 
 from __future__ import annotations
 
+import ntpath
 import os
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 
@@ -175,6 +177,45 @@ def test_rooted_windows_path_without_drive_is_relative__STO_344(tmp_path: Path) 
     assert absolute.notices == ()
 
 
+def test_drive_relative_argument_resolved__STO_344(tmp_path: Path) -> None:
+    """A Windows drive-relative `--data-home` (`C:dir`: a drive, no root) from a working
+    directory on another drive is resolved against that drive's working directory, as
+    `os.path.abspath` does, so the kept path is absolute (R2-F3)."""
+    # Windows rules on every system: `ntpath`, with the per-drive working directory faked.
+    per_drive = {"C:": "C:\\per drive é"}
+
+    def fake_abspath(value: str) -> str:
+        drive, rest = ntpath.splitdrive(value)
+        assert not ntpath.isabs(value) and drive.upper() in per_drive
+        return ntpath.normpath(ntpath.join(per_drive[drive.upper()], rest))
+
+    nt = SimpleNamespace(
+        join=ntpath.join, normpath=ntpath.normpath, isabs=ntpath.isabs, abspath=fake_abspath
+    )
+    other_drive = process._join_relative("C:dir", "D:\\work", nt)
+    assert other_drive == "C:\\per drive é\\dir"
+    assert PureWindowsPath(other_drive).is_absolute()
+    assert process._join_relative("C:dir", "C:\\work", nt) == "C:\\work\\dir"
+    assert process._join_relative("\\rooted", "D:\\work", nt) == "D:\\rooted"
+    assert process._join_relative("rel\\..\\x", "D:\\work", nt) == "D:\\work\\x"
+
+    # The real platform.
+    home = _fake_home(tmp_path)
+    if WINDOWS:
+        drive = PureWindowsPath(tmp_path).drive.upper()
+        other = "Q:" if drive != "Q:" else "R:"
+        settings = _resolve(home, _env(home), {"data_home": f"{other}dir"}, cwd=tmp_path)
+        assert settings.data_home is not None and settings.data_home.is_absolute()
+        assert settings.data_home.drive.upper() == other
+        assert settings.data_home.name == "dir"
+        same = _resolve(home, _env(home), {"data_home": f"{drive}dir"}, cwd=tmp_path)
+        assert same.data_home == tmp_path / "dir"
+    else:
+        settings = _resolve(home, _env(home), {"data_home": "C:dir"}, cwd=tmp_path)
+        assert settings.data_home == tmp_path / "C:dir"  # an ordinary relative name on POSIX
+        assert settings.data_home_source == "argument"
+
+
 # --- The launcher helper and the hook mode --------------------------------------------------
 
 
@@ -285,6 +326,8 @@ def test_hook_reads_the_plugin_option_and_ignores_a_relative_one__STO_344(
         "relative_both",
         "absolute_variable",
         "rooted_no_drive",
+        "drive_relative_variable",
+        "drive_relative_redirect",
     ],
 )
 def test_helper_and_process_settings_agree__STO_344(tmp_path: Path, case: str) -> None:
@@ -300,12 +343,14 @@ def test_helper_and_process_settings_agree__STO_344(tmp_path: Path, case: str) -
         "relative_both": VALUE,
         "absolute_variable": absolute,
         "rooted_no_drive": "\\rooted\\dir" if WINDOWS else "rooted/dir",
+        "drive_relative_variable": "C:dir",
     }.get(case)
     redirect = {
         "relative_variable_with_redirect": absolute + "-redirect",
         "relative_redirect": "rel/dir",
         "tilde_redirect": "~/dh",
         "relative_both": "rel/dir",
+        "drive_relative_redirect": "C:dir",
     }.get(case)
     if variable is not None:
         env["RETRELLYSRAG_HOME"] = variable

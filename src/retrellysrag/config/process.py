@@ -37,7 +37,7 @@ import sys
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
 from retrellysrag.config.registry import default_registry
 from retrellysrag.config.userfile import load_user_file
@@ -237,6 +237,21 @@ def _absolute_or_none(value: str, home: Path, notices: list[Notice], notice: Not
     return None
 
 
+def _join_relative(value: str, base: str, pathmod: Any = os.path) -> str:
+    """The relative path ``value`` joined to the working directory ``base`` and normalised
+    lexically (STO-344). ``pathmod`` is ``os.path`` (a test passes Windows rules).
+
+    On Windows a drive-relative ``value`` (``C:dir``: a drive, no root) on a drive other than
+    ``base``'s replaces ``base`` in the join and stays relative to that drive's own working
+    directory; ``abspath`` resolves it against that directory now, so the path kept is
+    absolute (review R2-F3). Nothing else reaches that step.
+    """
+    joined = pathmod.normpath(pathmod.join(base, value))
+    if not pathmod.isabs(joined):
+        joined = pathmod.abspath(joined)
+    return joined
+
+
 def _redirect(default_config: Path) -> tuple[bool, str | None]:
     """Read the ``data.home`` redirect of the file at the default location (STO-011).
 
@@ -285,7 +300,7 @@ def resolve_process_settings(
         expanded = Path(expand_home(arg_home, user_home))
         if not expanded.is_absolute():
             base = cwd if cwd is not None else Path.cwd()
-            expanded = Path(os.path.normpath(base / expanded))
+            expanded = Path(_join_relative(str(expanded), str(base)))
         data_home, source = expanded, "argument"
     else:
         if env_home is not None:

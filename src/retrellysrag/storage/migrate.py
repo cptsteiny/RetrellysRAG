@@ -30,6 +30,10 @@ M1 (P1 Task 4) adds:
   a held `migrate.lock` or in-process mutex raises `MigrationLockHeld` at once;
 * `probe_version` and `open_for_read(migrate=False)`, the report-only read: it takes no lock,
   writes nothing, and raises `MigrationPending` for an older database (RR-1).
+
+Fix batch FB-1 (reviews R1 and R2): the probe's connection retries as every other open does
+(STO-341) and leaves `-shm` alone (`readonly_shm=1`); `open_for_read` and `open_for_write`
+each spend one STO-341 budget over all their opens (`OpenBudget`).
 """
 
 from __future__ import annotations
@@ -63,11 +67,14 @@ from retrellysrag.storage.durable import (
 from retrellysrag.storage.oslock import lock_for, long_path
 from retrellysrag.storage.sqlite import (
     APPLICATION_ID,
+    REOPEN_BUDGET_S,
     DbKind,
     DbState,
+    OpenBudget,
     connect,
     inspect_database,
     is_disk_full,
+    probe_through_wal,
     quick_check_ok,
     storage_error,
     translate,
@@ -145,16 +152,38 @@ def _default_dir(kind: DbKind) -> Path:
     return Path(__file__).resolve().parent / "migrations" / kind
 
 
-def probe_version(path: Path) -> tuple[int, int]:
+def probe_version(path: Path, *, budget_s: float | OpenBudget = REOPEN_BUDGET_S) -> tuple[int, int]:
     """`(application_id, user_version)` of the database at `path`, taking no lock and writing
     nothing (the report-only read, spec 02 section 14).
 
     With no `-wal` file, or an empty one, the values are read from the database header
     (`user_version` bytes 60 to 63, `application_id` bytes 68 to 71, big-endian), which is then
-    current. Otherwise a read-only connection (`mode=ro`, `query_only`) reads them through the
-    existing `-wal` and `-shm`. A missing, empty or foreign file is `STO_NOT_OUR_DB` (STO-250).
+    current. Otherwise a read-only connection (`mode=ro`, `query_only`, `readonly_shm=1`) reads
+    them through the existing `-wal` and `-shm`, creating and changing no file; it retries a
+    disk I/O or sharing error for up to `budget_s` and then raises `STO_DB_BUSY` (STO-341). A
+    `-wal` whose `-shm` is missing cannot be read without creating one, so the header is read
+    instead: a version older than the `-wal`'s may be reported (pending), never a newer one.
+    A missing, empty or foreign file is `STO_NOT_OUR_DB` (STO-250). Any other error (busy,
+    damaged) is raised with its own code.
     """
     path = Path(path)
+    header = _read_header(path)
+    wal = Path(f"{path}-wal")
+    try:
+        wal_size = wal.stat().st_size
+    except FileNotFoundError:
+        wal_size = 0
+    if wal_size > 0:
+        found = probe_through_wal(path, budget_s=budget_s)
+        if found is not None:
+            return found
+        header = _read_header(path)  # the `-wal` or `-shm` went away: the header is current
+    return int.from_bytes(header[68:72], "big"), int.from_bytes(header[60:64], "big")
+
+
+def _read_header(path: Path) -> bytes:
+    """The 100-byte database header, or `STO_NOT_OUR_DB` for a missing, short or foreign
+    file."""
     try:
         size = path.stat().st_size
     except FileNotFoundError:
@@ -165,38 +194,7 @@ def probe_version(path: Path) -> tuple[int, int]:
         header = handle.read(_HEADER_SIZE)
     if len(header) < _HEADER_SIZE or not header.startswith(_SQLITE_HEADER):
         raise storage_error("STO_NOT_OUR_DB", logger=log)
-    wal = Path(f"{path}-wal")
-    try:
-        wal_size = wal.stat().st_size
-    except FileNotFoundError:
-        wal_size = 0
-    if wal_size == 0:
-        return int.from_bytes(header[68:72], "big"), int.from_bytes(header[60:64], "big")
-    return _probe_through_wal(path)
-
-
-def _probe_through_wal(path: Path) -> tuple[int, int]:
-    """Read the two pragmas through a read-only connection that sees the `-wal` frames."""
-    uri = path.resolve().as_uri() + "?mode=ro"
-    try:
-        conn = sqlite3.connect(uri, uri=True, isolation_level=None)
-    except sqlite3.Error as exc:
-        err = translate(exc)
-        if err is not None:
-            raise err from exc
-        raise
-    try:
-        conn.execute("PRAGMA query_only = ON").fetchall()
-        app_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
-        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    except sqlite3.Error as exc:
-        err = translate(exc)
-        if err is not None:
-            raise err from exc
-        raise
-    finally:
-        conn.close()
-    return app_id, version
+    return header
 
 
 @dataclass(frozen=True)
@@ -332,20 +330,23 @@ class Migrator:
         path, spec 02 section 14). `migrate=False` (a report-only read, RR-1): `probe_version`
         runs first, taking no lock; a database older than the code raises `MigrationPending`
         with nothing else read and no file created or changed.
+
+        Its opens (the probe, `inspect_database`, `connect`) spend one STO-341 budget.
         """
         path = Path(path)
         highest = self._highest(self.known())
+        budget = OpenBudget()
         if not migrate:
-            app_id, version = probe_version(path)
+            app_id, version = probe_version(path, budget_s=budget)
             if app_id != APPLICATION_ID[self.kind]:
                 raise storage_error("STO_NOT_OUR_DB", logger=log)
             if version < highest:
                 raise MigrationPending(version, highest)
-        state = inspect_database(path)
+        state = inspect_database(path, budget_s=budget)
         if not state.exists or state.application_id != APPLICATION_ID[self.kind]:
             raise storage_error("STO_NOT_OUR_DB", logger=log)
         notices: list[Notice] = []
-        conn = connect(path, self.kind, mode="read", cfg=cfg)
+        conn = connect(path, self.kind, mode="read", cfg=cfg, budget_s=budget)
         if state.user_version > highest:
             try:
                 compatible = self._min_compatible(conn)
@@ -389,30 +390,36 @@ class Migrator:
         `migrate.lock` this process already holds counts as held and is not touched, else it is
         tried once. Either held: `MigrationLockHeld`. Only holds this open took are released
         (`OsLock` is not reentrant, R-30).
+
+        Its database opens (`inspect_database` and `connect`) spend one STO-341 budget between
+        them (review R2-F4); the lock wait and the migration itself spend none of it.
         """
         path = Path(path)
         self.applied = []
         self.pending_rebuilds = []
         known = self.known()
         highest = self._highest(known)
-        state = self._state_for_write(path, highest)
+        budget = OpenBudget()
+        state = self._state_for_write(path, highest, budget)
         if not self._needs_work(state, highest):
-            return self._finish_open(path, cfg, known, state.user_version)
+            return self._finish_open(path, cfg, known, state.user_version, budget)
 
         lock_path = path.parent / "migrate.lock"
         private_file(lock_path)
         if not wait:
-            return self._migrate_without_waiting(path, cfg, known, highest, lock_path, backup_dir)
+            return self._migrate_without_waiting(
+                path, cfg, known, highest, lock_path, backup_dir, budget
+            )
         with _thread_lock(lock_path):
             lock = lock_for(lock_path)
             if not lock.acquire(LOCK_TIMEOUT_S):
                 raise storage_error("STO_DB_BUSY", logger=log)
             try:
                 # Another process may have migrated while this one waited (STO-253 step 1).
-                state = self._state_for_write(path, highest)
+                state = self._state_for_write(path, highest, budget)
                 if not self._needs_work(state, highest):
-                    return self._finish_open(path, cfg, known, state.user_version)
-                return self._migrate(path, cfg, known, state, backup_dir)
+                    return self._finish_open(path, cfg, known, state.user_version, budget)
+                return self._migrate(path, cfg, known, state, backup_dir, budget)
             finally:
                 lock.release()
 
@@ -424,6 +431,7 @@ class Migrator:
         highest: int,
         lock_path: Path,
         backup_dir: Path,
+        budget: OpenBudget,
     ) -> sqlite3.Connection:
         mutex = _thread_lock(lock_path)
         if not mutex.acquire(blocking=False):
@@ -434,17 +442,17 @@ class Migrator:
                 raise MigrationLockHeld("migrate.lock is held")
             try:
                 # Another process may have migrated since the first look (STO-253 step 1).
-                state = self._state_for_write(path, highest)
+                state = self._state_for_write(path, highest, budget)
                 if not self._needs_work(state, highest):
-                    return self._finish_open(path, cfg, known, state.user_version)
-                return self._migrate(path, cfg, known, state, backup_dir)
+                    return self._finish_open(path, cfg, known, state.user_version, budget)
+                return self._migrate(path, cfg, known, state, backup_dir, budget)
             finally:
                 lock.release()
         finally:
             mutex.release()
 
-    def _state_for_write(self, path: Path, highest: int) -> DbState:
-        state = inspect_database(path)
+    def _state_for_write(self, path: Path, highest: int, budget: OpenBudget) -> DbState:
+        state = inspect_database(path, budget_s=budget)
         self._check_ours(state)
         if state.user_version > highest:
             raise make_error("STO_SCHEMA_TOO_NEW")
@@ -455,9 +463,14 @@ class Migrator:
         return uninitialized or state.user_version < highest
 
     def _finish_open(
-        self, path: Path, cfg: ConfigSnapshot, known: list[Migration], version: int
+        self,
+        path: Path,
+        cfg: ConfigSnapshot,
+        known: list[Migration],
+        version: int,
+        budget: OpenBudget,
     ) -> sqlite3.Connection:
-        conn = connect(path, self.kind, mode="write", cfg=cfg)
+        conn = connect(path, self.kind, mode="write", cfg=cfg, budget_s=budget)
         try:
             self._verify_hashes(conn, known, version)
         except BaseException:
@@ -492,6 +505,7 @@ class Migrator:
         known: list[Migration],
         state: DbState,
         backup_dir: Path,
+        budget: OpenBudget,
     ) -> sqlite3.Connection:
         from_version = state.user_version
         pending = [m for m in known if m.version > from_version]
@@ -506,7 +520,7 @@ class Migrator:
             self._backup(path, backup_dir, from_version)
         if state.application_id != APPLICATION_ID[self.kind]:
             self._initialize(path)
-        conn = connect(path, self.kind, mode="write", cfg=cfg)
+        conn = connect(path, self.kind, mode="write", cfg=cfg, budget_s=budget)
         try:
             self._verify_hashes(conn, known, from_version)
             self._run_from = from_version

@@ -199,11 +199,19 @@ def _migrate_before_read(
       `detail.reason = "migrating"`, at once.
     * `STO_MIGRATION_NO_SPACE`: retry after freeing space, raised as is.
     * `STO_MIGRATION_FAILED`, `STO_DB_CORRUPT` and anything else: halt, raised as is.
+
+    The version probe: `STO_NOT_OUR_DB` (a missing or foreign file) falls through to the read
+    open, which reports it as it always has (STO-250). Every other probe error is raised with
+    its own code, never taken for "nothing to migrate": `STO_DB_BUSY` (retry; after STO-341's
+    budget its `detail.reason` is `open_failed`), `STO_DB_CORRUPT` (halt) (reviews R1-F1,
+    R2-F1).
     """
     try:
         app_id, found = probe_version(db_path)
-    except RagError:
-        return  # missing or foreign: the read open reports it as it always has (STO-250)
+    except RagError as exc:
+        if exc.code != "STO_NOT_OUR_DB":
+            raise
+        return
     if app_id != APPLICATION_ID["corpus"] or found >= expected:
         return  # current, or newer (STO-252 decides)
     if not (os.access(db_path, os.W_OK) and os.access(db_path.parent, os.W_OK)):

@@ -4,8 +4,10 @@ The stdlib `sqlite3` module is imported only under `retrellysrag/storage/` (STO-
 
 * `check_sqlite` requires SQLite 3.43 with FTS5 and `RETURNING` (STO-002).
 * `connect` applies the settings table of spec 02 section 4 in one place (STO-050).
-* `connect` and `inspect_database` retry an open that fails with a disk I/O error, or on
-  Windows a sharing error, for up to 5 s, then raise `STO_DB_BUSY` (STO-341).
+* `connect`, `inspect_database` and `probe_through_wal` retry an open that fails with a disk
+  I/O error, or on Windows a sharing error, for up to 5 s, then raise `STO_DB_BUSY` (STO-341).
+  Each takes a budget (`budget_s`, default 5 s): a number, or an `OpenBudget` that several
+  opens of one logical open spend from together.
 * `write_txn`, `read_txn` and `nowait_write` follow STO-051, STO-052, STO-055 and STO-056.
 * Disk-full and corruption errors map to `STO_DISK_FULL` and `STO_DB_CORRUPT` (STO-288).
 
@@ -231,7 +233,20 @@ def _io_error_name(exc: BaseException) -> str:
     return f"WinError {getattr(exc, 'winerror', None)}"
 
 
-def _open_failed(exc: BaseException, kind: str, retries: int) -> RagError:
+class OpenBudget:
+    """The retry time of STO-341 left to one logical open (review R2-F4).
+
+    A database open that is several opens in a row (`inspect_database`, then `connect`) passes
+    one `OpenBudget` to each, so together they retry for at most `seconds`, not that much
+    each. Each retried open spends the time from its first attempt to its end; time between
+    the opens (a lock wait, a migration) is not spent.
+    """
+
+    def __init__(self, seconds: float = REOPEN_BUDGET_S) -> None:
+        self.remaining = max(0.0, float(seconds))
+
+
+def _open_failed(exc: BaseException, kind: str, retries: int, elapsed: float) -> RagError:
     """`STO_DB_BUSY` after the budget of STO-341: the catalogue's code, retryable flag and hint,
     a message naming the I/O error, and `detail.reason = open_failed` so the worker can tell
     it from an ordinary busy database. Logged once at warning (STO-289), with no path."""
@@ -239,7 +254,7 @@ def _open_failed(exc: BaseException, kind: str, retries: int) -> RagError:
     entry = lookup("STO_DB_BUSY")
     message = (
         f"The database could not be opened: {name}, still failing after "
-        f"{REOPEN_BUDGET_S:g} s. Retry; if it persists, run `retrellys doctor`."
+        f"{elapsed:.1f} s. Retry; if it persists, run `retrellys doctor`."
     )
     log.warning(
         "STO_DB_BUSY: database open failed after retries: kind=%s retries=%d error=%s",
@@ -250,28 +265,36 @@ def _open_failed(exc: BaseException, kind: str, retries: int) -> RagError:
     return RagError(entry.code, message, entry.retryable, entry.hint, {"reason": "open_failed"})
 
 
-def _open_with_retry[T](open_once: Callable[[], T], kind: str) -> T:
+def _open_with_retry[T](
+    open_once: Callable[[], T], kind: str, budget_s: float | OpenBudget = REOPEN_BUDGET_S
+) -> T:
     """Run `open_once` until it succeeds, retrying the errors of `is_reopen_retryable` with a
     random delay in `REOPEN_DELAY_RANGE_S`. The next attempt is not started when it would
-    start more than `REOPEN_BUDGET_S` after the first; then `STO_DB_BUSY` is raised with the
-    last error as its cause. Any other error is raised at once, as it is."""
+    start more than the budget after the first; then `STO_DB_BUSY` is raised with the last
+    error as its cause. A budget of 0 is one attempt. Any other error is raised at once, as it
+    is. An `OpenBudget` is charged with the time this call took."""
+    budget = budget_s if isinstance(budget_s, OpenBudget) else OpenBudget(budget_s)
+    limit = budget.remaining
     started = _monotonic()
     retries = 0
-    while True:
-        try:
-            result = open_once()
-        except Exception as exc:
-            if not is_reopen_retryable(exc):
-                raise
-            delay = random.uniform(*REOPEN_DELAY_RANGE_S)
-            if _monotonic() + delay - started > REOPEN_BUDGET_S:
-                raise _open_failed(exc, kind, retries) from exc
-            _sleep(delay)
-            retries += 1
-            continue
-        if retries:
-            log.info("database opened after retries: kind=%s retries=%d", kind, retries)
-        return result
+    try:
+        while True:
+            try:
+                result = open_once()
+            except Exception as exc:
+                if not is_reopen_retryable(exc):
+                    raise
+                delay = random.uniform(*REOPEN_DELAY_RANGE_S)
+                if _monotonic() + delay - started > limit:
+                    raise _open_failed(exc, kind, retries, _monotonic() - started) from exc
+                _sleep(delay)
+                retries += 1
+                continue
+            if retries:
+                log.info("database opened after retries: kind=%s retries=%d", kind, retries)
+            return result
+    finally:
+        budget.remaining = max(0.0, limit - (_monotonic() - started))
 
 
 def _translated(exc: BaseException) -> RagError | None:
@@ -319,7 +342,12 @@ def _apply_settings(
 
 
 def connect(
-    path: Path, kind: DbKind, *, mode: Literal["read", "write"], cfg: ConfigSnapshot
+    path: Path,
+    kind: DbKind,
+    *,
+    mode: Literal["read", "write"],
+    cfg: ConfigSnapshot,
+    budget_s: float | OpenBudget = REOPEN_BUDGET_S,
 ) -> sqlite3.Connection:
     """Open `path` with the settings of spec 02 section 4. Statements run in autocommit
     (`isolation_level=None`); transactions are explicit (`write_txn`, `read_txn`).
@@ -330,9 +358,9 @@ def connect(
 
     The open (the file creation, the connection and the settings, whose `journal_mode = WAL`
     is the first statement to touch the `-wal` and `-shm` files) is retried after a disk I/O
-    or Windows sharing error for up to `REOPEN_BUDGET_S`, then raises `STO_DB_BUSY` with
-    `detail.reason = open_failed` (STO-341). A half-opened connection is closed before the
-    next attempt.
+    or Windows sharing error for up to `budget_s` (default `REOPEN_BUDGET_S`; 0 is one
+    attempt), then raises `STO_DB_BUSY` with `detail.reason = open_failed` (STO-341). A
+    half-opened connection is closed before the next attempt.
     """
     check_sqlite()
     path = Path(path)
@@ -354,7 +382,7 @@ def connect(
             raise
         return conn
 
-    return _open_with_retry(open_once, kind)
+    return _open_with_retry(open_once, kind, budget_s)
 
 
 @dataclass(frozen=True)
@@ -367,7 +395,7 @@ class DbState:
     has_tables: bool
 
 
-def inspect_database(path: Path) -> DbState:
+def inspect_database(path: Path, *, budget_s: float | OpenBudget = REOPEN_BUDGET_S) -> DbState:
     """Read `application_id`, `user_version` and whether the file has tables.
 
     Nothing is written and the journal mode is not changed, so a foreign file stays as it was
@@ -375,8 +403,8 @@ def inspect_database(path: Path) -> DbState:
     `STO_DB_CORRUPT` (STO-288).
 
     It is the first open of a database on every write-open path, so it retries as `connect`
-    does (STO-341). The log names the kind from the file name (`corpus.db`, `registry.db`,
-    `queries.db`), never the path.
+    does, for up to `budget_s` (STO-341). The log names the kind from the file name
+    (`corpus.db`, `registry.db`, `queries.db`), never the path.
     """
     path = Path(path)
     if not path.exists() or path.stat().st_size == 0:
@@ -398,7 +426,51 @@ def inspect_database(path: Path) -> DbState:
             conn.close()
         return DbState(True, app_id, version, tables > 0)
 
-    return _open_with_retry(open_once, _KIND_BY_NAME.get(path.name, "database"))
+    return _open_with_retry(open_once, _KIND_BY_NAME.get(path.name, "database"), budget_s)
+
+
+def probe_through_wal(
+    path: Path, *, budget_s: float | OpenBudget = REOPEN_BUDGET_S
+) -> tuple[int, int] | None:
+    """`(application_id, user_version)` of `path` read through its existing `-wal` and `-shm`
+    by a connection that writes nothing: `mode=ro`, `query_only`, and `readonly_shm=1`, so
+    even the `-shm` is neither created nor changed (spec 02 section 14, review R1-F2).
+
+    `None` when the `-wal` or the `-shm` is missing, before or during the open: the version
+    cannot then be read through the `-wal` without creating a `-shm`, and the caller reads the
+    header. The open retries as `connect` does (STO-341); a damaged file is `STO_DB_CORRUPT`,
+    a busy one `STO_DB_BUSY`.
+    """
+    path = Path(path)
+    wal, shm = Path(f"{path}-wal"), Path(f"{path}-shm")
+    uri = path.resolve().as_uri() + "?mode=ro&readonly_shm=1"
+
+    def present() -> bool:
+        return wal.exists() and shm.exists()
+
+    def open_once() -> tuple[int, int] | None:
+        if not present():
+            return None
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+            conn.execute("PRAGMA query_only = ON").fetchall()
+            app_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        except sqlite3.Error as exc:
+            # The `-shm` is opened at the first read: a read-only open of a missing one fails.
+            if _base_code(exc) == _SQLITE_CANTOPEN and not present():
+                return None
+            err = _translated(exc)
+            if err is not None:
+                raise err from exc
+            raise
+        finally:
+            if conn is not None:
+                conn.close()
+        return app_id, version
+
+    return _open_with_retry(open_once, _KIND_BY_NAME.get(path.name, "database"), budget_s)
 
 
 _KIND_BY_NAME: Mapping[str, str] = {
