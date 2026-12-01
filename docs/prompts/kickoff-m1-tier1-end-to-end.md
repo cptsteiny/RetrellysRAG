@@ -249,10 +249,10 @@ rule; it is done apart from Task 1's re-review.
 | 1 Spec clarifications | 0 | done: re-review fixed and committed (`M1 P1 task 1: spec clarifications reviewed`) |
 | 2 Phase-map and trace tooling | 0 | done, ae740e7 (report `docs/plans/reports/m1-p1-task-02.md`) |
 | 3 `numpy` | 0 | done, 7b6f4f0; CI green on all jobs (report `m1-p1-task-03.md`) |
-| 4 Schema, visible set, private directories, read path | 1 | not started |
-| 5 Record types, protocols, P1 keys | 1 | not started |
-| 7 STO-341 reopen after a crash | 1 | not started |
-| 9 STO-344 relative data home | 1 | not started |
+| 4 Schema, visible set, private directories, read path | 1 | done, c6c32a1 (report `m1-p1-task-04.md`); deviation: two M0 tests (`test_registry`, `test_copy`) brought to the M1 schema by the coordinator |
+| 5 Record types, protocols, P1 keys | 1 | done, 1a73a9e (report `m1-p1-task-05.md`); deviation: M0 key tests and RDM-101's planted keys updated for the M1 keys (planted keys now M2 or later) |
+| 7 STO-341 reopen after a crash | 1 | done, 52abf5e (report `m1-p1-task-07.md`). For Task 10: the worker detects `STO_DB_BUSY` with `detail.reason = open_failed` and calls `requeue_after_open_failure` at its next open. For Task 11: every open, the query log's included, now retries up to 5 s on an I/O error |
+| 9 STO-344 relative data home | 1 | done, 6d4bbd8 (report `m1-p1-task-09.md`); deviation: CFG-903's test uses absolute temporary paths (Windows) |
 | 13 Document records | 2 | not started |
 | 14 Texts, chunks, placements, tables | 2 | not started |
 | 15 Derived artifacts | 2 | not started |
@@ -280,8 +280,8 @@ rule; it is done apart from Task 1's re-review.
 | Re-review of the plan fixes | `plan-reviewer`, Opus high | 1 must-fix, 9 should-fix, 4 notes; all fixed (`m1-p1-plan-review-2.md`) |
 | Spec review of Task 1 | `spec-reviewer`, Opus high | 10 must-fix, 16 should-fix, 4 notes; all applied (`m1-p1-spec-clarifications-review.md`) |
 | Re-review of Task 1's spec fixes | `spec-reviewer`, Opus high | SR-1 to SR-30 resolved; 1 must-fix, 11 should-fix, 7 notes; all applied (same file, "Re-review") |
-| R1 Schema and interfaces (4, 5) | Opus high | not started |
-| R2 Open and path follow-ups (7, 9) | Opus high | not started |
+| R1 Schema and interfaces (4, 5) | Opus high | running (`docs/plans/reviews/m1-p1-r1-schema-interfaces.md`) |
+| R2 Open and path follow-ups (7, 9) | Opus high | running (`docs/plans/reviews/m1-p1-r2-open-path.md`) |
 | R3 Records and corpus layer (13, 14, 15, 6) | Opus high | not started |
 | R4 Keyword index (16) | Opus high | not started |
 | R5 Lease and approvals (8, 12) | Opus high | not started |
@@ -297,3 +297,4 @@ rule; it is done apart from Task 1's re-review.
 | Finding | Outcome |
 |---|---|
 | PR-25: spec 16 RDM-102 names "the M0 parts of PLG-912", whose row is not marked `parts` | Deferred to the next spec 16 change; no effect on M1 |
+| CI red since fadc349: the reviewed spec 02 added `STO_KEYWORD_REBUILDING` and reworded the `STO_DB_BUSY` hint, but the catalogue lagged (STO-287 test) | Fixed, 42b8f47 (brings forward Task 16's `codes.py` line) |
