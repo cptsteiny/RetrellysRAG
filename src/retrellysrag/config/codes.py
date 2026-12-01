@@ -1,4 +1,9 @@
-"""Configuration error and notice codes (spec 12: CFG-057, CFG-110 to CFG-113, CFG-121, CFG-260)."""
+"""Configuration error and notice codes (spec 12: CFG-057, CFG-110 to CFG-113, CFG-121, CFG-122,
+CFG-260).
+
+`COR_KEY_FIXED` is spec 07's code (COR-003); it lives here until spec 07 has a codes module,
+because every writer of configuration returns it (CFG-122).
+"""
 
 from __future__ import annotations
 
@@ -64,5 +69,13 @@ CODES: tuple[ErrorDef, ...] = (
         "Check that the configuration directory is writable and the disk is not full; "
         "the old file is unchanged",
         "The file system refused the configuration write.",
+    ),
+    # A write of a fixed fact of a corpus (COR-003, CFG-037, CFG-122), from every writer.
+    ErrorDef(
+        "COR_KEY_FIXED",
+        "error",
+        False,
+        "This value is fixed for the corpus's life; create a new corpus to change it",
+        "The setting {key} is fixed for this corpus.",
     ),
 )

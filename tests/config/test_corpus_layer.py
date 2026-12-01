@@ -1,0 +1,605 @@
+"""The corpus configuration layer (M1 P1 Task 6; spec 12 sections 2, 4, 11; spec 07 section 5).
+
+Requirements: CFG-003, CFG-006, CFG-035 to CFG-038, CFG-352, and STO-053's M1 part (an
+`index.lexical` settings write discards a keyword rebuild, STO-283, RR-7). Test-only keys are
+declared here, as `tests/support/test_keys.py` does in M0: P1 registers neither
+`ingest.chunk.tokenizer`, the embed assignment keys nor the switch keys (P3 does).
+
+`CorpusSettings` never opens or commits a transaction: each test writes inside
+`store.write(...)` itself.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from retrellysrag.config.corpus_layer import (
+    CORPUS_BARRED_PREFIXES,
+    FIXED_KEYS,
+    META_KEYS,
+    affects_queries,
+    check_corpus_write,
+    corpus_layer,
+    corpus_notices,
+)
+from retrellysrag.config.registry import (
+    CrossKeyRule,
+    EffectiveView,
+    KeyRegistry,
+    KeySpec,
+    default_registry,
+)
+from retrellysrag.config.resolver import ConfigSnapshot
+from retrellysrag.config.userfile import IgnoredKey, LoadedLayer, parse_user_bytes
+from retrellysrag.model.errors import RagError, lookup
+from retrellysrag.model.records import CorpusMeta, CorpusRecord
+from retrellysrag.storage import corpus as corpus_module
+from retrellysrag.storage.copy import CopyOptions, copy_consistent
+from retrellysrag.storage.corpus import SqliteCorpusStore
+from retrellysrag.storage.settings import CorpusSettings
+from tests.support.store_fixtures import make_registry
+
+_UC = frozenset({"default", "user", "corpus"})
+_OWNER = "tests (M1 P1 Task 6 test-only key)"
+LEXICAL = 'tiers.switches."index.lexical"'
+SECRET_VALUE = "VALUE-MUST-NOT-APPEAR"
+
+
+def _pair_holds(view: EffectiveView) -> bool:
+    low, high = view.get("t6.pair.low"), view.get("t6.pair.high")
+    return not (isinstance(low, int) and isinstance(high, int)) or low <= high
+
+
+PAIR_RULE = CrossKeyRule(
+    keys=("t6.pair.low", "t6.pair.high"),
+    holds=_pair_holds,
+    expected="t6.pair.low is at most t6.pair.high",
+    owner=_OWNER,
+)
+
+
+def _spec(key: str, type_: str, default: object, **kw: object) -> KeySpec:
+    kw.setdefault("layers", _UC)
+    kw.setdefault("klass", "A")
+    kw.setdefault("aq", False)
+    kw.setdefault("takes_effect", "call")
+    numeric = isinstance(default, int | float) and not isinstance(default, bool)
+    kw.setdefault("basis", "CAL" if numeric else "none")
+    kw.setdefault("owner", _OWNER)
+    return KeySpec(key=key, type=type_, default=default, **kw)  # type: ignore[arg-type]
+
+
+T6_SPECS: tuple[KeySpec, ...] = (
+    _spec("t6.query", "int", 1, aq=True),  # Aq y
+    _spec("t6.plain", "int", 2),  # Aq n
+    _spec("t6.weights", "table", {"a": 1, "b": 1, "c": 1}, item_type="int"),
+    _spec("t6.user_only", "int", 3, layers=frozenset({"default", "user"})),
+    _spec("t6.restrictive", "bool", False, restrictive=True, held_value=True, klass="S"),
+    _spec("t6.pair.low", "int", 1, rules=(PAIR_RULE,)),
+    _spec("t6.pair.high", "int", 10, rules=(PAIR_RULE,)),
+    _spec("ingest.chunk.tokenizer", "text", "", layers=frozenset({"default", "corpus"}), klass="F"),
+    _spec("models.assign.embed.provider", "text", "", aq=True, klass="T"),
+    _spec("models.assign.embed.model", "text", "", aq=True, klass="T"),
+    _spec("tiers.switches.<switch>", "bool", True, aq=True),
+    # Keys under the barred prefixes that would allow the corpus layer (CFG-036).
+    _spec("privacy.cloud_permission", "bool", False),
+    _spec("budgets.t6.cap", "int", 0),
+    _spec("access.t6.flag", "bool", False),
+    _spec("providers.t6.endpoint", "text", ""),
+)
+
+REG = KeyRegistry([*default_registry().keys(), *T6_SPECS])
+
+
+def user_snapshot(toml: str = "") -> ConfigSnapshot:
+    return ConfigSnapshot(REG, parse_user_bytes(toml.encode("utf-8"), REG))
+
+
+META = CorpusMeta(
+    corpus_uid="0190a000-0000-7000-8000-000000000001",
+    corpus_id="alpha",
+    schema_version=2,
+    min_compatible_version=1,
+    created_at="2026-12-01T00:00:00.000Z",
+)
+
+
+def layer_of(rows: list[tuple[str, str]], corpus_id: str = "alpha") -> LoadedLayer:
+    return corpus_layer(rows, corpus_id=corpus_id, meta=META, registry=REG)
+
+
+class Boom(Exception):
+    pass
+
+
+@pytest.fixture
+def env(data_home: Path) -> Iterator[tuple[SqliteCorpusStore, CorpusRecord, object]]:
+    reg, cfg = make_registry(data_home)
+    record = reg.create_corpus("alpha")
+    store = SqliteCorpusStore.open(record, "write", cfg)
+    try:
+        yield store, record, (reg, cfg)
+    finally:
+        store.close()
+
+
+def _rows(store: SqliteCorpusStore) -> list[tuple[str, str]]:
+    with store.read() as txn:
+        return CorpusSettings(store, registry=REG).rows(txn)
+
+
+def _plant(store: SqliteCorpusStore, key: str, value_json: str) -> None:
+    with store.write(name="plant") as txn:
+        txn.execute(
+            "INSERT INTO corpus_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+            (key, value_json, "2026-12-01T00:00:00.000Z"),
+        )
+
+
+def _set(store: SqliteCorpusStore, key: str, value_json: str) -> None:
+    with store.write(name="settings") as txn:
+        CorpusSettings(store, registry=REG).set(txn, key, value_json)
+
+
+def _layer_from_store(store: SqliteCorpusStore, corpus_id: str) -> LoadedLayer:
+    settings = CorpusSettings(store, registry=REG)
+    with store.read() as txn:
+        rows, facts = settings.rows(txn), settings.facts(txn)
+    return corpus_layer(rows, corpus_id=corpus_id, meta=store.meta(), facts=facts, registry=REG)
+
+
+# --- CFG-003 ---------------------------------------------------------------------------------
+
+
+def test_corpus_layer_applies_only_to_named_corpus__CFG_003() -> None:
+    snap = user_snapshot("[t6]\nquery = 5\nuser_only = 7\n[t6.weights]\nb = 3\n")
+    layer_a = layer_of(
+        [("t6.query", "11"), ("t6.user_only", "99"), ("t6.weights", '{"a": 9}')], "alpha"
+    )
+    layer_b = layer_of([("t6.query", "22")], "beta")
+
+    snap_a, snap_b = snap.with_corpus(layer_a), snap.with_corpus(layer_b)
+    assert (snap_a.get("t6.query"), snap_a.source("t6.query")) == (11, "corpus")
+    assert (snap_b.get("t6.query"), snap_b.source("t6.query")) == (22, "corpus")
+    assert (snap.get("t6.query"), snap.source("t6.query")) == (5, "user")
+    # A user-only key in A's rows is ignored as wrong_layer; both corpora see the user value.
+    assert IgnoredKey("t6.user_only", "corpus", "wrong_layer") in layer_a.ignored
+    assert "t6.user_only" not in layer_a.values
+    assert snap_a.get("t6.user_only") == snap_b.get("t6.user_only") == 7
+    assert snap_a.source("t6.user_only") == "user"
+    # A table set to one leaf in A merges with the user layer's leaf and the default's (CFG-012).
+    assert snap_a.get("t6.weights") == {"a": 9, "b": 3, "c": 1}
+    assert snap_a.source("t6.weights") == "corpus"
+    assert snap_b.get("t6.weights") == {"a": 1, "b": 3, "c": 1}
+    # The base snapshot is unchanged by either.
+    assert snap.get("t6.weights") == {"a": 1, "b": 3, "c": 1}
+
+
+# --- CFG-006 ---------------------------------------------------------------------------------
+
+
+def test_corpus_layer_read_in_query_snapshot__CFG_003__CFG_006(env) -> None:  # type: ignore[no-untyped-def]
+    writer, record, (_reg, cfg) = env
+    reader = SqliteCorpusStore.open(record, "read", cfg)
+    try:
+        settings = CorpusSettings(reader, registry=REG)
+        with reader.read() as txn:
+            before = settings.rows(txn)
+            _set(writer, "t6.query", "4")  # another store commits during the read
+            after = settings.rows(txn)
+        assert before == after == []
+        with reader.read() as txn:
+            assert settings.rows(txn) == [("t6.query", "4")]
+    finally:
+        reader.close()
+
+
+# --- CFG-035 ---------------------------------------------------------------------------------
+
+
+def test_corpus_settings_rows_are_the_layer__CFG_035(env) -> None:  # type: ignore[no-untyped-def]
+    store, _record, _ = env
+    with store.read() as txn:
+        cols = [r[1] for r in txn.query("PRAGMA table_info(corpus_settings)")]
+    assert cols == ["key", "value_json", "updated_at"]
+
+    snap = user_snapshot("[t6]\nplain = 6\n")
+    assert snap.with_corpus(_layer_from_store(store, "alpha")).source("t6.plain") == "user"
+
+    # A switch key given with literal quotes is stored in its canonical form (CFG-040).
+    _set(store, "tiers.switches.'index.lexical'", "false")
+    _set(store, "t6.weights", '{ "b" : 4 }')
+    _set(store, "t6.plain", "8.0")  # an integral float is an integer (CFG-042)
+    with store.read() as txn:
+        stored = txn.query("SELECT key, value_json, updated_at FROM corpus_settings ORDER BY key")
+    assert [(k, v) for k, v, _ in stored] == [
+        ("t6.plain", "8"),
+        ("t6.weights", '{"b":4}'),
+        (LEXICAL, "false"),
+    ]
+    assert all(len(u) == 24 and u.endswith("Z") for _, _, u in stored)
+
+    layered = snap.with_corpus(_layer_from_store(store, "alpha"))
+    assert (layered.get("t6.plain"), layered.source("t6.plain")) == (8, "corpus")
+    assert layered.get(LEXICAL) is False
+
+    with store.write(name="settings") as txn:
+        assert CorpusSettings(store, registry=REG).unset(txn, "t6.plain") is True
+        assert CorpusSettings(store, registry=REG).unset(txn, "t6.plain") is False
+    layered = snap.with_corpus(_layer_from_store(store, "alpha"))
+    assert (layered.get("t6.plain"), layered.source("t6.plain")) == (6, "user")
+
+
+# --- CFG-036 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["privacy.cloud_permission", "budgets.t6.cap", "access.t6.flag", "providers.t6.endpoint"],
+)
+def test_corpus_layer_holds_no_machine_or_security_data__CFG_036(env, key: str) -> None:  # type: ignore[no-untyped-def]
+    store, _record, _ = env
+    assert any(key.startswith(p.rstrip(".")) for p in CORPUS_BARRED_PREFIXES)
+    assert REG.lookup(key) is not None and "corpus" in REG.lookup(key).layers  # type: ignore[union-attr]
+    value = {"bool": "true", "int": "5", "text": '"x"'}[REG.lookup(key).type]  # type: ignore[union-attr]
+    epoch = store.epoch().epoch
+    with pytest.raises(RagError) as err, store.write(name="settings") as txn:
+        CorpusSettings(store, registry=REG).set(txn, key, value)
+    assert err.value.code == "CFG_KEY_NOT_WRITABLE"
+    assert _rows(store) == []
+    assert store.epoch().epoch == epoch
+
+    # A row planted with SQL is ignored as wrong_layer.
+    _plant(store, key, value)
+    layer = _layer_from_store(store, "alpha")
+    assert IgnoredKey(key, "corpus", "wrong_layer") in layer.ignored
+    assert key not in layer.values
+
+
+def test_copy_keeps_every_corpus_settings_row__CFG_036(env, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    store, _record, _ = env
+    _set(store, "t6.query", "3")
+    _plant(store, "future.unknown.key", '{"x": 1}')
+    dest = tmp_path / "copy.db"
+    copy_consistent(store, dest, CopyOptions())
+    conn = sqlite3.connect(dest)
+    try:
+        copied = conn.execute("SELECT key, value_json FROM corpus_settings ORDER BY key").fetchall()
+    finally:
+        conn.close()
+    assert copied == [("future.unknown.key", '{"x": 1}'), ("t6.query", "3")]
+
+
+# --- CFG-037 ---------------------------------------------------------------------------------
+
+
+def test_fixed_and_meta_facts_read_only__CFG_037(env) -> None:  # type: ignore[no-untyped-def]
+    store, _record, _ = env
+    assert set(FIXED_KEYS) == {"ingest.chunk.tokenizer", "corpus_uid"}
+    assert set(META_KEYS) == {"models.assign.embed.provider", "models.assign.embed.model"}
+    epoch = store.epoch().epoch
+    for key in ("ingest.chunk.tokenizer", "corpus_uid"):
+        with pytest.raises(RagError) as err, store.write(name="settings") as txn:
+            CorpusSettings(store, registry=REG).set(txn, key, '"other"')
+        assert err.value.code == "COR_KEY_FIXED"
+        assert err.value.retryable is False
+    for key in META_KEYS:
+        with pytest.raises(RagError) as err, store.write(name="settings") as txn:
+            CorpusSettings(store, registry=REG).set(txn, key, '"other"')
+        assert err.value.code == "CFG_KEY_NOT_WRITABLE"
+        assert err.value.detail["owner"] == "model_assign"
+    assert _rows(store) == []
+    assert store.epoch().epoch == epoch
+
+    definition = lookup("COR_KEY_FIXED")
+    assert (definition.kind, definition.retryable) == ("error", False)
+    assert "new corpus" in definition.hint
+
+    # The facts of `corpus_meta` show as read-only entries of layer corpus.
+    with store.write(name="plant") as txn:
+        txn.execute(
+            "INSERT INTO corpus_meta (key, value) VALUES ('sizing_tokenizer', 'tok-a'),"
+            ' (\'embed_assignment\', \'{"provider": "local", "model": "m-1"}\')'
+        )
+    with store.read() as txn:
+        facts = CorpusSettings(store, registry=REG).facts(txn)
+    assert facts == {
+        "sizing_tokenizer": "tok-a",
+        "embed_assignment": '{"provider": "local", "model": "m-1"}',
+    }
+    # A planted row of each of the three keys is ignored as wrong_layer; the facts win.
+    for key in ("ingest.chunk.tokenizer", *META_KEYS):
+        _plant(store, key, '"planted"')
+    layer = _layer_from_store(store, "alpha")
+    for key in ("ingest.chunk.tokenizer", *META_KEYS):
+        assert IgnoredKey(key, "corpus", "wrong_layer") in layer.ignored
+    snap = user_snapshot('[models.assign.embed]\nprovider = "user-p"\n').with_corpus(layer)
+    assert (snap.get("ingest.chunk.tokenizer"), snap.source("ingest.chunk.tokenizer")) == (
+        "tok-a",
+        "corpus",
+    )
+    assert (
+        snap.get("models.assign.embed.provider"),
+        snap.source("models.assign.embed.provider"),
+    ) == (
+        "local",
+        "corpus",
+    )
+    assert snap.get("models.assign.embed.model") == "m-1"
+
+
+def test_facts_of_unregistered_keys_are_skipped__CFG_037() -> None:
+    # The default registry of P1 knows neither key, so the facts are skipped, not errors.
+    layer = corpus_layer(
+        [],
+        corpus_id="alpha",
+        meta=META,
+        facts={"sizing_tokenizer": "tok-a", "embed_assignment": '{"provider": "p"}'},
+    )
+    assert dict(layer.values) == {} and layer.ignored == ()
+
+
+# --- CFG-038 ---------------------------------------------------------------------------------
+
+
+def test_settings_write_raises_epoch_for_affecting_keys__CFG_038(env) -> None:  # type: ignore[no-untyped-def]
+    store, _record, _ = env
+    for spec in T6_SPECS:
+        key = spec.key.replace("<switch>", '"index.dense"')
+        assert affects_queries(key, registry=REG) is spec.aq
+
+    start = store.epoch().epoch
+    # A failure after `set` and before commit leaves neither the row nor the epoch.
+    with pytest.raises(Boom), store.write(name="settings") as txn:
+        CorpusSettings(store, registry=REG).set(txn, "t6.query", "2")
+        raise Boom
+    assert _rows(store) == [] and store.epoch().epoch == start
+
+    _set(store, "t6.query", "2")  # no lease: a plain write
+    state = store.epoch()
+    assert (state.epoch, state.last_reason) == (start + 1, "settings:t6.query")
+
+    _set(store, "t6.plain", "4")
+    assert store.epoch().epoch == start + 1
+
+    with store.write(name="settings") as txn:
+        assert CorpusSettings(store, registry=REG).unset(txn, "t6.query") is True
+    assert (store.epoch().epoch, store.epoch().last_reason) == (start + 2, "settings:t6.query")
+
+    with store.write(name="settings") as txn:  # two flagged keys, one raise, first key's reason
+        settings = CorpusSettings(store, registry=REG)
+        settings.set(txn, "t6.plain", "5")
+        settings.set(txn, LEXICAL, "false")
+        settings.set(txn, "t6.query", "7")
+    state = store.epoch()
+    assert (state.epoch, state.last_reason) == (start + 3, f"settings:{LEXICAL}")
+
+
+def test_default_registry_history_keys__CFG_038(env) -> None:  # type: ignore[no-untyped-def]
+    store, _record, _ = env
+    settings = CorpusSettings(store)
+    start = store.epoch().epoch
+    with store.write(name="settings") as txn:
+        settings.set(txn, "ingest.history.searchable", "true")
+    state = store.epoch()
+    assert (state.epoch, state.last_reason) == (start + 1, "settings:ingest.history.searchable")
+    # `corpus_settings` is outside the visible set: an unflagged write commits with no raise.
+    with store.write(name="settings") as txn:
+        settings.set(txn, "ingest.history.retention_days", "30")
+    assert store.epoch().epoch == start + 1
+    with store.read() as txn:
+        assert ("ingest.history.retention_days", "30") in settings.rows(txn)
+
+
+def test_refused_writes_name_their_codes__CFG_038() -> None:
+    with pytest.raises(RagError) as err:
+        check_corpus_write("t6.nope", "1", registry=REG)
+    assert err.value.code == "CFG_KEY_UNKNOWN"
+    with pytest.raises(RagError) as err:
+        check_corpus_write("t6.query", "not json", registry=REG)
+    assert err.value.code == "CFG_VALUE_INVALID"
+    with pytest.raises(RagError) as err:
+        check_corpus_write("t6.query", '"text"', registry=REG)
+    assert err.value.code == "CFG_VALUE_INVALID"
+    with pytest.raises(RagError) as err:
+        check_corpus_write("t6.query", "null", registry=REG)
+    assert err.value.code == "CFG_VALUE_INVALID"
+    with pytest.raises(RagError) as err:
+        check_corpus_write("t6.user_only", "1", registry=REG)
+    assert err.value.code == "CFG_KEY_NOT_WRITABLE"
+    assert check_corpus_write("t6.weights", '{"a": 2.0}', registry=REG) == (
+        "t6.weights",
+        '{"a":2}',
+    )
+
+
+# --- CFG-352 ---------------------------------------------------------------------------------
+
+
+def test_bad_corpus_rows_ignored_with_corpus_named__CFG_352(
+    env, caplog: pytest.LogCaptureFixture
+) -> None:  # type: ignore[no-untyped-def]
+    store, _record, _ = env
+    _plant(store, "t6.nope", f'"{SECRET_VALUE}"')  # unknown key
+    _plant(store, "t6.query", f'"{SECRET_VALUE}"')  # wrong type
+    _plant(store, "t6.user_only", "4")  # outside its layers
+    _plant(store, "t6.restrictive", f'"{SECRET_VALUE}"')  # invalid restrictive key
+    settings = CorpusSettings(store, registry=REG)
+    with store.read() as txn:
+        rows = settings.rows(txn)
+    rows.append(("t6.plain", f"not json {SECRET_VALUE}"))  # text that is not JSON
+    with caplog.at_level(logging.WARNING):
+        layer = corpus_layer(rows, corpus_id="alpha", meta=store.meta(), registry=REG)
+
+    assert set(layer.ignored) == {
+        IgnoredKey("t6.nope", "corpus", "unknown"),
+        IgnoredKey("t6.query", "corpus", "invalid_value"),
+        IgnoredKey("t6.user_only", "corpus", "wrong_layer"),
+        IgnoredKey("t6.restrictive", "corpus", "invalid_value"),
+        IgnoredKey("t6.plain", "corpus", "invalid_value"),
+    }
+    assert "t6.nope" in layer.unknown  # retained (CFG-111)
+    assert dict(layer.values) == {}
+
+    notices = corpus_notices(layer, corpus_id="alpha")
+    assert len(notices) == 5
+    for n in notices:
+        assert n.code == "CFG_KEY_IGNORED"
+        assert n.corpus == "alpha"
+        assert SECRET_VALUE not in n.message and "corpus" in n.message
+    assert {n.message.split()[2] for n in notices} == {i.key for i in layer.ignored}
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    for item in layer.ignored:
+        line = next(m for m in warnings if f"key={item.key} " in m)
+        assert "layer=corpus" in line and f"reason={item.reason}" in line
+        assert "corpus=alpha" in line
+    assert not any(SECRET_VALUE in m for m in warnings)
+
+    snap = user_snapshot("[t6]\nquery = 5\nplain = 6\nrestrictive = false\n").with_corpus(layer)
+    assert (snap.get("t6.query"), snap.source("t6.query")) == (5, "user")
+    assert snap.get("t6.plain") == 6
+    # The invalid restrictive row holds the key at its held value although the user layer
+    # holds a valid looser one (CFG-116).
+    assert snap.held("t6.restrictive") is True
+    assert snap.get("t6.restrictive") is True
+    assert user_snapshot("[t6]\nrestrictive = false\n").held("t6.restrictive") is False
+
+    # The unknown row survives a write of another key (CFG-111).
+    _set(store, "t6.plain", "1")
+    assert ("t6.nope", f'"{SECRET_VALUE}"') in _rows(store)
+
+
+def test_user_held_key_with_valid_corpus_value__CFG_352__CFG_118() -> None:
+    # Held by the user layer (invalid, no kept snapshot): the held value true. A valid corpus
+    # value false: the stricter of the two, true.
+    broken = user_snapshot('[t6]\nrestrictive = "x"\n')
+    assert broken.held("t6.restrictive") and broken.get("t6.restrictive") is True
+    layered = broken.with_corpus(layer_of([("t6.restrictive", "false")]))
+    assert layered.get("t6.restrictive") is True
+    # With a kept value of false (CFG-118) and a corpus value of false, false applies.
+    kept = user_snapshot("[t6]\nrestrictive = false\n")
+    broken_kept = ConfigSnapshot(REG, parse_user_bytes(b'[t6]\nrestrictive = "x"\n', REG), kept)
+    assert broken_kept.get("t6.restrictive") is False
+    layered = broken_kept.with_corpus(layer_of([("t6.restrictive", "false")]))
+    assert layered.get("t6.restrictive") is False
+    layered = broken_kept.with_corpus(layer_of([("t6.restrictive", "true")]))
+    assert layered.get("t6.restrictive") is True
+    # A valid corpus value over a valid user value is applied as is.
+    plain = user_snapshot("[t6]\nrestrictive = true\n")
+    assert plain.with_corpus(layer_of([("t6.restrictive", "false")])).get("t6.restrictive") is False
+
+
+def test_corpus_layer_read_failure_fails_that_corpus_only__CFG_352(data_home: Path) -> None:
+    reg, cfg = make_registry(data_home)
+    store_a = SqliteCorpusStore.open(reg.create_corpus("alpha"), "write", cfg)
+    store_b = SqliteCorpusStore.open(reg.create_corpus("beta"), "write", cfg)
+    try:
+        _set(store_b, "t6.query", "9")
+
+        def broken(sql: str, params: object = ()) -> list[tuple]:
+            raise sqlite3.DatabaseError("database disk image is malformed")
+
+        for method in ("rows", "facts"):
+            with pytest.raises(RagError) as err, store_a.read() as txn:
+                txn.query = broken  # type: ignore[method-assign]
+                getattr(CorpusSettings(store_a, registry=REG), method)(txn)
+                pytest.fail(f"{method} returned instead of raising")
+            assert err.value.code == "STO_DB_CORRUPT"
+        layer_b = _layer_from_store(store_b, "beta")
+        assert user_snapshot().with_corpus(layer_b).get("t6.query") == 9
+    finally:
+        store_a.close()
+        store_b.close()
+
+
+def test_cross_key_rule_on_corpus_over_user__CFG_352(caplog: pytest.LogCaptureFixture) -> None:
+    snap = user_snapshot("[t6.pair]\nlow = 3\nhigh = 4\n")
+    with caplog.at_level(logging.WARNING):
+        layered = snap.with_corpus(layer_of([("t6.pair.low", "5"), ("t6.query", "8")]))
+    assert IgnoredKey("t6.pair.low", "corpus", "invalid_value") in layered.corpus_layer.ignored
+    assert (layered.get("t6.pair.low"), layered.source("t6.pair.low")) == (3, "user")
+    assert layered.get("t6.pair.high") == 4
+    assert layered.get("t6.query") == 8  # other keys of the layer still apply
+    assert any(
+        "key=t6.pair.low " in r.getMessage() and "corpus=alpha" in r.getMessage()
+        for r in caplog.records
+    )
+    notices = corpus_notices(layered.corpus_layer, corpus_id="alpha")
+    assert [n.corpus for n in notices] == ["alpha"]
+    # A corpus pair that keeps the rule applies.
+    ok = snap.with_corpus(layer_of([("t6.pair.low", "4")]))
+    assert ok.get("t6.pair.low") == 4
+
+
+# --- STO-053 (M1 part), STO-283, RR-7 --------------------------------------------------------
+
+
+def _plant_rebuild(store: SqliteCorpusStore) -> None:
+    with store.write(name="plant") as txn:
+        txn.execute(
+            "INSERT OR REPLACE INTO corpus_meta (key, value) VALUES ('keyword_rebuild', '{}')"
+        )
+        txn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts_new USING fts5(body)")
+        txn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS chunk_trgm_new USING fts5(body)")
+
+
+def _rebuild_state(store: SqliteCorpusStore) -> tuple[bool, set[str]]:
+    with store.read() as txn:
+        row = txn.query("SELECT 1 FROM corpus_meta WHERE key = 'keyword_rebuild'")
+        names = {
+            r[0]
+            for r in txn.query(
+                "SELECT name FROM sqlite_master WHERE name IN ('chunk_fts_new', 'chunk_trgm_new')"
+            )
+        }
+    return bool(row), names
+
+
+BOTH = {"chunk_fts_new", "chunk_trgm_new"}
+
+
+def test_lexical_switch_write_discards_keyword_rebuild__STO_053(env) -> None:  # type: ignore[no-untyped-def]
+    store, _record, _ = env
+    previous = corpus_module._lease_verifier
+
+    def refuse(_lease: object) -> bool:
+        raise AssertionError("a settings write consults no lease")
+
+    corpus_module.set_lease_verifier(refuse)  # this store holds no lease
+    try:
+        _plant_rebuild(store)
+        # A failure after `set` and before commit leaves all three.
+        with pytest.raises(Boom), store.write(name="settings") as txn:
+            CorpusSettings(store, registry=REG).set(txn, LEXICAL, "false")
+            raise Boom
+        assert _rebuild_state(store) == (True, BOTH)
+
+        _set(store, LEXICAL, "false")  # a new value: no row before
+        assert _rebuild_state(store) == (False, set())
+
+        _plant_rebuild(store)
+        _set(store, LEXICAL, "false")  # the same value
+        assert _rebuild_state(store) == (True, BOTH)
+        _set(store, "t6.query", "3")  # another key
+        assert _rebuild_state(store) == (True, BOTH)
+
+        _set(store, LEXICAL, "true")  # a changed value
+        assert _rebuild_state(store) == (False, set())
+
+        _plant_rebuild(store)
+        with store.write(name="settings") as txn:
+            assert CorpusSettings(store, registry=REG).unset(txn, LEXICAL) is True
+        assert _rebuild_state(store) == (False, set())
+
+        _plant_rebuild(store)
+        with store.write(name="settings") as txn:  # no row to remove: nothing discarded
+            assert CorpusSettings(store, registry=REG).unset(txn, LEXICAL) is False
+        assert _rebuild_state(store) == (True, BOTH)
+    finally:
+        corpus_module.set_lease_verifier(previous)

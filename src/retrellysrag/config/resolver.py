@@ -10,17 +10,27 @@ that snapshot resolved it (a stated value merged with the default leaves of a ta
 default, or a derived default computed from that snapshot), never a value recomputed from
 the broken file (CFG-118, D-070 (1)). With no such value it takes its held value (CFG-112,
 D-062).
+
+From M1 a snapshot may carry one corpus layer (``with_corpus``, CFG-003): a key whose layers
+include ``corpus`` and that the corpus layer holds takes the corpus value, a table merging per
+leaf over the lower effective value (CFG-012). A restrictive key whose corpus row is invalid is
+held at its held value, the strictest value of the key (CFG-116, CFG-352). A key already held
+by the user layer keeps its M0 resolution unless the corpus layer gives a valid value; then the
+stricter of the two applies (CFG-118), which in P1 is defined for ``bool`` keys only (P3 adds a
+per-key order).
 """
 
 from __future__ import annotations
 
 import copy
+import dataclasses
 from typing import Literal
 
+from retrellysrag.config.corpus_layer import is_fact_key, log_ignored
 from retrellysrag.config.keys import canonical_key, parse_key
 from retrellysrag.config.registry import KeyRegistry, KeySpec, Layer
-from retrellysrag.config.userfile import LoadedLayer
-from retrellysrag.model.errors import make_error
+from retrellysrag.config.userfile import IgnoredKey, LoadedLayer
+from retrellysrag.model.errors import RagError, make_error
 
 __all__ = ["ConfigSnapshot"]
 
@@ -38,6 +48,8 @@ class ConfigSnapshot:
         last effective value from (CFG-118, D-070 (1)); ``None`` before any such load."""
         self._registry = registry
         self._user = user
+        self._corpus: LoadedLayer | None = None
+        self._corpus_invalid: frozenset[str] = frozenset()
         self._invalid = frozenset(i.key for i in user.ignored if i.reason != "unknown")
         if kept is not None and not kept._user.parse_ok:
             kept = kept._kept
@@ -58,6 +70,69 @@ class ConfigSnapshot:
     def user_layer(self) -> LoadedLayer:
         return self._user
 
+    @property
+    def corpus_layer(self) -> LoadedLayer | None:
+        """The corpus layer this snapshot resolves with, after the cross-key checks of
+        ``with_corpus`` (its ``ignored`` lists every row not applied); ``None`` without one."""
+        return self._corpus
+
+    def with_corpus(self, layer: LoadedLayer) -> ConfigSnapshot:
+        """This snapshot with ``layer`` as its corpus layer (CFG-003, CFG-006).
+
+        The new snapshot shares the registry, the user layer and the kept snapshot; this one
+        is unchanged. A snapshot that already has a corpus layer has it replaced. Owners' rules
+        over other keys (CFG-103) are checked here, on the corpus layer over this snapshot's
+        effective values: a key whose validator fails, and every key of a rule that the
+        effective values break, is ignored as ``invalid_value`` and the layer below applies.
+        Facts of ``corpus_meta`` are never dropped (CFG-037).
+        """
+        base = self._attach(None)
+        values = dict(layer.values)
+        ignored = list(layer.ignored)
+        added: list[IgnoredKey] = []
+
+        def drop(key: str) -> None:
+            del values[key]
+            item = IgnoredKey(key, "corpus", "invalid_value")
+            ignored.append(item)
+            added.append(item)
+
+        def trial() -> _SafeView:
+            return _SafeView(base._attach(LoadedLayer(values, tuple(ignored), layer.unknown, True)))
+
+        view = trial()
+        for key in list(values):
+            spec = self._registry.lookup(key)
+            if spec is None or spec.validator is None or is_fact_key(key):
+                continue
+            try:
+                self._registry.validate(key, values[key], "corpus", view=view, cross_key=False)
+            except RagError:
+                drop(key)
+                view = trial()
+        for rule in self._registry.rules():
+            present = [k for k in rule.keys if k in values and not is_fact_key(k)]
+            if present and not rule.holds(view):
+                for key in present:
+                    drop(key)
+                view = trial()
+        if not added:
+            return base._attach(layer)
+        corpus_id = str(getattr(layer, "corpus_id", "") or "-")
+        log_ignored(added, corpus_id)
+        final = dataclasses.replace(layer, values=values, ignored=tuple(ignored))
+        return base._attach(final)
+
+    def _attach(self, layer: LoadedLayer | None) -> ConfigSnapshot:
+        new = copy.copy(self)
+        new._corpus = layer
+        new._corpus_invalid = (
+            frozenset()
+            if layer is None
+            else frozenset(i.key for i in layer.ignored if i.reason != "unknown")
+        )
+        return new
+
     def _spec(self, key: str) -> tuple[str, KeySpec]:
         try:
             canonical = canonical_key(parse_key(key))
@@ -75,13 +150,38 @@ class ConfigSnapshot:
     def _is_held(self, canonical: str, spec: KeySpec) -> bool:
         return spec.restrictive and (not self._user.parse_ok or canonical in self._invalid)
 
+    def _held_by_corpus(self, canonical: str, spec: KeySpec) -> bool:
+        return spec.restrictive and canonical in self._corpus_invalid
+
     def held(self, key: str) -> bool:
-        """True when ``key`` is restrictive and has no valid value to read (CFG-116)."""
+        """True when ``key`` is restrictive and has no valid value to read (CFG-116): in the
+        user layer, or in the corpus layer of this snapshot (CFG-352)."""
         canonical, spec = self._spec(key)
-        return self._is_held(canonical, spec)
+        return self._is_held(canonical, spec) or self._held_by_corpus(canonical, spec)
 
     def _resolve(self, key: str) -> tuple[object, Layer | Literal["derived"]]:
         canonical, spec = self._spec(key)
+        corpus = self._corpus
+        if corpus is None:
+            return self._resolve_lower(canonical, spec)
+        if self._held_by_corpus(canonical, spec):
+            # The held values of CFG-116 are the strictest values of their keys, so the
+            # stricter of the held value and any lower value is the held value.
+            return copy.deepcopy(spec.held_value), "default"
+        if canonical not in corpus.values:
+            return self._resolve_lower(canonical, spec)
+        value = corpus.values[canonical]
+        lower, source = self._resolve_lower(canonical, spec)
+        if self._is_held(canonical, spec):
+            return _stricter(spec, (lower, source), value)
+        if spec.type == "table" and isinstance(lower, dict) and isinstance(value, dict):
+            return {**lower, **copy.deepcopy(value)}, "corpus"
+        return copy.deepcopy(value), "corpus"
+
+    def _resolve_lower(
+        self, canonical: str, spec: KeySpec
+    ) -> tuple[object, Layer | Literal["derived"]]:
+        """The value of the layers below the corpus layer: M0's resolution."""
         if self._is_held(canonical, spec):
             if canonical in self._kept_values:
                 value, source = self._kept_values[canonical]
@@ -102,6 +202,37 @@ class ConfigSnapshot:
     def source(self, key: str) -> Layer | Literal["derived"]:
         """The layer that supplied the value; ``derived`` for a derived default (CFG-014)."""
         return self._resolve(key)[1]
+
+
+class _SafeView:
+    """A snapshot as the ``EffectiveView`` an owner's rule reads: ``None`` for a key the
+    registry does not know, as the user layer's check gives (``userfile._View``)."""
+
+    def __init__(self, snap: ConfigSnapshot) -> None:
+        self._snap = snap
+
+    def get(self, key: str) -> object:
+        try:
+            return self._snap.get(key)
+        except RagError:
+            return None
+
+
+def _stricter(
+    spec: KeySpec,
+    lower: tuple[object, Layer | Literal["derived"]],
+    value: object,
+) -> tuple[object, Layer | Literal["derived"]]:
+    """A key held by the user layer against a valid corpus value (CFG-118): the stricter of
+    the two. For a ``bool`` key the stricter is the one equal to the held value. Other types
+    have no order before P3, so the held resolution stands unless the two are equal."""
+    if spec.type == "bool":
+        if lower[0] == spec.held_value:
+            return lower
+        return copy.deepcopy(value), "corpus"
+    if lower[0] == value:
+        return copy.deepcopy(value), "corpus"
+    return lower
 
 
 def _held(
