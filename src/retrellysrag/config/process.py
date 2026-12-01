@@ -19,6 +19,11 @@ The role decides which variables are read (CFG-055). The server reads ``--toolse
 ``CLAUDE_PLUGIN_OPTION_*`` variable: the launcher turns those into arguments or variables
 (PLG-033).
 
+A relative path (STO-344, CFG-053): a leading ``~`` is first expanded to the user's home in
+every source. A relative ``--data-home`` is joined to the working directory once, at start. A
+relative ``RETRELLYSRAG_HOME`` and a relative ``data.home`` redirect are ignored with a
+notice, and the next source applies. Absoluteness is that of the running system.
+
 Two reads are not configuration and are not in the closed set: ``LOCALAPPDATA`` and
 ``XDG_DATA_HOME`` give the platform default data home (STO-010).
 
@@ -27,6 +32,7 @@ Notices name a variable and never its value (CFG-057).
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
@@ -43,6 +49,7 @@ __all__ = [
     "ProcessSettings",
     "UsageError",
     "default_data_home",
+    "expand_home",
     "resolve_process_settings",
 ]
 
@@ -204,7 +211,33 @@ def _output(
     return "human"
 
 
-def _redirect(default_config: Path) -> tuple[bool, Path | None]:
+def expand_home(value: str, home: Path) -> str:
+    """Expand a leading ``~`` to ``home`` (STO-344).
+
+    Only ``~`` alone and ``~`` followed by a path separator of the running system expand
+    (``/`` everywhere, and ``\\`` on Windows). ``~user/...`` is left as it is: it is then a
+    relative path.
+    """
+    if value == "~":
+        return str(home)
+    separators = os.sep + (os.altsep or "")
+    if value[:1] == "~" and value[1:2] in separators:  # value[1:2] is not empty here
+        rest = value[1:].lstrip(separators)
+        return str(home / rest) if rest else str(home)
+    return value
+
+
+def _absolute_or_none(value: str, home: Path, notices: list[Notice], notice: Notice) -> Path | None:
+    """The path ``value`` names after ``~`` expansion, or ``None`` (with ``notice`` added)
+    when it is not absolute on the running system (STO-344)."""
+    path = Path(expand_home(value, home))
+    if path.is_absolute():
+        return path
+    notices.append(notice)
+    return None
+
+
+def _redirect(default_config: Path) -> tuple[bool, str | None]:
     """Read the ``data.home`` redirect of the file at the default location (STO-011).
 
     Returns ``(parsed, target)``. A missing file is parsed and has no redirect; a file that
@@ -215,7 +248,7 @@ def _redirect(default_config: Path) -> tuple[bool, Path | None]:
         return False, None
     target = layer.values.get("data.home")
     if isinstance(target, str) and target:
-        return True, Path(target)
+        return True, target
     return True, None
 
 
@@ -226,14 +259,16 @@ def resolve_process_settings(
     role: Role,
     platform: str | None = None,
     home: Path | None = None,
+    cwd: Path | None = None,
 ) -> ProcessSettings:
     """Resolve the settings of section 4 for one process.
 
     ``args`` maps argument names without dashes and with underscores (``data_home``,
     ``toolsets``, ``offline``, ``project_dir``, ``profile``, ``output``) to values. ``env`` is
     the environment mapping. ``platform`` (``sys.platform`` by default) and ``home`` (the
-    user's home by default) are parameters so a test never reads the real ones. Raises
-    ``UsageError`` for an invalid toolset or output argument (CFG-057).
+    user's home by default) are parameters so a test never reads the real ones. ``cwd`` (the
+    working directory by default) resolves a relative ``--data-home`` argument, once (STO-344).
+    Raises ``UsageError`` for an invalid toolset or output argument (CFG-057).
     """
     plat = platform if platform is not None else sys.platform
     user_home = home if home is not None else Path.home()
@@ -242,22 +277,40 @@ def resolve_process_settings(
     default_home = default_data_home(plat, env, user_home)
     default_config = default_home / "config.toml"
 
-    data_home: Path | None
-    source: Literal["argument", "environment", "redirect", "default"]
+    data_home: Path | None = None
+    source: Literal["argument", "environment", "redirect", "default"] = "default"
     arg_home = _arg_text(args, "data_home")
     env_home = _var(env, ENV_HOME)
     if arg_home is not None:
-        data_home, source = Path(arg_home), "argument"
-    elif env_home is not None:
-        data_home, source = Path(env_home), "environment"
+        expanded = Path(expand_home(arg_home, user_home))
+        if not expanded.is_absolute():
+            base = cwd if cwd is not None else Path.cwd()
+            expanded = Path(os.path.normpath(base / expanded))
+        data_home, source = expanded, "argument"
     else:
-        parsed, target = _redirect(default_config)
-        if not parsed:
-            data_home, source = None, "default"  # CFG-113
-        elif target is not None:
-            data_home, source = target, "redirect"
-        else:
-            data_home, source = default_home, "default"
+        if env_home is not None:
+            note = make_notice("CFG_ENV_INVALID", variable=ENV_HOME, key_extra=ENV_HOME)
+            data_home = _absolute_or_none(env_home, user_home, notices, note)
+            source = "environment"
+        if data_home is None:
+            parsed, target = _redirect(default_config)
+            source = "default"
+            if not parsed:
+                data_home = None  # CFG-113
+            else:
+                if target is not None:
+                    note = make_notice(
+                        "CFG_KEY_IGNORED",
+                        key="data.home",
+                        layer="user",
+                        reason="invalid_value",
+                        key_extra="data.home|user",
+                    )
+                    data_home = _absolute_or_none(target, user_home, notices, note)
+                    if data_home is not None:
+                        source = "redirect"
+                if data_home is None:
+                    data_home = default_home
 
     toolsets = _server_toolsets(args, env) if role == "server" else TOOLSETS
     offline = _offline(args, env, notices)

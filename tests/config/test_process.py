@@ -500,10 +500,11 @@ def test_arguments_and_variables__CFG_903(tmp_path: Path) -> None:
 
     # Data home: argument over variable over file over default (CFG-051).
     _write_redirect(default_home, tmp_path / "file")
-    assert _resolve({"data_home": "/a"}, {"RETRELLYSRAG_HOME": "/e"}, home=home).data_home == (
-        Path("/a")
-    )
-    assert _resolve({}, {"RETRELLYSRAG_HOME": "/e"}, home=home).data_home == Path("/e")
+    arg_home, env_home = str(tmp_path / "a"), str(tmp_path / "e")
+    assert _resolve(
+        {"data_home": arg_home}, {"RETRELLYSRAG_HOME": env_home}, home=home
+    ).data_home == Path(arg_home)
+    assert _resolve({}, {"RETRELLYSRAG_HOME": env_home}, home=home).data_home == Path(env_home)
     assert _resolve({}, {}, home=home).data_home == tmp_path / "file"
     # Toolsets: argument, variable, `query`.
     assert _resolve({"toolsets": "admin"}, {"RETRELLYSRAG_TOOLSETS": "work"}).toolsets == {"admin"}
