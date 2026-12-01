@@ -19,6 +19,17 @@ What a script file must provide, so that the runner stays free of schema knowled
   script body, inside the same transaction.
 
 Only `.sql` scripts are supported in M0 (STO-251 also allows `.py`).
+
+M1 (P1 Task 4) adds:
+
+* for a corpus script that declares `-- rebuilds: chunk_fts`, in a run that did not start at
+  version 0, the `corpus_meta` row `keyword_rebuild_pending` (the script's version) written in
+  the script's own transaction, which also deletes any `keyword_rebuild` progress row and
+  drops `chunk_fts_new` and `chunk_trgm_new` (STO-255, STO-283);
+* `open_for_write(wait=False)`, the no-wait migration of the read path (spec 02 section 14):
+  a held `migrate.lock` or in-process mutex raises `MigrationLockHeld` at once;
+* `probe_version` and `open_for_read(migrate=False)`, the report-only read: it takes no lock,
+  writes nothing, and raises `MigrationPending` for an older database (RR-1).
 """
 
 from __future__ import annotations
@@ -67,6 +78,36 @@ log = logging.getLogger("retrellysrag.storage.migrate")
 LOCK_TIMEOUT_S = 60.0  # STO-253 step 1 [CAL]
 SPACE_FACTOR = 1.2  # STO-253 step 2 [CAL]
 
+REBUILD_PENDING_KEY = "keyword_rebuild_pending"  # the `corpus_meta` row of STO-255
+_REBUILD_PROGRESS_KEY = "keyword_rebuild"  # the progress row of a keyword rebuild (STO-283)
+_REBUILD_TABLES = ("chunk_fts_new", "chunk_trgm_new")  # the tables a rebuild fills (STO-283)
+
+_SQLITE_HEADER = b"SQLite format 3\x00"
+_HEADER_SIZE = 100
+
+
+class MigrationDeferred(Exception):
+    """A migration this open may not run now. Internal to storage, never a tool result."""
+
+
+class MigrationLockHeld(MigrationDeferred):
+    """`migrate.lock` or its in-process mutex is held, by this process or another (the
+    no-wait open of the read path, spec 02 section 14)."""
+
+
+class MigrationPending(MigrationDeferred):
+    """A report-only read (`migrate=False`) found a database older than the code (RR-1).
+
+    Carries the found and expected versions. Never a catalogue code, as `LeaseLost` is not
+    (STO-195); the caller reports the database as pending migration.
+    """
+
+    def __init__(self, found: int, expected: int) -> None:
+        super().__init__(f"the database is at version {found}; the code expects {expected}")
+        self.found = found
+        self.expected = expected
+
+
 _NAME_RE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 _ADDITIVE_RE = re.compile(r"^--\s*additive:\s*(true|false)\s*$", re.IGNORECASE)
 _REBUILDS_RE = re.compile(r"^--\s*rebuilds:\s*(chunk_fts|none)\s*$", re.IGNORECASE)
@@ -102,6 +143,60 @@ def free_bytes(directory: Path) -> int:
 
 def _default_dir(kind: DbKind) -> Path:
     return Path(__file__).resolve().parent / "migrations" / kind
+
+
+def probe_version(path: Path) -> tuple[int, int]:
+    """`(application_id, user_version)` of the database at `path`, taking no lock and writing
+    nothing (the report-only read, spec 02 section 14).
+
+    With no `-wal` file, or an empty one, the values are read from the database header
+    (`user_version` bytes 60 to 63, `application_id` bytes 68 to 71, big-endian), which is then
+    current. Otherwise a read-only connection (`mode=ro`, `query_only`) reads them through the
+    existing `-wal` and `-shm`. A missing, empty or foreign file is `STO_NOT_OUR_DB` (STO-250).
+    """
+    path = Path(path)
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        raise storage_error("STO_NOT_OUR_DB", logger=log) from None
+    if size < _HEADER_SIZE:
+        raise storage_error("STO_NOT_OUR_DB", logger=log)
+    with open(long_path(path), "rb") as handle:
+        header = handle.read(_HEADER_SIZE)
+    if len(header) < _HEADER_SIZE or not header.startswith(_SQLITE_HEADER):
+        raise storage_error("STO_NOT_OUR_DB", logger=log)
+    wal = Path(f"{path}-wal")
+    try:
+        wal_size = wal.stat().st_size
+    except FileNotFoundError:
+        wal_size = 0
+    if wal_size == 0:
+        return int.from_bytes(header[68:72], "big"), int.from_bytes(header[60:64], "big")
+    return _probe_through_wal(path)
+
+
+def _probe_through_wal(path: Path) -> tuple[int, int]:
+    """Read the two pragmas through a read-only connection that sees the `-wal` frames."""
+    uri = path.resolve().as_uri() + "?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+    except sqlite3.Error as exc:
+        err = translate(exc)
+        if err is not None:
+            raise err from exc
+        raise
+    try:
+        conn.execute("PRAGMA query_only = ON").fetchall()
+        app_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    except sqlite3.Error as exc:
+        err = translate(exc)
+        if err is not None:
+            raise err from exc
+        raise
+    finally:
+        conn.close()
+    return app_id, version
 
 
 @dataclass(frozen=True)
@@ -177,6 +272,10 @@ class Migrator:
         # a rebuild of `chunk_fts` (STO-255). The caller enqueues the job; nothing runs here.
         self.applied: list[Migration] = []
         self.pending_rebuilds: list[Migration] = []
+        # The version the current run started from; a run from 0 (a new database) writes no
+        # `keyword_rebuild_pending` (STO-255). Kept off `_apply_script`'s signature, which test
+        # seams replace.
+        self._run_from = 0
 
     # --- the scripts ---------------------------------------------------------------------
 
@@ -220,17 +319,28 @@ class Migrator:
     # --- open for reading ----------------------------------------------------------------
 
     def open_for_read(
-        self, path: Path, cfg: ConfigSnapshot
+        self, path: Path, cfg: ConfigSnapshot, *, migrate: bool = True
     ) -> tuple[sqlite3.Connection, list[Notice]]:
-        """A read-only connection. Never migrates, never writes (STO-252, STO-253).
+        """A read-only connection. It never migrates and never writes (STO-252, STO-253).
 
         A database newer than the code opens with `STO_SCHEMA_NEWER_READONLY` when its
-        `min_compatible_version` allows it, else raises `STO_SCHEMA_TOO_NEW`. A database older
-        than the code opens as it is (it needs a write-open to migrate). A missing or empty file
-        is not one of ours and is refused with `STO_NOT_OUR_DB`.
+        `min_compatible_version` allows it, else raises `STO_SCHEMA_TOO_NEW`. A missing or empty
+        file is not one of ours and is refused with `STO_NOT_OUR_DB`.
+
+        `migrate=True` (an ordinary read): a database older than the code opens as it is; the
+        caller that must not read an older schema migrates it first (the corpus store's read
+        path, spec 02 section 14). `migrate=False` (a report-only read, RR-1): `probe_version`
+        runs first, taking no lock; a database older than the code raises `MigrationPending`
+        with nothing else read and no file created or changed.
         """
         path = Path(path)
         highest = self._highest(self.known())
+        if not migrate:
+            app_id, version = probe_version(path)
+            if app_id != APPLICATION_ID[self.kind]:
+                raise storage_error("STO_NOT_OUR_DB", logger=log)
+            if version < highest:
+                raise MigrationPending(version, highest)
         state = inspect_database(path)
         if not state.exists or state.application_id != APPLICATION_ID[self.kind]:
             raise storage_error("STO_NOT_OUR_DB", logger=log)
@@ -265,13 +375,20 @@ class Migrator:
     # --- open for writing ----------------------------------------------------------------
 
     def open_for_write(
-        self, path: Path, cfg: ConfigSnapshot, *, backup_dir: Path
+        self, path: Path, cfg: ConfigSnapshot, *, backup_dir: Path, wait: bool = True
     ) -> sqlite3.Connection:
         """A write connection on a database at the code's schema version (STO-250 to STO-253).
 
         An empty file is initialized, an older database is migrated after a copy in
         `backup_dir`, and a newer one is refused with `STO_SCHEMA_TOO_NEW` (a write needs the
         schema the code knows, STO-056).
+
+        `wait=True` waits up to 60 s for `migrate.lock` (STO-253 step 1). `wait=False` (the read
+        path, spec 02 section 14) never waits: a database that needs no work opens taking no
+        lock; otherwise the in-process mutex is tried without blocking and, holding it, a
+        `migrate.lock` this process already holds counts as held and is not touched, else it is
+        tried once. Either held: `MigrationLockHeld`. Only holds this open took are released
+        (`OsLock` is not reentrant, R-30).
         """
         path = Path(path)
         self.applied = []
@@ -284,6 +401,8 @@ class Migrator:
 
         lock_path = path.parent / "migrate.lock"
         private_file(lock_path)
+        if not wait:
+            return self._migrate_without_waiting(path, cfg, known, highest, lock_path, backup_dir)
         with _thread_lock(lock_path):
             lock = lock_for(lock_path)
             if not lock.acquire(LOCK_TIMEOUT_S):
@@ -296,6 +415,33 @@ class Migrator:
                 return self._migrate(path, cfg, known, state, backup_dir)
             finally:
                 lock.release()
+
+    def _migrate_without_waiting(
+        self,
+        path: Path,
+        cfg: ConfigSnapshot,
+        known: list[Migration],
+        highest: int,
+        lock_path: Path,
+        backup_dir: Path,
+    ) -> sqlite3.Connection:
+        mutex = _thread_lock(lock_path)
+        if not mutex.acquire(blocking=False):
+            raise MigrationLockHeld("another thread of this process is migrating")
+        try:
+            lock = lock_for(lock_path)
+            if lock.held or not lock.try_acquire():
+                raise MigrationLockHeld("migrate.lock is held")
+            try:
+                # Another process may have migrated since the first look (STO-253 step 1).
+                state = self._state_for_write(path, highest)
+                if not self._needs_work(state, highest):
+                    return self._finish_open(path, cfg, known, state.user_version)
+                return self._migrate(path, cfg, known, state, backup_dir)
+            finally:
+                lock.release()
+        finally:
+            mutex.release()
 
     def _state_for_write(self, path: Path, highest: int) -> DbState:
         state = inspect_database(path)
@@ -363,6 +509,7 @@ class Migrator:
         conn = connect(path, self.kind, mode="write", cfg=cfg)
         try:
             self._verify_hashes(conn, known, from_version)
+            self._run_from = from_version
             for migration in pending:
                 self._apply_script(conn, migration)
                 self.applied.append(migration)
@@ -408,6 +555,11 @@ class Migrator:
         (it has no effect inside a transaction), `PRAGMA foreign_key_check` runs before
         `COMMIT` and any violation rolls the script back, and foreign keys are on again
         afterwards, whatever the outcome.
+
+        For a corpus script that declares `-- rebuilds: chunk_fts`, in a run that did not start
+        at version 0 (a new corpus holds no chunk), the same transaction writes
+        `keyword_rebuild_pending`, deletes any `keyword_rebuild` row and drops the tables a
+        rebuild in progress was filling for the old schema (STO-255, STO-283).
         """
         body = migration.path.read_bytes().decode("utf-8").replace("\r\n", "\n")
         meta = f"{self.kind}_meta"
@@ -418,9 +570,18 @@ class Migrator:
             else f"INSERT OR REPLACE INTO {meta}(key, value) VALUES "
             f"('min_compatible_version', '{migration.version}');"
         )
+        rebuild = ""
+        if self.kind == "corpus" and migration.rebuilds_fts and self._run_from > 0:
+            rebuild = (
+                f"INSERT OR REPLACE INTO corpus_meta(key, value) VALUES "
+                f"({_sql_text(REBUILD_PENDING_KEY)}, '{migration.version}');\n"
+                f"DELETE FROM corpus_meta WHERE key = {_sql_text(_REBUILD_PROGRESS_KEY)};\n"
+                + "".join(f"DROP TABLE IF EXISTS {table};\n" for table in _REBUILD_TABLES)
+            )
         script = (
             "BEGIN IMMEDIATE;\n"
             f"{body}\n;\n"
+            f"{rebuild}"
             "INSERT INTO schema_migrations"
             "(version, name, script_sha256, applied_at, app_version) VALUES "
             f"({migration.version}, {_sql_text(migration.name)}, {_sql_text(migration.sha256)}, "

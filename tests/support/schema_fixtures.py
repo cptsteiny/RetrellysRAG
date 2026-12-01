@@ -4,12 +4,20 @@
 scripts shipped in the package. `insert_corpus_rows` and its two siblings insert one row per
 table, in foreign-key order; a table without a row here makes the STO-257 test fail, so a
 later migration that adds a table must add its row.
+
+`m0_scripts` copies the shipped `0001_base.sql` alone into a scratch directory, so a test can
+build a database at version 1 (an M0 database) and then migrate it with the shipped scripts.
+The upgrade checks of the M1 scripts (`0002_m1.sql`, corpus and registry) are registered here
+with `migration_test`, so `test_each_migration_has_upgrade_test__STO_257` finds them whichever
+test file runs alone (M1 P1 Task 4).
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
+from importlib import resources
 from pathlib import Path
 
 from retrellysrag.model.ids import new_id, sha256_hex, source_id, source_version_id
@@ -30,12 +38,41 @@ def db_path(kind: DbKind, data_home: Path) -> Path:
     return data_home / "logs" / "queries.db"
 
 
-def open_db(kind: DbKind, data_home: Path, **overrides: object) -> sqlite3.Connection:
-    """The database of `kind`, created and migrated with the package's scripts."""
-    path = db_path(kind, data_home)
-    path.parent.mkdir(parents=True, exist_ok=True)
+def open_db(
+    kind: DbKind,
+    data_home: Path,
+    *,
+    scripts_dir: Path | None = None,
+    path: Path | None = None,
+    **overrides: object,
+) -> sqlite3.Connection:
+    """The database of `kind`, created and migrated with the package's scripts (or with the
+    scripts in `scripts_dir`), at `db_path(kind, data_home)` unless `path` is given."""
+    target = path if path is not None else db_path(kind, data_home)
+    target.parent.mkdir(parents=True, exist_ok=True)
     cfg = snapshot(data_home, **overrides)
-    return Migrator(kind).open_for_write(path, cfg, backup_dir=data_home / "backups")
+    return Migrator(kind, scripts_dir).open_for_write(
+        target, cfg, backup_dir=target.parent / "backups"
+    )
+
+
+def m0_scripts(kind: DbKind, base: Path) -> Path:
+    """A directory under `base` holding a copy of the shipped `0001_base.sql` of `kind` only."""
+    target = base / f"scripts-{kind}-0001"
+    target.mkdir(parents=True, exist_ok=True)
+    source = resources.files("retrellysrag.storage") / "migrations" / kind / "0001_base.sql"
+    (target / "0001_base.sql").write_bytes(source.read_bytes())
+    return target
+
+
+def user_tables(conn: sqlite3.Connection) -> set[str]:
+    """The ordinary and virtual tables of `main`, without SQLite's and FTS5's shadow tables."""
+    rows = conn.execute("PRAGMA table_list").fetchall()
+    return {
+        str(r[1])
+        for r in rows
+        if r[0] == "main" and r[2] in ("table", "virtual") and not str(r[1]).startswith("sqlite_")
+    }
 
 
 def tables(conn: sqlite3.Connection) -> list[str]:
@@ -97,7 +134,8 @@ def add_source(
     return sid, svid
 
 
-def insert_corpus_rows(conn: sqlite3.Connection) -> None:
+def insert_corpus_rows_m0(conn: sqlite3.Connection) -> tuple[str, str]:
+    """One row in each table of the M0 corpus schema (`0001_base.sql`)."""
     sid, svid = add_source(conn)
     insert(conn, "corpus_meta", key="corpus_uid", value=CORPUS_UID)
     insert(
@@ -220,9 +258,101 @@ def insert_corpus_rows(conn: sqlite3.Connection) -> None:
         first_seen_at=NOW,
         last_seen_at=NOW,
     )
+    return sid, svid
 
 
-def insert_registry_rows(conn: sqlite3.Connection) -> None:
+def insert_corpus_rows_m1(conn: sqlite3.Connection, sid: str, svid: str) -> None:
+    """One row in each table the M1 corpus script (`0002_m1.sql`) adds."""
+    insert(conn, "corpus_settings", key="tier", value_json='"T1"', updated_at=NOW)
+    insert(conn, "root_identities", name="docs", case_rule="fold", probed=1, created_at=NOW)
+    insert(
+        conn,
+        "secret_findings",
+        source_version_id=svid,
+        rule_id="generic-key",
+        rules_version="1",
+        char_start=0,
+        char_end=4,
+        line_start=1,
+        line_end=1,
+    )
+    insert(conn, "tables", source_version_id=svid, table_id="tb_1", n_rows=1, n_cols=1)
+    insert(
+        conn,
+        "table_cells",
+        source_version_id=svid,
+        table_id="tb_1",
+        row_idx=0,
+        col_idx=0,
+        row_span=1,
+        col_span=1,
+        text="x",
+        header_kind="none",
+    )
+    conn.execute(
+        "INSERT INTO chunk_fts (rowid, heading, header, prefix, body, ident)"
+        " VALUES (1, '', '', '', 'x', '')"
+    )
+    insert(
+        conn,
+        "embedding_spaces",
+        model_fingerprint=sha("fp"),
+        state="active",
+        dim=4,
+        db_dtype="float32",
+        fingerprint_json="{}",
+        created_at=NOW,
+    )
+    insert(
+        conn,
+        "embeddings",
+        model_fingerprint=sha("fp"),
+        chunk_seq=1,
+        vector=b"\x00" * 16,
+        index_text_sha256=sha("x"),
+        truncated=0,
+        embedded_at=NOW,
+    )
+    insert(
+        conn,
+        "result_cache",
+        cache_key="ck",
+        home_epoch=1,
+        epochs_json="{}",
+        created_at=NOW,
+        last_used_at=NOW,
+        value_z=b"z",
+    )
+    insert(
+        conn,
+        "golden_queries",
+        golden_id="gq_1",
+        status="active",
+        answerable=1,
+        review="confirmed",
+        created_at=NOW,
+        body_json="{}",
+    )
+    insert(
+        conn,
+        "golden_entries",
+        golden_id="gq_1",
+        entry_no=0,
+        source_id=sid,
+        content_sha256=sha("x"),
+        grade=2,
+        state="valid",
+        body_json="{}",
+    )
+    insert(conn, "eval_records", kind="probe", subject="s", created_at=NOW, body_json="{}")
+
+
+def insert_corpus_rows(conn: sqlite3.Connection) -> None:
+    sid, svid = insert_corpus_rows_m0(conn)
+    insert_corpus_rows_m1(conn, sid, svid)
+
+
+def insert_registry_rows_m0(conn: sqlite3.Connection) -> None:
     insert(conn, "registry_meta", key="created_at", value=NOW)
     insert(
         conn,
@@ -246,6 +376,27 @@ def insert_registry_rows(conn: sqlite3.Connection) -> None:
         requested_at=NOW,
         requested_by="cli",
     )
+
+
+def insert_registry_rows_m1(conn: sqlite3.Connection) -> None:
+    """One row in each table the M1 registry script (`0002_m1.sql`) adds."""
+    insert(conn, "profiles", name="default", body_json="{}", updated_at=NOW)
+    insert(conn, "audit_events", event_id="au_1", at=NOW, action="system.migrate", body_json="{}")
+    insert(
+        conn,
+        "snapshots",
+        snapshot_id="sn_1",
+        corpus_uid=CORPUS_UID,
+        kind="manual",
+        state="complete",
+        created_at=NOW,
+        body_json="{}",
+    )
+
+
+def insert_registry_rows(conn: sqlite3.Connection) -> None:
+    insert_registry_rows_m0(conn)
+    insert_registry_rows_m1(conn)
 
 
 def insert_querylog_rows(conn: sqlite3.Connection) -> None:
@@ -276,3 +427,146 @@ def assert_migration_tested(kind: DbKind, version: int) -> Callable[[Path], None
     check = MIGRATION_TESTS.get((kind, version))
     assert check is not None, f"{kind} migration {version:04d} has no upgrade test"
     return check
+
+
+# --- the M1 upgrade checks (STO-257) --------------------------------------------------------
+
+M1_CORPUS_TABLES = frozenset(
+    {
+        "corpus_settings",
+        "root_identities",
+        "secret_findings",
+        "tables",
+        "table_cells",
+        "chunk_fts",
+        "embedding_spaces",
+        "embeddings",
+        "result_cache",
+        "golden_queries",
+        "golden_entries",
+        "eval_records",
+    }
+)
+M1_REGISTRY_TABLES = frozenset({"profiles", "audit_events", "snapshots"})
+M1_REGISTRY_CORPORA_COLUMNS = (
+    "description",
+    "previous_ids_json",
+    "cloud_permission",
+    "cloud_decided_at",
+    "updated_at",
+)
+# `corpus_meta` rows a migration writes or rewrites; every other row stays as it was.
+_MIGRATION_META_KEYS = frozenset(
+    {
+        "schema_version",
+        "min_compatible_version",
+        "keyword_options",
+        "artifact_seq_high",
+        "keyword_rebuild_pending",
+    }
+)
+KEYWORD_OPTIONS_DEFAULT = {"split_identifiers": True, "trigram": False}
+
+
+def _dump(conn: sqlite3.Connection, table: str, cols: str = "*") -> list[tuple[object, ...]]:
+    rows = conn.execute(f"SELECT {cols} FROM {table}").fetchall()  # noqa: S608
+    return sorted((tuple(r) for r in rows), key=repr)
+
+
+def _upgrade_path(data_home: Path, kind: DbKind) -> Path:
+    """Apart from `db_path`, so the version-1 check of the same data home does not collide."""
+    return data_home / "upgrade 0002" / f"{kind}.db"
+
+
+def _assert_sound(conn: sqlite3.Connection) -> None:
+    assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+@migration_test("corpus", 2)
+def check_corpus_0002(data_home: Path) -> None:
+    """A version-1 corpus with one row per M0 table (an indexed chunk, `artifact_seq` 7)
+    migrates to version 2 with every row kept, the M1 tables empty and the M1 meta rows."""
+    path = _upgrade_path(data_home, "corpus")
+    scripts_dir = m0_scripts("corpus", data_home.parent / "m0 scripts é")
+    conn = open_db("corpus", data_home, scripts_dir=scripts_dir, path=path)
+    try:
+        insert_corpus_rows_m0(conn)
+        conn.execute("UPDATE chunks SET indexed = 1")
+        conn.execute("UPDATE derived_artifacts SET artifact_seq = 7")
+        m0_tables = user_tables(conn)
+        before = {t: _dump(conn, t) for t in m0_tables}
+    finally:
+        conn.close()
+    conn = open_db("corpus", data_home, path=path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        _assert_sound(conn)
+        assert user_tables(conn) == m0_tables | M1_CORPUS_TABLES
+        for table, rows in before.items():
+            after = _dump(conn, table)
+            if table == "corpus_meta":
+                keep = [r for r in rows if r[0] not in _MIGRATION_META_KEYS]
+                assert [r for r in after if r[0] not in _MIGRATION_META_KEYS] == keep
+            elif table == "schema_migrations":
+                assert after[: len(rows)] == rows and len(after) == len(rows) + 1
+            else:
+                assert after == rows, table
+        meta = dict(conn.execute("SELECT key, value FROM corpus_meta").fetchall())
+        assert meta["artifact_seq_high"] == "7"
+        assert meta["min_compatible_version"] == "1"
+        assert json.loads(meta["keyword_options"]) == KEYWORD_OPTIONS_DEFAULT
+        assert meta["keyword_rebuild_pending"] == "2"  # an indexed chunk, no keyword row yet
+        for table in M1_CORPUS_TABLES:
+            count = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
+            assert count == 0, table
+    finally:
+        conn.close()
+
+
+@migration_test("registry", 2)
+def check_registry_0002(data_home: Path) -> None:
+    """A version-1 registry with one row per M0 table migrates to version 2: the rows keep
+    their M0 columns, the new `corpora` columns take their defaults and `updated_at` the
+    registration time, `released_at` is null, and the M1 tables are empty."""
+    path = _upgrade_path(data_home, "registry")
+    scripts_dir = m0_scripts("registry", data_home.parent / "m0 scripts é")
+    conn = open_db("registry", data_home, scripts_dir=scripts_dir, path=path)
+    try:
+        insert_registry_rows_m0(conn)
+        m0_tables = user_tables(conn)
+        before = {t: _dump(conn, t) for t in m0_tables}
+        m0_columns = {
+            t: ", ".join(str(c[1]) for c in conn.execute(f"PRAGMA table_info({t})"))
+            for t in m0_tables
+        }
+    finally:
+        conn.close()
+    conn = open_db("registry", data_home, path=path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        _assert_sound(conn)
+        assert user_tables(conn) == m0_tables | M1_REGISTRY_TABLES
+        for table, rows in before.items():
+            after = _dump(conn, table, m0_columns[table])
+            if table == "registry_meta":
+                keep = [r for r in rows if r[0] not in _MIGRATION_META_KEYS]
+                assert [r for r in after if r[0] not in _MIGRATION_META_KEYS] == keep
+            elif table == "schema_migrations":
+                assert after[: len(rows)] == rows and len(after) == len(rows) + 1
+            else:
+                assert after == rows, table
+        meta = dict(conn.execute("SELECT key, value FROM registry_meta").fetchall())
+        assert meta["min_compatible_version"] == "1"
+        assert "keyword_rebuild_pending" not in meta
+        rows = conn.execute(
+            "SELECT description, previous_ids_json, cloud_permission, cloud_decided_at,"
+            " updated_at = registered_at FROM corpora"
+        ).fetchall()
+        assert rows == [(None, "[]", "unset", None, 1)]
+        assert conn.execute("SELECT released_at FROM worker_leases").fetchall() == [(None,)]
+        for table in M1_REGISTRY_TABLES:
+            count = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
+            assert count == 0, table
+    finally:
+        conn.close()

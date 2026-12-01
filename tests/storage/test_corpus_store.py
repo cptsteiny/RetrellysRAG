@@ -24,6 +24,7 @@ from retrellysrag.storage.corpus import (
     set_lease_lost_handler,
     set_lease_verifier,
 )
+from retrellysrag.storage.migrate import Migrator
 from tests.support.store_fixtures import make_registry
 
 NOW = "2026-11-20T10:00:00.000Z"
@@ -84,7 +85,8 @@ def test_open_read_write_and_meta__STO_050(record: CorpusRecord, cfg) -> None:  
     try:
         meta = store.meta()
         assert meta.corpus_uid == record.corpus_uid and meta.corpus_id == "alpha"
-        assert meta.schema_version == 1 and meta.min_compatible_version >= 1
+        highest = Migrator("corpus").known()[-1].version
+        assert meta.schema_version == highest and meta.min_compatible_version >= 1
         assert meta.created_at == record.created_at or meta.created_at.endswith("Z")
         with store.write(name="job_row") as txn:
             txn.execute("INSERT INTO corpus_meta (key, value) VALUES (?, ?)", ("probe", "é value"))

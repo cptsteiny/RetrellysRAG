@@ -69,7 +69,8 @@ def test_create_and_delete_corpus__STO_017(
     assert record.path / "corpus.db" in files
     meta = dict(_rows(record.path / "corpus.db", "SELECT key, value FROM corpus_meta"))
     assert meta["corpus_uid"] == record.corpus_uid and meta["corpus_id"] == "alpha"
-    assert "created_at" in meta and meta["schema_version"] == "1"
+    highest = max(m.version for m in migrate.Migrator("corpus").known())
+    assert "created_at" in meta and meta["schema_version"] == str(highest)
 
     # A failure before the row is written leaves a directory, never a row without one.
     def boom(self: SqliteRegistry, *args: object, **kwargs: object) -> None:

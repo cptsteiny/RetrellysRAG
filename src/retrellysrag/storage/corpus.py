@@ -3,6 +3,16 @@
 * `SqliteCorpusStore.open` checks the directory (STO-234), then opens `corpus.db` through the
   `Migrator` (STO-250 to STO-253). A write store runs `BEGIN IMMEDIATE` transactions
   (STO-051); a read store runs one deferred transaction per query (STO-052).
+* A write open also creates the corpus's `vectors/` and `evals/` through `private_dir`
+  (SEC-220), so a registered corpus copied without them gets them at its first write open.
+* The read path of an older database (spec 02 section 14, M1 P1 plan choice 4): before an
+  ordinary read of a corpus whose `user_version` is below the code's, the store tries the
+  migration without waiting for `migrate.lock`. A held lock is the retryable `STO_DB_BUSY`
+  (`detail.reason = "migrating"`); a corpus file or directory that cannot be written (or a
+  backup copy or journal that cannot be created, the source unchanged) is `STO_SCHEMA_TOO_NEW`;
+  any other migration error is raised as it is. The registry's writability plays no part
+  (STO-034). A report-only read (`migrate=False`) never migrates: an older corpus raises
+  `MigrationPending` (RR-1).
 * `bump_epoch` raises the index epoch inside the transaction of the change it reports
   (STO-151). A write transaction that changed a table queries can see, and did not raise the
   epoch, is rolled back with `RuntimeError("visible change without epoch raise")` (MST-123).
@@ -24,25 +34,32 @@ A store belongs to one thread: the `sqlite3` connection refuses use from another
 
 from __future__ import annotations
 
+import errno
 import logging
 import math
+import os
 import re
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Literal, Protocol
 
+from retrellysrag.config.resolver import ConfigSnapshot
 from retrellysrag.config.service import ConfigService
+from retrellysrag.model.errors import RagError, lookup, make_error
 from retrellysrag.model.notices import Notice
 from retrellysrag.model.records import CorpusMeta, CorpusRecord, EpochState
 from retrellysrag.model.timefmt import utc_now
-from retrellysrag.storage.migrate import Migrator
+from retrellysrag.security.files import private_dir
+from retrellysrag.storage.migrate import MigrationLockHeld, Migrator, probe_version
 from retrellysrag.storage.paths import ensure_data_home
-from retrellysrag.storage.sqlite import read_txn, write_txn
+from retrellysrag.storage.sqlite import APPLICATION_ID, inspect_database, read_txn, write_txn
 
 log = logging.getLogger("retrellysrag.storage.corpus")
 
 __all__ = [
+    "CORPUS_SUBDIRS",
     "FENCE_KEY",
     "VISIBLE_TABLES",
     "Exempt",
@@ -56,6 +73,8 @@ __all__ = [
 ]
 
 # Tables whose rows a query can see (MST-123, STO-151). A write to one needs an epoch raise.
+# `corpus_settings` is not one: only the keys its caller flags as affecting queries raise the
+# epoch (CFG-038), so the caller decides (M1 P1 Task 6).
 VISIBLE_TABLES: frozenset[str] = frozenset(
     {
         "sources",
@@ -66,8 +85,31 @@ VISIBLE_TABLES: frozenset[str] = frozenset(
         "chunk_regions",
         "derived_artifacts",
         "derivation_links",
+        # The cell grid citations and table chunks are read from (ING-140): the document
+        # commit (`document`) and propagation (`propagation`) write them.
+        "tables",
+        "table_cells",
+        # Keyword search reads them (STO-093, STO-094): the document commit (`document`), an
+        # artifact turning valid or not (`artifact`), propagation, the keyword swap (`index`)
+        # and orphan collection (`orphans`) write them.
+        "chunk_fts",
+        "chunk_trgm",
+        # `state`, `file_name` and `file_generation` decide which vectors dense search reads:
+        # a space created, activated or deleted (`space`), a generation swap (`generation`).
+        "embedding_spaces",
+        # Dense search and the delta read them (STO-120): embedding batches (`embeddings`),
+        # orphaning in propagation (`propagation`), orphan collection (`orphans`).
+        "embeddings",
     }
 )
+
+# Directories of a corpus that a write open creates when missing (SEC-220, spec 02 section 2).
+CORPUS_SUBDIRS: tuple[str, ...] = ("vectors", "evals")
+
+_UPGRADING_MESSAGE = "The corpus is being upgraded by another process; retry shortly."
+_READ_ONLY_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
+_SQLITE_READONLY = 8
+_SQLITE_CANTOPEN = 14
 
 WRITE_BOUND_S = 1.0  # STO-051 [CAL]
 
@@ -135,6 +177,111 @@ def _tell_lost(lease: LeaseToken) -> None:
     handler = _lease_lost_handler
     if handler is not None:
         handler(lease)
+
+
+def _migrate_before_read(
+    migrator: Migrator,
+    db_path: Path,
+    snapshot: ConfigSnapshot,
+    backup_dir: Path,
+    expected: int,
+    corpus_uid: str,
+) -> None:
+    """The read path of an older corpus (spec 02 section 14, choice 4).
+
+    Runs before every ordinary read open, so a corpus put back at an older version (a restore)
+    is migrated again: there is no once-per-process memo (SR-12). Error classes:
+
+    * The file or directory not writable: fail (this corpus), `STO_SCHEMA_TOO_NEW`.
+    * The backup copy or the journal cannot be created for lack of permission, the source's
+      version unchanged: fail (this corpus), `STO_SCHEMA_TOO_NEW`, one warning naming the cause.
+    * `MigrationLockHeld` (the lock or the mutex held): retry, `STO_DB_BUSY` with
+      `detail.reason = "migrating"`, at once.
+    * `STO_MIGRATION_NO_SPACE`: retry after freeing space, raised as is.
+    * `STO_MIGRATION_FAILED`, `STO_DB_CORRUPT` and anything else: halt, raised as is.
+    """
+    try:
+        app_id, found = probe_version(db_path)
+    except RagError:
+        return  # missing or foreign: the read open reports it as it always has (STO-250)
+    if app_id != APPLICATION_ID["corpus"] or found >= expected:
+        return  # current, or newer (STO-252 decides)
+    if not (os.access(db_path, os.W_OK) and os.access(db_path.parent, os.W_OK)):
+        log.info(
+            "older corpus cannot be migrated, read refused: corpus_uid=%s version=%d expected=%d",
+            corpus_uid,
+            found,
+            expected,
+        )
+        raise make_error("STO_SCHEMA_TOO_NEW")
+    log.info(
+        "migrating an older corpus before a read: corpus_uid=%s from=%d to=%d",
+        corpus_uid,
+        found,
+        expected,
+    )
+    try:
+        migrator.open_for_write(db_path, snapshot, backup_dir=backup_dir, wait=False).close()
+    except MigrationLockHeld:
+        log.info("read refused while the corpus is being upgraded: corpus_uid=%s", corpus_uid)
+        definition = lookup("STO_DB_BUSY")
+        raise RagError(
+            definition.code,
+            _UPGRADING_MESSAGE,
+            definition.retryable,
+            definition.hint,
+            {"reason": "migrating"},
+        ) from None
+    except (RagError, sqlite3.Error, OSError) as exc:
+        cause = _read_only_cause(exc)
+        if cause is None or not _version_unchanged(db_path, found):
+            raise
+        log.warning(
+            "older corpus cannot be migrated (%s), read refused: corpus_uid=%s",
+            type(cause).__name__,
+            corpus_uid,
+        )
+        raise make_error("STO_SCHEMA_TOO_NEW") from exc
+
+
+def _read_only_cause(exc: BaseException) -> BaseException | None:
+    """The permission or read-only error behind a failed read-path migration, or None.
+
+    A `RagError` counts only as `STO_MIGRATION_FAILED` wrapping such an error (the backup
+    copy's failure); every other code (no space, corruption, busy) is not a permission matter.
+    """
+    seen: set[int] = set()
+    pending: list[BaseException] = [exc]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, RagError):
+            if current.code != "STO_MIGRATION_FAILED":
+                return None
+        elif isinstance(current, PermissionError):
+            return current
+        elif isinstance(current, sqlite3.Error):
+            code = getattr(current, "sqlite_errorcode", None)
+            text = str(current).lower()
+            if (code is not None and int(code) & 0xFF in (_SQLITE_READONLY, _SQLITE_CANTOPEN)) or (
+                "readonly" in text or "read-only" in text or "unable to open database" in text
+            ):
+                return current
+        elif isinstance(current, OSError) and current.errno in _READ_ONLY_ERRNOS:
+            return current
+        for linked in (current.__cause__, current.__context__):
+            if linked is not None:
+                pending.append(linked)
+    return None
+
+
+def _version_unchanged(db_path: Path, found: int) -> bool:
+    try:
+        return inspect_database(db_path).user_version == found
+    except (RagError, sqlite3.Error, OSError):
+        return False
 
 
 def _written_tables(sql: str) -> set[str]:
@@ -211,10 +358,22 @@ class SqliteCorpusStore:
 
     @classmethod
     def open(
-        cls, record: CorpusRecord, mode: Literal["read", "write"], cfg: ConfigService
+        cls,
+        record: CorpusRecord,
+        mode: Literal["read", "write"],
+        cfg: ConfigService,
+        *,
+        migrate: bool = True,
     ) -> SqliteCorpusStore:
         """Open the corpus at `record.path`. Raises `FileNotFoundError` when the directory is
-        gone (the registry marks such a corpus `missing`, STO-016)."""
+        gone (the registry marks such a corpus `missing`, STO-016).
+
+        Write mode always migrates (STO-253) and ignores `migrate`. Read mode with
+        `migrate=True` (an ordinary read) migrates an older corpus first, without waiting (spec
+        02 section 14); with `migrate=False` (a report-only read: `status`, the session-start
+        hook, `doctor` without `--apply`) it raises `MigrationPending` for an older corpus and
+        takes no lock and writes nothing.
+        """
         snapshot = cfg.snapshot()
         if not record.path.is_dir():
             raise FileNotFoundError("the corpus directory does not exist")
@@ -225,13 +384,18 @@ class SqliteCorpusStore:
         known = migrator.known()
         expected = known[-1].version if known else 0
         db_path = record.path / "corpus.db"
+        backup_dir = record.path / "migrations-backup"
         notices = list(check.notices)
         if mode == "write":
-            conn = migrator.open_for_write(
-                db_path, snapshot, backup_dir=record.path / "migrations-backup"
-            )
+            for name in CORPUS_SUBDIRS:
+                private_dir(record.path / name)
+            conn = migrator.open_for_write(db_path, snapshot, backup_dir=backup_dir)
         else:
-            conn, more = migrator.open_for_read(db_path, snapshot)
+            if migrate:
+                _migrate_before_read(
+                    migrator, db_path, snapshot, backup_dir, expected, record.corpus_uid
+                )
+            conn, more = migrator.open_for_read(db_path, snapshot, migrate=migrate)
             notices.extend(more)
         return cls(conn, record, mode, cfg, expected, notices)
 

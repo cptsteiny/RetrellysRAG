@@ -9,6 +9,12 @@
   A registry file that cannot be written is opened read-only (STO-034).
 * `record_pending_approval` inserts a real `pending_approvals` row (D-102 a). The
   compare-and-set rules of STO-032 arrive in M1.
+* `create_corpus` creates the corpus's `vectors/` and `evals/` through `private_dir` (SEC-220).
+* `require_version(needed)` refuses with `STO_SCHEMA_TOO_NEW` when `registry.db` is below the
+  version a registry repository needs (spec 02 section 14, SR-11). Each registry repository
+  declares that version as its module constant `REGISTRY_VERSION_NEEDED` and calls this at
+  the start of every operation; a read-only registry is never migrated, so its M0 tables keep
+  answering while the newer repositories are refused (STO-034).
 
 Each operation opens its own short connection, so a caller can delete a corpus directory or
 the registry file without a connection of this class holding it.
@@ -44,6 +50,8 @@ from retrellysrag.model.records import (
     RediscoverReport,
 )
 from retrellysrag.model.timefmt import utc_now
+from retrellysrag.security.files import private_dir
+from retrellysrag.storage.corpus import CORPUS_SUBDIRS
 from retrellysrag.storage.migrate import Migrator
 from retrellysrag.storage.oslock import long_path
 from retrellysrag.storage.paths import ensure_data_home
@@ -151,7 +159,11 @@ class SqliteRegistry:
             conn = migrator.open_for_write(
                 self._db, snapshot, backup_dir=self.data_home / "backups"
             )
-        conn.close()
+        try:
+            # Read once at open (SR-11): a writable registry is current from here on.
+            self._version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        finally:
+            conn.close()
 
     # --- plumbing --------------------------------------------------------------------------
 
@@ -169,6 +181,15 @@ class SqliteRegistry:
         allow = bool(self._cfg.snapshot().get("data.allow_unsafe_paths"))
         result = ensure_data_home(path, allow_unsafe=allow)
         self._notices.extend(result.notices)
+
+    def require_version(self, needed: int) -> None:
+        """Refuse with `STO_SCHEMA_TOO_NEW` when `registry.db` is below `needed` (SR-11).
+
+        A registry repository calls this with its `REGISTRY_VERSION_NEEDED` before each
+        operation, so nothing is read or written against tables the file does not have.
+        """
+        if self._version < needed:
+            raise make_error("STO_SCHEMA_TOO_NEW")
 
     def _require_writable(self) -> None:
         if self._readonly:
@@ -286,6 +307,8 @@ class SqliteRegistry:
             raise make_error("COR_ID_EXISTS")  # an unregistered leftover (STO-280 reports it)
         uid, now = str(uuid7()), utc_now()
         self._check_dir(directory)
+        for name in CORPUS_SUBDIRS:
+            private_dir(directory / name)  # SEC-220
         self._make_database(directory, uid, corpus_id, now)
         record = CorpusRecord(uid, corpus_id, directory, "home", "active", now, now)
         self._insert_corpus_row(record)

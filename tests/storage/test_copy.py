@@ -129,9 +129,12 @@ def test_copy_leaves_cache_tables_empty__STO_300(data_home: Path, tmp_path: Path
     them (QRY-184)."""
     registry, cfg, record, store = make_env(data_home)
     conn = sqlite3.connect(record.path / "corpus.db", isolation_level=None)
-    for table in ("result_cache", "llm_cache"):
-        conn.execute(f"CREATE TABLE {table} (k TEXT, v TEXT)")
-        conn.execute(f"INSERT INTO {table} VALUES ('a', 'text drawn from another corpus')")
+    conn.execute(
+        "INSERT INTO result_cache VALUES ('a', 1, '{}', '2026-11-30T00:00:00.000Z',"
+        " '2026-11-30T00:00:00.000Z', x'00')"
+    )
+    conn.execute("CREATE TABLE llm_cache (k TEXT, v TEXT)")  # not created until a later phase
+    conn.execute("INSERT INTO llm_cache VALUES ('a', 'text drawn from another corpus')")
     conn.close()
     dest = tmp_path / "copy.db"
     copy_consistent(store, dest, CopyOptions())

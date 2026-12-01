@@ -24,6 +24,8 @@ from retrellysrag.storage.texts import (
 from tests.support.db_fixtures import snapshot
 from tests.support.schema_fixtures import (
     CORPUS_UID,
+    M1_CORPUS_TABLES,
+    M1_REGISTRY_CORPORA_COLUMNS,
     MIGRATION_TESTS,
     NOW,
     OTHER_CORPUS_UID,
@@ -33,6 +35,7 @@ from tests.support.schema_fixtures import (
     column_names,
     columns,
     insert,
+    m0_scripts,
     migration_test,
     open_db,
     sha,
@@ -118,16 +121,25 @@ def test_scripts_ship_in_the_package__STO_251() -> None:
         script = root / kind / "0001_base.sql"
         assert script.is_file()
         assert script.read_text(encoding="utf-8").startswith("-- additive:")
-    assert [m.version for m in Migrator("corpus").known()] == [1]
+    for kind in ("corpus", "registry"):  # the M1 scripts (M1 P1 Task 4)
+        script = root / kind / "0002_m1.sql"
+        assert script.is_file()
+        assert script.read_text(encoding="utf-8").startswith("-- additive: true")
+    assert [m.version for m in Migrator("corpus").known()] == [1, 2]
+    assert [m.version for m in Migrator("registry").known()] == [1, 2]
+    assert [m.version for m in Migrator("querylog").known()] == [1]
 
 
-def test_table_sets_are_the_m0_sets_of_spec_02_section_21__STO_257(data_home: Path) -> None:
+def test_table_sets_are_the_m0_sets_of_spec_02_section_21__STO_257(
+    data_home: Path, tmp_path: Path
+) -> None:
     for kind, expected in (
         ("corpus", CORPUS_TABLES),
         ("registry", REGISTRY_TABLES),
         ("querylog", QUERYLOG_TABLES),
     ):
-        conn = open_db(kind, data_home)  # type: ignore[arg-type]
+        # Version 1 is built from the shipped `0001_base.sql` alone.
+        conn = open_db(kind, data_home, scripts_dir=m0_scripts(kind, tmp_path))  # type: ignore[arg-type]
         try:
             names = {t for t in tables(conn)}
             assert names == expected
@@ -366,7 +378,8 @@ def test_rows_reach_one_corpus_uid__DAT_002(data_home: Path) -> None:
         for table in tables(conn):
             assert "corpus_uid" not in column_names(conn, table), table
             for fk in conn.execute(f"PRAGMA foreign_key_list({table})").fetchall():
-                assert fk[2] in CORPUS_TABLES, f"{table} references {fk[2]}"
+                # Every reference stays inside the corpus database (M0 and M1 tables).
+                assert fk[2] in CORPUS_TABLES | M1_CORPUS_TABLES, f"{table} references {fk[2]}"
         insert(conn, "corpus_meta", key="corpus_uid", value=CORPUS_UID)
         assert conn.execute(
             "SELECT value FROM corpus_meta WHERE key = 'corpus_uid'"
@@ -573,6 +586,7 @@ def test_worker_leases_and_approvals_columns__STO_196__STO_160(data_home: Path) 
             "heartbeat_at",
             "holds_os_lock",
             "yield_requested",
+            "released_at",  # M1 (STO-342)
         }
         assert column_names(conn, "pending_approvals") == {
             "approval_id",
@@ -595,6 +609,7 @@ def test_worker_leases_and_approvals_columns__STO_196__STO_160(data_home: Path) 
             "state",
             "created_at",
             "registered_at",
+            *M1_REGISTRY_CORPORA_COLUMNS,  # M1 (spec 07 section 4)
         }
         # A lease row may exist without a holder (released) and keeps its generation.
         insert(conn, "worker_leases", corpus_uid="u1", generation=4)
@@ -659,7 +674,9 @@ def test_worker_leases_and_approvals_columns__STO_196__STO_160(data_home: Path) 
 # --- the corpus tables the later tasks build on ----------------------------------------------
 
 
-def test_epoch_row_chunk_seq_and_without_rowid_tables__STO_150(data_home: Path) -> None:
+def test_epoch_row_chunk_seq_and_without_rowid_tables__STO_150(
+    data_home: Path, tmp_path: Path
+) -> None:
     conn = open_db("corpus", data_home)
     try:
         row = conn.execute(
@@ -697,7 +714,12 @@ def test_epoch_row_chunk_seq_and_without_rowid_tables__STO_150(data_home: Path) 
         assert add("ch_2") == first + 1
         with pytest.raises(sqlite3.IntegrityError):  # chunk_id is unique
             add("ch_2")
-        # The first migration creates no keyword index: that arrives in M1.
+    finally:
+        conn.close()
+    # The first migration creates no keyword index: that arrives with the M1 script.
+    path = data_home / "version 1" / "corpus.db"
+    conn = open_db("corpus", data_home, scripts_dir=m0_scripts("corpus", tmp_path), path=path)
+    try:
         assert not [t for t in tables(conn) if t.startswith("chunk_fts")]
     finally:
         conn.close()
