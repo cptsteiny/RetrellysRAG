@@ -70,7 +70,8 @@ CODES: tuple[ErrorDef, ...] = (
         "STO_DB_BUSY",
         "error",
         True,
-        "Retry; another process holds the write lock",
+        "Retry; another process holds the write lock, or the database could not yet be "
+        "opened after a crash (STO-341). If it persists, run `doctor`",
         "The database is busy: another process holds the write lock.",
     ),
     ErrorDef(
@@ -121,6 +122,14 @@ CODES: tuple[ErrorDef, ...] = (
         False,
         "A sync is requested; no action needed",
         "The vector delta file is large.",
+    ),
+    ErrorDef(
+        "STO_KEYWORD_REBUILDING",
+        "notice",
+        False,
+        "The keyword index is being rebuilt after an upgrade; keyword results return "
+        "when the rebuild job finishes (`job_status` shows it) (STO-255)",
+        "Keyword search is unavailable while the keyword index is rebuilt.",
     ),
     ErrorDef(
         "STO_SPACE_INCOMPLETE",
