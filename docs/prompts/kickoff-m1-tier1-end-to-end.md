@@ -304,7 +304,7 @@ rule; it is done apart from Task 1's re-review.
 | R1-F7, R2-F5: spec 02 section 18 (no `KeywordIndex.rebuild`, `compact` is `rebuild(compact=True)`) and STO-164 (open-failure requeue) wording | End-of-P1 spec clarification |
 | R1-F8: batch and size keys accept 0 | Tasks 18 and 21 clamp to at least 1 (tell them at dispatch) |
 | R2-F2: the query-log open's budget 0 on the query path | Task 11 (tell it at dispatch); FB-1 adds the parameter |
-| FB-1 (R1-F1, R1-F2, R2-F1 to R2-F4) | Fixed, 5771dfb; short re-review pending. Spec 02 section 14 should name `readonly_shm=1` and the header fallback when `-shm` is missing (end-of-phase spec clarification) |
+| FB-1 (R1-F1, R1-F2, R2-F1 to R2-F4) | Fixed, 5771dfb; re-review: 1 must-fix (FB1-F1: `readonly_shm=1` can make a concurrent writer's `-shm` read-only), 2 notes; fix batch FB-5 drops `readonly_shm`. Spec 02 section 14 clarification (end of phase): a report-only read may create or change `-shm`, never the database or `-wal` |
 | R3-F4, R3-F6: spec 01 `line_count`; CFG-122 and CFG-251 order of the fixed-key check | End-of-P1 spec clarification |
 | R3-F5: a derived change of `index.lexical` (through `tiers.tier`) must also discard a keyword rebuild | P3 planning (tier and switch keys) |
 | Task 6 open point: P6's tools pass their snapshot to the write-time cross-key check (CFG-103) | P6 (FB-2 adds the argument) |
@@ -312,3 +312,4 @@ rule; it is done apart from Task 1's re-review.
 | R4-F8: `create_rebuild_tables` and the `keyword_rebuild` row take one trigram value | Task 21 (tell it at dispatch) |
 | Task 8 deviation 1: `LeaseLost` from an `on_os_lock` or `on_acquire` hook at a step-3 acquire propagates; M0's worker loop catches only `RagError` | Task 21 (worker hook registration; tell it at dispatch); R5 to judge |
 | Task 8 deviations 2, 8, 9: Task 18 tests `os_lock_held` (plus STO-198's renewal check) for its own writes and never calls `release()` while holding its file-write lock | Task 18 (tell it at dispatch) |
+| FB-3 points: spec 02 section 5 lists the index `embeddings_live`; TIR-063 narrowed (a chunk whose new vector is refused is not dense-findable until re-embedded) | End-of-P1 spec clarification |

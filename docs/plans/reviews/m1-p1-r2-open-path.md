@@ -160,3 +160,92 @@ change is in `storage/migrate.py` and `storage/querylog.py` (Tasks 4 and 11).
 | R2-F4 | Note. FB-1 lets one `open_for_write` share a single budget if that is simple; otherwise accepted, since 10 s is still bounded |
 | R2-F5 | Agreed. STO-164's list of requeue paths names the open-failure requeue in the end-of-phase spec clarification |
 | R2-F6 | No action; the hook arrives in P6 |
+
+## Re-review of FB-1 (commit 5771dfb, `code-reviewer`, 2026-12-01)
+
+Scope: R1-F1, R1-F2 (`docs/plans/reviews/m1-p1-r1-schema-interfaces.md`), R2-F1 to R2-F4,
+and the four deviations of `docs/plans/reports/m1-p1-fb-1.md`. Not a re-review of the whole
+unit. Probes ran in a scratch worktree at `b1245a9` (FB-1's files unchanged since 5771dfb),
+on macOS, SQLite 3.53.1, Python 3.13; the worktree and probes were removed. The three FB-1
+test files pass on 3.13 and 3.12 (68 passed, slow included).
+
+### Per finding
+
+| Finding | Outcome |
+|---|---|
+| R1-F1 / R2-F1 | Resolved. The probe opens through `_open_with_retry` (`sqlite.py:432-473`); `_migrate_before_read` re-raises every probe `RagError` except `STO_NOT_OUR_DB` (`corpus.py:209-214`). Reverting the catch fails `test_read_path_never_swallows_a_probe_error` (both cases) and the `ordinary` give-up test; removing the retry fails the retry tests (red run in the report) |
+| R1-F2 | Resolved as asked, but the fix adds the defect FB1-F1 below. Removing `readonly_shm=1` fails `test_report_only_read_after_a_crash_changes_no_file`, the restored WAL branch, and both retry tests. Removing both missing-`-shm` branches fails the crash test with a raw `unable to open database file` |
+| R2-F2 | Resolved for FB-1's part (`budget_s` on `connect` and `inspect_database`; `test_open_budget_parameter`). The query-log side stays with Task 11 as audited |
+| R2-F3 | Resolved. Removing the `abspath` step fails `test_drive_relative_argument_resolved`. Deviation 5 (the helper needs no change, both sides ignore `C:dir` from a source) is right |
+| R2-F4 | Resolved for `open_for_write`: removing the budget from `_finish_open`'s `connect`, or not charging the budget, fails `test_one_write_open_spends_one_budget`. The read side is untested (FB1-F3) |
+
+### FB1-F1: the probe's read-only `-shm` makes a concurrent open in the same process read-only for life
+
+| Field | Content |
+|---|---|
+| ID | FB1-F1 |
+| Class | must-fix (severity blocker: new wrong behaviour, writes fail) |
+| Status | confirmed (probe through the project API; macOS). Windows unverified |
+| Requirement | STO-253 and choice 4 (an ordinary read open must not break the corpus); STO-050 (one connection setup); MST-100 and STO-288 (error classes); R1-F2's fix |
+| Where | `src/retrellysrag/storage/sqlite.py:446` (`?mode=ro&readonly_shm=1`); every ordinary read open reaches it through `corpus.py:210` when the `-wal` is not empty |
+| Scenario | SQLite keeps one `-shm` node per file per process, and the first connection to open it fixes whether it is read-only. A server process has no connection open on corpus X; the `-wal` is not empty (another process is writing, or one was killed). Query thread A starts an ordinary read open, and its probe creates a read-only `-shm` node. While that connection is open (a few milliseconds, longer under STO-341 retries), the worker thread opens its write store on X, or another query thread opens a read connection. That connection joins the read-only node and keeps it after the probe closes. Every write on it then fails with `sqlite3.OperationalError: attempt to write a readonly database` (`SQLITE_READONLY`). `translate` does not map that, so the raw error leaves the write path. A reader opened in that window keeps the node alive, so a write connection opened later, while that reader is still open, fails the same way. Deviation 2 saw the mirror case (writer first, then the probe uses the writer's read-write mapping) but not this order |
+| Evidence | Probe `tests/_review_fb1/test_probe_poisons_writer.py` (deleted): a child process writes to a new corpus with `wal_autocheckpoint = 0` and calls `os._exit`. Thread A runs `probe_version(db)` with the probe connection's `close` held until released. The main thread opens `SqliteCorpusStore.open(record, "write", cfg)`, releases A, then writes: `sqlite3.OperationalError: attempt to write a readonly database` at `sqlite.py:497`. The same probe with `readonly_shm=1` removed (pre-FB-1 behaviour) passes. Raw `sqlite3` scripts showed: (1) the writer still fails after the probe closes; (2) probe open, then reader B opens, the probe closes, then writer C opens while B is open: C's write fails; once all are closed, a new writer works. A probe connection closed before the other open does no harm |
+| Suggested fix | Two options for the coordinator. (a) Drop `readonly_shm=1` and record that a report-only read after a crash may rewrite or create `-shm` (R1-F2's other route: a spec 02 section 14 wording change, deviation 8 kept). (b) Keep it, but use it only for the report-only read, and add a process-wide per-file guard: the probe holds it for its connection's life, and `connect` and `inspect_database` take it around their open. Either way, add a two-thread test like the probe above, and map `SQLITE_READONLY` on the write path to a catalogue code |
+
+### FB1-F2: the kill test's 8 s bound assumes one budget, but an ordinary read spends two
+
+| Field | Content |
+|---|---|
+| ID | FB1-F2 |
+| Class | note |
+| Status | confirmed (reasoning) |
+| Requirement | STO-341; deviation 4 of the FB-1 report |
+| Where | `tests/storage/test_reopen_after_crash.py:720` (`< 5.0 + 3.0`); `corpus.py:210` (the probe's own default budget), then `open_for_read`'s `OpenBudget` |
+| Scenario | On the Windows CI leg, the `read` round's probe succeeds after about 4.9 s of retries. Then `inspect_database` meets the error again and retries within `open_for_read`'s fresh 5 s budget. The open takes more than 8 s, so the test fails even though the behaviour is the one deviation 4 accepts (two budgets on the ordinary read). That is unlikely, but this is the leg the test exists for |
+| Evidence | The deviation states two budgets per ordinary read open; the bound in the test is one budget plus 3 s |
+| Suggested fix | Pass one `OpenBudget` from `SqliteCorpusStore.open` through `_migrate_before_read` into `open_for_read`, or make the bound `2 * 5.0 + 3.0` for the `read` round and say why |
+
+### FB1-F3: the read side of the shared budget and the header re-read have no test
+
+| Field | Content |
+|---|---|
+| ID | FB1-F3 |
+| Class | note |
+| Status | confirmed (mutation) |
+| Requirement | STO-341 (deviation 4: "`open_for_read` does the same"); spec 02 section 14 (the probe never reports a false "current") |
+| Where | `migrate.py:340` and `:345` (the `budget_s=budget` arguments of `open_for_read`); `migrate.py:180` (the header re-read after the probe returns `None`) |
+| Scenario | Someone drops `budget_s=budget` from `open_for_read`'s probe or `inspect_database`: the report-only read can then retry for 10 s or more, and no test notices. Dropping the re-read leaves a stale header in use after a checkpoint removed the `-wal` mid-probe. That gives a false "pending", which is harmless, but the behaviour the docstring claims is unpinned |
+| Evidence | With each mutation applied alone in the scratch worktree, all FB-1 tests passed (14 of 14 selected). The two missing-`-shm` branches of `probe_through_wal` are each redundant on POSIX: removing either alone passes, removing both fails |
+| Suggested fix | A report-only test like `test_one_write_open_spends_one_budget` (the probe succeeds after 4.5 s, then `connect` always fails, so the total stays at or under 5 s). Optionally, a test that deletes the `-wal` between the header read and the probe |
+
+### Checked and found sound
+
+- **Error classes on the read path.** Only `STO_NOT_OUR_DB` falls through. `STO_DB_BUSY`
+  (`open_failed` or busy) and `STO_DB_CORRUPT` are raised with their own code, and the
+  version-1 file is left untouched with no backup. A retryable error stays raw inside
+  `open_once`, so `_open_with_retry` sees it (`_translated`). After the budget it is
+  `STO_DB_BUSY` with its cause, and the message holds no path. A pre-existing gap, not from
+  FB-1: an unreadable `-shm` on POSIX gives a raw `unable to open database file`, both
+  before and after FB-1.
+- **`readonly_shm=1` without a concurrent open in the same process.** Checked on macOS with
+  a crashed writer and the WAL's version newer than the header. It read the WAL's version
+  and left every file byte-identical with: a zero-length `-shm`, a `-shm` of random bytes,
+  and directory names with spaces, `#`, `%23`, `?` and non-ASCII characters (`as_uri`
+  escapes them). On Windows, `os_win.c` reads `readonly_shm` too, as far as I know; the CI
+  leg settles it, and the tests have no skip.
+- **`OpenBudget`.** It charges the time of each retried open, including on an exception
+  (`finally`), and never goes below 0. A budget of 0 is exactly one attempt. The lock wait
+  and the migration are not charged. The give-up message reports the time actually spent.
+- **Deviations 1, 2, 3 and 5.** The header fallback can only report a lower version, a
+  false "pending", never a false "current". Moving the writer to a child process matches
+  real use for an older corpus: only older code can hold one open. The give-up message
+  still names the error and `doctor`.
+- **R1-F1's unverified UNC extra** stays open, as the report says. It is not part of FB-1.
+
+### Audit of the re-review (coordinator, 2026-12-01)
+
+| Finding | Outcome |
+|---|---|
+| FB1-F1 | Confirmed (probe). Option (a): drop `readonly_shm=1`; spec 02 section 14's report-only test is clarified so a report-only read may create or change `-shm` (a transient index SQLite rebuilds; no data in it), while the database file and `-wal` stay unchanged and nothing else is created. Option (b), a process-wide per-file guard on every open, adds a lock to every connect for a cosmetic guarantee. A spec clarification inside the kickoff's authority, no decision touched. Fix in fix batch FB-5 with a two-thread test (a writer opened while the probe is open, and after it, writes); a read-only SQLite error on a write maps to a catalogue code |
+| FB1-F2 | Agreed. FB-5 sets the kill test's limit from the budgets an ordinary read can spend (two) |
+| FB1-F3 | Agreed. FB-5 adds tests that fail without the read-side shared budget and without the header re-read |
