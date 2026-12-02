@@ -7,8 +7,8 @@
   `STO_CORPUS_PATH_MISSING`; the row stays (STO-016).
 * Every write is one `BEGIN IMMEDIATE` transaction that commits within 100 ms (STO-030).
   A registry file that cannot be written is opened read-only (STO-034).
-* `record_pending_approval` inserts a real `pending_approvals` row (D-102 a). The
-  compare-and-set rules of STO-032 arrive in M1.
+* `record_pending_approval` inserts a real `pending_approvals` row (D-102 a). Its state
+  changes and expiry (STO-032) are the functions of `storage/approvals.py`.
 * `create_corpus` creates the corpus's `vectors/` and `evals/` through `private_dir` (SEC-220).
 * `require_version(needed)` refuses with `STO_SCHEMA_TOO_NEW` when `registry.db` is below the
   version a registry repository needs (spec 02 section 14, SR-11). Each registry repository
@@ -483,7 +483,7 @@ class SqliteRegistry:
         requested_by: str,
     ) -> str:
         """Insert a `pending_approvals` row in state `pending` and return its id (D-102 a).
-        STO-032's compare-and-set and expiry rules arrive in M1."""
+        Every later state change, and expiry on read, is in `storage/approvals.py` (STO-032)."""
         self._require_writable()
         parameters_json = _to_json(parameters)
         approval_id = new_id("ap")
