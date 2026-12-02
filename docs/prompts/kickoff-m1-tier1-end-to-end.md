@@ -283,7 +283,7 @@ rule; it is done apart from Task 1's re-review.
 | R1 Schema and interfaces (4, 5) | Opus high | 0 must-fix, 3 should-fix, 6 notes; F1 and F2 in fix batch FB-1, F3 fixed (9fda99e), F4/F8/F9 passed to tasks, F5/F6/F7 deferred (`m1-p1-r1-schema-interfaces.md`, Audit) |
 | R2 Open and path follow-ups (7, 9) | Opus high | 1 must-fix, 2 should-fix, 3 notes; F1, F3 and F2's budget parameter in FB-1 (running), F2's query-log part to Task 11, F5 deferred (`m1-p1-r2-open-path.md`, Audit) |
 | R3 Records and corpus layer (13, 14, 15, 6) | Opus high | 0 must-fix, 3 should-fix, 4 notes; F1 to F3 and F7 in fix batch FB-2 (running), F4 and F6 to the end-of-phase spec clarification, F5 to P3 (`m1-p1-r3-records-corpus-layer.md`, Audit) |
-| R4 Keyword index (16) | Opus high | running |
+| R4 Keyword index (16) | Opus high | 0 must-fix, 6 should-fix, 5 notes; fix batch FB-4 running; F7 to the end-of-phase spec clarification, F8 to Task 21 (`m1-p1-r4-keyword-index.md`, Audit) |
 | R5 Lease and approvals (8, 12) | Opus high | not started |
 | R6 Embeddings (17) | Opus high | 0 must-fix, 2 should-fix, 3 notes; all five in fix batch FB-3 (running) (`m1-p1-r6-embeddings.md`, Audit) |
 | R7 Guard and query log (10, 11) | Opus high | not started |
@@ -308,3 +308,7 @@ rule; it is done apart from Task 1's re-review.
 | R3-F4, R3-F6: spec 01 `line_count`; CFG-122 and CFG-251 order of the fixed-key check | End-of-P1 spec clarification |
 | R3-F5: a derived change of `index.lexical` (through `tiers.tier`) must also discard a keyword rebuild | P3 planning (tier and switch keys) |
 | Task 6 open point: P6's tools pass their snapshot to the write-time cross-key check (CFG-103) | P6 (FB-2 adds the argument) |
+| R4-F7: what `trigram_search` returns while a keyword rebuild is pending (spec 02 open point 18) | End-of-P1 spec clarification |
+| R4-F8: `create_rebuild_tables` and the `keyword_rebuild` row take one trigram value | Task 21 (tell it at dispatch) |
+| Task 8 deviation 1: `LeaseLost` from an `on_os_lock` or `on_acquire` hook at a step-3 acquire propagates; M0's worker loop catches only `RagError` | Task 21 (worker hook registration; tell it at dispatch); R5 to judge |
+| Task 8 deviations 2, 8, 9: Task 18 tests `os_lock_held` (plus STO-198's renewal check) for its own writes and never calls `release()` while holding its file-write lock | Task 18 (tell it at dispatch) |
