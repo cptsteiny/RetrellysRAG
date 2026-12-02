@@ -29,7 +29,7 @@ from retrellysrag.config.corpus_layer import (
     check_corpus_write,
 )
 from retrellysrag.config.keys import canonical_key, parse_key
-from retrellysrag.config.registry import KeyRegistry, default_registry
+from retrellysrag.config.registry import EffectiveView, KeyRegistry, default_registry
 from retrellysrag.model.timefmt import utc_now
 from retrellysrag.storage.corpus import ReadTxn, WriteTxn
 from retrellysrag.storage.protocols import CorpusStore
@@ -102,12 +102,25 @@ class CorpusSettings:
             for sql in _DISCARD_REBUILD:
                 txn.execute(sql)
 
-    def set(self, txn: WriteTxn, key: str, value_json: str) -> None:
+    def set(
+        self,
+        txn: WriteTxn,
+        key: str,
+        value_json: str,
+        *,
+        effective: EffectiveView | None = None,
+    ) -> None:
         """Validate (`check_corpus_write`) and write one row. Raises the codes of
-        `check_corpus_write`; a refused write writes nothing and raises no epoch."""
+        `check_corpus_write`; a refused write writes nothing and raises no epoch.
+
+        ``effective`` is the corpus's effective configuration before the write (CFG-103); it
+        is passed to `check_corpus_write` unchanged, so the write is checked against the
+        same view its caller checked. Without it the registry's defaults stand in."""
         if not isinstance(txn, WriteTxn):
             raise TypeError("set needs the transaction of a write()")
-        canonical, normalized = check_corpus_write(key, value_json, registry=self._registry)
+        canonical, normalized = check_corpus_write(
+            key, value_json, registry=self._registry, effective=effective
+        )
         old = self._stored(txn, canonical)
         txn.execute(
             "INSERT INTO corpus_settings (key, value_json, updated_at) VALUES (?, ?, ?)"

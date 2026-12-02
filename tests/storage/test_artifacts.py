@@ -780,6 +780,42 @@ def test_returnable_filters_by_status__DAT_164(store: SqliteCorpusStore) -> None
             repo.returnable(ids, stale_derived="all")  # type: ignore[arg-type]
 
 
+def test_tombstoned_changes_only_through_rewrite__DAT_164__DAT_165(
+    store: SqliteCorpusStore,
+) -> None:
+    """A tombstoned artifact never turns `stale` or `valid` by a status change, so its erased
+    text is never returned, even with `stale_derived = flag`; a second tombstone keeps the
+    first's time and reason; `rewrite` is the only way back (R3-F1)."""
+    with writing(store, "document") as txn:
+        (chunk,) = seed_chunks(txn, "v1", ["alpha"])
+    artifact, _, _ = make_one(store, [chunk])
+    aid = artifact.artifact_id
+    with writing(store) as txn:
+        ArtifactRepo(txn).set_status(aid, "tombstoned", at=NOW, reason="first loss")
+    for status in ("stale", "valid"):
+        with pytest.raises(ValueError, match="tombstoned"):
+            with writing(store) as txn:
+                ArtifactRepo(txn).set_status(aid, status, at=LATER, reason="again")  # type: ignore[arg-type]
+        with store.read() as rtxn:
+            repo = ArtifactRepo(rtxn)
+            got = repo.get(aid)
+            assert got is not None and (got.status, got.text) == ("tombstoned", None), status
+            assert repo.returnable([aid], stale_derived="flag") == {}
+            assert repo.returnable([aid], stale_derived="exclude") == {}
+    # A second tombstone (a later propagation reaching it again) keeps the first record.
+    with writing(store) as txn:
+        ArtifactRepo(txn).set_status(aid, "tombstoned", at=LATER, reason="second loss")
+    with store.read() as rtxn:
+        got = ArtifactRepo(rtxn).get(aid)
+    assert got is not None and got.status == "tombstoned"
+    assert (got.invalidated_at, got.invalid_reason) == (NOW, "first loss")
+    # The way back is a regeneration (DAT-165).
+    with writing(store) as txn:
+        ArtifactRepo(txn).rewrite(aid, text="again", text_sha256=sha("again"), generated_at=LATER)
+    with store.read() as rtxn:
+        assert ArtifactRepo(rtxn).returnable([aid], stale_derived="exclude") == {aid: "valid"}
+
+
 # --- TIR-029 -----------------------------------------------------------------------------
 
 

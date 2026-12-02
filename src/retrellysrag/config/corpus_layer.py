@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from retrellysrag.config.keys import canonical_key, parse_key, to_json_value
-from retrellysrag.config.registry import KeyRegistry, default_registry
+from retrellysrag.config.registry import EffectiveView, KeyRegistry, default_registry
 from retrellysrag.config.userfile import IgnoredKey, LoadedLayer, Reason
 from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.notices import Notice, make_notice
@@ -245,7 +245,11 @@ def corpus_notices(layer: LoadedLayer, *, corpus_id: str) -> list[Notice]:
 
 
 def check_corpus_write(
-    key: str, value_json: str, *, registry: KeyRegistry | None = None
+    key: str,
+    value_json: str,
+    *,
+    registry: KeyRegistry | None = None,
+    effective: EffectiveView | None = None,
 ) -> tuple[str, str]:
     """Validate a write of one `corpus_settings` row; nothing is stored (CFG-120, CFG-121).
 
@@ -254,8 +258,13 @@ def check_corpus_write(
     `CFG_KEY_NOT_WRITABLE` with `detail.owner` `model_assign` for the embedder assignment
     (CFG-037); `CFG_KEY_UNKNOWN`; `CFG_KEY_NOT_WRITABLE` for a key under a barred prefix
     (CFG-036) or without the corpus layer; `CFG_VALUE_INVALID` for text that is not JSON or a
-    value that fails validation. Cross-key rules are checked against the registry's defaults
-    here; the load (`ConfigSnapshot.with_corpus`) checks them against the effective values.
+    value that fails validation.
+
+    Owners' validators and cross-key rules (CFG-103) are checked on ``effective`` with this
+    write applied over it: the corpus's effective values before the write, for example
+    ``snapshot.with_corpus(current_layer)``. A caller with a snapshot passes it. Without one,
+    the registry's defaults stand in, which can refuse a write the effective values allow
+    and accept one they break; the load (`ConfigSnapshot.with_corpus`) then ignores it.
     """
     reg = registry or default_registry()
     canonical, segments = _parse(key)
@@ -278,7 +287,7 @@ def check_corpus_write(
         raise make_error(
             "CFG_VALUE_INVALID", key=shown, detail={"expected": "a JSON value"}
         ) from None
-    normalized = reg.validate(canonical, decoded, "corpus")
+    normalized = reg.validate(canonical, decoded, "corpus", view=effective)
     return canonical, _dump(normalized)
 
 

@@ -316,8 +316,12 @@ def test_touch_and_reprocess_contexts__DAT_071(setup) -> None:  # type: ignore[n
             assert row_of(txn, svid) == before
         for field, value in REPROCESS_VALUES.items():
             repo.update_version(svid, {field: value}, context="reprocess")
-        repo.update_version(svid, TOUCH_VALUES, context="reprocess")  # plus the touch set
-        repo.update_version(svid, {"searchable": True}, context="reprocess")
+        # `source_mtime_ns` changes only for a touched file, never in a reprocess (R3-F7).
+        before = row_of(txn, svid)
+        with pytest.raises(ValueError, match="source_mtime_ns"):
+            repo.update_version(svid, TOUCH_VALUES, context="reprocess")
+        assert row_of(txn, svid) == before
+        repo.update_version(svid, {"searchable": True}, context="reprocess")  # plus the always set
         got = repo.get_version(svid)
         assert got is not None
         assert got.parser_name == "pdf" and got.page_count == 9 and got.language == "fr"

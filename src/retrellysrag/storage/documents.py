@@ -94,7 +94,8 @@ VERSION_REPROCESS: frozenset[str] = frozenset(
 _CONTEXTS: dict[str, frozenset[str]] = {
     "status": VERSION_ALWAYS,
     "touch": VERSION_ALWAYS | VERSION_TOUCH,
-    "reprocess": VERSION_ALWAYS | VERSION_TOUCH | VERSION_REPROCESS,
+    # DAT-071: `source_mtime_ns` changes only for a touched file; a reprocess reads no file.
+    "reprocess": VERSION_ALWAYS | VERSION_REPROCESS,
 }
 _VERSION_JSON = frozenset({"doc_properties", "scope_hints"})
 _VERSION_BOOL = frozenset({"searchable", "original_has_secret"})
@@ -381,8 +382,9 @@ class DocumentRepo:
         *,
         context: Literal["status", "touch", "reprocess"] = "status",
     ) -> None:
-        """Change fields DAT-071 allows in `context` (`status`: `VERSION_ALWAYS`; `touch`: plus
-        `VERSION_TOUCH`; `reprocess`: plus `VERSION_REPROCESS`). A field outside the set, or an
+        """Change fields DAT-071 allows in `context` (`status`: `VERSION_ALWAYS`; `touch`: it plus
+        `VERSION_TOUCH`; `reprocess`: it plus `VERSION_REPROCESS`, never `source_mtime_ns`). A
+        field outside the set, or an
         unknown context, raises `ValueError` naming it and nothing is written."""
         txn = self._writer()
         allowed = _CONTEXTS.get(context)

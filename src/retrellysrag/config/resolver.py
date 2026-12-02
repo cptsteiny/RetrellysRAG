@@ -16,8 +16,8 @@ include ``corpus`` and that the corpus layer holds takes the corpus value, a tab
 leaf over the lower effective value (CFG-012). A restrictive key whose corpus row is invalid is
 held at its held value, the strictest value of the key (CFG-116, CFG-352). A key already held
 by the user layer keeps its M0 resolution unless the corpus layer gives a valid value; then the
-stricter of the two applies (CFG-118), which in P1 is defined for ``bool`` keys only (P3 adds a
-per-key order).
+stricter of the two applies (CFG-118), which in P1 is defined for ``bool`` keys only; another
+type takes its held value when the two differ (fail closed) until P3 adds a per-key order.
 """
 
 from __future__ import annotations
@@ -225,14 +225,18 @@ def _stricter(
 ) -> tuple[object, Layer | Literal["derived"]]:
     """A key held by the user layer against a valid corpus value (CFG-118): the stricter of
     the two. For a ``bool`` key the stricter is the one equal to the held value. Other types
-    have no order before P3, so the held resolution stands unless the two are equal."""
+    have no order before P3: equal values apply, and unequal ones fail closed to the key's
+    held value, its strictest (CFG-116, D-105), so the kept value never loosens a stricter
+    corpus value. P3's per-key order replaces this."""
     if spec.type == "bool":
         if lower[0] == spec.held_value:
             return lower
         return copy.deepcopy(value), "corpus"
-    if lower[0] == value:
+    if lower[0] == value or value == spec.held_value:
         return copy.deepcopy(value), "corpus"
-    return lower
+    if lower[0] == spec.held_value:
+        return lower
+    return copy.deepcopy(spec.held_value), "default"
 
 
 def _held(

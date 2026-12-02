@@ -185,14 +185,23 @@ class ArtifactRepo:
     ) -> None:
         """Change an artifact's status. `tombstoned` erases the text and keeps every other
         field; `stale` and `tombstoned` record `at` and `reason`, `valid` clears them.
-        `LookupError` for an unknown artifact; `ValueError` for `valid` on an artifact with no
-        text (a tombstoned one is regenerated with `rewrite`)."""
+
+        A tombstoned artifact changes only through `rewrite` (DAT-164, DAT-165): `ValueError`
+        for `stale` or `valid` on it, and a second `tombstoned` changes nothing, so the first
+        tombstone's `invalidated_at` and `invalid_reason` stay. `ValueError` also for `valid`
+        on an artifact with no text. `LookupError` for an unknown artifact."""
         txn = self._write_txn()
+        row = txn.query(
+            "SELECT status, text FROM derived_artifacts WHERE artifact_id = ?", (artifact_id,)
+        )
+        if not row:
+            raise LookupError("no such artifact")
+        if row[0][0] == "tombstoned":
+            if status == "tombstoned":
+                return
+            raise ValueError("a tombstoned artifact changes only through rewrite (DAT-165)")
         if status == "valid":
-            row = txn.query(
-                "SELECT text FROM derived_artifacts WHERE artifact_id = ?", (artifact_id,)
-            )
-            if row and row[0][0] is None:
+            if row[0][1] is None:
                 raise ValueError("an artifact without text cannot become valid; use rewrite")
             sql = (
                 "UPDATE derived_artifacts SET status = 'valid', invalidated_at = NULL,"

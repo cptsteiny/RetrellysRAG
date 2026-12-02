@@ -537,6 +537,104 @@ def test_cross_key_rule_on_corpus_over_user__CFG_352(caplog: pytest.LogCaptureFi
     assert ok.get("t6.pair.low") == 4
 
 
+# --- CFG-103, CFG-120: the write-time cross-key check on effective values (R3-F2) ----------
+
+
+def test_corpus_write_checked_on_effective_values__CFG_103__CFG_120(env) -> None:  # type: ignore[no-untyped-def]
+    """A writer with a snapshot checks a corpus write against the effective values the write
+    would produce, and `set` re-checks against the same view, never only the defaults."""
+    store, _, _ = env
+    settings = CorpusSettings(store, registry=REG)
+    # (a) The user layer raises `high` to 100: `low = 50` is valid in the effective
+    # configuration (though not against the default `high = 10`), and is accepted.
+    wide = user_snapshot("[t6.pair]\nhigh = 100\n")
+    effective = wide.with_corpus(_layer_from_store(store, "alpha"))
+    assert check_corpus_write("t6.pair.low", "50", registry=REG, effective=effective) == (
+        "t6.pair.low",
+        "50",
+    )
+    with store.write(name="settings") as txn:
+        settings.set(txn, "t6.pair.low", "50", effective=effective)
+    assert ("t6.pair.low", "50") in _rows(store)
+    assert wide.with_corpus(_layer_from_store(store, "alpha")).get("t6.pair.low") == 50
+    # (b) The user layer lowers `high` to 3: `low = 5` breaks the rule on the effective values
+    # (though it holds against the default `high = 10`) and is refused; nothing is stored.
+    narrow = user_snapshot("[t6.pair]\nhigh = 3\n")
+    effective = narrow.with_corpus(_layer_from_store(store, "alpha"))
+    with pytest.raises(RagError) as err:
+        check_corpus_write("t6.pair.low", "5", registry=REG, effective=effective)
+    assert err.value.code == "CFG_VALUE_INVALID"
+    before = _rows(store)
+    with pytest.raises(RagError) as err, store.write(name="settings") as txn:
+        settings.set(txn, "t6.pair.low", "5", effective=effective)
+    assert err.value.code == "CFG_VALUE_INVALID"
+    assert _rows(store) == before
+    # (c) The corpus layer's own rows count: with a stored `high = 100` and no user value,
+    # `low = 60` is valid; lowering `high` below the stored `low = 60` is refused.
+    _set(store, "t6.pair.high", "100")
+    plain = user_snapshot()
+    effective = plain.with_corpus(_layer_from_store(store, "alpha"))
+    with store.write(name="settings") as txn:
+        settings.set(txn, "t6.pair.low", "60", effective=effective)
+    effective = plain.with_corpus(_layer_from_store(store, "alpha"))
+    before = _rows(store)
+    with pytest.raises(RagError) as err, store.write(name="settings") as txn:
+        settings.set(txn, "t6.pair.high", "20", effective=effective)
+    assert err.value.code == "CFG_VALUE_INVALID"
+    assert _rows(store) == before
+    # Without a view the registry defaults stand in, as before.
+    with pytest.raises(RagError) as err:
+        check_corpus_write("t6.pair.low", "50", registry=REG)
+    assert err.value.code == "CFG_VALUE_INVALID"
+
+
+# --- CFG-116, CFG-118, D-105: a held key of a type with no order (R3-F3) --------------------
+
+_POLICY = _spec(
+    "t6r.policy",
+    "enum",
+    "ask",
+    enum=("always", "ask", "never"),
+    restrictive=True,
+    held_value="never",
+    klass="S",
+)
+REG_POLICY = KeyRegistry([*default_registry().keys(), _POLICY])
+
+
+def _policy_snapshot(toml: str, kept: ConfigSnapshot | None = None) -> ConfigSnapshot:
+    return ConfigSnapshot(REG_POLICY, parse_user_bytes(toml.encode("utf-8"), REG_POLICY), kept)
+
+
+def _policy_layer(value: str) -> LoadedLayer:
+    return corpus_layer(
+        [("t6r.policy", f'"{value}"')], corpus_id="alpha", meta=META, registry=REG_POLICY
+    )
+
+
+def test_held_unordered_key_never_loosens_to_kept_value__CFG_116__CFG_118__D_105() -> None:
+    good = _policy_snapshot('[t6r]\npolicy = "always"\n')
+    assert good.with_corpus(_policy_layer("never")).get("t6r.policy") == "never"
+    # The user file stops parsing, or gets an invalid value: the key is held with the kept
+    # value "always". The corpus's "never" must not loosen to it.
+    for broken in (
+        _policy_snapshot("[t6r\n", good),
+        _policy_snapshot('[t6r]\npolicy = "sometimes"\n', good),
+    ):
+        assert broken.held("t6r.policy") and broken.get("t6r.policy") == "always"
+        layered = broken.with_corpus(_policy_layer("never"))
+        assert layered.get("t6r.policy") == "never"
+        # Unequal values with no order: the held value, the key's strictest (fail closed).
+        layered = broken.with_corpus(_policy_layer("ask"))
+        assert (layered.get("t6r.policy"), layered.source("t6r.policy")) == ("never", "default")
+        # Equal values apply.
+        layered = broken.with_corpus(_policy_layer("always"))
+        assert layered.get("t6r.policy") == "always"
+    # A process that starts with a broken file has the held value.
+    start = _policy_snapshot("[t6r\n")
+    assert start.with_corpus(_policy_layer("always")).get("t6r.policy") == "never"
+
+
 # --- STO-053 (M1 part), STO-283, RR-7 --------------------------------------------------------
 
 
