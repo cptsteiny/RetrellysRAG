@@ -23,14 +23,52 @@
   freed. The corpus store tells the lease of a fence refusal through `set_lease_lost_handler`.
   The heartbeat thread gives the lease up itself when no acquire or release is in progress,
   so an idle holder does not keep `worker.lock`; otherwise the next write or release does it.
+* M1, STO-342: Release also writes `released_at`. At step 4 a released row (no holder) whose
+  `released_at` is older than `lapse_s` goes to step 5, whose transaction re-reads it; a null
+  `released_at` is never old (it may be a process that took the lock and has not written yet).
+* M1, choice 2 of the P1 plan (STO-111, STO-343): only a holder that also holds
+  `worker.lock` writes vector files. A holder that took the lease without it (step 5) tries
+  the lock at each heartbeat, after a successful beat and under the lease's mutex taken
+  without waiting. Once it has it, one conditional `holds_os_lock` write records it (zero rows
+  is `LeaseLost`, SR-8), and the heartbeat thread only sets the per-corpus due flag. The
+  runner thread runs the `on_os_lock` hooks through `run_due_os_lock_hooks` (RR-4); a holder
+  that took the lock at step 3 runs them at step 6, after `on_acquire`. `os_lock_held`,
+  `os_lock_checks_due` and `file_writes_allowed` answer for a token from a process-wide map.
+* Every path that frees `worker.lock` (Release, the give-up of a lost lease from any thread,
+  the give-up after `STO_DB_CORRUPT`, a heartbeat-time flag write that failed) goes through
+  `_free_lock`: the hold is marked first, so `os_lock_held` is false from then on; then every
+  `before_lock_release` hook is entered, the lock freed, and the hooks exited (SR-23). The two
+  refusals inside steps 2 and 3, before any hold or token exists, free the lock directly.
+* Every lease operation first calls `registry.require_version(REGISTRY_VERSION_NEEDED)`
+  (SR-11), so an older registry is refused with `STO_SCHEMA_TOO_NEW`.
 
 One `WorkerLease` belongs to one process (it owns the `holder_id`); many threads may call it.
+That is a rule callers keep: `OsLock` is not reentrant and does not exclude two threads of one
+process (spec 02 section 18, M0 lessons R-30), so the lease keeps its own mutex, and a lock this
+process already holds through another hold is never taken over by the heartbeat.
 The `data.worker.*` values are read once at construction (`takes_effect` is `restart`).
 The heartbeat thread opens its own short registry connection for every beat; it never touches
 a corpus store or queue, which belong to the thread that opened them.
 
-Logging follows STO-289: info for acquired, released, taken over and yielded; warning for a lost
-lease. A line holds the corpus uid, the holder id and generations, never a path.
+Logging follows STO-289: info for acquired, released, taken over, yielded and the OS lock
+taken at a heartbeat; warning for a lost lease and for a hook that failed. A line holds the
+corpus uid, the holder id, generations and hook names, never a path.
+
+Error classes at the boundaries this module adds (P1 plan, section "Error boundaries"):
+
+* Step 4, a released row whose `released_at` is null or not older than `lapse_s`:
+  `held_elsewhere`, retried at the next election poll.
+* Heartbeat lock try, the lock not free or already held by this process: retry at the next
+  heartbeat.
+* Heartbeat flag write failing (`STO_DB_BUSY`, `STO_REGISTRY_READONLY`, `sqlite3.Error`,
+  `OSError`): the lock is freed again; retry at the next heartbeat. Zero rows: `LeaseLost`, the
+  lock is freed and the lease given up.
+* An `on_os_lock` hook raising any other error: logged at warning; the lease is kept, writes
+  stay disallowed, and the list runs again at the next runner call. `LeaseLost`: the lease is
+  given up and `LeaseLost` raised to the caller. `STO_DB_CORRUPT`: raised to the caller (halt);
+  at step 3 the lease is given back first.
+* A `before_lock_release` hook raising on entry or exit: logged at warning; `worker.lock` is
+  freed anyway.
 """
 
 from __future__ import annotations
@@ -43,7 +81,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
@@ -70,7 +108,22 @@ from retrellysrag.storage.sqlite import connect, read_txn, storage_error, write_
 
 log = logging.getLogger("retrellysrag.storage.lease")
 
-__all__ = ["AcquireResult", "LeaseLost", "LeaseStatus", "LeaseToken", "WorkerLease"]
+__all__ = [
+    "REGISTRY_VERSION_NEEDED",
+    "AcquireResult",
+    "LeaseLost",
+    "LeaseStatus",
+    "LeaseToken",
+    "WorkerLease",
+    "before_lock_release",
+    "file_writes_allowed",
+    "os_lock_checks_due",
+    "os_lock_held",
+    "run_due_os_lock_hooks",
+]
+
+REGISTRY_VERSION_NEEDED = 2
+"""The registry version the lease needs: `worker_leases.released_at` (STO-342, SR-11)."""
 
 WRITE_BOUND_S = 0.1  # STO-030 [CAL]
 READ_BOUND_S = 2.0
@@ -78,7 +131,7 @@ RECHECK_AFTER_S = 0.5  # [CAL] the verifier trusts its last look at the row this
 JOIN_TIMEOUT_S = 5.0
 HolderKind = Literal["server", "worker"]
 _SELECT_ROW = (
-    "SELECT holder_id, generation, heartbeat_at, holds_os_lock, yield_requested"
+    "SELECT holder_id, generation, heartbeat_at, holds_os_lock, yield_requested, released_at"
     " FROM worker_leases WHERE corpus_uid = ?"
 )
 
@@ -110,6 +163,7 @@ class _Row:
     heartbeat_at: str | None
     holds_os_lock: bool
     yield_requested: bool
+    released_at: str | None
 
 
 def _wall_now() -> datetime:
@@ -120,30 +174,148 @@ def _wall_now() -> datetime:
 def _row(values: tuple | None) -> _Row | None:
     if values is None:
         return None
-    holder, generation, beat, holds, yield_flag = values
-    return _Row(holder, int(generation), beat, bool(holds), bool(yield_flag))
+    holder, generation, beat, holds, yield_flag, released = values
+    return _Row(holder, int(generation), beat, bool(holds), bool(yield_flag), released)
 
 
-@dataclass
+@dataclass(eq=False)
 class _Held:
-    """A lease this process holds."""
+    """A lease this process holds. The flags below `beat_at` that the module functions read
+    (`lost`, `released`, `dropped`, `has_lock`, `lock_confirmed`, `checks_due`, `files_ok`)
+    change under `_holds_lock`."""
 
     token: LeaseToken
     lock: OsLock
-    holds_os_lock: bool
+    has_lock: bool
+    """This hold owns `worker.lock` and `_free_lock` frees it: from step 3, or from the moment
+    the heartbeat took the lock (before its `holds_os_lock` write)."""
     beat_at: datetime
     """The `heartbeat_at` this process last wrote successfully (UTC wall clock, STO-198)."""
+    lock_confirmed: bool = False
+    """`holds_os_lock = 1` is committed for this holder and generation: step 3's row, or the
+    heartbeat's conditional write (SR-8). `os_lock_held` needs it with `has_lock`."""
+    checks_due: bool = False
+    """The per-corpus flag of STO-111: the `on_os_lock` hooks are due on the runner thread."""
+    files_ok: bool = False
+    """Every `on_os_lock` hook has returned since the lock was taken (`file_writes_allowed`)."""
+    hooks_guard: threading.Lock = field(default_factory=threading.Lock)
+    """Taken without waiting while the `on_os_lock` list runs: a second thread, or a hook
+    that calls back, does not run the list again meanwhile."""
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     last_confirmed: float = field(default_factory=time.monotonic)
     yield_flag: bool = False
     lost: bool = False
+    released: bool = False
+    """Release has begun: `os_lock_held` is false from then on."""
     dropped: bool = False
     """The Release update ran and the file lock was given back; never twice (the `OsLock` of
     a path is shared by every hold of this process)."""
 
 
 _instances: weakref.WeakSet[WorkerLease] = weakref.WeakSet()
+
+before_lock_release: list[Callable[[LeaseToken], AbstractContextManager[None]]] = []
+"""Process-wide hooks entered, in order, before `worker.lock` is freed and exited after it
+(STO-111, STO-343, SR-23). Each is called with the token of the hold whose lock is freed and
+returns a context manager; Task 18's `vecfile` appends one at import that takes the per-corpus
+file-write lock, so a free waits for the one mutation step a writer may be in. A hook that
+raises on entry or exit is logged at warning, and the lock is freed anyway."""
+
+_holds_lock = threading.Lock()
+"""Guards `_holds` and the flags of every `_Held` the module functions read. Never held while
+a hook runs or while the lock is freed, so a writer's re-check never waits on a free."""
+_holds: dict[tuple[str, str, int], tuple[WorkerLease, _Held]] = {}
+"""Every hold of this process by (corpus_uid, holder_id, generation), until it is dropped."""
+
+
+def _token_key(token: object) -> tuple[str, str, int] | None:
+    uid = getattr(token, "corpus_uid", None)
+    holder = getattr(token, "holder_id", None)
+    generation = getattr(token, "generation", None)
+    if not isinstance(uid, str) or not isinstance(holder, str) or not isinstance(generation, int):
+        return None
+    return uid, holder, generation
+
+
+def _live(held: _Held) -> bool:
+    """Neither lost nor released nor given up. The caller holds `_holds_lock`."""
+    return not (held.lost or held.released or held.dropped)
+
+
+def _has_os_lock(held: _Held) -> bool:
+    """Live, owns `worker.lock` and `holds_os_lock = 1` committed. Caller holds `_holds_lock`."""
+    return _live(held) and held.has_lock and held.lock_confirmed
+
+
+def _find(token: object) -> tuple[WorkerLease, _Held] | None:
+    """The live hold of `token` in this process. The caller holds `_holds_lock`."""
+    key = _token_key(token)
+    found = None if key is None else _holds.get(key)
+    if found is None or not _live(found[1]):
+        return None
+    return found
+
+
+def _forget(held: _Held) -> None:
+    key = _token_key(held.token)
+    with _holds_lock:
+        found = None if key is None else _holds.get(key)
+        if found is not None and found[1] is held:
+            del _holds[key]  # type: ignore[arg-type]
+
+
+def _hook_name(hook: object) -> str:
+    """A hook's name for a log line: its qualified name, or its class's."""
+    name = getattr(hook, "__qualname__", None) or getattr(hook, "__name__", None)
+    return str(name) if name else type(hook).__qualname__
+
+
+def os_lock_held(token: LeaseToken) -> bool:
+    """True when this process holds the lease of `token` (not lost, not released) and
+    `worker.lock`, and `holds_os_lock = 1` is committed for it (STO-111). A vector-file writer
+    re-checks this under its per-corpus file-write lock before each mutation step. It reads
+    memory only: no registry access, no wait on a free in progress."""
+    with _holds_lock:
+        found = _find(token)
+        return found is not None and _has_os_lock(found[1])
+
+
+def os_lock_checks_due(token: LeaseToken) -> bool:
+    """The per-corpus flag of STO-111: the heartbeat (or step 3) found `worker.lock` taken and
+    the `on_os_lock` hooks have not yet all returned since."""
+    with _holds_lock:
+        found = _find(token)
+        return found is not None and _has_os_lock(found[1]) and found[1].checks_due
+
+
+def file_writes_allowed(token: LeaseToken) -> bool:
+    """`os_lock_held(token)`, and every `on_os_lock` hook has returned without error since the
+    lock was taken (choice 2). Vector files are written only while this is true, apart from
+    the `on_os_lock` hooks themselves, which check `os_lock_held`."""
+    with _holds_lock:
+        found = _find(token)
+        return found is not None and _has_os_lock(found[1]) and found[1].files_ok
+
+
+def run_due_os_lock_hooks(token: LeaseToken) -> bool:
+    """Called on the runner thread (RR-4): Task 21's worker before each claim and after each
+    checkpoint, Task 18's write guard before its first vector-file write. When the due flag is
+    set, runs the `on_os_lock` list of the holding `WorkerLease` in order on the calling
+    thread, then clears the flag; returns `file_writes_allowed(token)`.
+
+    A hook that raises is logged at warning; the rest of the list is not run and the flag stays
+    set, so the whole list runs again at the next call. `LeaseLost` gives the lease up and is
+    raised; `STO_DB_CORRUPT` is raised (the caller halts). A call made while another thread runs
+    the list, or by a hook of the list, does not run it again and returns False."""
+    with _holds_lock:
+        found = _find(token)
+    if found is None:
+        return False
+    lease, held = found
+    if held.checks_due:
+        lease._run_os_lock_hooks(held)
+    return file_writes_allowed(token)
 
 
 def _verify_any(token: object) -> bool:
@@ -185,12 +357,17 @@ class WorkerLease:
         self.on_release: list[Callable[[LeaseToken], None]] = []
         """Called with the token before it is released, while it is still valid: the holder sets
         its `running` jobs `queued` and truncates the WAL here (spec 02 'Release')."""
+        self.on_os_lock: list[Callable[[LeaseToken], None]] = []
+        """Called in order with the token once this process holds `worker.lock` for the lease
+        (choice 2, STO-111): at step 6 after `on_acquire` for a step-3 holder, else on the
+        runner thread through `run_due_os_lock_hooks` after the heartbeat took the lock. Task
+        21 adds the vector-file checks. A hook that raises keeps the lease (logged; retried at
+        the next runner call); only `LeaseLost` and `STO_DB_CORRUPT` propagate."""
         self._host = socket.gethostname()
         self._pid = os.getpid()
         started = psutil.Process().create_time()
         self._started_at = to_utc_text(datetime.fromtimestamp(started, UTC))
         self._mutex = threading.RLock()
-        self._flag_lock = threading.Lock()
         self._held: dict[str, _Held] = {}
         self._lost: set[tuple[str, int]] = set()
         _instances.add(self)
@@ -252,6 +429,7 @@ class WorkerLease:
 
     def try_acquire(self, corpus_uid: str, *, request_yield: bool = False) -> AcquireResult:
         """Steps 1 to 6 of spec 02 section 12. Never waits for another holder."""
+        self._registry.require_version(REGISTRY_VERSION_NEEDED)
         with self._mutex:
             held = self._held.get(corpus_uid)
             if held is not None:
@@ -261,9 +439,13 @@ class WorkerLease:
             taken = self._take(corpus_uid, request_yield)
             if taken is None:
                 return AcquireResult("held_elsewhere", None)
-            token, lock, holds_os_lock, old_generation, beat_at = taken
-            held = _Held(token, lock, holds_os_lock, beat_at)
+            token, lock, has_lock, old_generation, beat_at = taken
+            held = _Held(token, lock, has_lock, beat_at, lock_confirmed=has_lock)
             self._held[corpus_uid] = held
+            key = _token_key(token)
+            assert key is not None
+            with _holds_lock:
+                _holds[key] = (self, held)
             # Step 6: the heartbeat first, so the lease cannot lapse while the corpus
             # transaction waits; then the fence raise and recovery.
             held.thread = threading.Thread(
@@ -302,7 +484,60 @@ class WorkerLease:
             except BaseException:
                 self._release_held(held, hooks=False, yielded=False)
                 raise
+            if held.has_lock:  # step 3 took worker.lock: the OS-lock hooks run here
+                with _holds_lock:
+                    held.checks_due = True
+                try:
+                    self._run_os_lock_hooks(held)
+                except LeaseLost:
+                    raise  # given up already (STO-195)
+                except BaseException:  # STO_DB_CORRUPT: give the lease back, as for on_acquire
+                    self._release_held(held, hooks=False, yielded=False)
+                    raise
             return AcquireResult("acquired", token)
+
+    def _run_os_lock_hooks(self, held: _Held) -> None:
+        """Run the `on_os_lock` list for `held` when its due flag is set (choice 2, RR-4).
+
+        When every hook returns, `file_writes_allowed` becomes true and the flag is cleared.
+        A hook that raises is logged at warning with its name and the corpus; the rest of the
+        list is not run, the flag stays set and writes stay disallowed: a vector-file check
+        never stops the corpus's other jobs. `LeaseLost` gives the lease up (STO-195) and is
+        raised; `STO_DB_CORRUPT` is raised (the caller gives the lease up and halts, STO-288).
+        """
+        if not held.hooks_guard.acquire(blocking=False):
+            return  # another thread runs the list now, or a hook of the list called back
+        try:
+            with _holds_lock:
+                due = _has_os_lock(held) and held.checks_due
+            if not due:
+                return
+            token = held.token
+            for hook in list(self.on_os_lock):
+                try:
+                    hook(token)
+                except LeaseLost:
+                    self._mark_lost(held)
+                    raise
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    if isinstance(exc, RagError) and exc.code == "STO_DB_CORRUPT":
+                        raise
+                    code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+                    log.warning(
+                        "os lock hook failed, retried at the next runner call:"
+                        " corpus_uid=%s generation=%d hook=%s code=%s",
+                        token.corpus_uid,
+                        token.generation,
+                        _hook_name(hook),
+                        code,
+                    )
+                    return
+            with _holds_lock:
+                if _has_os_lock(held):
+                    held.files_ok = True
+                    held.checks_due = False
+        finally:
+            held.hooks_guard.release()
 
     def _become_holder(self, held: _Held) -> None:
         """Step 6: in one corpus transaction raise the fence to the new generation and recover
@@ -342,7 +577,7 @@ class WorkerLease:
             generation, old, beat = outcome
             return LeaseToken(corpus_uid, self.holder_id, generation), lock, True, old, beat
         row = self._read_row(corpus_uid)  # step 4
-        if row is not None and row.holder_id is not None and self._lapsed(row.heartbeat_at):
+        if row is not None and self._takeable(row):
             outcome = self._take_lapsed(corpus_uid)  # step 5
             if outcome is not None:
                 generation, old, beat = outcome
@@ -409,13 +644,25 @@ class WorkerLease:
             old = None if row.holder_id is None else row.generation
             return generation, old, beat
 
+    def _takeable(self, row: _Row) -> bool:
+        """Steps 4 and 5 while another process holds `worker.lock`: the holder's heartbeat
+        lapsed (M0), or the row is released (no holder) and its `released_at` is older than
+        `lapse_s` (STO-342: a successor without the lock exited cleanly while the stalled lock
+        owner lives). A released row whose `released_at` is null or recent is not: it may be a
+        process that has just taken the lock and not yet written the row."""
+        if row.holder_id is not None:
+            return self._lapsed(row.heartbeat_at)
+        return row.released_at is not None and self._lapsed(row.released_at)
+
     def _take_lapsed(self, corpus_uid: str) -> tuple[int, int | None, datetime] | None:
-        """Step 5: a holder keeps the OS lock but its heartbeat lapsed. It is fenced by the
-        corpus fence the new holder raises at step 6 (STO-197), not killed."""
+        """Step 5: a holder keeps the OS lock but its heartbeat lapsed, or a released row is
+        older than `lapse_s` (STO-342); both re-read inside the transaction. The stalled lock
+        owner is fenced by the corpus fence the new holder raises at step 6 (STO-197), not
+        killed. The new holder does not hold `worker.lock` (`holds_os_lock = 0`)."""
         fence, jobs_max = self._corpus_values(corpus_uid)
         with self._write("lease.takeover") as conn:
             row = _row(conn.execute(_SELECT_ROW, (corpus_uid,)).fetchone())
-            if row is None or row.holder_id is None or not self._lapsed(row.heartbeat_at):
+            if row is None or not self._takeable(row):
                 return None
             generation = 1 + max(row.generation, fence, jobs_max)
             beat = self._write_holder(conn, corpus_uid, generation, 0, insert=False)
@@ -458,15 +705,87 @@ class WorkerLease:
             if not alive:
                 self._mark_lost(held)
                 return
+            if not held.has_lock:
+                self._take_lock_late(held)
+                if held.lost:
+                    return
+
+    def _take_lock_late(self, held: _Held) -> None:
+        """Choice 2 (STO-111): a holder without `worker.lock` tries it at each heartbeat,
+        without waiting, under the lease's mutex taken without waiting (a busy mutex skips
+        this beat: the heartbeat thread never waits for it). A lock this process already holds
+        through another hold is never taken over (`OsLock` is shared and not reentrant, R-30).
+
+        Once taken, one conditional registry write sets `holds_os_lock = 1` for this holder and
+        generation (SR-8). It fails: the lock is freed again (the row and the lock agree) and
+        the try repeats at the next beat. Zero rows: the lease was taken, `LeaseLost`
+        (STO-195), and giving it up frees the lock. One row: `os_lock_held` becomes true and
+        the due flag is set; the heartbeat thread runs no hook (RR-4)."""
+        if not self._mutex.acquire(blocking=False):
+            return
+        try:
+            with _holds_lock:
+                live = _live(held) and not held.has_lock
+            if not live or held.stop.is_set() or self._held.get(held.token.corpus_uid) is not held:
+                return
+            lock = held.lock
+            if lock.held or not lock.try_acquire():
+                return
+            with _holds_lock:
+                held.has_lock = True
+            token = held.token
+            try:
+                changed = self._mark_holds_os_lock(token)
+            except (RagError, sqlite3.Error, OSError) as exc:
+                code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+                log.warning(
+                    "os lock flag write failed, the lock is freed and tried again:"
+                    " corpus_uid=%s generation=%d code=%s",
+                    token.corpus_uid,
+                    token.generation,
+                    code,
+                )
+                self._free_lock(held)
+                return
+            if changed == 0:
+                self._mark_lost(held)  # this thread owns the mutex: it gives the lease up now
+                return
+            with _holds_lock:
+                confirmed = _live(held)
+                if confirmed:
+                    held.lock_confirmed = True
+                    held.checks_due = True
+            if not confirmed:
+                # Found lost by another thread meanwhile, which could not take the mutex.
+                self._drop(held)
+                return
+            log.info(
+                "os lock taken: corpus_uid=%s holder_id=%s generation=%d",
+                token.corpus_uid,
+                token.holder_id,
+                token.generation,
+            )
+        finally:
+            self._mutex.release()
+
+    def _mark_holds_os_lock(self, token: LeaseToken) -> int:
+        """`UPDATE worker_leases SET holds_os_lock = 1` for this holder and generation only:
+        the registry's fence, which changes nothing once the lease was taken (SR-8)."""
+        with self._write("lease.os_lock") as conn:
+            return conn.execute(
+                "UPDATE worker_leases SET holds_os_lock = 1 WHERE corpus_uid = ?"
+                " AND holder_id = ? AND generation = ?",
+                (token.corpus_uid, token.holder_id, token.generation),
+            ).rowcount
 
     def _mark_lost(self, held: _Held) -> None:
         """`LeaseLost` by any route (STO-195): set the lost flag and log once, stop the
         heartbeat, then give the lease up unless an acquire or release of another thread is in
         progress (that one, or the next write or release, does it)."""
-        with self._flag_lock:
+        with _holds_lock:
             first = not held.lost
             if first:
-                held.lost = True
+                held.lost = True  # os_lock_held is false from here on
                 self._lost.add((held.token.corpus_uid, held.token.generation))
         token = held.token
         if first:
@@ -485,21 +804,29 @@ class WorkerLease:
                 self._mutex.release()
 
     def _release_row(self, token: LeaseToken) -> int:
-        """The Release registry update; 0 rows when the row is no longer this holder's."""
+        """The Release registry update, with `released_at` on the UTC wall clock (STO-342,
+        STO-198); 0 rows, and nothing written, when the row is no longer this holder's."""
         with self._write("lease.release") as conn:
             return conn.execute(
                 "UPDATE worker_leases SET holder_id = NULL, holds_os_lock = 0,"
-                " heartbeat_at = NULL, yield_requested = 0 WHERE corpus_uid = ?"
-                " AND holder_id = ? AND generation = ?",
-                (token.corpus_uid, token.holder_id, token.generation),
+                " heartbeat_at = NULL, yield_requested = 0, released_at = ?"
+                " WHERE corpus_uid = ? AND holder_id = ? AND generation = ?",
+                (
+                    to_utc_text(_wall_now()),
+                    token.corpus_uid,
+                    token.holder_id,
+                    token.generation,
+                ),
             ).rowcount
 
     def _drop(self, held: _Held) -> None:
         """Give a lost lease up (STO-195): the Release registry update, then forget it and free
-        its file lock. Runs once per hold; the caller holds the mutex."""
-        if held.dropped:
-            return
-        held.dropped = True
+        its file lock through `_free_lock`. Runs once per hold; the caller holds the mutex."""
+        with _holds_lock:
+            if held.dropped:
+                return
+            held.dropped = True  # with `lost`: the mark, os_lock_held is false from here on
+            held.files_ok = False
         held.stop.set()
         token = held.token
         try:
@@ -512,8 +839,58 @@ class WorkerLease:
         finally:
             if self._held.get(token.corpus_uid) is held:
                 del self._held[token.corpus_uid]
-            if held.holds_os_lock:
-                held.lock.release()
+            try:
+                self._free_lock(held)
+            finally:
+                _forget(held)
+
+    def _free_lock(self, held: _Held) -> None:
+        """The one path that frees `worker.lock` for a hold (STO-111, STO-343, SR-23).
+
+        The caller has marked the hold lost or released (or it never had `holds_os_lock`
+        committed); this clears `lock_confirmed` too, so `os_lock_held` is false before any
+        hook runs. Then every `before_lock_release` hook is entered, the lock is freed, and the
+        hooks are exited in reverse order. Task 18's hook takes the per-corpus file-write lock,
+        so a free waits at most for the one mutation step a writer is in, and a writer that
+        enters after the mark finds `os_lock_held` false. `_holds_lock` is not held meanwhile.
+        A hook that raises on entry or exit is logged at warning; the lock is freed anyway. A
+        hold that does not own the lock frees nothing and runs no hook."""
+        with _holds_lock:
+            held.lock_confirmed = False
+            held.files_ok = False
+            owned = held.has_lock
+        if not owned:
+            return
+        token = held.token
+        entered: list[tuple[object, AbstractContextManager[None]]] = []
+        for hook in list(before_lock_release):
+            try:
+                manager = hook(token)
+                manager.__enter__()
+            except Exception as exc:  # noqa: BLE001 - a failing hook never keeps the lock
+                log.warning(
+                    "before_lock_release hook failed on entry: corpus_uid=%s hook=%s error=%s",
+                    token.corpus_uid,
+                    _hook_name(hook),
+                    type(exc).__name__,
+                )
+                continue
+            entered.append((hook, manager))
+        try:
+            held.lock.release()
+            with _holds_lock:
+                held.has_lock = False
+        finally:
+            for hook, manager in reversed(entered):
+                try:
+                    manager.__exit__(None, None, None)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning(
+                        "before_lock_release hook failed on exit: corpus_uid=%s hook=%s error=%s",
+                        token.corpus_uid,
+                        _hook_name(hook),
+                        type(exc).__name__,
+                    )
 
     def _on_lost(self, token: object) -> None:
         """A fence refusal of a write under `token`: give the lease up if it is this one."""
@@ -589,6 +966,7 @@ class WorkerLease:
         """Give the lease back (spec 02 'Release'). `on_release` hooks run first. The row keeps
         its generation. A release whose update matches no row (the lease was taken) changes
         nothing. `yielded` makes the log line say so (STO-191)."""
+        self._registry.require_version(REGISTRY_VERSION_NEEDED)
         with self._mutex:
             held = self._held.get(token.corpus_uid)
             if held is None or held.token != token:
@@ -611,17 +989,24 @@ class WorkerLease:
         thread = held.thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(JOIN_TIMEOUT_S)
-        if held.dropped:
+        with _holds_lock:
+            already = held.dropped
+            if not already:
+                held.dropped = True
+                held.released = True  # the mark: os_lock_held is false from here on
+                held.files_ok = False
+        if already:
             return  # a hook met the fence and the lease was given up already (STO-195)
-        held.dropped = True
         changed = 0
         try:
             changed = self._release_row(token)  # also when lost: it then changes nothing
         finally:
             if self._held.get(token.corpus_uid) is held:
                 del self._held[token.corpus_uid]
-            if held.holds_os_lock:
-                held.lock.release()
+            try:
+                self._free_lock(held)
+            finally:
+                _forget(held)
         if changed == 0 and not held.lost:
             self._mark_lost(held)
         elif not held.lost:
@@ -637,6 +1022,7 @@ class WorkerLease:
 
     def request_yield(self, corpus_uid: str) -> None:
         """Ask the holder to release at its next checkpoint (STO-191)."""
+        self._registry.require_version(REGISTRY_VERSION_NEEDED)
         with self._write("lease.request_yield") as conn:
             conn.execute(
                 "UPDATE worker_leases SET yield_requested = 1"
@@ -656,6 +1042,7 @@ class WorkerLease:
     def status(self, corpus_uid: str) -> LeaseStatus:
         """STO-194: the holder, the generation and the heartbeat age, with `STO_NO_WORKER` when
         no worker is running (no row, a null holder or a lapsed heartbeat)."""
+        self._registry.require_version(REGISTRY_VERSION_NEEDED)
         with self._read() as conn:
             found = conn.execute(
                 "SELECT c.corpus_id, l.holder_id, l.generation, l.heartbeat_at FROM corpora c"
