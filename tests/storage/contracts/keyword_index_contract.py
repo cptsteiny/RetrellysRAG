@@ -1,4 +1,5 @@
-"""Contract of the `KeywordIndex` protocol (STO-090, STO-093, STO-095, STO-096, STO-320).
+"""Contract of the `KeywordIndex` protocol (STO-090, STO-093, STO-094, STO-095, STO-096,
+STO-255, STO-320).
 
 A binding class provides four fixtures:
 
@@ -9,11 +10,21 @@ A binding class provides four fixtures:
 - `seed`: `seed(text, *, source_id, searchable) -> int`, a chunk the backend can index, in a
   current version of source `source_id` that is searchable or not; it returns the index id.
 
+Two more fixtures have defaults here that suit the SQLite binding (they use its `_store`); a
+later backend overrides both:
+
+- `mark_rebuilding`: `mark_rebuilding()` puts the corpus in the state of a pending migration
+  rebuild of the keyword index (STO-255), so `available` is false;
+- `enable_trigram`: `enable_trigram()` makes the backend keep its substring index, before any
+  row is added (STO-094).
+
 A later backend reuses it with
 `from tests.storage.contracts.keyword_index_contract import KeywordIndexContract`.
 """
 
 from __future__ import annotations
+
+import pytest
 
 from retrellysrag.storage.protocols import KeywordFields, KeywordFilters
 
@@ -26,6 +37,18 @@ def _fields(text: str, heading: str = "") -> KeywordFields:
 
 
 class KeywordIndexContract:
+    @pytest.fixture
+    def mark_rebuilding(self, _store):  # type: ignore[no-untyped-def]
+        from tests.storage.test_keyword import plant_meta
+
+        return lambda: plant_meta(_store, "keyword_rebuild_pending", "2")
+
+    @pytest.fixture
+    def enable_trigram(self, _store):  # type: ignore[no-untyped-def]
+        from tests.storage.test_keyword import enable_trigram
+
+        return lambda: enable_trigram(_store)
+
     def _add(self, writer, keyword_index, rows) -> None:  # type: ignore[no-untyped-def]
         with writer() as txn:
             for index_id, fields in rows:
@@ -114,8 +137,9 @@ class KeywordIndexContract:
             assert keyword_index.count(txn) == 1
 
     def test_contract_returns_no_third_party_types__STO_320(  # type: ignore[no-untyped-def]
-        self, keyword_index, writer, reader, seed
+        self, keyword_index, writer, reader, seed, enable_trigram
     ) -> None:
+        enable_trigram()  # so that `trigram_search` has an element to type-check
         a = seed("alpha", source_id="src_a", searchable=True)
         self._add(writer, keyword_index, [(a, _fields("alpha"))])
         with reader() as txn:
@@ -127,5 +151,68 @@ class KeywordIndexContract:
         for row in found:
             assert type(row) is tuple and len(row) == 2
             assert type(row[0]) is int and type(row[1]) is float
-        assert type(substring) is list and all(type(i) is int for i in substring)
+        assert type(substring) is list and substring == [a] and type(substring[0]) is int
         assert type(count) is int and type(available) is bool and available is True
+
+    def test_contract_trigram_search__STO_094(  # type: ignore[no-untyped-def]
+        self, keyword_index, writer, reader, seed, enable_trigram
+    ) -> None:
+        enable_trigram()
+        a = seed("raise JSONDecodeError", source_id="src_a", searchable=True)
+        b = seed("other words", source_id="src_a", searchable=True)
+        self._add(
+            writer,
+            keyword_index,
+            [(a, _fields("raise JSONDecodeError")), (b, _fields("other words"))],
+        )
+        with reader() as txn:
+            assert keyword_index.trigram_search(txn, "SONDecodeErr", limit=5) == [a]
+            assert keyword_index.trigram_search(txn, "sondecodeerr", limit=5) == [a]  # ASCII case
+            assert keyword_index.trigram_search(txn, "nothing here", limit=5) == []
+        with writer() as txn:
+            keyword_index.remove(txn, [a])
+        with reader() as txn:
+            assert keyword_index.trigram_search(txn, "SONDecodeErr", limit=5) == []
+
+    @pytest.mark.parametrize("substring", ["js", "a%b_c", "%%%", "ab_cd", ""])
+    def test_contract_trigram_refuses_short_substrings__STO_094(  # type: ignore[no-untyped-def]
+        self, keyword_index, reader, enable_trigram, substring
+    ) -> None:
+        """No run of 3 characters free of `%` and `_` is a caller error, index on or off."""
+        with reader() as txn, pytest.raises(ValueError):
+            keyword_index.trigram_search(txn, substring, limit=5)
+        enable_trigram()
+        with reader() as txn, pytest.raises(ValueError):
+            keyword_index.trigram_search(txn, substring, limit=5)
+
+    @pytest.mark.parametrize(
+        "expression",
+        ['"unterminated', "(", "a AND", "foo: bar", "NEAR(a b, x)", " NOT ".join(["a"] * 2000)],
+        ids=lambda e: e[:14],
+    )
+    def test_contract_malformed_expression_is_a_value_error__STO_095(  # type: ignore[no-untyped-def]
+        self, keyword_index, writer, reader, seed, expression
+    ) -> None:
+        a = seed("alpha", source_id="src_a", searchable=True)
+        self._add(writer, keyword_index, [(a, _fields("alpha"))])
+        with reader() as txn, pytest.raises(ValueError):
+            keyword_index.search(txn, expression, weights=WEIGHTS, limit=5)
+
+    def test_contract_pending_rebuild_gives_no_rows_and_a_notice__STO_255(  # type: ignore[no-untyped-def]
+        self, keyword_index, writer, reader, seed, mark_rebuilding
+    ) -> None:
+        a = seed("alpha", source_id="src_a", searchable=True)
+        self._add(writer, keyword_index, [(a, _fields("alpha"))])
+        with reader() as txn:
+            assert keyword_index.available(txn) is True
+        notices: list = []
+        assert [i for i, _ in self._search(reader, keyword_index, "alpha", notices=notices)] == [a]
+        assert notices == []
+
+        mark_rebuilding()
+        with reader() as txn:
+            assert keyword_index.available(txn) is False
+        notices = []
+        assert self._search(reader, keyword_index, "alpha", notices=notices) == []
+        assert [n.code for n in notices] == ["STO_KEYWORD_REBUILDING"]
+        assert self._search(reader, keyword_index, "alpha") == []  # no list given: still no rows

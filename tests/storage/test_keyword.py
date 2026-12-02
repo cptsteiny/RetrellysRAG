@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import logging
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -101,30 +102,37 @@ def seed_version(
     return sid, seqs
 
 
-def seed_artifact(store: SqliteCorpusStore, support_chunk_seq: int) -> int:
-    """A valid `table_summary` artifact with one `support` link to a chunk; returns its index
-    id (STO-108)."""
+def seed_artifact(store: SqliteCorpusStore, support_chunk_seq: int, role: str = "support") -> int:
+    """A valid `table_summary` artifact with one link (`support` unless `role` says otherwise)
+    to a chunk; returns its index id (STO-108)."""
     with write(store, "artifact") as txn:
         seq = int(
             txn.query("SELECT COALESCE(MAX(artifact_seq), 0) + 1 FROM derived_artifacts")[0][0]
-        )
-        aid = f"art_{seq:020d}"
-        chunk_id = txn.query(
-            "SELECT chunk_id FROM chunks WHERE chunk_seq = ?", (support_chunk_seq,)
         )
         txn.execute(
             "INSERT INTO derived_artifacts (artifact_id, artifact_seq, kind, text, text_sha256,"
             " generator_kind, parameters_json, code_version, generator_fingerprint,"
             " input_fingerprint, status, generated_at) VALUES (?, ?, 'table_summary', 'x', ?,"
             " 'algorithm', '{}', '1', 'gf', 'if', 'valid', ?)",
-            (aid, seq, "0" * 64, NOW),
+            (f"art_{seq:020d}", seq, "0" * 64, NOW),
         )
+    add_link(store, ARTIFACT_INDEX_BASE + seq, support_chunk_seq, role)
+    return ARTIFACT_INDEX_BASE + seq
+
+
+def add_link(store: SqliteCorpusStore, index_id: int, chunk_seq: int, role: str) -> None:
+    """A `derivation_links` row from the artifact at `index_id` to a chunk, with `role`."""
+    with write(store, "artifact") as txn:
+        artifact_id = txn.query(
+            "SELECT artifact_id FROM derived_artifacts WHERE artifact_seq = ?",
+            (index_id - ARTIFACT_INDEX_BASE,),
+        )[0][0]
+        chunk_id = txn.query("SELECT chunk_id FROM chunks WHERE chunk_seq = ?", (chunk_seq,))
         txn.execute(
             "INSERT INTO derivation_links (artifact_id, input_kind, input_id, role, input_hash)"
-            " VALUES (?, 'chunk', ?, 'support', ?)",
-            (aid, chunk_id[0][0], "0" * 64),
+            " VALUES (?, 'chunk', ?, ?, ?)",
+            (artifact_id, chunk_id[0][0], role, "0" * 64),
         )
-    return ARTIFACT_INDEX_BASE + seq
 
 
 def body(text: str, *, heading: str = "", prefix: str = "") -> KeywordFields:
@@ -184,6 +192,28 @@ def matches(store: SqliteCorpusStore, table: str, expression: str) -> set[int]:
 def table_exists(store: SqliteCorpusStore, name: str) -> bool:
     with store.read() as txn:
         return bool(txn.query("SELECT 1 FROM sqlite_master WHERE name = ?", (name,)))
+
+
+def check_trigram_index(store: SqliteCorpusStore, table: str = "chunk_trgm") -> None:
+    """FTS5's `integrity-check` with `rank = 1`: compares the external-content trigram index with
+    the `chunks` rows. Raises `sqlite3.DatabaseError` ("malformed") when a delete was given the
+    wrong text or skipped. Every `chunks` row must be indexed in `table` when it runs."""
+    with write(store, "document" if table == "chunk_trgm" else None) as txn:
+        txn.execute(f"INSERT INTO {table} ({table}, rank) VALUES ('integrity-check', 1)")
+
+
+def drop_chunks_except(store: SqliteCorpusStore, keep: set[int]) -> None:
+    """Delete every chunk (placement first) but `keep`, as a caller does after `remove`."""
+    with write(store) as txn:
+        for (seq,) in txn.query("SELECT chunk_seq FROM chunks"):
+            if seq not in keep:
+                txn.execute("DELETE FROM chunk_placements WHERE chunk_seq = ?", (seq,))
+                txn.execute("DELETE FROM chunks WHERE chunk_seq = ?", (seq,))
+
+
+def plant_meta(store: SqliteCorpusStore, key: str, value: str) -> None:
+    with write(store, None) as txn:
+        txn.execute("INSERT OR REPLACE INTO corpus_meta (key, value) VALUES (?, ?)", (key, value))
 
 
 @contextmanager
@@ -304,6 +334,21 @@ def test_identifier_splitting__STO_092(text: str, expected: str) -> None:
     assert split_identifiers(text) == expected
 
 
+def test_ident_is_built_from_the_four_columns_each_split_alone__STO_092(store, index) -> None:  # type: ignore[no-untyped-def]
+    _, (seq,) = seed_version(store, ["c"])
+    fields = KeywordFields(
+        heading="fooBar", header="bazQux", prefix="quuxCorge", body="graultWaldo"
+    )
+    with write(store) as txn:
+        index.add(txn, seq, fields)
+    # An identifier in any one column reaches `ident` (a body-only `ident` misses three of them).
+    for piece in ("foo", "bar", "baz", "qux", "quux", "corge", "grault", "waldo"):
+        assert ids(search(index, store, f"ident: {piece}")) == [seq], piece
+    # The last word of one column never joins the first word of the next into one identifier.
+    for joined in ("barbaz", "quxquux", "corgegrault"):
+        assert search(index, store, f"ident: {joined}") == [], joined
+
+
 # --- STO-093 ------------------------------------------------------------------------------------
 
 
@@ -353,6 +398,9 @@ def test_rows_follow_add_and_remove__STO_093(store, index) -> None:  # type: ign
             index.remove(txn, [four])  # its `chunks` row exists; it has no keyword row
     assert trigram_deletes(seen) == []
     assert rowids(store, "chunk_trgm") == rowids(store, "chunk_fts") == {one, two}
+    # The deletes passed each chunk's text: the index still agrees with `chunks` (R4-F6).
+    drop_chunks_except(store, {one, two})  # the caller deletes the chunks it removed
+    check_trigram_index(store)
 
 
 @pytest.mark.probe
@@ -413,6 +461,10 @@ def test_fts5_contentless_delete_rename_and_trigram_like__STO_093__STO_094(store
             print(f"plan of TRIGRAM_SEARCH_SQL for {substring!r}: {plan}")
             trgm = [p for p in plan if re.search(r"\bt VIRTUAL TABLE INDEX", p)]
             assert len(trgm) == 1 and re.search(r"INDEX \d+:L0$", trgm[0]), plan
+            # `chunks` by primary key and `chunk_fts` by rowid equality, never a scan per row.
+            assert any(re.search(r"^SEARCH c USING INTEGER PRIMARY KEY", p) for p in plan), plan
+            fts = [p for p in plan if re.search(r"\bf VIRTUAL TABLE INDEX", p)]
+            assert len(fts) == 1 and re.search(r"INDEX \d+:=$", fts[0]), plan
         escaped = TRIGRAM_SEARCH_SQL.replace("|| '%'", "|| '%' ESCAPE '\\'", 1)
         assert escaped != TRIGRAM_SEARCH_SQL
         plan = [r[3] for r in txn.query("EXPLAIN QUERY PLAN " + escaped, ("SONDecodeErr",))]
@@ -498,6 +550,35 @@ def test_trigram_table_written_and_searched__STO_094(store, index) -> None:  # t
         txn.execute("DELETE FROM chunks WHERE chunk_seq = ?", (seq,))
     assert seq not in rowids(store, "chunk_trgm")
     assert trigram(index, store, "SONDecodeErr") == five
+    check_trigram_index(store)  # a delete with the wrong text or none leaves a stale entry
+
+
+def test_trigram_delete_runs_before_the_chunk_row_and_with_its_text__STO_094(store, index) -> None:  # type: ignore[no-untyped-def]
+    _, (a, b, c) = seed_version(store, ["alpha JSONDecodeError", "beta needle", "gamma other"])
+    enable_trigram(store)
+    with write(store) as txn:
+        for seq, text in ((a, "alpha JSONDecodeError"), (b, "beta needle"), (c, "gamma other")):
+            index.add(txn, seq, body(text))
+    check_trigram_index(store)  # every chunk is indexed: the check passes
+
+    # The right order: remove, then the caller deletes the chunk row. The index stays exact.
+    with write(store) as txn:
+        index.remove(txn, [a])
+        txn.execute("DELETE FROM chunk_placements WHERE chunk_seq = ?", (a,))
+        txn.execute("DELETE FROM chunks WHERE chunk_seq = ?", (a,))
+    check_trigram_index(store)
+    assert trigram(index, store, "SONDecodeErr") == []
+
+    # The wrong order: the chunk row is gone, so the delete command cannot be given its text.
+    # The caller's mistake is loud (`RuntimeError`) and the transaction rolls back whole.
+    with pytest.raises(RuntimeError):
+        with write(store) as txn:
+            txn.execute("DELETE FROM chunk_placements WHERE chunk_seq = ?", (b,))
+            txn.execute("DELETE FROM chunks WHERE chunk_seq = ?", (b,))
+            index.remove(txn, [b])
+    assert rowids(store, "chunk_fts") == rowids(store, "chunk_trgm") == {b, c}
+    assert trigram(index, store, "needle") == [b]
+    check_trigram_index(store)
 
 
 # --- STO-095, STO-096, STO-108 ------------------------------------------------------------------
@@ -577,6 +658,82 @@ def test_artifact_rows_under_index_ids__STO_096__STO_108(store, index) -> None: 
         assert index.count(txn) == 0
 
 
+MALFORMED_EXPRESSIONS = [
+    '"unterminated',
+    "(",
+    "a AND",
+    "AND",
+    "foo: bar",  # no such column
+    "*",
+    "NEAR(a b, -1)",
+    "NEAR(a b, x)",  # "expected integer", with text from the expression
+    " NOT ".join(["a"] * 2000),  # deeper than FTS5's 256 levels of tree
+    "(" * 5000,  # parser stack overflow
+]
+
+
+@pytest.mark.parametrize("expression", MALFORMED_EXPRESSIONS, ids=lambda e: e[:14])
+def test_every_malformed_expression_is_a_value_error_without_its_text__STO_095(  # type: ignore[no-untyped-def]
+    store, index, expression
+) -> None:
+    with store.read() as txn:
+        with pytest.raises(ValueError) as caught:
+            index.search(txn, expression, weights=WEIGHTS, limit=5)
+    assert len(str(caught.value)) < 100 and expression[:6] not in str(caught.value)
+
+
+def test_expression_message_carries_no_query_text__STO_095(store, index) -> None:  # type: ignore[no-untyped-def]
+    marker = "zqmarkerx"
+    for expression in (f"NEAR(a b, {marker})", f"{marker}: a", f'"{marker}'):
+        with store.read() as txn:
+            with pytest.raises(ValueError) as caught:
+                index.search(txn, expression, weights=WEIGHTS, limit=5)
+        assert marker not in str(caught.value) and marker not in repr(caught.value)
+
+
+def test_a_missing_table_is_not_a_value_error__STO_095(store, index) -> None:  # type: ignore[no-untyped-def]
+    """`SQLITE_ERROR` that is not the expression's fault (the table is gone) keeps its class."""
+    with write(store, "index") as txn:
+        txn.execute("DROP TABLE chunk_fts")
+    with store.read() as txn, pytest.raises(sqlite3.OperationalError) as caught:
+        index.search(txn, "alpha", weights=WEIGHTS, limit=5)
+    assert not isinstance(caught.value, ValueError)
+
+
+def test_artifact_filter_needs_support_to_a_passing_chunk__STO_095__STO_108(store, index) -> None:  # type: ignore[no-untyped-def]
+    sa, (ca,) = seed_version(store, ["a"], uri="file:a")
+    sb, (cb,) = seed_version(store, ["b"], uri="file:b")
+    sc, (cc,) = seed_version(store, ["c"], uri="file:c", searchable=False)
+    # Supported by source b, but with a `context` / `member` link to a chunk of source a.
+    by_context = seed_artifact(store, cb)
+    add_link(store, by_context, ca, "context")
+    by_member = seed_artifact(store, cb)
+    add_link(store, by_member, ca, "member")
+    supported = seed_artifact(store, ca)  # `support` link to source a
+    hidden = seed_artifact(store, cc)  # `support` link to a chunk in an unsearchable version
+    with write(store, "artifact") as txn:
+        for index_id in (by_context, by_member, supported, hidden):
+            index.add(txn, index_id, body("needle"))
+
+    def found(filters: KeywordFilters | None) -> set[int]:
+        return set(ids(search(index, store, "needle", filters=filters)))
+
+    assert found(None) == {by_context, by_member, supported, hidden}
+    # Only a `support` link counts: `context` and `member` links to source a do not pass it.
+    assert found(KeywordFilters(source_ids=frozenset({sa}))) == {supported}
+    assert found(KeywordFilters(source_ids=frozenset({sb}))) == {by_context, by_member}
+    # The supporting chunk must be in a searchable version for `searchable_only`.
+    assert found(KeywordFilters()) == {by_context, by_member, supported}
+    assert found(KeywordFilters(searchable_only=False)) == {
+        by_context,
+        by_member,
+        supported,
+        hidden,
+    }
+    assert found(KeywordFilters(source_ids=frozenset({sc}))) == set()
+    assert found(KeywordFilters(source_ids=frozenset({sc}), searchable_only=False)) == {hidden}
+
+
 # --- STO-097 ------------------------------------------------------------------------------------
 
 
@@ -606,6 +763,26 @@ def test_missing_keyword_options_row_uses_new_corpus_options__STO_097(store, ind
         index.add(txn, seq, body("JSONDecoder"))
     assert matches(store, "chunk_fts", "ident: decoder") == {seq}
     assert not table_exists(store, "chunk_trgm")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"split_identifiers": "false", "trigram": "false"},  # `bool("false")` is true
+        {"split_identifiers": 1, "trigram": 0},
+        {"split_identifiers": True, "trigram": None},
+        {"split_identifiers": True},
+        [True, False],
+        "text",
+    ],
+)
+def test_recorded_options_parse_strictly__STO_097(store, value) -> None:  # type: ignore[no-untyped-def]
+    plant_meta(store, "keyword_options", json.dumps(value))
+    with store.read() as txn:
+        assert recorded_options(txn) is None  # unreadable counts as differing (RR-3)
+    plant_meta(store, "keyword_options", json.dumps({"split_identifiers": False, "trigram": True}))
+    with store.read() as txn:
+        assert recorded_options(txn) == KeywordOptions(split_identifiers=False, trigram=True)
 
 
 # --- STO-255 ------------------------------------------------------------------------------------
@@ -684,6 +861,8 @@ def test_dual_writes_inside_add_and_remove__STO_283(store, index) -> None:  # ty
     assert rowids(store, "chunk_fts") == {7, 11, art}
     assert rowids(store, "chunk_fts_new") == {art}
     assert rowids(store, "chunk_trgm_new") == set()
+    drop_chunks_except(store, set())  # the caller deleted its chunks after `remove`
+    check_trigram_index(store, "chunk_trgm_new")  # no stale entry from a wrong-text delete
 
 
 def test_rebuild_table_writes_follow_the_rebuild_row__STO_283(store, index) -> None:  # type: ignore[no-untyped-def]
@@ -763,6 +942,85 @@ def test_rebuild_table_writes_follow_the_rebuild_row__STO_283(store, index) -> N
     assert trigram_deletes(seen) == []
     assert rowids(store, "chunk_trgm_new") == rowids(store, "chunk_fts_new") == {3, 6}
     assert rowids(store, "chunk_fts") == set()
+    assert seqs[0] == 1
+    drop_chunks_except(store, {3, 6})
+    check_trigram_index(store, "chunk_trgm_new")
+
+
+def _rebuild_row(**changes: object) -> str:
+    value: dict[str, object] = {
+        "chunk_seq_bound": 10,
+        "artifact_seq_bound": 2,
+        "covered_upto": 4,
+        "options": {"split_identifiers": False, "trigram": True, "lexical": True},
+    }
+    value.update(changes)
+    return json.dumps(value)
+
+
+MALFORMED_REBUILD_ROWS = [
+    "SECRETMARKER {not json",
+    json.dumps(["SECRETMARKER"]),
+    json.dumps({"SECRETMARKER": 1}),  # keys missing
+    _rebuild_row(options="SECRETMARKER"),
+    _rebuild_row(options={"split_identifiers": "false", "trigram": "true", "lexical": "true"}),
+    _rebuild_row(options={"split_identifiers": 0, "trigram": 1, "lexical": 1}),
+    _rebuild_row(options={"split_identifiers": False, "trigram": True}),  # `lexical` missing
+    _rebuild_row(chunk_seq_bound="SECRETMARKER"),
+]
+
+
+@pytest.mark.parametrize("raw", MALFORMED_REBUILD_ROWS)
+def test_malformed_rebuild_row_is_treated_as_missing__STO_283(  # type: ignore[no-untyped-def]
+    store, index, caplog, raw
+) -> None:
+    """A row that does not parse is a missing one: live writes skip the dual writes and log one
+    warning that names no text from the row; `rebuild_state` gives `None` (Task 21's unit then
+    starts over). Halting every document commit over derived data would be out of proportion."""
+    _, seqs = seed_version(store, [f"chunk text {n}" for n in range(1, 13)])
+    with write(store, None) as txn:
+        create_rebuild_tables(txn, KeywordOptions(split_identifiers=False, trigram=True))
+    plant_meta(store, REBUILD_STATE_KEY, raw)
+    logger = "retrellysrag.storage.keyword"
+
+    def warnings() -> list[logging.LogRecord]:
+        return [r for r in caplog.records if r.name == logger and r.levelno == logging.WARNING]
+
+    with caplog.at_level(logging.DEBUG, logger=logger):
+        with store.read() as txn:
+            assert rebuild_state(txn) is None
+        assert len(warnings()) == 1
+
+        caplog.clear()
+        with write(store) as txn:  # ids 3, 12 are in the dual-write range of a valid row
+            for seq in (3, 12):
+                index.add(txn, seq, body(f"JSONDecoder c{seq}"))
+        assert len(warnings()) == 2  # one per `add` call, never an exception
+        assert rowids(store, "chunk_fts") == {3, 12}
+        assert rowids(store, "chunk_fts_new") == set() == rowids(store, "chunk_trgm_new")
+
+        caplog.clear()
+        with write(store) as txn:
+            index.remove(txn, [3, 12])  # one call, two ids: one warning
+        assert len(warnings()) == 1
+        assert rowids(store, "chunk_fts") == set()
+
+        # `table="rebuild"` needs a usable row, as for a missing one.
+        caplog.clear()
+        with pytest.raises(RuntimeError):
+            with write(store, None) as txn:
+                index.add(txn, 3, body("x"), table="rebuild")
+    assert "SECRETMARKER" not in caplog.text and all(
+        "SECRETMARKER" not in str(r.args) for r in caplog.records
+    )
+
+    # A well-formed row logs nothing and dual-writes again.
+    plant_meta(store, REBUILD_STATE_KEY, _rebuild_row())
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger=logger):
+        with write(store) as txn:
+            index.add(txn, 3, body("JSONDecoder c3"))
+    assert warnings() == [] and rowids(store, "chunk_fts_new") == {3}
     assert seqs[0] == 1
 
 

@@ -21,6 +21,7 @@ configured `data.keyword.*` values; a missing row means the options a new corpus
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import string
@@ -31,6 +32,8 @@ from retrellysrag.model.notices import Notice, make_notice
 from retrellysrag.storage.corpus import ReadTxn, WriteTxn
 from retrellysrag.storage.migrate import REBUILD_PENDING_KEY
 from retrellysrag.storage.protocols import KeywordFields, KeywordFilters, KeywordTable
+
+log = logging.getLogger("retrellysrag.storage.keyword")
 
 __all__ = [
     "ARTIFACT_INDEX_BASE",
@@ -90,8 +93,12 @@ _BOUNDARY = re.compile(
 _LITERAL_RUN = re.compile(r"[^%_]{3}")
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
-# The beginnings of the SQLite messages a malformed FTS5 expression gives (all `SQLITE_ERROR`).
-_EXPRESSION_ERRORS = ("fts5:", "unterminated string", "no such column", "unknown special query")
+# A malformed FTS5 expression is a primary `SQLITE_ERROR` of the one fixed statement. Its messages
+# vary ("fts5: syntax error", "unterminated string", "no such column: x", "unknown special query",
+# "expected integer", "fts5 expression tree is too large"), so the rule is the code, less the
+# `no such ...` errors of a missing table, module or function (a database problem, not a caller's).
+_NOT_THE_EXPRESSION = "no such "
+_EXPRESSION_COLUMN = "no such column"
 
 
 @dataclass(frozen=True)
@@ -150,14 +157,27 @@ def recorded_options(txn: ReadTxn) -> KeywordOptions | None:
     try:
         value = json.loads(raw)
         return KeywordOptions(
-            split_identifiers=bool(value["split_identifiers"]), trigram=bool(value["trigram"])
+            split_identifiers=_boolean(value["split_identifiers"]),
+            trigram=_boolean(value["trigram"]),
         )
     except (ValueError, TypeError, KeyError):
         return None
 
 
+def _boolean(value: object) -> bool:
+    """A JSON boolean, nothing else: `bool("false")` is true and a number is not a switch."""
+    if not isinstance(value, bool):
+        raise ValueError("not a boolean")
+    return value
+
+
 def rebuild_state(txn: ReadTxn) -> KeywordRebuild | None:
-    """The `keyword_rebuild` progress row, or `None` when no keyword rebuild is in progress."""
+    """The `keyword_rebuild` progress row, or `None` when no keyword rebuild is in progress.
+
+    A row that does not parse counts as a missing one, with one warning that names none of its
+    text: live writes then skip the dual writes and Task 21's unit starts over (the STO-283
+    discard rule). Halting every document commit over a damaged progress row of derived data,
+    which the rebuild recomputes from every chunk, would be out of proportion."""
     raw = _meta(txn, REBUILD_STATE_KEY)
     if raw is None:
         return None
@@ -169,13 +189,16 @@ def rebuild_state(txn: ReadTxn) -> KeywordRebuild | None:
             artifact_seq_bound=int(value["artifact_seq_bound"]),
             covered_upto=int(value["covered_upto"]),
             options=RebuildOptions(
-                split_identifiers=bool(options["split_identifiers"]),
-                trigram=bool(options["trigram"]),
-                lexical=bool(options["lexical"]),
+                split_identifiers=_boolean(options["split_identifiers"]),
+                trigram=_boolean(options["trigram"]),
+                lexical=_boolean(options["lexical"]),
             ),
         )
-    except (ValueError, TypeError, KeyError) as exc:
-        raise RuntimeError(f"the corpus_meta row {REBUILD_STATE_KEY!r} is malformed") from exc
+    except (ValueError, TypeError, KeyError):
+        log.warning(
+            "the corpus_meta row %r is malformed and is treated as missing", REBUILD_STATE_KEY
+        )
+        return None
 
 
 def create_rebuild_tables(txn: WriteTxn, options: KeywordOptions) -> None:
@@ -425,8 +448,9 @@ def _filter_sql(filters: KeywordFilters | None) -> tuple[str, tuple[object, ...]
 
 
 def _is_expression_error(exc: sqlite3.OperationalError) -> bool:
-    """A malformed expression is `SQLITE_ERROR` with one of FTS5's messages; a busy, locked or
-    I/O error keeps its own class."""
-    code = getattr(exc, "sqlite_errorcode", None)
+    """A malformed expression is a primary `SQLITE_ERROR` that is not a missing table, module or
+    function; a busy, locked, corrupt or I/O error keeps its own class."""
+    if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR:
+        return False
     message = str(exc)
-    return code == sqlite3.SQLITE_ERROR and message.startswith(_EXPRESSION_ERRORS)
+    return message.startswith(_EXPRESSION_COLUMN) or not message.startswith(_NOT_THE_EXPRESSION)
