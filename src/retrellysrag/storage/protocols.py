@@ -470,10 +470,34 @@ class VectorIndex(Protocol):
     """
 
     def ensure_space(
-        self, txn: WriteTxn, fingerprint: str, dim: int, fingerprint_json: str
-    ) -> SpaceRecord: ...
+        self,
+        txn: WriteTxn,
+        fingerprint: str,
+        dim: int,
+        fingerprint_json: str,
+        *,
+        created: list[str] | None = None,
+    ) -> SpaceRecord:
+        """The space of `fingerprint`, created `active` if the corpus has none (STO-101). Only
+        the call that creates it appends `fingerprint` to `created` (when given), so the caller
+        knows to raise the epoch with reason `space` in that transaction (STO-151, SR-19)."""
+        ...
 
-    def add(self, txn: WriteTxn, fingerprint: str, rows: Sequence[VectorRow]) -> list[int]: ...
+    def add(
+        self,
+        txn: WriteTxn,
+        fingerprint: str,
+        rows: Sequence[VectorRow],
+        *,
+        rejected: list[int] | None = None,
+    ) -> list[int]:
+        """Store `rows`, L2-normalized, in the space; return the `embedding_id`s of the stored
+        rows, in order (STO-100, STO-109). A wrong length or an index id named twice raises
+        `ValueError` before any write. A vector with a non-finite value or a zero norm is not
+        stored: its index id is appended to `rejected` (when given) for the embed job to record
+        as failed (STO-167), and the id's non-orphan row in the space, if any, is orphaned in
+        the same call, so the id is wanting again ("the chunk gets no row")."""
+        ...
 
     def find_vector(
         self, txn: ReadTxn, fingerprint: str, index_text_sha256: str

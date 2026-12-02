@@ -5,19 +5,22 @@ section 7, STO-100 to STO-109; M1 P1 Task 17). Task 18 adds the vector-file meth
 transaction its caller opened and passes in; none opens, commits or raises the epoch.
 `embeddings` and `embedding_spaces` are visible tables (STO-151), so the caller raises it with its
 own reason: `embeddings` for an embed batch (STO-104), the caller's reason for an `orphan` inside
-propagation, and `space` for the `ensure_space` that creates the first space (STO-101, SR-19).
-A caller that forgets is rolled back by the store's guard.
+propagation, and `space` for the `ensure_space` that creates the first space (STO-101, SR-19);
+`ensure_space` appends the fingerprint to `created` when it creates the space, so the caller
+can tell. A caller that forgets is rolled back by the store's guard.
 
 A vector crosses the protocol as little-endian float32 `bytes` of `dim` values (STO-320, MST-041),
 in both directions, whatever `embedding_spaces.db_dtype` stores. NumPy is used inside this module
 only and never returned.
 
-Errors: a vector of the wrong length, an unknown space, a `dim` that differs from the space's and
-a `copy_vector` whose source row is gone raise `ValueError`; a second fingerprint while a space is
-`active` raises `RuntimeError` (a second space is M3's `build_beside`). Each is a programming or
-input error the caller's transaction rolls back on; none is retryable. A vector with a non-finite
+Errors: a vector of the wrong length, an index id named twice in one `add` batch, an unknown
+space, a `dim` that differs from the space's and a `copy_vector` whose source row is gone raise
+`ValueError`; a second fingerprint while a space is `active` raises `RuntimeError` (a second
+space is M3's `build_beside`). Each is a programming or input error the caller's transaction
+rolls back on; none is retryable. A vector with a non-finite
 value or a zero norm is not an error: it is skipped and its index id appended to `rejected`, so
-the embed job records it failed (STO-100, STO-167).
+the embed job records it failed (STO-100, STO-167); the id's non-orphan row in the space, if any,
+is orphaned in the same call, because "the chunk gets no row" (STO-100).
 """
 
 from __future__ import annotations
@@ -49,11 +52,14 @@ _SPACE_COLUMNS = (
 _KINDS_SQL = ", ".join(f"'{kind}'" for kind in INDEXABLE_ARTIFACT_KINDS)
 # Indexable artifacts (STO-108): `valid` and of an indexed kind.
 _ARTIFACTS_SQL = f"a.status = 'valid' AND a.kind IN ({_KINDS_SQL})"
-# A non-orphan row of the space for an index id, found by the unique index (STO-105). No
-# statement here names `vector` unless it returns it.
+# A non-orphan row of the space for an index id, found in the covering partial index
+# `embeddings_live` (STO-105), so no table row is read. `INDEXED BY` pins it: left to itself the
+# planner prefers the unique (`model_fingerprint`, `chunk_seq`) index, which does not hold
+# `orphaned_at` and so reads the row. The `orphaned_at IS NULL` term is what lets SQLite use the
+# partial index. No statement here names `vector` unless it returns it.
 _HAS_VECTOR_SQL = (
-    "EXISTS (SELECT 1 FROM embeddings AS e WHERE e.model_fingerprint = ?"
-    " AND e.chunk_seq = {id} AND e.orphaned_at IS NULL)"
+    "EXISTS (SELECT 1 FROM embeddings AS e INDEXED BY embeddings_live"
+    " WHERE e.model_fingerprint = ? AND e.chunk_seq = {id} AND e.orphaned_at IS NULL)"
 )
 
 
@@ -140,12 +146,20 @@ class SqliteVectorIndex:
         return space
 
     def ensure_space(
-        self, txn: WriteTxn, fingerprint: str, dim: int, fingerprint_json: str
+        self,
+        txn: WriteTxn,
+        fingerprint: str,
+        dim: int,
+        fingerprint_json: str,
+        *,
+        created: list[str] | None = None,
     ) -> SpaceRecord:
         """The space of `fingerprint`, created `active` if the corpus has none (STO-101).
 
-        The new space takes `db_dtype` from `data.vectors.db_dtype` and keeps it for life. The
-        caller raises the epoch with reason `space` in the transaction that creates it."""
+        The new space takes `db_dtype` from `data.vectors.db_dtype` and keeps it for life. When
+        this call creates the space it appends `fingerprint` to `created` (when given); the
+        caller then raises the epoch with reason `space` in this transaction (STO-151, SR-19).
+        A call that finds the space, or raises, appends nothing."""
         if dim <= 0:
             raise ValueError("dim must be positive")
         existing = self._space(txn, fingerprint)
@@ -167,7 +181,10 @@ class SqliteVectorIndex:
             " VALUES (?, 'active', ?, ?, ?, NULL, 0, ?, NULL)",
             (fingerprint, dim, db_dtype, fingerprint_json, utc_now()),
         )
-        return self._required_space(txn, fingerprint)
+        space = self._required_space(txn, fingerprint)
+        if created is not None:
+            created.append(fingerprint)
+        return space
 
     # --- vectors (STO-100, STO-102, STO-109) -------------------------------------------------
 
@@ -204,21 +221,33 @@ class SqliteVectorIndex:
     ) -> list[int]:
         """Store `rows` in the space; return the `embedding_id`s of the stored rows, in order.
 
-        Every length is checked before anything is written (`ValueError` naming the index id). A
-        vector with a non-finite value or a zero norm is not stored and its index id is appended
-        to `rejected` when given (STO-100)."""
+        Every length is checked, and an index id named twice refused, before anything is
+        written (`ValueError` naming the index id). A vector with a non-finite value or a zero
+        norm is not stored and its index id is appended to `rejected` when given; the id's
+        non-orphan row in this space, if any, is orphaned, so the id is wanting again and no
+        stale vector serves (STO-100: "the chunk gets no row")."""
         space = self._required_space(txn, fingerprint)
         size = 4 * space.dim
+        seen: set[int] = set()
         for vector_row in rows:
+            index_id = int(vector_row.index_id)
             if len(vector_row.vector) != size:
                 raise ValueError(
-                    f"index id {vector_row.index_id}: the vector has {len(vector_row.vector)}"
+                    f"index id {index_id}: the vector has {len(vector_row.vector)}"
                     f" bytes, not {size} ({space.dim} float32 values)"
                 )
+            if index_id in seen:
+                raise ValueError(f"index id {index_id} is named twice in one batch")
+            seen.add(index_id)
         ids: list[int] = []
         for vector_row in rows:
             stored = _normalized(vector_row.vector, space.db_dtype)
             if stored is None:
+                txn.execute(
+                    "UPDATE embeddings SET orphaned_at = ? WHERE model_fingerprint = ?"
+                    " AND chunk_seq = ? AND orphaned_at IS NULL",
+                    (utc_now(), fingerprint, int(vector_row.index_id)),
+                )
                 if rejected is not None:
                     rejected.append(int(vector_row.index_id))
                 continue
@@ -361,7 +390,7 @@ class SqliteVectorIndex:
         )[0]
         live, truncated = txn.query(
             "SELECT count(*), COALESCE(SUM(truncated), 0) FROM embeddings"
-            " WHERE model_fingerprint = ? AND orphaned_at IS NULL",
+            " INDEXED BY embeddings_live WHERE model_fingerprint = ? AND orphaned_at IS NULL",
             (fingerprint,),
         )[0]
         indexed, with_vector = int(indexed), int(with_vector)

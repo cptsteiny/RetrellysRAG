@@ -355,6 +355,8 @@ CORPUS_INDEXES: dict[str, set[tuple[tuple[str, ...], bool, bool]]] = {
         (("model_fingerprint", "chunk_seq"), True, False),
         (("model_fingerprint", "index_text_sha256"), False, False),
         (("orphaned_at",), False, True),
+        # partial on `orphaned_at IS NULL`: covers STO-105's non-orphan lookups (R6-F2)
+        (("model_fingerprint", "chunk_seq", "truncated", "orphaned_at"), False, True),
     },
     "result_cache": {(("last_used_at",), False, False)},
     "golden_queries": {(("status",), False, False)},

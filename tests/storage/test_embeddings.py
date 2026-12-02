@@ -8,6 +8,8 @@ build and decode the expected bytes (the Global Constraints allow it in this mod
 from __future__ import annotations
 
 import hashlib
+import inspect
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -27,7 +29,7 @@ from retrellysrag.storage.corpus import (
     set_lease_verifier,
 )
 from retrellysrag.storage.embeddings import INDEXABLE_ARTIFACT_KINDS, SqliteVectorIndex
-from retrellysrag.storage.protocols import StoredVector, VectorRow
+from retrellysrag.storage.protocols import StoredVector, VectorIndex, VectorRow
 from retrellysrag.storage.registry import SqliteRegistry
 from tests.storage.test_keyword import seed_artifact, seed_version
 from tests.support.maint_fixtures import NOW, Token, make_env
@@ -347,15 +349,18 @@ def test_coverage_and_wanting__STO_105(env: Env) -> None:
             reads.append((arg1, arg2))
         return sqlite3.SQLITE_OK
 
+    statements: list[str] = []
     conn = env.store._connection()
     with env.store.read() as rtxn:
         conn.set_authorizer(authorizer)
+        conn.set_trace_callback(statements.append)
         try:
             coverage = env.index.coverage(rtxn, FP)
             wanting = env.index.wanting(rtxn, FP, limit=10)
             first_two = env.index.wanting(rtxn, FP, limit=2)
         finally:
             conn.set_authorizer(None)
+            conn.set_trace_callback(None)
     assert coverage.indexed == 10 and coverage.with_vector == 6
     assert coverage.truncated == 2 and coverage.share == pytest.approx(0.6)
     assert coverage.delta_rows == 6 and coverage.file_rows == 0 and coverage.file_live_rows == 0
@@ -364,6 +369,31 @@ def test_coverage_and_wanting__STO_105(env: Env) -> None:
     assert wanting == missing and first_two == missing[:2]
     assert ("embeddings", "vector") not in reads
     assert any(table == "embeddings" for table, _ in reads)  # the check is not vacuous
+
+    # "found by index with no read of `vector`": each `embeddings` access in the statements
+    # `wanting` and `coverage` issue is answered from a covering index, so no table row (and
+    # no vector page or overflow chain) is read (R6-F2). The authorizer above sees column
+    # names only, not page reads.
+    _assert_embeddings_covered(env.store, statements)
+
+
+_EMBEDDINGS_ACCESS = re.compile(r"^(SEARCH|SCAN) (e|embeddings)\b")
+
+
+def _assert_embeddings_covered(store: SqliteCorpusStore, statements: list[str]) -> None:
+    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    assert sum("FROM chunks" in s for s in selects) >= 2  # coverage and wanting, chunks
+    assert sum("FROM derived_artifacts" in s for s in selects) >= 2  # and artifacts
+    assert any(s.startswith("SELECT count(*), COALESCE(SUM(truncated)") for s in selects)
+    with store.read() as rtxn:
+        for sql in selects:
+            if "embeddings" not in sql:
+                continue
+            plan = [str(r[3]) for r in rtxn.query(f"EXPLAIN QUERY PLAN {sql}")]
+            accesses = [d for d in plan if _EMBEDDINGS_ACCESS.match(d)]
+            assert accesses, (sql, plan)
+            for detail in accesses:
+                assert "USING COVERING INDEX embeddings_live " in detail, (sql, plan)
 
 
 # --- STO-106 -----------------------------------------------------------------------------------
@@ -495,3 +525,121 @@ def test_add_replaces_and_old_vector_serves_until_commit__STO_109(env: Env) -> N
         reader.close()
     rows = raw_rows(env.store, seven)
     assert [r[0] for r in rows] == [new_id] and new_id > old_id and rows[0][5] is None
+
+
+# --- review R6 (fix batch FB-3) --------------------------------------------------------------
+
+
+def test_protocol_add_and_ensure_space_keywords__STO_100__STO_101() -> None:
+    """`rejected` (R6-F1) and `created` (R6-F5) are on the protocol, keyword-only, default None,
+    so a caller holding a `VectorIndex` can use them (STO-004, MST-040)."""
+    for cls in (VectorIndex, SqliteVectorIndex):
+        for method, keyword in (("add", "rejected"), ("ensure_space", "created")):
+            parameter = inspect.signature(getattr(cls, method)).parameters[keyword]
+            assert parameter.kind is inspect.Parameter.KEYWORD_ONLY, (cls, method)
+            assert parameter.default is None, (cls, method)
+
+
+def test_rejected_reembed_orphans_the_old_row__STO_100__STO_109(env: Env) -> None:
+    """STO-100 "the chunk gets no row": a refused re-embed orphans the id's non-orphan row of
+    that space in the same call, so the id is wanting again and no live row keeps the stale
+    hash; another space's row and a row already orphaned are left alone (R6-F3)."""
+    make_space(env)
+    with write(env.store, "space") as txn:  # a second space row (as M3's build_beside makes)
+        txn.execute(
+            "INSERT INTO embedding_spaces (model_fingerprint, state, dim, db_dtype,"
+            " fingerprint_json, created_at) VALUES (?, 'building', ?, 'float32', '{}', ?)",
+            (FP2, DIM, NOW),
+        )
+    a, b, fresh = seed_version(env.store, ["a", "b", "fresh"])[1]
+    with write(env.store) as txn:
+        env.index.add(txn, FP, [vrow(a, basis(0), label="old"), vrow(b, basis(1))])
+        env.index.add(txn, FP2, [vrow(a, basis(0), label="old")])
+    (old_id, *_rest) = raw_rows(env.store, a)[0]
+
+    rejected: list[int] = []
+    with write(env.store) as txn:
+        ids = env.index.add(
+            txn,
+            FP,
+            [vrow(a, [float("nan")] + [1.0] * (DIM - 1), label="new"), vrow(fresh, [0.0] * DIM)],
+            rejected=rejected,
+        )
+    assert ids == [] and rejected == [a, fresh]
+    by_space = {r[1]: r for r in raw_rows(env.store, a)}
+    assert by_space[FP][0] == old_id and by_space[FP][3] == sha("old")
+    assert by_space[FP][5] is not None  # orphaned in the same call
+    assert by_space[FP2][5] is None  # another space is not touched
+    assert raw_rows(env.store, fresh) == []  # nothing to orphan: no row at all
+    with env.store.read() as rtxn:
+        assert env.index.wanting(rtxn, FP, limit=10) == [a, fresh]
+        assert env.index.coverage(rtxn, FP).with_vector == 1
+        assert set(env.index.get_vectors(rtxn, FP, [a, b])) == {b}
+        assert set(env.index.get_vectors(rtxn, FP2, [a])) == {a}
+        stale = env.index.find_vector(rtxn, FP, sha("old"))
+    assert stale is not None and stale.orphaned  # reusable by its own hash, not serving
+    orphaned_at = by_space[FP][5]
+
+    # a second refusal leaves the orphan as it is (first `orphaned_at` kept)
+    with write(env.store) as txn:
+        env.index.add(txn, FP, [vrow(a, [0.0] * DIM, label="new")], rejected=rejected)
+    assert [r[5] for r in raw_rows(env.store, a) if r[1] == FP] == [orphaned_at]
+
+
+def test_duplicate_index_id_in_a_batch_refused__STO_109(env: Env) -> None:
+    """A batch naming one index id twice raises `ValueError` before any write; `rejected` is
+    left untouched (R6-F4)."""
+    make_space(env)
+    a, b = seed_version(env.store, ["a", "b"])[1]
+    with write(env.store) as txn:
+        env.index.add(txn, FP, [vrow(b, basis(1))])
+    before = raw_rows(env.store, b)
+    rejected: list[int] = []
+    with env.store.write(name="test") as txn:  # no epoch raise needed: nothing is written
+        with pytest.raises(ValueError, match=f"index id {a}"):
+            env.index.add(
+                txn,
+                FP,
+                [vrow(a, basis(0)), vrow(b, [0.0] * DIM), vrow(a, basis(2))],
+                rejected=rejected,
+            )
+        assert txn.query("SELECT count(*) FROM embeddings")[0][0] == 1
+    assert rejected == []
+    assert raw_rows(env.store, a) == [] and raw_rows(env.store, b) == before
+
+
+def _embed_batch(env: Env, rows: list[VectorRow]) -> None:
+    """The caller pattern of P3's embed job: the space is ensured in the batch's transaction,
+    and the epoch is raised with `space` exactly when that call created it, else `embeddings`
+    (STO-151: one raise, with the reason of the first change; SR-19)."""
+    with env.store.write(name="embed_batch") as txn:
+        created: list[str] = []
+        env.index.ensure_space(txn, FP, DIM, FINGERPRINT_JSON, created=created)
+        env.index.add(txn, FP, rows)
+        env.store.bump_epoch(txn, "space" if created else "embeddings")
+
+
+def test_caller_raises_space_exactly_when_created__STO_101__STO_151(env: Env) -> None:
+    a, b = seed_version(env.store, ["a", "b"])[1]
+    start = env.store.epoch().epoch
+
+    _embed_batch(env, [vrow(a, basis(0))])
+    first = env.store.epoch()
+    assert first.epoch == start + 1 and first.last_reason == "space"
+
+    _embed_batch(env, [vrow(b, basis(1))])
+    second = env.store.epoch()
+    assert second.epoch == start + 2 and second.last_reason == "embeddings"
+
+    # an existing space with nothing else written: nothing created, no raise, the write commits
+    created: list[str] = []
+    with env.store.write(name="test") as txn:
+        record = env.index.ensure_space(txn, FP, DIM, FINGERPRINT_JSON, created=created)
+    assert created == [] and record.state == "active"
+    assert env.store.epoch().epoch == start + 2
+
+    # a refused creation (a second fingerprint while one is active) reports nothing
+    with pytest.raises(RuntimeError, match="build_beside"):
+        with env.store.write(name="test") as txn:
+            env.index.ensure_space(txn, FP2, DIM, FINGERPRINT_JSON, created=created)
+    assert created == []

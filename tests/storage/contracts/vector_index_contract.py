@@ -1,5 +1,5 @@
-"""Contract of the `VectorIndex` protocol, SQLite part (STO-100, STO-102, STO-103, STO-106,
-STO-109, STO-320). Task 18 adds the search part to the same class.
+"""Contract of the `VectorIndex` protocol, SQLite part (STO-100, STO-101, STO-102, STO-103,
+STO-106, STO-109, STO-320). Task 18 adds the search part to the same class.
 
 A binding class provides five fixtures:
 
@@ -125,6 +125,95 @@ class VectorIndexContract:
             assert abs(math.sqrt(sum(v * v for v in values)) - 1.0) <= TOLERANCE
         dot = sum(x * y for x, y in zip(ua, ub, strict=True))
         assert abs(dot - 0.7) <= TOLERANCE  # the cosine of the inputs
+
+    def test_contract_unstorable_vectors_rejected__STO_100(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        """A vector with a NaN, an inf or a zero norm gets no row; its index id is reported in
+        `rejected`, in batch order, and the chunk stays wanting (R6-F1)."""
+        self._space(writer, vector_index)
+        good, nan, inf, zero = seed(4)
+        rejected: list[int] = []
+        rows = [
+            row(nan, [math.nan, 1.0, 1.0, 1.0]),
+            row(good, [1.0, 2.0, 3.0, 4.0]),
+            row(inf, [1.0, math.inf, 1.0, 1.0]),
+            row(zero, [0.0, 0.0, 0.0, 0.0]),
+        ]
+        with writer() as txn:
+            ids = vector_index.add(txn, FP, rows, rejected=rejected)
+        assert rejected == [nan, inf, zero]
+        assert len(ids) == 1  # only the stored row has an embedding id
+        assert set(self._get(reader, vector_index, [good, nan, inf, zero])) == {good}
+        with reader() as txn:
+            for label in (nan, inf, zero):
+                assert vector_index.find_vector(txn, FP, text_hash(f"text-{label}")) is None
+            assert vector_index.wanting(txn, FP, limit=10) == [nan, inf, zero]
+            coverage = vector_index.coverage(txn, FP)
+        assert coverage.with_vector == 1 and coverage.delta_rows == 1
+        # `rejected` is optional: without it the same rows are still not stored
+        with writer() as txn:
+            assert vector_index.add(txn, FP, [row(zero, [0.0, 0.0, 0.0, 0.0])]) == []
+        assert self._get(reader, vector_index, [zero]) == {}
+
+    def test_contract_rejected_reembed_leaves_no_serving_row__STO_100(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        """A refused re-embed of an id with a vector: the chunk gets no row, so the old vector
+        stops serving, the id is wanting again and no non-orphan row keeps the old hash (R6-F3)."""
+        self._space(writer, vector_index)
+        a, b = seed(2)
+        self._add(writer, vector_index, [row(a, [1.0, 0, 0, 0], "old"), row(b, [0, 1.0, 0, 0])])
+        rejected: list[int] = []
+        with writer() as txn:
+            ids = vector_index.add(txn, FP, [row(a, [math.nan, 0, 0, 0], "new")], rejected=rejected)
+        assert ids == [] and rejected == [a]
+        assert set(self._get(reader, vector_index, [a, b])) == {b}
+        with reader() as txn:
+            assert vector_index.wanting(txn, FP, limit=10) == [a]
+            assert vector_index.coverage(txn, FP).with_vector == 1
+            old = vector_index.find_vector(txn, FP, text_hash("old"))
+            assert vector_index.find_vector(txn, FP, text_hash("new")) is None
+        # the old vector may still be reused by its own hash, but only as an orphan
+        assert old is None or old.orphaned
+
+    def test_contract_duplicate_index_id_refused__STO_109(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        """A batch naming one index id twice raises `ValueError` before any write (R6-F4)."""
+        self._space(writer, vector_index)
+        a, b = seed(2)
+        self._add(writer, vector_index, [row(b, [0, 1.0, 0, 0], "kept")])
+        with pytest.raises(ValueError, match=str(a)):
+            with writer() as txn:
+                vector_index.add(
+                    txn,
+                    FP,
+                    [
+                        row(a, [1.0, 0, 0, 0], "v1"),
+                        row(b, [0, 0, 1.0, 0], "v2"),
+                        row(a, [0, 0, 0, 1.0], "v3"),
+                    ],
+                )
+        found = self._get(reader, vector_index, [a, b])
+        assert set(found) == {b} and close(unpack(found[b]), [0, 1.0, 0, 0])
+
+    def test_contract_ensure_space_reports_creation__STO_101(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        """`created` receives the fingerprint only from the call that creates the space, so the
+        caller knows to raise the epoch with reason `space` (STO-151, SR-19; R6-F5)."""
+        created: list[str] = []
+        with writer() as txn:
+            first = vector_index.ensure_space(
+                txn, FP, DIM, '{"model": "contract"}', created=created
+            )
+        assert created == [FP]
+        with writer() as txn:
+            again = vector_index.ensure_space(
+                txn, FP, DIM, '{"model": "contract"}', created=created
+            )
+        assert created == [FP] and again == first
 
     def test_contract_orphan_hides__STO_103(  # type: ignore[no-untyped-def]
         self, vector_index, writer, reader, seed, db_dtype

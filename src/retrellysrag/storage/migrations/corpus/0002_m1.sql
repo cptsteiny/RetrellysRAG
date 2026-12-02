@@ -110,6 +110,12 @@ CREATE TABLE embeddings (
 CREATE UNIQUE INDEX embeddings_space_chunk ON embeddings (model_fingerprint, chunk_seq);
 CREATE INDEX embeddings_space_text ON embeddings (model_fingerprint, index_text_sha256);
 CREATE INDEX embeddings_orphaned ON embeddings (orphaned_at) WHERE orphaned_at IS NOT NULL;
+-- The non-orphan rows, covering STO-105's lookups (wanting, coverage): they read no table row,
+-- so never the `vector` pages or their overflow chain. `orphaned_at` (always null here) is a
+-- column too, because SQLite counts a partial index as covering only when it holds every
+-- column the query names, the ones of its own WHERE included.
+CREATE INDEX embeddings_live ON embeddings (model_fingerprint, chunk_seq, truncated, orphaned_at)
+    WHERE orphaned_at IS NULL;
 
 -- The result cache (spec 05, QRY-180). Keyed on the epochs, so not in the visible set.
 CREATE TABLE result_cache (
