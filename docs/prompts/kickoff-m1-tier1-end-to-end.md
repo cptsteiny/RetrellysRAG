@@ -285,7 +285,7 @@ rule; it is done apart from Task 1's re-review.
 | R3 Records and corpus layer (13, 14, 15, 6) | Opus high | 0 must-fix, 3 should-fix, 4 notes; F1 to F3 and F7 in fix batch FB-2 (running), F4 and F6 to the end-of-phase spec clarification, F5 to P3 (`m1-p1-r3-records-corpus-layer.md`, Audit) |
 | R4 Keyword index (16) | Opus high | running |
 | R5 Lease and approvals (8, 12) | Opus high | not started |
-| R6 Embeddings (17) | Opus high | running |
+| R6 Embeddings (17) | Opus high | 0 must-fix, 2 should-fix, 3 notes; all five in fix batch FB-3 (running) (`m1-p1-r6-embeddings.md`, Audit) |
 | R7 Guard and query log (10, 11) | Opus high | not started |
 | R8 Vector files (18) | Opus high | not started |
 | R9 Indexing and propagation (19, 20) | Opus high | not started |
