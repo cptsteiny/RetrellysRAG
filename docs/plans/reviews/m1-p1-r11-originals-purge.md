@@ -166,3 +166,138 @@ Coordinator, 2026-12-02.
 | R11-N4 malformed `purge-*` names never reported | Task 21 (tell it at dispatch): `check_corpus` reports them |
 
 Task 20 waits for FB-9 and its short re-review (Task 20's expiry calls `release`).
+
+## Re-review of FB-9 (commit da36a3c, 2026-12-03)
+
+| | |
+|---|---|
+| Unit | FB-9: R11-F1, F2, F3, N2, N3 (`storage/originals.py`, `tests/storage/test_purge_superseded_holder.py`, `tests/storage/test_originals.py`); report `docs/plans/reports/m1-p1-fb-9.md` |
+| Reviewer | `code-reviewer`, 2026-12-03 |
+| Probes | The six R11 probes, plus `tests/_review_r11fb9/test_probe_fb9.py` (3 cases), run in a scratch worktree at da36a3c, against the report's mutants and four more; the new tests run in a scratch worktree at da36a3c~1. macOS, Python 3.13 and 3.12. Probe directory and worktrees deleted; the probe file is kept in the session scratchpad as `test_probe_fb9.py` |
+| Result | 0 must-fix, 1 should-fix, 3 notes. R11-F1, F2, F3, N2 and N3 are closed |
+
+### Closure of the R11 findings
+
+| Finding | Outcome | Evidence |
+|---|---|---|
+| R11-F1 | Closed | The report's mutant list rerun at da36a3c: M-a, M-a1, M-a2, M-b, M-c, M-d, M-d2, M-e each fail exactly the test the report names; unmutated 139 passed. The four R11 probes for these guards still pass on the fixed code |
+| R11-F2 | Closed | R11 probe `test_probe_recover_moved_raw_busy_at_fence` now returns 0 (it raised `sqlite3.OperationalError` at d8976a7). The new busy tests fail on da36a3c~1 (`database is locked` escapes; `assert 1 == 0`) and on the F2 mutant |
+| R11-F3 | Closed for one superseded holder, both variants | R11 probe `test_probe_superseded_recover_resurrects_successor_purge`, which asserts the defect, now fails: A gets `LeaseLost` at `originals_recover`, B reports 15 bytes freed and the object is not at its path. Both new F3 tests fail on da36a3c~1 (A put back B's file; `bytes_freed` 0 != 15). F3a (unfenced `_restore`) and F3b with a `pass` body (the report's run was a syntax error) each fail their test |
+| R11-N2 | Closed | Test renamed, docstring says "injected failure, not a crash" and points to the crash-left-file test |
+| R11-N3 | Closed | The no-`purge-`-file assertion is in `test_purge_rows_are_fenced__STO_143__STO_197`; the N3 copy-back mutant fails it |
+
+Red run of the new tests on da36a3c~1: 4 failed (the two busy tests and the two F3 tests), 31
+passed; the F1 tests pass there as expected, and their red runs are the mutants above.
+
+### Data loss of a referenced original
+
+No path found in which `_restore`, the retry in `_move_aside`, or step 5 deletes or loses an
+object that a version holds as `stored`. Checked:
+
+- `_restore` (`originals.py:674-693`) reads `stored` and moves or deletes inside one `BEGIN
+  IMMEDIATE` transaction whose first statement is the fence check. A delete happens only when
+  no version is `stored` as of the latest commit, and no commit can land before the delete.
+  After it, a version can become `stored` only through `record`, which needs the object at its
+  path (`:327`). A put-back never replaces an object (`_place`: `os.link` on POSIX,
+  `os.rename` on Windows refuse an existing target), and "dropped" deletes the moved copy only
+  when a complete object (written by tmp-and-rename) is at the path.
+- Across processes: a successor raises the fence in acquire step 6 (`jobs.py:581-610`), before
+  its hooks and before any purge. A superseded holder's `_restore`, and its `_recover(only=...)`
+  inside `_move_aside`, therefore get `LeaseLost` once the successor exists, and touch nothing.
+  If A's transaction starts first, B's fence raise waits for A's lock.
+- The retry in `_move_aside` (`:476-480`) only puts back, under the current holder's fence,
+  moved files of the hash being purged or released. Both lists are de-duplicated
+  (`dict.fromkeys`), so it never meets the purge's own moved file. In a release, the named
+  version is still `stored` at that point, so the file goes back and is moved again.
+- `LeaseLost` or `STO_DB_CORRUPT` from that retry now comes from inside the step-5 `try`
+  (`:428-446`), so the objects already moved go back first.
+- Concurrent step-5 put-backs and `_restore` on the same file, on either system: one move
+  wins, and the other gets "gone" (`FileNotFoundError`, or the source already unlinked after
+  `os.link`) or "dropped". The object stays at its path in every order.
+- Windows: `os.rename` refuses an existing target. A sharing error is retried up to five times
+  while the lock is held (about 1 s, against a default busy timeout of 30 s for other writers),
+  then logged, and the file is kept.
+
+### FB9-F1 The "re-read and move inside one transaction" guard has no test, though a short one kills its mutant
+
+| Field | Content |
+|---|---|
+| ID | FB9-F1 |
+| Class | should-fix (severity minor) |
+| Status | confirmed (mutant and probe) |
+| Requirement | STO-143 (`recover_moved` puts back a file only when a version is `stored`; the report counts each deleted object once); R11-F3 fix (1); report deviation 6 |
+| Where | `src/retrellysrag/storage/originals.py:684-693` |
+| Scenario | Mutant D3: `_restore` reads `held` inside its fenced transaction, then moves or deletes after the commit, outside the lock. All 140 project tests in the three files pass; only the two probe cases fail. Under D3, the window the docstring says is closed opens again. A holder's read and its move can have a successor's fence raise, recovery and purge commit between them. If the successor's step-1 recovery or its retry stopped on a busy lock, the old holder then puts back an object whose row the successor just deleted. That is R11-F3's end state: content the user purged, possibly a flagged secret, left on disk while the report says it was freed |
+| Evidence | Probe `test_probe_restore_moves_under_the_write_lock[True, False]`: `recover_moved` runs on its own thread with its own store, and `_place` (put-back case) or `_unlink` (delete case) is stalled. While it is stalled, a second connection's `BEGIN IMMEDIATE` with timeout 0 must fail. It passes at da36a3c and fails on D3 in both cases. Deviation 6's premise that the test "needs a seam inside `_restore`, plus a second writer blocked on the lock" is not needed: the module-level `_place` and `_unlink` are the seam, and a non-blocking lock attempt replaces the blocked writer. Mutant D3b (read through a separate read transaction, then the fenced write transaction for the move) passes everything, including the probe. Today it is equivalent, because only purge and release (under the mutex or fence) change `stored` away. So D3b needs no test |
+| Suggested fix | Add the probe (about 40 lines, in the session scratchpad as `test_probe_fb9.py`) to `test_purge_superseded_holder.py` as `test_recover_moved_moves_under_the_write_lock__STO_143`, and show its red run on mutant D3 |
+
+### FB9-N1 Two or more superseded holders: the object is listed as purged with 0 bytes and comes back at its path with no row
+
+| Field | Content |
+|---|---|
+| ID | FB9-N1 |
+| Class | note |
+| Status | confirmed (probe) |
+| Requirement | STO-143 (report and events), OPS-192, STO-282; report section 5, last-but-one row, and deviation 2 |
+| Where | `src/retrellysrag/storage/originals.py:476-480` (one retry), `:453-454` and `:568` (`size` 0 when `moved` is `None`) |
+| Scenario | A1 moves O aside after B's step-1 recovery. B finds O missing, puts A1's file back and, before B's retry, A2 moves O aside. B commits. |
+| Evidence | Probe `test_probe_two_superseded_holders_leave_object_without_row` (the two moves simulated around `_recover`): B returns `PurgeReport(purged=(O,), failed=(), bytes_freed=0)`, the event says `bytes_freed` 0, the row is deleted and the version is `purged`. A2's step 5 then puts O back at its path with no row, and `recover_moved` returns 0 and leaves it. No referenced object is lost: every version of O is `purged`. The accounting is honest (0 freed). The content stays until `collect_orphans` (STO-282, Task 21) deletes the unreferenced object. It needs two superseded holders of one corpus, each stalled at a specific point, so accepting it is reasonable. The deviation calls it "the Windows case", but nothing in it is specific to Windows |
+| Suggested fix | Accept. Make sure Task 21's `collect_orphans` test includes an object at its path with no `originals` row and no `stored` version, so the claim "collected later" is tested |
+
+### FB9-N2 A storage error from one file's transaction stops `recover_moved` there; ENOSPC from a put-back is now classed as a database error
+
+| Field | Content |
+|---|---|
+| ID | FB9-N2 |
+| Class | note |
+| Status | confirmed (mutant; reading for ENOSPC) |
+| Requirement | STO-143 ("a file that still fails is logged at warning, left in place and skipped"); report deviations 3 and 4 |
+| Where | `src/retrellysrag/storage/originals.py:665-669`; `src/retrellysrag/storage/sqlite.py:535-540` (`write_txn` translates an `OSError` raised in its body) |
+| Scenario | (a) Mutant "break becomes continue" passes every test. The busy write-lock test has one file, so the "stops there, files already done stay done" rule of deviation 3 is not tested; both forms are safe. (b) An `ENOSPC` from `_put_back` (the `os.link` or the fan-out `mkdir`) is raised inside `_restore`'s write transaction. `write_txn` turns it into `STO_DISK_FULL`, so `_recover` logs "the database could not be used" and stops. Before FB-9 it was a per-file `OSError`, logged with its hash and skipped. Nothing is lost: the file stays and `moved_pending` lists it. Only the log text and the skip-or-stop class differ from STO-143's per-file rule |
+| Suggested fix | Optional. Catch `OSError` around the file step inside `_restore`, and re-raise it after the transaction ends, so a file error keeps its per-file class. Or state the disk-full case in the docstring. A two-file busy test would pin (a) |
+
+### FB9-N3 `DocumentStore.add_version` can write `original_state = 'stored'` without `record`'s file check
+
+| Field | Content |
+|---|---|
+| ID | FB9-N3 |
+| Class | note |
+| Status | unverified (no production caller yet) |
+| Requirement | STO-061, STO-343. Choice 3's safety argument (including `_restore`'s delete) rests on "a version becomes `stored` only through `record`" |
+| Where | `src/retrellysrag/storage/documents.py:321-352` (inserts `version.original_state` as given) |
+| Scenario | A later ingest that inserts a version already `stored` for content it believes is present (dedup by hash) skips `record`'s `is_file` check. With O moved aside and `_restore` deleting the moved file (no `stored` version at its read), such an insert committed after the delete leaves a `stored` version with no object anywhere |
+| Suggested fix | For the task that writes the document commit: insert versions as `not_stored` and reach `stored` only through `record`, or have `add_version` refuse `stored`. Settle it by grepping callers when that task lands |
+
+### FB-9 deviations, assessed
+
+| Deviation | Assessment |
+|---|---|
+| 1. F2 test raises a genuine `SQLITE_BUSY` through a connection proxy | Faithful. The error object comes from SQLite with its `sqlite_errorcode`, and the statement it replaces is the fence `SELECT`. In WAL that statement is where a reader meets busy, for example during a wal-index recovery: `BEGIN DEFERRED` takes no lock. `read_txn`'s translation (`busy=False`), `fence_check` and `recover_moved` all run unchanged, and the F2 mutant fails it. The second busy test uses a real held write lock for the new lock-taking path. Accept |
+| 2. Two or more superseded holders | Acceptable; see FB9-N1 (no referenced object lost, 0 bytes reported, left for `collect_orphans`) |
+| 3. Error class change in `recover_moved` | Sound. `LeaseLost` and `STO_DB_CORRUPT` propagate; busy stops the loop and keeps the lease. See FB9-N2 for the untested stop and the ENOSPC class |
+| 4. Write lock once per `purge-` file; a busy lock stops part way | Acceptable. These files are rare, and each transaction is short apart from the file retries. At lease start, the wait is bounded by the busy timeout like any write. Files after the stop stay listed by `moved_pending` and are handled at the next purge, release or lease start |
+| 5. Guard-d test with a second object P | Sound. The retry in `_move_aside` recovers the purged hash itself, so only an unrelated crash-left file shows the step-1 `recover_moved`. M-d and M-d2 each fail their parameter, and the test still asserts the purged object's size and events |
+| 6. No test for "re-read and move inside one transaction" | A short test is possible; see FB9-F1 |
+| 7. `Holder` kept beside `Staged` | No issue. Every `Staged` thread is joined in `finally` (`stop`), waits are 20 s events, and no `sleep` is an assertion. Three back-to-back runs of the file: 20 passed each time |
+
+### Checked and found sound
+
+- The new tests are deterministic. Each "other process" is a thread with its own store
+  connection and its own purge mutex (`_own_mutexes`), and each seam is an event pair with a
+  20 s bound. `test_purge_superseded_holder.py`, `test_originals.py` and the probes pass on
+  3.13 and 3.12 (38 passed).
+- `_storage_error` re-raises a raw `sqlite3` error that the storage rules do not name, and
+  translated corruption is raised `from` the original. `LeaseLost` is not a `RagError`, so
+  `recover_moved` does not catch it.
+- Logs added by FB-9 carry hashes, counts and error codes only: no paths, no document text.
+- The test names carry their requirement IDs. The renamed M0 test keeps STO-061 and adds
+  STO-143.
+
+### Audit outcome
+
+| Finding | Outcome |
+|---|---|
+| FB9-F1 | Confirmed (probe kills mutant D3). Deferred to the end-of-P1 fix batch (with FB-8): add the probe `test_probe_fb9.py` as a test with its red run on D3. The code is correct today |
+| FB9-N1 | Accepted: no referenced object is lost. Task 21 (tell it at dispatch): `collect_orphans` test covers an object put back with no row |
+| FB9-N2 | Accepted: both stop rules are safe; the disk-full class follows the write transaction |
+| FB9-N3 | Task 20 (told at dispatch): never create a `stored` version without the file check. R11 closed (coordinator, 2026-12-03) |

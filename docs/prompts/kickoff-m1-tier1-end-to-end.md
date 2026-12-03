@@ -262,11 +262,11 @@ rule; it is done apart from Task 1's re-review.
 | 12 STO-032 pending-approval rules | 3 | done, 5c2f7ab (report `m1-p1-task-12.md`) |
 | 17 Embeddings in SQLite | 3 | done, 1accdfa (report `m1-p1-task-17.md`). For Task 18: delete the `PENDING_METHODS` entry in `tests/storage/test_protocols.py` |
 | 10 STO-345 guard; busy requeue; WAL checkpoint | 4 | committed a210bc3; R7 running |
-| 18 Vector files and exact search | 4 | not started |
+| 18 Vector files and exact search | 4 | done, verifying |
 | 19 `index_changes` | 4 | committed 516de73; R9 with 20 |
-| 22 Originals purge, release, `moved_pending` | 4 | committed d8976a7; R11 running (moved from wave 5, 2026-11-30) |
+| 22 Originals purge, release, `moved_pending` | 4 | committed d8976a7, FB-9 da36a3c; R11 closed (moved from wave 5, 2026-11-30) |
 | 11 STO-346 query-log open without waiting | 5 | committed d5bba20; R7 with 10 (moved from wave 4, 2026-11-30) |
-| 20 Document commit and propagation | 5 | not started |
+| 20 Document commit and propagation | 5 | running |
 | 23 Epoch noticing and relocation | 5 | not started |
 | 24 Disk usage and counts | 5 | not started |
 | 21 Rebuilds, orphan collection, lease-start checks | 6 | not started |
@@ -330,6 +330,9 @@ rule; it is done apart from Task 1's re-review.
 | R7 (Tasks 10, 11): F1 partial FTS5 report, F2 busy requeue spin, F3 dead-letter subject, N1, N2 | Fix batch FB-10 running; short re-review |
 | R7-F2 (part): should a job that is busy forever ever end (STO-055 retry class has no cap) | End of P1: ask the owner |
 | R7-N3: cost of re-preparing statements after the authorizer re-install | P8 performance |
+| FB-9 (da36a3c) re-review: R11 closed. FB9-F1 (no test for "re-read and move in one transaction"; probe saved) | End-of-P1 fix batch with FB-8 |
+| FB9-N1: `collect_orphans` test covers an object put back with no row | Task 21 (tell it at dispatch) |
+| FB9-N3: `add_version` can insert `stored` without the file check | Task 20 (told at dispatch); R9 checks |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
 | R5-F6, R5-F8: Task 18's file-write lock must not deadlock when a `before_lock_release` hook runs on a writer thread; `vector_file_checks` tests `os_lock_held` | Task 18 (tell it at dispatch); R8 checks |
 | R5-F7: STO-342 wording (a clean release older than `lapse_s`) | End-of-P1 spec clarification |
