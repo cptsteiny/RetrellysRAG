@@ -224,3 +224,79 @@ honour.
 | R5-F6 | Put in Task 18's brief: `before_lock_release` hooks may run on a writer thread that finds the loss, so the file-write lock must not deadlock there (reentrant, or the hook never waits on a lock its own thread holds); R8 checks it |
 | R5-F7 | Spec point; end-of-phase spec clarification of STO-342 (a clean release older than `lapse_s` turns a step-2 race into a takeover without the lock; safe) |
 | R5-F8 | Put in Task 18's brief: `vector_file_checks` tests `os_lock_held`, not `file_writes_allowed` |
+
+## Re-review of FB-6 (commit 92edc67, 2026-12-02)
+
+Reviewer: `code-reviewer`. Scope: R5-F1 to R5-F5 and the deviations of
+`docs/plans/reports/m1-p1-fb-6.md` (`src/retrellysrag/storage/lease.py`). Red runs: scratch
+worktree at `f975009` (92edc67's parent) with only the three test files of 92edc67 copied in.
+Mutations and probes: scratch worktree at `92edc67`. macOS, Python 3.13. All worktrees removed.
+
+**Verdict: no must-fix, no should-fix.** One note on a window that the F4 fix still leaves
+open.
+
+### Per finding
+
+| Finding | Outcome |
+|---|---|
+| R5-F1 | Resolved. On the parent commit, both cases of `test_lease_lost_from_an_acquire_hook_keeps_the_worker_running` fail, and so does case (c) of `test_file_write_functions_follow_the_hook_outcome`. Mutation M1 (the `on_acquire` `except LeaseLost` removed) fails `[on_acquire]` and case (c). M2 (the step-3 `on_os_lock` branch back to `raise`) fails `[on_os_lock]` and case (c). `_mark_lost` runs on the thread that holds the RLock, so its non-blocking acquire succeeds re-entrantly and `_drop` runs at once. The heartbeat is stopped and not joined. Its later `_beat` matches no row or finds the hold dropped, and its `_take_lock_late` cannot take the mutex while `try_acquire` holds it. `STO_DB_CORRUPT` is still given back and raised |
+| R5-F2 | Resolved. M3 (the new `except` in `_take_lock_late` removed) fails `test_lock_error_after_the_take_frees_the_lock_and_retries`: with `has_lock` left true, the loop never calls `_take_lock_late` again. M4 (the loop's `except` narrowed) fails both F2 tests. Both fail on the parent |
+| R5-F3 | Resolved. With step 5's in-transaction test mutated to `self._lapsed(row.heartbeat_at)`, `test_step_5_rechecks_the_released_at_age__STO_342` fails (`acquired` instead of `held_elsewhere`) and the other six tests in the file pass |
+| R5-F4 | Resolved for the window found. M5 (the `finally` re-check disabled) fails `test_loss_found_just_after_the_flag_write_still_frees_the_lock`, which also fails on the parent. See FB6-N1 for the window that remains |
+| R5-F5 | Resolved. The report shows the test failing on the `>` mutant of `decide` |
+
+### FB6-N1: a loss found while another corpus's acquire or release holds the lease mutex keeps `worker.lock` held until that corpus is touched again
+
+| Field | Content |
+|---|---|
+| ID | FB6-N1 |
+| Class | note (severity minor; spec-conformant; liveness only) |
+| Status | confirmed (probe) |
+| Requirement | STO-195; spec 02 section 12 Heartbeat ("may also give the lost lease up itself ... when no acquire or release of the same `WorkerLease` is in progress, so an idle holder does not keep `worker.lock`"); report deviation 3 ("fixed at every exit of the heartbeat loop") |
+| Where | `src/retrellysrag/storage/lease.py:701-719` (`_heartbeat_loop`'s `finally`, one non-blocking try); `:852` (`_mark_lost`); `_mutex` is one per `WorkerLease`, shared by every corpus (`:374`) |
+| Scenario | A process holds corpus alpha with `worker.lock` and is idle on it. Its `try_acquire(beta)` is in progress, holding the mutex (in an `on_acquire` hook such as `collect_tmp` or the first checkpoint, in `_become_holder`'s `STO_DB_BUSY` retries, or in `_corpus_values`' read-path migration), or a `release(beta)` is joining beta's heartbeat. Meanwhile a successor takes alpha. Alpha's heartbeat finds the loss, its `_mark_lost` cannot take the mutex, and the `finally` re-check fails for the same reason. The thread then ends. Once beta's acquire returns, nothing retries the give-up. Alpha's `worker.lock` stays held, and the successor (a step-5 holder) writes no vector file and claims no `rebuild_vector_file` until this process touches alpha again. The worker's loop does that at its next tick (`worker.py` `_step`: `lease.lost(token)`, then `_lost`, then `release`), so a `worker` holder frees it quickly. A `server` holder (STO-191's acquire at enqueue) has no such tick |
+| Evidence | Probe `test_probe_lost_while_other_acquire_holds_mutex` (in `tests/_review_fb6/`, importing the `env` fixture). `c` acquires alpha at step 3, and `c.try_acquire(beta)` blocks in an `on_acquire` hook. The row of alpha is moved to a successor, and alpha's heartbeat thread ends with `c.lost(token)` true. The hook is then released and beta is acquired. After 4 heartbeats of idleness, alpha's `worker.lock` was still held and `held.dropped` was false: `AssertionError: worker.lock of the lost alpha lease is still held by the idle process` |
+| Suggested fix | None needed for P1 (the spec's "may" covers it). When the server-side holder is built, it either checks `lease.lost(token)` on a timer as the worker does, or `try_acquire` and `release` give up any lost, undropped hold of the same `WorkerLease` just before they let the mutex go. Record which in the server task's brief |
+
+### Deviations judged
+
+| # | Deviation | Verdict |
+|---|---|---|
+| 1 | `_mark_lost` for `on_acquire` too | Acceptable; it matches STO-195's "by any route" and step 6's own route |
+| 2 | A lock just taken whose free fails twice stays held, unconfirmed, until the next release or give-up | Acceptable. It cannot block another holder for longer than this hold lives. While the hold is live, its heartbeat is fresh, so no other process can take the lease, and only the lease holder uses `worker.lock`. Release or loss calls `_free_lock` again (`has_lock` is still true). If that also fails, `OsLock` keeps `is_locked` true (filelock 4.2.10 keeps the descriptor when `LOCK_UN` fails), so this process's next step 2 for the corpus reuses the lock, and process exit frees it. The cost falls on the hold itself: `_take_lock_late` is never called again (`has_lock` true), so it makes no vector-file writes for the rest of the hold. `OsLock.release` raises only while the lock is still held, which needs `flock(LOCK_UN)` or `UnlockFileEx` to fail. That is very rare |
+| 3 | The re-check runs at every loop exit | Correct for every exit: stop by release (not lost, a no-op), stop by `_mark_lost`, `not alive`, lost after a take, and an uncaught exception. The window across corpora remains (FB6-N1) |
+| 4, 5 | The F3 seam in SQL; the F4 seam on `log.info` | Acceptable; a moved log line fails the test loudly |
+
+### Checked and found sound
+
+- **No deadlock with `release()`.** `release()` holds the mutex and joins the heartbeat. The
+  heartbeat's `finally` calls `_mark_lost`, which only tries the mutex without waiting, and
+  `_take_lock_late` does the same. The heartbeat never waits on the mutex or on `_holds_lock`
+  while a hook runs. When the heartbeat does get the mutex in its `finally`, it runs
+  `before_lock_release` on its own thread. Before FB-6 it already did that on its
+  `not alive` path, so FB-6 adds no new constraint beyond R5-F6, which is in Task 18's
+  brief.
+- **No double free.** Every `_free_lock` caller holds the mutex (`_drop`, `_release_held`,
+  `_take_lock_late`). `_free_lock` reads `has_lock` under `_holds_lock` and clears it only
+  after the free succeeds. `_drop` runs once (`dropped`). `_take_lock_late` checks `lock.held`
+  first, so it never adopts a lock that another hold of this process owns (R-30). On the
+  `changed == 0` and the `not confirmed` paths, a `_free_lock` that raises inside `_drop` is
+  caught by the new `except`, which retries the free once while `has_lock` is still true. The
+  hold is already dropped, so the `finally` re-check does nothing.
+- **`holds_os_lock` and the real lock.** `os_lock_held` needs `lock_confirmed`, which only the
+  committed conditional flag write sets, and `_free_lock` clears it before any hook. On every
+  FB-6 path where a free fails, the row says 0 and the process may still own the lock. That
+  is the safe direction: no writer believes it holds the lock when it does not.
+- **Error classes.** `LeaseLost` from acquire hooks gives `held_elsewhere`, retried at the next
+  poll. `STO_DB_CORRUPT` gives the lease back and halts. A heartbeat lock error is logged at
+  warning and retried at the next beat. A free that fails at the loop's end is logged, and the
+  next write or release gives the lease up.
+- **The fix-batch tests pass** on `92edc67` (24 selected across both batches, 3.13).
+  `wait_for` margins are seconds, every child process is stopped in `env.close`, and none of
+  the tests has a skip.
+
+### Audit of the re-review (coordinator)
+
+| Finding | Outcome |
+|---|---|
+| FB6-N1 | Accepted for P1 (spec "may"; the worker loop gives the lease up at its next tick). The server-side holder task must free `worker.lock` on a found loss without waiting for another corpus: note for its brief (P6). R5 closed (coordinator, 2026-12-02) |

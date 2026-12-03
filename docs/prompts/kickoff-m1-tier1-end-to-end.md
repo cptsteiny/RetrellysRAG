@@ -324,6 +324,9 @@ rule; it is done apart from Task 1's re-review.
 | R11 (Task 22): F1 untested guards, F2 raw busy error, F3 superseded put-back, N2, N3 | Fix batch FB-9 running; short re-review, then Task 20 |
 | R11-N4: `check_corpus` reports malformed `purge-*` files; R11-N1 relies on Task 21's `purge-` skip | Task 21 (tell it at dispatch) |
 | Task 19 report: a chunk whose index text changes (prefix, reprocessed `index_header`) keeps its old vector and is not listed as wanting one (spec 04 section 2.4 calls it stale) | Task 20 brief and R9 to judge; P3 embed job detects stale vectors; where staleness is detected goes to the end-of-P1 spec clarification |
+| FB-5 and FB-6 re-review: no must-fix or should-fix; R2 and R5 closed. FB5-N1 (empty `-wal` left on a clean writer close race) | End-of-P1 spec clarification and docstring |
+| FB6-N1: one try at freeing `worker.lock` on a found loss; a server-side holder would keep it until it touches the corpus again | P6 server holder task (tell it at dispatch) |
+| CI 47041552283: `test_yield_makes_holder_release_and_stay_away__STO_191` (M0) failed on macOS 3.13: the test timed the stay-away from the challenger's stop, the code times it from the yield | Fixed in the test (bound from the last sight of the first holder); a stay-away mutant still fails it |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
 | R5-F6, R5-F8: Task 18's file-write lock must not deadlock when a `before_lock_release` hook runs on a writer thread; `vector_file_checks` tests `os_lock_held` | Task 18 (tell it at dispatch); R8 checks |
 | R5-F7: STO-342 wording (a clean release older than `lapse_s`) | End-of-P1 spec clarification |
