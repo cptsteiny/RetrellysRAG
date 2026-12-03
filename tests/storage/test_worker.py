@@ -280,17 +280,25 @@ def test_yield_makes_holder_release_and_stay_away__STO_191(make_env: Callable[..
     first_holder, first_generation = env.lease_rows()[uid][:2]
     # A second worker started with `--yield` asks for the lease.
     challenger = env.worker("--corpus", "alpha", "--idle-exit", "never", "--yield")
-    wait_for(
-        lambda: env.lease_rows()[uid][0] not in (None, first_holder), 60, "the challenger holds"
-    )
+    # The holder's stay-away clock starts when it yields, so it is bounded below by the last
+    # moment the first holder was still seen holding (not by when the challenger is stopped:
+    # on a slow runner, seeing and stopping the challenger can take most of the 4 s).
+    last_seen_first = time.monotonic()
+    deadline = last_seen_first + 60
+    while env.lease_rows()[uid][0] in (None, first_holder):
+        if env.lease_rows()[uid][0] == first_holder:
+            last_seen_first = time.monotonic()
+        assert time.monotonic() < deadline, "timed out waiting for: the challenger holds"
+        time.sleep(0.05)
     taken_generation = env.lease_rows()[uid][1]
     assert taken_generation > first_generation
     stop(challenger)  # the OS lock is free now; the first holder could take it back at once
-    killed = time.monotonic()
-    while time.monotonic() - killed < 2.0:  # it stays away for 2 * election_poll_s (4 s)
-        assert env.lease_rows()[uid][1] == taken_generation
-        time.sleep(0.1)
-    wait_for(lambda: env.lease_rows()[uid][1] > taken_generation, 30, "the holder returns")
+    while env.lease_rows()[uid][1] == taken_generation:
+        assert time.monotonic() < deadline + 30, "timed out waiting for: the holder returns"
+        time.sleep(0.05)
+    returned = time.monotonic()
+    # It stays away for 2 * election_poll_s (4 s) after yielding; 0.5 s covers the polling.
+    assert returned - last_seen_first >= 4.0 - 0.5
     wait_for(lambda: env.state("alpha", job.job_id) == "succeeded", 90, "the job")
     committed = env.rows("alpha", "SELECT canonical_uri FROM sources")
     assert len(committed) == 40 == len({r[0] for r in committed})
