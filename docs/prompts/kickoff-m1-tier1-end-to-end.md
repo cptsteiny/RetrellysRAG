@@ -321,6 +321,9 @@ rule; it is done apart from Task 1's re-review.
 | FB-7 (FB2-F1, FB4-F1) | Fixed, 84d888d; re-review: FB4-F1 closed; FB7-R3-1 (`unset`, like `set`, fails open without a full snapshot) and FB7-R3-3 (untested skip) | End of P1: fix batch FB-8 rebuilds the corpus layer from stored rows in the transaction |
 | FB7-R3-2: `layer_values` blocks removing a row | P3 (first key with `layer_values`) |
 | FB7-R4-2: hint on a raw keyword database error | P4 planning (keyword leg) |
+| R11 (Task 22): F1 untested guards, F2 raw busy error, F3 superseded put-back, N2, N3 | Fix batch FB-9 running; short re-review, then Task 20 |
+| R11-N4: `check_corpus` reports malformed `purge-*` files; R11-N1 relies on Task 21's `purge-` skip | Task 21 (tell it at dispatch) |
+| Task 19 report: a chunk whose index text changes (prefix, reprocessed `index_header`) keeps its old vector and is not listed as wanting one (spec 04 section 2.4 calls it stale) | Task 20 brief and R9 to judge; P3 embed job detects stale vectors; where staleness is detected goes to the end-of-P1 spec clarification |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
 | R5-F6, R5-F8: Task 18's file-write lock must not deadlock when a `before_lock_release` hook runs on a writer thread; `vector_file_checks` tests `os_lock_held` | Task 18 (tell it at dispatch); R8 checks |
 | R5-F7: STO-342 wording (a clean release older than `lapse_s`) | End-of-P1 spec clarification |
