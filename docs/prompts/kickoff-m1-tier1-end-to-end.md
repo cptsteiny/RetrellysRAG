@@ -263,9 +263,9 @@ rule; it is done apart from Task 1's re-review.
 | 17 Embeddings in SQLite | 3 | done, 1accdfa (report `m1-p1-task-17.md`). For Task 18: delete the `PENDING_METHODS` entry in `tests/storage/test_protocols.py` |
 | 10 STO-345 guard; busy requeue; WAL checkpoint | 4 | not started |
 | 18 Vector files and exact search | 4 | not started |
-| 19 `index_changes` | 4 | not started |
-| 22 Originals purge, release, `moved_pending` | 4 | running (moved from wave 5, 2026-11-30) |
-| 11 STO-346 query-log open without waiting | 5 | not started (moved from wave 4, 2026-11-30) |
+| 19 `index_changes` | 4 | running |
+| 22 Originals purge, release, `moved_pending` | 4 | committed d8976a7; R11 running (moved from wave 5, 2026-11-30) |
+| 11 STO-346 query-log open without waiting | 5 | running (moved from wave 4, 2026-11-30) |
 | 20 Document commit and propagation | 5 | not started |
 | 23 Epoch noticing and relocation | 5 | not started |
 | 24 Disk usage and counts | 5 | not started |
@@ -324,4 +324,4 @@ rule; it is done apart from Task 1's re-review.
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
 | R5-F6, R5-F8: Task 18's file-write lock must not deadlock when a `before_lock_release` hook runs on a writer thread; `vector_file_checks` tests `os_lock_held` | Task 18 (tell it at dispatch); R8 checks |
 | R5-F7: STO-342 wording (a clean release older than `lapse_s`) | End-of-P1 spec clarification |
-| In flight (2026-12-02): FB-5 (FB1-F1 drop `readonly_shm`, FB1-F2, FB1-F3; report `m1-p1-fb-5.md`), FB-6 (R5-F1 to F5; report `m1-p1-fb-6.md`), Task 22, FB-7 (FB2-F1, FB4-F1; report `m1-p1-fb-7.md`) | After FB-5: short re-review closes R2, then Task 10. After FB-6: Task 18 (brief: R5-F6, R5-F8, R1-F8, Task 8 deviations 2, 8, 9; delete `PENDING_METHODS`). Task 19 after FB-7 (brief: FB-2's `effective` view). R11 after Task 22 |
+| In flight (2026-12-02): Task 19, Task 11 (wave 5; brief: budget 0, R2-F2), re-review of FB-5 (f975009) and FB-6 (92edc67), R11 on Task 22 (d8976a7). Committed: FB-7 84d888d, FB-5 f975009, FB-6 92edc67, Task 22 d8976a7 | After the FB-5 re-review: close R2, then Task 10. After the FB-6 re-review: Task 18 (brief: R5-F6, R5-F8, R1-F8, Task 8 deviations 2, 8, 9; delete `PENDING_METHODS`). After R11: Task 20 (brief: R3-F1) once 19 is in. P2 planning may start (wave 5 reached, owner told 2026-12-02) |
