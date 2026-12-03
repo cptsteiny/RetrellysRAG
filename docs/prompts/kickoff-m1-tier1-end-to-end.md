@@ -265,7 +265,7 @@ rule; it is done apart from Task 1's re-review.
 | 18 Vector files and exact search | 4 | not started |
 | 19 `index_changes` | 4 | committed 516de73; R9 with 20 |
 | 22 Originals purge, release, `moved_pending` | 4 | committed d8976a7; R11 running (moved from wave 5, 2026-11-30) |
-| 11 STO-346 query-log open without waiting | 5 | running (moved from wave 4, 2026-11-30) |
+| 11 STO-346 query-log open without waiting | 5 | committed d5bba20; R7 with 10 (moved from wave 4, 2026-11-30) |
 | 20 Document commit and propagation | 5 | not started |
 | 23 Epoch noticing and relocation | 5 | not started |
 | 24 Disk usage and counts | 5 | not started |
