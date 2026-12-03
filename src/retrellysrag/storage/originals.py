@@ -19,7 +19,12 @@
 * `release` is the per-version form (`release_originals`, SR-7): it purges the named versions
   only and moves an object only when no other version holds it as `stored`.
 * `recover_moved` puts back each `tmp/purge-*` file whose content still has a `stored`
-  version and deletes the others; `moved_pending` lists them, from the directory alone.
+  version and deletes the others; `moved_pending` lists them, from the directory alone. Each
+  file is decided inside a fenced write transaction, which holds the database write lock
+  while it re-reads the versions and moves the file (R11-F3): a superseded holder gets
+  `LeaseLost` and touches nothing, and no purge commits between that read and the move. A
+  purge that finds an object missing at its path recovers that hash's moved files (another
+  holder's move) and tries the move once more.
 
 `record` runs inside the caller's transaction and the caller holds the lease for it. Because
 `record` changes `source_versions`, a query-visible table, the caller's transaction must raise
@@ -32,12 +37,14 @@ Error classes (P1 plan, section "Error boundaries"):
   files back (step 5) and is raised. A move that still fails after the file retry rule keeps
   the object and its row: reported `failed`. A moved file that cannot be deleted after the
   commit is left for `recover_moved` and not counted in `bytes_freed` (OPS-192).
-* `recover_moved`: `LeaseLost` from the fence read and `STO_DB_CORRUPT` propagate, before any
-  file is touched. Any other error of the fence read or of the version read (`STO_DB_BUSY`)
-  is logged at warning and touches nothing (returns 0): the call never makes the holder give
-  up the lease for it. A file whose move back or deletion still fails after the file retry
-  rule is logged at warning with its hash, left in place (still listed by `moved_pending`)
-  and skipped.
+* `recover_moved`: `LeaseLost` (from the fence read or a file's fenced transaction) and
+  `STO_DB_CORRUPT` propagate. A raw `sqlite3` error is translated with the storage rules
+  first (a busy read is not translated by the read transaction). Any other storage error of
+  the fence read (`STO_DB_BUSY`) is logged at warning and touches nothing (returns 0); of a
+  file's transaction, it is logged and the call stops there (files already done stay done).
+  The call never makes the holder give up the lease for these. A file whose move back or
+  deletion still fails after the file retry rule is logged at warning with its hash, left in
+  place (still listed by `moved_pending`) and skipped.
 """
 
 from __future__ import annotations
@@ -223,6 +230,17 @@ def _put_back(moved: Path, final: Path) -> Literal["restored", "dropped", "gone"
     return "gone"  # pragma: no cover
 
 
+def _storage_error(exc: RagError | sqlite3.Error) -> RagError:
+    """`exc` as a storage error: a `RagError` as it is, a raw `sqlite3` error translated with
+    the storage rules (busy included); one they do not name is raised as it is."""
+    if isinstance(exc, RagError):
+        return exc
+    err = translate(exc)
+    if err is None:
+        raise exc
+    return err
+
+
 @dataclass
 class _Moved:
     """One object of a purge in flight: moved aside (`moved` set) or already gone (`None`)."""
@@ -375,7 +393,7 @@ class DirOriginalsStore:
             if not known:
                 return PurgeReport((), (), 0)
             self._store.fence_check(lease)  # step 1: STO-197, STO-198
-            self._recover()
+            self._recover(lease)
             return self._purge_steps(lease, known, versions=None)
 
     def release(self, source_version_ids: Iterable[str], *, lease: LeaseToken) -> PurgeReport:
@@ -397,7 +415,7 @@ class DirOriginalsStore:
                     if not self._held_elsewhere(txn, digest, named)
                 ]
             self._store.fence_check(lease)  # step 1
-            self._recover()
+            self._recover(lease)
             return self._purge_steps(lease, freeable, versions=named)
 
     def _purge_steps(
@@ -407,14 +425,14 @@ class DirOriginalsStore:
         self._before_move()
         moved: dict[str, _Moved] = {}
         failed: list[str] = []
-        for digest in digests:
-            try:
-                moved[digest] = self._move_aside(digest)
-            except OSError:
-                failed.append(digest)
-                log.warning("an original could not be moved aside; it and its row are kept")
-        self._after_move()
         try:
+            for digest in digests:
+                try:
+                    moved[digest] = self._move_aside(digest, lease)
+                except OSError:
+                    failed.append(digest)
+                    log.warning("an original could not be moved aside; it and its row are kept")
+            self._after_move()
             if versions is None and not moved:
                 deleted: set[str] = set()
             else:
@@ -447,19 +465,32 @@ class DirOriginalsStore:
         )
         return PurgeReport(purged, tuple(failed), freed)
 
-    def _move_aside(self, digest: str) -> _Moved:
+    def _move_aside(self, digest: str, lease: LeaseToken) -> _Moved:
         """Step 2: move the object to `tmp/purge-<sha256>-<uuid7>.tmp` with the file retry
-        rule and set its modification time to now. An object already gone is `moved=None`."""
+        rule and set its modification time to now. An object already gone is `moved=None`.
+
+        An object missing at its path may sit in another holder's moved file: a superseded
+        holder that moved it after this purge's `recover_moved` would put it back after this
+        purge's commit, with no row (R11-F3). So the moved files of this hash are recovered
+        (put back under the fence, `_restore`) and the move is tried once more."""
+        moved = self._try_move(digest)
+        if moved is None:
+            self._recover(lease, only=digest)
+            moved = self._try_move(digest)
+        return moved if moved is not None else _Moved(digest, 0, None)
+
+    def _try_move(self, digest: str) -> _Moved | None:
+        """One move of step 2; None when no object is at the path."""
         final = self._path(digest)
         try:
             size = final.stat().st_size
         except FileNotFoundError:
-            return _Moved(digest, 0, None)
+            return None
         target = private_dir(self._dir / "tmp") / f"{PURGE_PREFIX}{digest}-{uuid7()}.tmp"
         try:
             replace_with_retry(final, target)
         except FileNotFoundError:
-            return _Moved(digest, 0, None)
+            return None
         try:
             os.utime(target)  # the age `moved_pending()` reports starts at the move (RR-15)
         except OSError:
@@ -609,47 +640,57 @@ class DirOriginalsStore:
         with _purge_mutex(self._store.record.corpus_uid):
             try:
                 self._store.fence_check(lease)
-            except RagError as err:
+            except (RagError, sqlite3.Error) as exc:
+                err = _storage_error(exc)  # a raw busy error of the read is not translated
                 if err.code == "STO_DB_CORRUPT":
-                    raise
+                    if err is exc:
+                        raise
+                    raise err from exc
                 log.warning("recover_moved skipped: the fence could not be read: %s", err.code)
                 return 0
-            return self._recover()
+            return self._recover(lease)
 
-    def _recover(self) -> int:
-        """The body of `recover_moved`, after its fence read, under the purge mutex."""
-        pending = self._moved_files()
-        if not pending:
-            return 0
-        try:
-            with self._store.read() as txn:
-                stored = {
-                    digest
-                    for _, digest in pending
-                    if txn.query(
-                        "SELECT 1 FROM source_versions WHERE content_sha256 = ?"
-                        " AND original_state = 'stored' LIMIT 1",
-                        (digest,),
-                    )
-                }
-        except (RagError, sqlite3.Error) as exc:
-            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
-            if code == "STO_DB_CORRUPT":
-                raise
-            log.warning("recover_moved skipped: the versions could not be read: %s", code)
-            return 0
+    def _recover(self, lease: LeaseToken, only: str | None = None) -> int:
+        """The body of `recover_moved`, after its fence read, under the purge mutex; `only`
+        limits it to the moved files of one hash. Each file is decided in its own fenced write
+        transaction (`_restore`)."""
+        pending = [(p, d) for p, d in self._moved_files() if only is None or d == only]
         restored = 0
         for path, digest in pending:
             try:
-                if digest in stored:
-                    if _put_back(path, self._path(digest)) == "restored":
-                        restored += 1
-                else:
-                    _delete_with_retry(path)
+                if self._restore(path, digest, lease) == "restored":
+                    restored += 1
             except OSError:
                 log.warning("a moved original could not be recovered; it is kept: %s", digest)
-        log.info("moved originals recovered: %d put back of %d", restored, len(pending))
+            except RagError as err:
+                if err.code == "STO_DB_CORRUPT":
+                    raise
+                log.warning("recover_moved stopped: the database could not be used: %s", err.code)
+                break
+        if pending:
+            log.info("moved originals recovered: %d put back of %d", restored, len(pending))
         return restored
+
+    def _restore(
+        self, path: Path, digest: str, lease: LeaseToken
+    ) -> Literal["restored", "dropped", "gone", "deleted"]:
+        """Put one moved file back, or delete it, deciding inside a fenced write transaction
+        (R11-F3). The transaction holds the database write lock while it re-reads whether a
+        version holds the content as `stored` and moves the file. A successor raises the fence
+        before it moves anything aside, so a superseded holder gets `LeaseLost` here and
+        touches nothing; a purge's row transaction cannot commit between this read and the
+        move, so a file put back here always has a `stored` version at that moment, and a
+        file whose rows a commit removed is deleted instead."""
+        with self._store.write(name="originals_recover", lease=lease) as txn:
+            held = txn.query(
+                "SELECT 1 FROM source_versions WHERE content_sha256 = ?"
+                " AND original_state = 'stored' LIMIT 1",
+                (digest,),
+            )
+            if held:
+                return _put_back(path, self._path(digest))
+            _delete_with_retry(path)
+            return "deleted"
 
     def moved_pending(self) -> list[MovedObject]:
         """Each `tmp/purge-*` file with its hash, size and age (now minus its modification

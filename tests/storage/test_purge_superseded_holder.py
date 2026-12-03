@@ -20,6 +20,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,7 +36,7 @@ from retrellysrag.storage import originals as originals_module
 from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, set_lease_verifier
 from retrellysrag.storage.lease import WorkerLease
 from retrellysrag.storage.maintenance import Maintenance
-from retrellysrag.storage.originals import DirOriginalsStore, PutResult
+from retrellysrag.storage.originals import DirOriginalsStore, PurgeReport, PutResult
 from retrellysrag.storage.registry import SqliteRegistry
 from tests.support.originals_fixtures import add_version
 from tests.support.procs import wait_for
@@ -117,8 +118,15 @@ class Env:
 
 @pytest.fixture
 def env(data_home: Path) -> Iterator[Env]:
+    with _open_env(data_home) as e:
+        yield e
+
+
+@contextmanager
+def _open_env(data_home: Path, **overrides: object) -> Iterator[Env]:
+    """The test corpus `alpha` with A as its holder; `overrides` are user config values."""
     set_lease_verifier(lambda token: True)
-    reg, cfg = make_registry(data_home)
+    reg, cfg = make_registry(data_home, **overrides)
     record = reg.create_corpus("alpha")
     store = SqliteCorpusStore.open(record, "write", cfg)
     _set_fence(store, A.generation)  # A is the holder
@@ -199,6 +207,87 @@ class Holder:
     def stop(self) -> None:
         self.go.set()
         self.thread.join(WAIT_S)
+
+
+class Staged:
+    """A holder's call on its own thread with its own store, stopped at each of `seams` in
+    turn: `"fence"` (just after its own `fence_check` returns), `"before_move"` (the
+    `_before_move` seam) and `"after_move"` (the `_after_move` seam). The test waits for a seam
+    with `wait` and lets the holder go on with `go`; `stop` releases every seam and joins."""
+
+    def __init__(
+        self, env: Env, seams: tuple[str, ...], call: Callable[[DirOriginalsStore], object]
+    ) -> None:
+        self.env = env
+        self.call = call
+        self.seams = {s: (threading.Event(), threading.Event()) for s in seams}
+        self.result: object = None
+        self.error: BaseException | None = None
+        self.thread = threading.Thread(target=self._run, name="staged", daemon=True)
+
+    def _stop_at(self, seam: str) -> None:
+        reached, go = self.seams[seam]
+        reached.set()
+        assert go.wait(WAIT_S), f"the test never released the holder at {seam}"
+
+    def _run(self) -> None:
+        store: SqliteCorpusStore | None = None
+        try:
+            store = SqliteCorpusStore.open(self.env.record, "write", self.env.cfg)  # type: ignore[arg-type]
+            originals = DirOriginalsStore(store, self.env.record.path)
+            if "fence" in self.seams:
+                real = store.fence_check
+
+                def fence_then_stop(lease: object) -> None:
+                    real(lease)  # type: ignore[arg-type]
+                    self._stop_at("fence")
+
+                store.fence_check = fence_then_stop  # type: ignore[method-assign]
+            if "before_move" in self.seams:
+                originals._before_move = lambda: self._stop_at("before_move")  # type: ignore[method-assign]
+            if "after_move" in self.seams:
+                originals._after_move = lambda: self._stop_at("after_move")  # type: ignore[method-assign]
+            self.result = self.call(originals)
+        except BaseException as exc:  # noqa: BLE001
+            self.error = exc
+        finally:
+            for reached, _ in self.seams.values():
+                reached.set()  # never leave the test waiting
+            if store is not None:
+                store.close()
+
+    def start(self) -> Staged:
+        self.thread.start()
+        return self
+
+    def wait(self, seam: str) -> None:
+        assert self.seams[seam][0].wait(WAIT_S), f"the holder never reached {seam}"
+        assert self.error is None, self.error
+        assert self.thread.is_alive(), f"the holder finished without stopping at {seam}"
+
+    def go(self, seam: str) -> None:
+        self.seams[seam][1].set()
+
+    def join(self) -> None:
+        self.thread.join(WAIT_S)
+        assert not self.thread.is_alive()
+
+    def stop(self) -> None:
+        for _, go in self.seams.values():
+            go.set()
+        self.thread.join(WAIT_S)
+
+
+def _own_mutexes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each thread its own purge mutex: each stands for another process (SR-17)."""
+    mutexes = threading.local()
+
+    def own_mutex(corpus_uid: str) -> threading.Lock:
+        if not hasattr(mutexes, "lock"):
+            mutexes.lock = threading.Lock()
+        return mutexes.lock
+
+    monkeypatch.setattr(originals_module, "_purge_mutex", own_mutex)
 
 
 # --- STO-343: a stalled holder never deletes what a successor references -------------------
@@ -688,29 +777,13 @@ def test_recover_moved_error_classes__STO_143(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A file that still fails after the retry rule is logged with its hash, left and skipped;
-    the call goes on. A busy database at the fence read touches nothing and returns 0.
-    `LeaseLost` and `STO_DB_CORRUPT` propagate."""
+    the call goes on. (The database errors are in the two `busy` tests below.)"""
     monkeypatch.setattr(durable, "_sleep", lambda seconds: None)
     monkeypatch.setattr(originals_module, "_sleep", lambda seconds: None)
     one, _ = env.stored_version(b"first object", "file:a")
     two, _ = env.stored_version(b"second object", "file:b")
     moved_one = _crash_after_move(env, one.content_sha256)
-    moved_two = _crash_after_move(env, two.content_sha256)
-
-    for code in ("STO_DB_BUSY", "STO_DB_CORRUPT"):
-
-        def failing(lease: object, code: str = code) -> None:
-            raise make_error(code)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(env.store, "fence_check", failing)
-            if code == "STO_DB_BUSY":
-                assert env.originals.recover_moved(A) == 0
-            else:
-                with pytest.raises(RagError) as info:
-                    env.originals.recover_moved(A)
-                assert info.value.code == "STO_DB_CORRUPT"
-        assert moved_one.exists() and moved_two.exists()
+    _crash_after_move(env, two.content_sha256)
 
     real_place = originals_module._place
 
@@ -730,3 +803,252 @@ def test_recover_moved_error_classes__STO_143(
     assert env.originals.recover_moved(A) == 1  # the sharing error has cleared
     assert env.object_path(one.content_sha256).read_bytes() == b"first object"
     assert env.originals.moved_pending() == []
+
+
+# --- R11-F2: the busy database at `recover_moved` (the real fence read and the real lock) ------
+
+
+def _genuine_busy_error(db: Path) -> sqlite3.OperationalError:
+    """A `SQLITE_BUSY` error as SQLite raises it: a second connection's write lock refused."""
+    holder = sqlite3.connect(db, isolation_level=None, timeout=0)
+    other = sqlite3.connect(db, isolation_level=None, timeout=0)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            other.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            return exc
+        raise AssertionError("a second write lock was granted")
+    finally:
+        holder.execute("ROLLBACK")
+        other.close()
+        holder.close()
+
+
+class _FenceReadFails:
+    """The store's connection, except that the fence `SELECT` raises `error`.
+
+    In WAL mode no lock held by another connection makes a read busy (a write lock does not
+    block readers, and `locking_mode = EXCLUSIVE` cannot be taken while the store is open), so
+    the fence read's busy error is raised by its statement on the real connection: the read
+    transaction, `_fence`, `fence_check` and `recover_moved` all run as in production."""
+
+    def __init__(self, real: sqlite3.Connection, error: sqlite3.Error) -> None:
+        self._real = real
+        self._error = error
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+    def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+        if "CAST(value AS INTEGER) = ?" in sql:  # the fence read (STO-197)
+            raise self._error
+        return self._real.execute(sql, params)
+
+
+def test_recover_moved_busy_fence_read_touches_nothing__STO_143(env: Env) -> None:
+    put, _ = env.stored_version(b"moved by a crash", "file:a")
+    moved = _crash_after_move(env, put.content_sha256)
+    real = env.store._conn
+    assert real is not None
+    busy = _genuine_busy_error(env.record.path / "corpus.db")
+    assert busy.sqlite_errorname == "SQLITE_BUSY"
+    corrupt = sqlite3.DatabaseError("database disk image is malformed")
+    try:
+        env.store._conn = _FenceReadFails(real, busy)  # type: ignore[assignment]
+        assert env.originals.recover_moved(A) == 0  # logged, nothing touched, lease kept
+        assert moved.exists() and not env.object_path(put.content_sha256).exists()
+        env.store._conn = _FenceReadFails(real, corrupt)  # type: ignore[assignment]
+        with pytest.raises(RagError) as info:
+            env.originals.recover_moved(A)
+        assert info.value.code == "STO_DB_CORRUPT"
+        assert moved.exists()
+    finally:
+        env.store._conn = real
+    assert env.originals.recover_moved(A) == 1
+
+
+def test_recover_moved_busy_write_lock_touches_nothing__STO_143(data_home: Path) -> None:
+    """A put-back is decided under the database write lock (R11-F3). Another connection
+    holding that lock, with the busy timeout short: `STO_DB_BUSY`, logged, nothing touched,
+    0 returned, the lease kept."""
+    with _open_env(data_home, data__sqlite__busy_timeout_ms=50) as env:
+        put, _ = env.stored_version(b"moved by a crash", "file:a")
+        moved = _crash_after_move(env, put.content_sha256)
+        writer = sqlite3.connect(env.record.path / "corpus.db", isolation_level=None, timeout=0)
+        try:
+            writer.execute("BEGIN IMMEDIATE")
+            assert env.originals.recover_moved(A) == 0
+            assert moved.exists() and not env.object_path(put.content_sha256).exists()
+        finally:
+            writer.execute("ROLLBACK")
+            writer.close()
+        assert env.originals.recover_moved(A) == 1
+        assert env.object_path(put.content_sha256).read_bytes() == b"moved by a crash"
+
+
+# --- R11-F3: a superseded holder never puts back the current holder's purge ------------------
+
+
+def test_superseded_recover_leaves_successor_purge__STO_143__STO_343(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A's `recover_moved` passed its fence read and stalls; B acquires and moves O aside for
+    its purge; A goes on. A's put-back is decided in a fenced write transaction, so it gets
+    `LeaseLost` and leaves B's moved file; B commits and frees O."""
+    data = b"secret original"
+    put, v1 = env.stored_version(data, "file:a")
+    digest = put.content_sha256
+    _own_mutexes(monkeypatch)
+    a = Staged(env, ("fence",), lambda o: o.recover_moved(A))
+    b = Staged(env, ("after_move",), lambda o: o.purge([digest], lease=B))
+    try:
+        a.start().wait("fence")
+        _set_fence(env.store, B.generation)  # B acquires
+        b.start().wait("after_move")  # B moved O aside, before its commit
+        moved = env.purge_files()
+        assert len(moved) == 1
+        a.go("fence")
+        a.join()
+        assert moved[0].exists() and not env.object_path(digest).exists()  # A left it
+        b.go("after_move")
+        b.join()
+    finally:
+        a.stop()
+        b.stop()
+    assert type(a.error) is LeaseLost, a.error
+    assert b.error is None, b.error
+    assert b.result == PurgeReport((digest,), (), len(data))
+    assert not env.object_path(digest).exists()
+    assert env.purge_files() == []
+    assert env.originals_rows() == [] and env.states() == {v1: "purged"}
+    assert env.events() == {v1: {"content_sha256": digest, "bytes_freed": len(data)}}
+
+
+def test_superseded_move_is_taken_by_successor_purge__STO_143__STO_343(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A's purge passed its fence read and stalls; B acquires, B's purge runs its
+    `recover_moved` (nothing yet); then A moves O aside, before B's move. B finds O missing,
+    puts A's moved file back through `recover_moved` and moves O itself; A's refused
+    transaction finds its moved file gone. O is freed, never put back with no row."""
+    data = b"secret original"
+    put, v1 = env.stored_version(data, "file:a")
+    digest = put.content_sha256
+    _own_mutexes(monkeypatch)
+    a = Staged(env, ("fence", "after_move"), lambda o: o.purge([digest], lease=A))
+    b = Staged(env, ("before_move",), lambda o: o.purge([digest], lease=B))
+    try:
+        a.start().wait("fence")
+        _set_fence(env.store, B.generation)  # B acquires
+        b.start().wait("before_move")  # B read the fence and ran recover_moved
+        a.go("fence")
+        a.wait("after_move")  # A moved O aside
+        assert len(env.purge_files()) == 1 and not env.object_path(digest).exists()
+        b.go("before_move")
+        b.join()
+        a.go("after_move")
+        a.join()
+    finally:
+        a.stop()
+        b.stop()
+    assert type(a.error) is LeaseLost, a.error
+    assert b.error is None, b.error
+    assert b.result == PurgeReport((digest,), (), len(data))
+    assert not env.object_path(digest).exists()
+    assert env.purge_files() == []
+    assert env.originals_rows() == [] and env.states() == {v1: "purged"}
+    assert env.events() == {v1: {"content_sha256": digest, "bytes_freed": len(data)}}
+
+
+# --- R11-F1: the guards of choice 3, each with a test that fails without it ------------------
+
+
+def test_release_rereads_holders_in_its_transaction__STO_143(env: Env) -> None:
+    """A version takes O as `stored` after release's move, before its transaction (an
+    in-process document commit whose `record` check ran before the move). The transaction
+    re-reads the holders: v1 is `purged` with `bytes_freed` 0, O keeps its row and goes back
+    to its path (step 4)."""
+    put, v1 = env.stored_version(b"expiring", "file:a")
+    digest = put.content_sha256
+    added: list[str] = []
+
+    def commit_new_version() -> None:
+        assert env.purge_files() != []  # O is moved aside
+        with env.store.write(name="doc", lease=A, content=True) as txn:
+            _, v9 = add_version(txn, env.record.corpus_uid, "file:new", digest, 8)
+            txn.execute(
+                "UPDATE source_versions SET original_state = 'stored' WHERE source_version_id = ?",
+                (v9,),
+            )
+            env.store.bump_epoch(txn, "document")
+        added.append(v9)
+
+    env.originals._after_move = commit_new_version  # type: ignore[method-assign]
+    report = env.originals.release([v1], lease=A)
+    (v9,) = added
+    assert report == PurgeReport((), (), 0)
+    assert env.states() == {v1: "purged", v9: "stored"}
+    assert env.events() == {v1: {"content_sha256": digest, "bytes_freed": 0}}
+    assert env.originals_rows() == [digest]
+    assert env.object_path(digest).read_bytes() == b"expiring"
+    assert env.purge_files() == []
+
+
+def test_release_reads_fence_before_moving__STO_143__STO_197(env: Env) -> None:
+    put, v1 = env.stored_version(b"to release", "file:a")
+    seams: list[str] = []
+    env.originals._before_move = lambda: seams.append("before")  # type: ignore[method-assign]
+    _set_fence(env.store, B.generation)
+    with pytest.raises(LeaseLost):
+        env.originals.release([v1], lease=A)
+    assert seams == []  # stopped before the move step
+    assert env.purge_files() == []
+    assert env.object_path(put.content_sha256).read_bytes() == b"to release"
+    assert env.states() == {v1: "stored"} and env.events() == {}
+
+
+@pytest.mark.parametrize("call", ["purge", "release"])
+def test_purge_and_release_run_recover_moved_first__STO_143(env: Env, call: str) -> None:
+    """A crash left O (being purged) and P (not) moved aside, both still `stored`. The purge
+    or release runs `recover_moved` before its moves: P goes back to its path, and O is moved
+    and freed with its size."""
+    o_data, p_data = b"crash left", b"other object"
+    o, v1 = env.stored_version(o_data, "file:a")
+    p, v2 = env.stored_version(p_data, "file:b")
+    _crash_after_move(env, o.content_sha256)
+    _crash_after_move(env, p.content_sha256)
+    if call == "purge":
+        report = env.originals.purge([o.content_sha256], lease=A)
+    else:
+        report = env.originals.release([v1], lease=A)
+    assert report == PurgeReport((o.content_sha256,), (), len(o_data))
+    assert env.events() == {v1: {"content_sha256": o.content_sha256, "bytes_freed": len(o_data)}}
+    assert env.object_path(p.content_sha256).read_bytes() == p_data
+    assert not env.object_path(o.content_sha256).exists()
+    assert env.purge_files() == []
+    assert env.states() == {v1: "purged", v2: "stored"}
+
+
+def test_release_failed_move_keeps_version_stored__STO_143(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """STO-143 (2): an object that cannot be moved keeps its file and its row; the named
+    version holding it stays `stored` with no event, so the next expiry pass retries it."""
+    monkeypatch.setattr(durable, "_sleep", lambda seconds: None)
+    put, v1 = env.stored_version(b"held open", "file:a")
+    path = env.object_path(put.content_sha256)
+    real_replace = os.replace
+
+    def sharing(src: object, dst: object) -> None:
+        if Path(src) == path:  # type: ignore[arg-type]
+            raise PermissionError("sharing violation")
+        real_replace(src, dst)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "replace", sharing)
+    report = env.originals.release([v1], lease=A)
+    assert report == PurgeReport((), (put.content_sha256,), 0)
+    assert env.states() == {v1: "stored"} and env.events() == {}
+    assert path.read_bytes() == b"held open"
+    assert env.originals_rows() == [put.content_sha256]
+    assert env.purge_files() == []

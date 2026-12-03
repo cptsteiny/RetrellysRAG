@@ -254,17 +254,21 @@ def test_record_needs_a_matching_version__STO_061(env) -> None:  # type: ignore[
     assert _count(store, "originals") == 0
 
 
-def test_crash_between_file_and_row_in_purge_leaves_a_row_to_finish__STO_061(  # type: ignore[no-untyped-def]
+def test_failure_before_row_txn_in_purge_moves_object_back__STO_061__STO_143(  # type: ignore[no-untyped-def]
     env, monkeypatch
 ) -> None:
+    """An injected failure (not a crash) when the row transaction starts: the purge puts the
+    moved object back (STO-143 step 5), the row stays, and a rerun finishes the work. A killed
+    process never reaches step 5; that case is `recover_moved`'s, tested with a crash-left
+    `purge-` file in `test_purge_superseded_holder.py` (and Task 21's killed-holder test)."""
     store, originals, record = env
     _stored_version(store, originals, record, b"abc", "file:a")
 
-    def crash(**kwargs: object) -> None:
-        raise RuntimeError("simulated crash before the transaction")
+    def fail(**kwargs: object) -> None:
+        raise RuntimeError("injected failure before the transaction")
 
     with monkeypatch.context() as patch:
-        patch.setattr(store, "write", crash)
+        patch.setattr(store, "write", fail)
         with pytest.raises(RuntimeError):
             originals.purge([ABC], lease=Token())
     # M1 (STO-143 step 5): the moved object went back; the row stays.
@@ -413,6 +417,7 @@ def test_purge_rows_are_fenced__STO_143__STO_197(env, monkeypatch) -> None:  # t
         with pytest.raises(LeaseLost):
             originals.purge([ABC], lease=Token())
         assert originals.exists(ABC)
+        assert not [p for p in (record.path / "tmp").iterdir() if p.name.startswith("purge-")]
         assert _count(store, "originals") == 1
         with store.read() as txn:
             assert txn.query("SELECT original_state FROM source_versions") == [("stored",)]
