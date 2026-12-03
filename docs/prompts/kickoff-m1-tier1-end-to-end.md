@@ -262,7 +262,7 @@ rule; it is done apart from Task 1's re-review.
 | 12 STO-032 pending-approval rules | 3 | done, 5c2f7ab (report `m1-p1-task-12.md`) |
 | 17 Embeddings in SQLite | 3 | done, 1accdfa (report `m1-p1-task-17.md`). For Task 18: delete the `PENDING_METHODS` entry in `tests/storage/test_protocols.py` |
 | 10 STO-345 guard; busy requeue; WAL checkpoint | 4 | committed a210bc3; R7 running |
-| 18 Vector files and exact search | 4 | done, verifying |
+| 18 Vector files and exact search | 4 | committed f5e3f0e; R8 running |
 | 19 `index_changes` | 4 | committed 516de73; R9 with 20 |
 | 22 Originals purge, release, `moved_pending` | 4 | committed d8976a7, FB-9 da36a3c; R11 closed (moved from wave 5, 2026-11-30) |
 | 11 STO-346 query-log open without waiting | 5 | committed d5bba20; R7 with 10 (moved from wave 4, 2026-11-30) |
