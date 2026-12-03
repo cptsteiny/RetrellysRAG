@@ -16,6 +16,10 @@
 * `bump_epoch` raises the index epoch inside the transaction of the change it reports
   (STO-151). A write transaction that changed a table queries can see, and did not raise the
   epoch, is rolled back with `RuntimeError("visible change without epoch raise")` (MST-123).
+  The guard sees the tables a statement's text names and, through SQLite's authorizer, every
+  table a trigger or a foreign-key action of the statement writes (STO-345, `_WriteWatch`).
+* `wal_checkpoint` runs a passive or truncating WAL checkpoint without waiting for a reader
+  (STO-231); the worker calls it after jobs, at idle and at release.
 * A **lease-carrying write** (`write(lease=token)`: a claim, a checkpoint, the runner's job
   changes, every content write) first asks the verifier installed with `set_lease_verifier`
   whether this process holds the token, outside any transaction. The worker lease installs it;
@@ -296,6 +300,84 @@ def _written_tables(sql: str) -> set[str]:
     return {name.lower() for name in _WRITTEN_TABLE.findall(sql)}
 
 
+# The suffixes of FTS5's shadow tables. The authorizer reports writes to them when an FTS5
+# table changes (STO-345).
+_FTS5_SUFFIXES: tuple[str, ...] = ("_data", "_idx", "_content", "_docsize", "_config")
+_WRITE_ACTIONS: frozenset[int] = frozenset(
+    {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}
+)
+_REACH_ENTRIES_MAX = 4096  # [CAL] statement texts remembered per connection
+
+
+def _virtual_table(name: str) -> str:
+    """The table a written table name stands for: an FTS5 shadow table maps to its virtual
+    table by removing exactly one of FTS5's suffixes (never by prefix), so `chunk_fts_new_data`
+    is `chunk_fts_new`, not `chunk_fts`; any other name is itself."""
+    for suffix in _FTS5_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+class _WriteWatch:
+    """The tables each statement of a write connection may write, triggers and foreign-key
+    actions included (STO-345).
+
+    SQLite's authorizer reports, when a statement is prepared, an insert, update or delete for
+    its own table, for every table a trigger body writes and for the child table of a
+    foreign-key action. A statement served from the statement cache is not prepared again and
+    reports nothing, so the tables found for a text are kept per text; installing the
+    authorizer again expires every prepared statement, so a text not seen before (or forgotten)
+    is prepared again and reports. A schema change makes SQLite prepare again too, and that
+    report replaces the entry. The callback never denies; an exception inside it marks the
+    statement as reaching every visible table, so a failure can only over-report.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._seen: set[str] = set()
+        self._reached: dict[str, frozenset[str]] = {}
+        conn.set_authorizer(self._authorize)
+
+    def _authorize(
+        self,
+        action: int,
+        arg1: str | None,
+        arg2: str | None,
+        db_name: str | None,
+        source: str | None,
+    ) -> int:
+        try:
+            if action in _WRITE_ACTIONS and arg1:
+                name = arg1.lower()
+                self._seen.add(name)
+                self._seen.add(_virtual_table(name))
+        except BaseException:  # noqa: BLE001 - never deny; over-report instead
+            self._seen.update(VISIBLE_TABLES)
+        return sqlite3.SQLITE_OK
+
+    def before(self, sql: str) -> None:
+        """Called before `sql` runs in a write transaction."""
+        if sql not in self._reached:
+            self._conn.set_authorizer(self._authorize)  # expires cached statements
+        self._seen = set()
+
+    def after(self, sql: str) -> frozenset[str]:
+        """Called after `sql` ran; returns the tables found for it by the authorizer."""
+        seen = frozenset(self._seen)
+        if seen or sql not in self._reached:
+            if sql not in self._reached and len(self._reached) >= _REACH_ENTRIES_MAX:
+                # A forgotten text counts as not seen, so its next run re-installs the
+                # authorizer and reports again.
+                self._reached.clear()
+            self._reached[sql] = seen
+        return self._reached[sql]
+
+    def reach(self, sql: str) -> frozenset[str]:
+        """The tables `sql` may write: those its text names and those the authorizer found."""
+        return frozenset(_written_tables(sql)) | self._reached.get(sql, frozenset())
+
+
 class ReadTxn:
     """The statements of one read transaction. Internal to `storage`."""
 
@@ -319,27 +401,44 @@ class WriteTxn(ReadTxn):
     transaction raised, so the store can refuse a commit that did the first without the second.
     """
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, watch: _WriteWatch | None = None) -> None:
         super().__init__(conn)
+        self._watch = watch
         self.visible_change = False
         self.epoch: int | None = None
         self.reason: str | None = None
 
     def execute(self, sql: str, params: Sequence[object] = ()) -> int:
-        tables = _written_tables(sql)
+        if self._watch is not None:
+            self._watch.before(sql)
         before = self._conn.total_changes
         rowcount = super().execute(sql, params)
-        if tables & VISIBLE_TABLES and self._conn.total_changes != before:
-            self.visible_change = True
+        self._note(sql, self._conn.total_changes - before, max(rowcount, 0))
         return rowcount
 
     def query(self, sql: str, params: Sequence[object] = ()) -> list[tuple]:
-        tables = _written_tables(sql)  # `UPDATE ... RETURNING` goes through here too
+        # `UPDATE ... RETURNING` goes through here too; its own rows are the rows it returns.
+        if self._watch is not None:
+            self._watch.before(sql)
         before = self._conn.total_changes
         rows = super().query(sql, params)
-        if tables & VISIBLE_TABLES and self._conn.total_changes != before:
-            self.visible_change = True
+        self._note(sql, self._conn.total_changes - before, len(rows))
         return rows
+
+    def _note(self, sql: str, changed: int, own: int) -> None:
+        """Mark a visible change (MST-123, STO-345): (a) a visible table the text names, and
+        the statement changed rows; or (b) a visible table only a trigger or a foreign-key
+        action reaches, and more rows changed than the statement's own. Rule (b) is
+        conservative: any trigger or action that changed a row counts."""
+        tables = _written_tables(sql)
+        if tables & VISIBLE_TABLES and changed > 0:
+            self.visible_change = True
+            return
+        if self._watch is None:
+            return
+        reached = self._watch.after(sql) - tables
+        if reached & VISIBLE_TABLES and changed > own:
+            self.visible_change = True
 
 
 class SqliteCorpusStore:
@@ -361,6 +460,8 @@ class SqliteCorpusStore:
         self._expected = expected_version
         self.notices = notices
         self._uid = record.corpus_uid
+        # The write connection's guard; installed after the migrator's statements (STO-345).
+        self._watch: _WriteWatch | None = _WriteWatch(conn) if mode == "write" else None
 
     # --- opening and closing ---------------------------------------------------------------
 
@@ -423,6 +524,29 @@ class SqliteCorpusStore:
             raise RuntimeError("the corpus store is closed")
         return self._conn
 
+    def wal_checkpoint(self, mode: Literal["PASSIVE", "TRUNCATE"]) -> bool:
+        """Run `wal_checkpoint(mode)` on the store's connection without waiting for a reader
+        (`busy_timeout` 0 around it; STO-231, R-54). True only when it completed; False when a
+        reader or a writer blocked it (retry at the next tick), when SQLite refused, or inside
+        a transaction."""
+        if mode not in ("PASSIVE", "TRUNCATE"):
+            raise ValueError("mode is 'PASSIVE' or 'TRUNCATE'")
+        conn = self._connection()
+        if conn.in_transaction:
+            return False
+        try:
+            old = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+            conn.execute("PRAGMA busy_timeout = 0").fetchall()
+        except sqlite3.Error:
+            return False
+        try:
+            busy = int(conn.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()[0])
+        except sqlite3.Error:
+            return False
+        finally:
+            conn.execute(f"PRAGMA busy_timeout = {old}").fetchall()
+        return busy == 0
+
     # --- transactions ----------------------------------------------------------------------
 
     @contextmanager
@@ -472,7 +596,7 @@ class SqliteCorpusStore:
             if lease is not None:
                 self._verify_lease(lease)
             with write_txn(conn, name=name, bound_s=bound, expected_version=self._expected):
-                txn = WriteTxn(conn)
+                txn = WriteTxn(conn, self._watch)
                 if lease is not None:
                     self._fence(conn, lease, name)
                 yield txn

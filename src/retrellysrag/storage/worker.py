@@ -32,6 +32,15 @@ One tick, for every corpus the loop may serve:
   and leave that corpus alone until the process restarts (`doctor`, STO-286). A handler whose
   write hits a full disk pauses its job with `pause_reason = 'disk'` (STO-288). A lost lease,
   by any route, is given up (STO-195).
+* A handler that raises `STO_DB_BUSY` leaves its job by requeue, not `failed`: the job keeps
+  its checkpoints and its `crash_resumes`, and the next tick may claim it again (one warning
+  per requeue). An `STO_DB_BUSY` whose `detail.reason` is `open_failed` (STO-341) is a failed
+  attempt instead: the job stays `running`, the runner claims nothing more on that corpus, and
+  at its next successful open of the corpus store it calls `requeue_after_open_failure`
+  (`crash_resumes` + 1, requeued, or `failed` at `data.worker.max_crash_resumes`). Each failed
+  open is logged at warning. The unit's subject comes from the error's `detail`
+  (`subject_kind`, `subject`) when its handler added them. A release with the failure not yet
+  counted leaves the job `running` for a later holder's recovery (STO-166).
 * After a job: `wal_checkpoint(PASSIVE)`. At idle, at release, and when the WAL passes
   `data.sqlite.wal_truncate_bytes`: `wal_checkpoint(TRUNCATE)`, retried at the next tick when a
   reader blocks it (STO-231).
@@ -197,24 +206,28 @@ class WorkerExit:
 
 
 def _wal_checkpoint(store: SqliteCorpusStore, mode: Literal["PASSIVE", "TRUNCATE"]) -> bool:
-    """Run `wal_checkpoint(mode)` on the store's connection without waiting for a reader.
-    True when it completed; False when a reader or a writer blocked it (retry at the next
-    tick) or SQLite refused."""
-    conn = store._connection()  # the worker is part of storage and owns this connection
-    if conn.in_transaction:
-        return False
-    try:
-        old = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
-        conn.execute("PRAGMA busy_timeout = 0").fetchall()
-    except sqlite3.Error:
-        return False
-    try:
-        busy = int(conn.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()[0])
-    except sqlite3.Error:
-        return False
-    finally:
-        conn.execute(f"PRAGMA busy_timeout = {old}").fetchall()
-    return busy == 0
+    """The store's `wal_checkpoint` (STO-231): True when it completed; False when a reader or a
+    writer blocked it (retry at the next tick) or SQLite refused. Kept as the one seam the
+    worker calls, so tests can watch the checkpoints."""
+    return store.wal_checkpoint(mode)
+
+
+@dataclass(frozen=True)
+class _OpenFailure:
+    """A job whose unit stopped because a database could not be opened (STO-341): counted at
+    the runner's next successful open of the corpus store."""
+
+    job_id: str
+    message: str
+    subject_kind: str | None = None
+    subject: str | None = None
+
+
+def _open_failure(job_id: str, exc: RagError) -> _OpenFailure:
+    kind, subject = exc.detail.get("subject_kind"), exc.detail.get("subject")
+    if isinstance(kind, str) and isinstance(subject, str):
+        return _OpenFailure(job_id, exc.message, kind, subject)
+    return _OpenFailure(job_id, exc.message)
 
 
 @dataclass(frozen=True)
@@ -260,6 +273,8 @@ class _Corpus:
     """The last wait after a full disk; it doubles at each failure (STO-288)."""
     halted: bool = False
     """The corpus database is corrupt: no lease, no write, until the process restarts."""
+    open_failure: _OpenFailure | None = None
+    """A job stopped by an open failure, counted at the next successful open (STO-341)."""
 
 
 class _Runner:
@@ -317,8 +332,24 @@ class _Runner:
         if state is None or state.halted:
             return  # nothing is written to a corrupt corpus (STO-288)
         pending, state.pending = state.pending, None
-        keep: str | None = None
+        failure, state.open_failure = state.open_failure, None
+        keep: set[str] = set()
         try:
+            if failure is not None:
+                # One more try to count the open failure (STO-341); if no open succeeds the
+                # job stays `running` for a later holder's recovery (STO-166).
+                try:
+                    if self._reopen(state, failure):
+                        self._count_open_failure(state, token, failure)
+                    else:
+                        keep.add(failure.job_id)
+                except RagError as exc:
+                    log.warning(
+                        "open failure not counted at release: job_id=%s code=%s",
+                        failure.job_id,
+                        exc.code,
+                    )
+                    keep.add(failure.job_id)
             if pending is not None:
                 try:
                     self._apply(state.queue, token, pending)
@@ -329,9 +360,9 @@ class _Runner:
                     if pending.pause_reason == "disk":
                         # A disk pause is never turned into a requeue (STO-288): the job stays
                         # `running` for the next holder's recovery.
-                        keep = pending.job_id
+                        keep.add(pending.job_id)
             for job in state.queue.list(states=["running"]):
-                if job.job_id == keep:
+                if job.job_id in keep:
                     continue
                 if (job.lease_holder, job.lease_generation) == (token.holder_id, token.generation):
                     try:
@@ -441,6 +472,7 @@ class _Runner:
         if state.token == token:
             state.token = None
         state.pending = None
+        state.open_failure = None  # the successor's recovery counts the job (STO-166)
         try:
             self.lease.release(token)
         except (RagError, OSError, sqlite3.Error) as exc:
@@ -452,6 +484,7 @@ class _Runner:
         write to the corpus, and leave the corpus alone until the process restarts."""
         state.halted = True
         state.pending = None
+        state.open_failure = None
         state.token = None
         log.error(
             "corpus database corrupt, the worker leaves it; run doctor: corpus_uid=%s"
@@ -481,6 +514,12 @@ class _Runner:
                 return False
             token = state.token
             assert token is not None
+        if state.open_failure is not None and not self._settle_open_failure(state, token):
+            # Nothing new is claimed until the failure is counted; a yield request is honoured
+            # (the release hook tries once more).
+            if state.token == token and self.lease.yield_requested(token):
+                self._give_back(state, yielded=True)
+            return False
         if state.pending is not None:
             if now < state.retry_at or not self._leave(state, token, state.pending):
                 # Tried again later; nothing new is claimed meanwhile, but a yield request is
@@ -589,6 +628,68 @@ class _Runner:
         state.retry_delay = 0.0
         return True
 
+    def _reopen(self, state: _Corpus, failure: _OpenFailure) -> bool:
+        """Open the corpus store again (STO-341); on success it replaces the old one. False
+        when the open fails: logged at warning, the job stays `running`. `STO_DB_CORRUPT` is
+        raised for the caller to halt on."""
+        try:
+            store = SqliteCorpusStore.open(state.record, "write", self.cfg)
+        except (RagError, OSError) as exc:
+            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+            if code == "STO_DB_CORRUPT":
+                raise
+            log.warning(
+                "corpus open failed, the stopped job stays running: corpus_uid=%s job_id=%s"
+                " code=%s",
+                state.record.corpus_uid,
+                failure.job_id,
+                code,
+            )
+            return False
+        old, state.store = state.store, store
+        state.queue = SqliteJobQueue(store, self.cfg, slots=self.slots)
+        old.close()
+        return True
+
+    def _count_open_failure(self, state: _Corpus, token: LeaseToken, failure: _OpenFailure) -> None:
+        """The fenced write of STO-341: `crash_resumes` + 1 and requeue, or `failed` with
+        `STO_DB_BUSY` at the crash limit, with the subject's dead letter."""
+        new_state = state.queue.requeue_after_open_failure(
+            token,
+            failure.job_id,
+            message=failure.message,
+            subject_kind=failure.subject_kind,
+            subject=failure.subject,
+        )
+        log.info("open failure counted: job_id=%s state=%s", failure.job_id, new_state)
+
+    def _settle_open_failure(self, state: _Corpus, token: LeaseToken) -> bool:
+        """Count a pending open failure at the next successful open (STO-341). True when it
+        is written. Error classes: the open fails (retry at the next tick, job `running`);
+        `LeaseLost` (stop; the successor's recovery counts the job); `STO_DB_CORRUPT` (halt);
+        any other storage error on the write (retry at the next tick)."""
+        failure = state.open_failure
+        assert failure is not None
+        try:
+            if not self._reopen(state, failure):
+                return False
+            self._count_open_failure(state, token, failure)
+        except LeaseLost:
+            self._lost(state, token)
+            return False
+        except RagError as exc:
+            if exc.code == "STO_DB_CORRUPT":
+                self._halt(state, token, failure.job_id)
+                return False
+            log.warning(
+                "open failure not counted, tried again at the next tick: job_id=%s code=%s",
+                failure.job_id,
+                exc.code,
+            )
+            return False
+        state.open_failure = None
+        return True
+
     def _run(self, state: _Corpus, token: LeaseToken, job: JobRecord, *, holds_slot: bool) -> None:
         queue = state.queue
         ctx = JobContext(
@@ -619,6 +720,19 @@ class _Runner:
                 return
             if exc.code == "STO_DISK_FULL":  # paused until `resume` (STO-288)
                 leave = _disk_pause(job.job_id)  # `_leave` logs it
+            elif exc.code == "STO_DB_BUSY" and exc.detail.get("reason") == "open_failed":
+                # A failed attempt (STO-341): the job stays `running` until the next
+                # successful open counts it.
+                log.warning(
+                    "job stopped, a database could not be opened: job_id=%s code=%s",
+                    job.job_id,
+                    exc.code,
+                )
+                state.open_failure = _open_failure(job.job_id, exc)
+                return
+            elif exc.code == "STO_DB_BUSY":  # retry: claimed again at a later tick (STO-055)
+                log.warning("job requeued, database busy: job_id=%s code=%s", job.job_id, exc.code)
+                leave = _Leave(job.job_id, "requeue")
             else:
                 outcome = JobOutcome("failed", None, {}, exc.code)
         except Exception as exc:  # noqa: BLE001 - a handler's failure fails its job only
