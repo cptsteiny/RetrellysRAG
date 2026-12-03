@@ -1,4 +1,5 @@
-"""Codes owned by spec 07 (COR) and spec 13 (OPS) that more than one subsystem returns."""
+"""Codes owned by spec 07 (COR), spec 13 (OPS) and spec 14 (EVL) that more than one subsystem
+returns."""
 
 from __future__ import annotations
 
@@ -49,5 +50,13 @@ CODES: tuple[ErrorDef, ...] = (
         False,
         "Nothing was changed; ask the user before trying again",
         "The user declined the request, or it was not answered in time.",
+    ),
+    # Spec 14: EVL-003 (a query-log write failure); STO-346 raises it from the storage layer.
+    ErrorDef(
+        "EVL_LOG_WRITE_FAILED",
+        "notice",
+        False,
+        "Run doctor if this persists",
+        "The query log could not be written; records of some queries were dropped.",
     ),
 )

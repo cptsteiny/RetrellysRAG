@@ -30,7 +30,11 @@ M1 (P1 Task 4) adds:
   a held `migrate.lock` or in-process mutex raises `MigrationLockHeld` at once;
 * `probe_version` and `open_for_read(migrate=False)`, the report-only read: it takes no lock,
   writes neither the database nor its `-wal` (the `-shm` index may change), and raises
-  `MigrationPending` for an older database (RR-1).
+  `MigrationPending` for an older database (RR-1);
+* `open_for_write(wait=False, migrate=False, budget_s=...)`, the query-log open (Task 11,
+  STO-346): it creates a missing or empty database at the code's version (no backup), raises
+  `MigrationPending` for an older one instead of migrating it, and spends `budget_s` of retry
+  time (0 on the query path, review R2-F2).
 
 Fix batch FB-1 (reviews R1 and R2): the probe's connection retries as every other open does
 (STO-341); `open_for_read` and `open_for_write` each spend one STO-341 budget over all their
@@ -379,7 +383,14 @@ class Migrator:
     # --- open for writing ----------------------------------------------------------------
 
     def open_for_write(
-        self, path: Path, cfg: ConfigSnapshot, *, backup_dir: Path, wait: bool = True
+        self,
+        path: Path,
+        cfg: ConfigSnapshot,
+        *,
+        backup_dir: Path,
+        wait: bool = True,
+        migrate: bool = True,
+        budget_s: float = REOPEN_BUDGET_S,
     ) -> sqlite3.Connection:
         """A write connection on a database at the code's schema version (STO-250 to STO-253).
 
@@ -394,15 +405,24 @@ class Migrator:
         tried once. Either held: `MigrationLockHeld`. Only holds this open took are released
         (`OsLock` is not reentrant, R-30).
 
-        Its database opens (`inspect_database` and `connect`) spend one STO-341 budget between
-        them (review R2-F4); the lock wait and the migration itself spend none of it.
+        `migrate=False` (the query-log open, STO-346) belongs to the no-wait open and raises
+        `ValueError` with `wait=True`. Holding the mutex and the lock, it re-reads the state:
+        current, it opens; a missing or empty database (version 0) is created by applying every
+        script from `0001`, with no backup copy; an older one releases both holds and raises
+        `MigrationPending`; a migration runs at process start, never on this path.
+
+        Its database opens (`inspect_database` and `connect`) spend one STO-341 budget of
+        `budget_s` between them (review R2-F4); the lock wait and the migration itself spend
+        none of it. The query path passes 0: one attempt per open, no sleep (review R2-F2).
         """
+        if not migrate and wait:
+            raise ValueError("migrate=False is for the no-wait open (wait=False)")
         path = Path(path)
         self.applied = []
         self.pending_rebuilds = []
         known = self.known()
         highest = self._highest(known)
-        budget = OpenBudget()
+        budget = OpenBudget(budget_s)
         state = self._state_for_write(path, highest, budget)
         if not self._needs_work(state, highest):
             return self._finish_open(path, cfg, known, state.user_version, budget)
@@ -411,7 +431,7 @@ class Migrator:
         private_file(lock_path)
         if not wait:
             return self._migrate_without_waiting(
-                path, cfg, known, highest, lock_path, backup_dir, budget
+                path, cfg, known, highest, lock_path, backup_dir, budget, migrate
             )
         with _thread_lock(lock_path):
             lock = lock_for(lock_path)
@@ -435,6 +455,7 @@ class Migrator:
         lock_path: Path,
         backup_dir: Path,
         budget: OpenBudget,
+        migrate: bool,
     ) -> sqlite3.Connection:
         mutex = _thread_lock(lock_path)
         if not mutex.acquire(blocking=False):
@@ -448,6 +469,8 @@ class Migrator:
                 state = self._state_for_write(path, highest, budget)
                 if not self._needs_work(state, highest):
                     return self._finish_open(path, cfg, known, state.user_version, budget)
+                if not migrate and state.user_version > 0:
+                    raise MigrationPending(state.user_version, highest)  # STO-346
                 return self._migrate(path, cfg, known, state, backup_dir, budget)
             finally:
                 lock.release()
