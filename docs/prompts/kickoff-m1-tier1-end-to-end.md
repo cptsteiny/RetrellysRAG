@@ -327,6 +327,9 @@ rule; it is done apart from Task 1's re-review.
 | FB-5 and FB-6 re-review: no must-fix or should-fix; R2 and R5 closed. FB5-N1 (empty `-wal` left on a clean writer close race) | End-of-P1 spec clarification and docstring |
 | FB6-N1: one try at freeing `worker.lock` on a found loss; a server-side holder would keep it until it touches the corpus again | P6 server holder task (tell it at dispatch) |
 | CI 47041552283: `test_yield_makes_holder_release_and_stay_away__STO_191` (M0) failed on macOS 3.13: the test timed the stay-away from the challenger's stop, the code times it from the yield | Fixed in the test (bound from the last sight of the first holder); a stay-away mutant still fails it |
+| R7 (Tasks 10, 11): F1 partial FTS5 report, F2 busy requeue spin, F3 dead-letter subject, N1, N2 | Fix batch FB-10 running; short re-review |
+| R7-F2 (part): should a job that is busy forever ever end (STO-055 retry class has no cap) | End of P1: ask the owner |
+| R7-N3: cost of re-preparing statements after the authorizer re-install | P8 performance |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
 | R5-F6, R5-F8: Task 18's file-write lock must not deadlock when a `before_lock_release` hook runs on a writer thread; `vector_file_checks` tests `os_lock_held` | Task 18 (tell it at dispatch); R8 checks |
 | R5-F7: STO-342 wording (a clean release older than `lapse_s`) | End-of-P1 spec clarification |
