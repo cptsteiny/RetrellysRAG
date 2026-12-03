@@ -276,6 +276,44 @@ def test_step_5_rechecks_a_released_row__STO_342(env: Env, monkeypatch: pytest.M
 
 @pytest.mark.slow
 @pytest.mark.timeout(120)
+def test_step_5_rechecks_the_released_at_age__STO_342(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """STO-342: step 5's transaction re-checks that the row is still released and *still that
+    old*. Between C's step 4 (the released row is older than `lapse_s`) and C's step-5
+    transaction, another process takes the lease and releases it again: a fresh `released_at`
+    and a higher generation. C must return `held_elsewhere` and change nothing (R5-F3)."""
+    _a, released_row = env.stalled_then_released()
+    wait_for(
+        lambda: _age_s(released_row["released_at"]) > LAPSE_S + 0.3,
+        timeout=15,
+        what="the released row to pass the lapse time",
+    )
+    c = env.lease()
+    real = c._corpus_values
+    rereleased: list[dict] = []
+
+    def released_again_first(corpus_uid: str) -> tuple[int, int]:
+        if not rereleased:  # read before C's step-5 transaction
+            env.sql(
+                "UPDATE worker_leases SET generation = generation + 1, released_at = ?"
+                " WHERE corpus_uid = ?",
+                (utc_now(), env.uid),
+            )
+            rereleased.append(env.row())
+        return real(corpus_uid)
+
+    monkeypatch.setattr(c, "_corpus_values", released_again_first)
+    result = c.try_acquire(env.uid)
+    assert rereleased, "step 5 was never reached"
+    assert result == AcquireResult("held_elsewhere", None)
+    row = env.row()
+    assert row == rereleased[0]  # unchanged by C
+    assert row["holder_id"] is None and row["generation"] == 3
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 def test_released_row_without_released_at_stays_held__STO_342(env: Env) -> None:
     a = env.child()
     assert a.ask("acquire")["generation"] == 1

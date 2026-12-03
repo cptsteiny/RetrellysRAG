@@ -59,14 +59,17 @@ Error classes at the boundaries this module adds (P1 plan, section "Error bounda
 * Step 4, a released row whose `released_at` is null or not older than `lapse_s`:
   `held_elsewhere`, retried at the next election poll.
 * Heartbeat lock try, the lock not free or already held by this process: retry at the next
-  heartbeat.
+  heartbeat. The try (or the free of a lock just taken) raising `OSError`, `sqlite3.Error` or
+  a `RagError`: logged at warning, a lock owned without a committed `holds_os_lock` is freed,
+  the heartbeat goes on and the next beat tries again (R5-F2).
 * Heartbeat flag write failing (`STO_DB_BUSY`, `STO_REGISTRY_READONLY`, `sqlite3.Error`,
   `OSError`): the lock is freed again; retry at the next heartbeat. Zero rows: `LeaseLost`, the
   lock is freed and the lease given up.
 * An `on_os_lock` hook raising any other error: logged at warning; the lease is kept, writes
   stay disallowed, and the list runs again at the next runner call. `LeaseLost`: the lease is
-  given up and `LeaseLost` raised to the caller. `STO_DB_CORRUPT`: raised to the caller (halt);
-  at step 3 the lease is given back first.
+  given up; from a runner call `LeaseLost` is raised to the caller, at a step-3 acquire (and
+  from an `on_acquire` hook) `try_acquire` answers `held_elsewhere`, as step 6 does (R5-F1).
+  `STO_DB_CORRUPT`: raised to the caller (halt); at step 3 the lease is given back first.
 * A `before_lock_release` hook raising on entry or exit: logged at warning; `worker.lock` is
   freed anyway.
 """
@@ -353,7 +356,8 @@ class WorkerLease:
         self.on_acquire: list[Callable[[LeaseToken], None]] = []
         """Step 6 hooks, called in order with the new token after the fence raise and the
         recovery have committed: `collect_tmp`, the first checkpoint. A hook that raises gives
-        the lease back and re-raises."""
+        the lease back and re-raises, except `LeaseLost`: the lease is given up and
+        `try_acquire` answers `held_elsewhere` (STO-195)."""
         self.on_release: list[Callable[[LeaseToken], None]] = []
         """Called with the token before it is released, while it is still valid: the holder sets
         its `running` jobs `queued` and truncates the WAL here (spec 02 'Release')."""
@@ -481,6 +485,11 @@ class WorkerLease:
             try:
                 for hook in list(self.on_acquire):  # the rest of step 6
                     hook(token)
+            except LeaseLost:
+                # A hook's write met a later holder's fence (STO-195): give the lease up
+                # through `_free_lock` and answer as a `LeaseLost` of step 6 does.
+                self._mark_lost(held)
+                return AcquireResult("held_elsewhere", None)
             except BaseException:
                 self._release_held(held, hooks=False, yielded=False)
                 raise
@@ -490,7 +499,8 @@ class WorkerLease:
                 try:
                     self._run_os_lock_hooks(held)
                 except LeaseLost:
-                    raise  # given up already (STO-195)
+                    self._mark_lost(held)  # given up already (STO-195); a no-op then
+                    return AcquireResult("held_elsewhere", None)
                 except BaseException:  # STO_DB_CORRUPT: give the lease back, as for on_acquire
                     self._release_held(held, hooks=False, yielded=False)
                     raise
@@ -689,6 +699,26 @@ class WorkerLease:
         return True
 
     def _heartbeat_loop(self, held: _Held) -> None:
+        try:
+            self._beat_until_stopped(held)
+        finally:
+            # R5-F4: a loss found by another thread while this thread held the mutex (after
+            # the `holds_os_lock` write was confirmed, say) could not be given up by that
+            # thread. With the mutex free again, this thread gives it up itself, so an idle
+            # holder does not keep `worker.lock`. `_mark_lost` never waits for the mutex: an
+            # acquire or release in progress gives it up instead.
+            if held.lost:
+                try:
+                    self._mark_lost(held)
+                except (RagError, sqlite3.Error, OSError) as exc:
+                    code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+                    log.warning(
+                        "lost lease not given up by the heartbeat: corpus_uid=%s code=%s",
+                        held.token.corpus_uid,
+                        code,
+                    )
+
+    def _beat_until_stopped(self, held: _Held) -> None:
         delay = self.heartbeat_s
         while not held.stop.wait(delay):
             try:
@@ -706,7 +736,20 @@ class WorkerLease:
                 self._mark_lost(held)
                 return
             if not held.has_lock:
-                self._take_lock_late(held)
+                try:
+                    self._take_lock_late(held)
+                except (RagError, sqlite3.Error, OSError) as exc:
+                    # R5-F2: an open or lock error (`EMFILE` under a low open-file limit, STO-235)
+                    # never ends the heartbeat; a lock just taken was freed again; the next
+                    # beat tries again.
+                    code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+                    log.warning(
+                        "os lock try failed, tried again at the next heartbeat:"
+                        " corpus_uid=%s generation=%d code=%s",
+                        held.token.corpus_uid,
+                        held.token.generation,
+                        code,
+                    )
                 if held.lost:
                     return
 
@@ -765,6 +808,15 @@ class WorkerLease:
                 token.holder_id,
                 token.generation,
             )
+        except (RagError, sqlite3.Error, OSError):
+            # R5-F2: the lock try, or a free of the lock just taken, raised. A lock this hold
+            # owns without a committed `holds_os_lock` is freed (once more) before the error
+            # goes to the heartbeat loop, which logs it and tries again at the next beat.
+            with _holds_lock:
+                unconfirmed = held.has_lock and not held.lock_confirmed
+            if unconfirmed:
+                self._free_lock(held)
+            raise
         finally:
             self._mutex.release()
 

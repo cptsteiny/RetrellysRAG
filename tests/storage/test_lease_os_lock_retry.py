@@ -18,6 +18,7 @@ on its own.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import sqlite3
@@ -37,7 +38,7 @@ from retrellysrag.model.timefmt import utc_now
 from retrellysrag.storage import lease as lease_module
 from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, set_lease_verifier
 from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
-from retrellysrag.storage.lease import WorkerLease
+from retrellysrag.storage.lease import AcquireResult, WorkerLease
 from retrellysrag.storage.oslock import lock_for
 from retrellysrag.storage.sqlite import storage_error
 from retrellysrag.storage.worker import JobContext, JobHandler, JobOutcome, WorkerExit, run_worker
@@ -733,14 +734,17 @@ def test_file_write_functions_follow_the_hook_outcome__STO_343(
     assert hook_b.calls == 2 and _both(token_b) == (True, True)
     c.release(token_b)
 
-    # (c) One that raises `LeaseLost` at a step-3 acquire gives the lease up.
-    c.on_os_lock[:] = [StandInCheck(fail_first=1, error=lambda: LeaseLost("fenced"))]
-    with pytest.raises(LeaseLost):
-        c.try_acquire(env.uid)
-    row = env.row()
-    assert row["holder_id"] is None and row["holds_os_lock"] == 0
-    assert lock_for(env.lock_path).held is False
-    assert c._held.get(env.uid) is None
+    # (c) One that raises `LeaseLost` at a step-3 acquire gives the lease up, and the acquire
+    # answers `held_elsewhere`, as a `LeaseLost` of step 6 does (STO-195, R5-F1); the same for
+    # an `on_acquire` hook. `LeaseLost` never leaves `try_acquire`.
+    for hooks in (c.on_os_lock, c.on_acquire):
+        hooks[:] = [StandInCheck(fail_first=1, error=lambda: LeaseLost("fenced"))]
+        assert c.try_acquire(env.uid) == AcquireResult("held_elsewhere", None)
+        row = env.row()
+        assert row["holder_id"] is None and row["holds_os_lock"] == 0
+        assert lock_for(env.lock_path).held is False
+        assert c._held.get(env.uid) is None
+        hooks[:] = []
 
     # (d) A hook run by the runner after a heartbeat-time take, whose fenced write is refused.
     store = env.store()
@@ -995,3 +999,192 @@ def test_before_lock_release_holds_the_lock_until_the_hook_exits__STO_343(
     assert fenced.events == [("enter", False, True), ("exit", False)]
     assert lock_for(env.lock_path).held is False
     assert c.lost(token5) is True
+
+
+# --- fix batch FB-6 (review R5) --------------------------------------------------------------
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(150)
+@pytest.mark.parametrize("hooks", ["on_os_lock", "on_acquire"])
+def test_lease_lost_from_an_acquire_hook_keeps_the_worker_running__STO_195(
+    env: Env, monkeypatch: pytest.MonkeyPatch, hooks: str
+) -> None:
+    """R5-F1: an `on_os_lock` hook at a step-3 acquire (Task 21's `vector_file_checks`) or an
+    `on_acquire` hook meets a successor's fence. The lease is given up and `try_acquire`
+    answers `held_elsewhere`, so `run_worker` keeps running and serves the corpus at a later
+    acquire."""
+    fenced = StandInCheck(fail_first=1, error=lambda: LeaseLost("fenced during the hook"))
+    real_init = WorkerLease.__init__
+
+    def with_hook(self: WorkerLease, *args: object, **kwargs: object) -> None:
+        real_init(self, *args, **kwargs)  # type: ignore[arg-type]
+        getattr(self, hooks).append(fenced)
+
+    monkeypatch.setattr(WorkerLease, "__init__", with_hook)
+    store = env.store()
+    ran: list[str] = []
+
+    def record(ctx: JobContext) -> JobOutcome:
+        ran.append(ctx.job.job_id)
+        return JobOutcome("succeeded", {}, {})
+
+    job = SqliteJobQueue(store, env.cfg).enqueue("record", {}, "free")
+    worker = env.loop({"record": record})
+    wait_for(
+        lambda: bool(ran) or worker.error is not None or not worker.thread.is_alive(),
+        timeout=60,
+        what="the job run, or the worker loop ended",
+    )
+    assert worker.error is None, repr(worker.error)
+    assert worker.thread.is_alive()
+    assert ran == [job.job_id]  # served at the acquire after the one whose hook was fenced
+    assert fenced.calls == 2 and fenced.returned == 1
+    worker.finish()
+    assert worker.result is not None and worker.result.reason == "stopped"
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(150)
+def test_lock_try_error_keeps_the_heartbeat_and_retries__STO_111(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """R5-F2: `worker.lock`'s try at a heartbeat raises `OSError` (`EMFILE` under a low
+    open-file limit). The heartbeat loop logs it at warning and keeps beating; the next beat
+    tries again, and takes the lock once it is free."""
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    a = env.stalled_owner()
+    hook = StandInCheck()
+    c = env.lease(hook)
+    token = env.take_over(c)
+    held = c._held[env.uid]
+    lock = lock_for(env.lock_path)
+    real = lock.try_acquire
+    tries: list[float] = []
+    failing = threading.Event()
+    failing.set()
+
+    def emfile() -> bool:
+        tries.append(time.monotonic())
+        if failing.is_set():
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real()
+
+    monkeypatch.setattr(lock, "try_acquire", emfile)
+    wait_for(lambda: len(tries) >= 3, timeout=20, what="three lock tries, one per heartbeat")
+    assert held.thread is not None and held.thread.is_alive()
+    env.wait_beats(2)  # the heartbeat keeps its interval
+    assert c.lost(token) is False and env.row()["holder_id"] == c.holder_id
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == LOGGER and r.levelno == logging.WARNING and "lock try failed" in r.getMessage()
+    ]
+    assert warnings and env.uid in warnings[0] and "OSError" in warnings[0]
+    assert lock.held is False and _both(token) == (False, False)
+
+    failing.clear()
+    env.late_take(a)  # a later beat takes the lock and records it
+    wait_for(lambda: lease_module.os_lock_checks_due(token), timeout=15, what="the due flag")
+    assert lease_module.run_due_os_lock_hooks(token) is True
+    assert hook.calls == 1 and _both(token) == (True, True)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(150)
+def test_lock_error_after_the_take_frees_the_lock_and_retries__STO_111(
+    env: Env,
+    release_hooks: list[ReleaseHook],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """R5-F2: an `OSError` after the heartbeat took the lock (here the free after a failed flag
+    write fails once) never ends the heartbeat: the lock just taken is freed again through
+    `before_lock_release`, and the next beat takes it and records it."""
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    a = env.stalled_owner()
+    c = env.lease(StandInCheck())
+    token = env.take_over(c)
+    held = c._held[env.uid]
+    real_flag = c._mark_holds_os_lock
+    flags: list[int] = []
+
+    def busy_first(t: LeaseToken) -> int:
+        flags.append(env.row()["holds_os_lock"])
+        if len(flags) == 1:
+            raise make_error("STO_DB_BUSY")
+        return real_flag(t)
+
+    lock = lock_for(env.lock_path)
+    real_release = lock.release
+    releases: list[bool] = []
+
+    def fail_once() -> None:
+        releases.append(lock.held)
+        if len(releases) == 1:
+            raise OSError(errno.EIO, "Input/output error")
+        real_release()
+
+    monkeypatch.setattr(c, "_mark_holds_os_lock", busy_first)
+    monkeypatch.setattr(lock, "release", fail_once)
+    freed = _install(release_hooks, ReleaseHook(env.lock_path))
+    env.late_take(a)
+    assert flags == [0, 0]  # refused once, then written a beat later
+    assert releases == [True, True]  # the failed free, then the free that worked
+    assert freed.events == [
+        ("enter", False, True),
+        ("exit", True),
+        ("enter", False, True),
+        ("exit", False),
+    ]
+    assert held.thread is not None and held.thread.is_alive()
+    assert c.lost(token) is False and env.row()["holder_id"] == c.holder_id
+    failed = [r.getMessage() for r in caplog.records if "lock try failed" in r.getMessage()]
+    assert len(failed) == 1 and env.uid in failed[0]
+    wait_for(lambda: lease_module.os_lock_checks_due(token), timeout=15, what="the due flag")
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+def test_loss_found_just_after_the_flag_write_still_frees_the_lock__STO_195(
+    env: Env, release_hooks: list[ReleaseHook], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R5-F4: the heartbeat took the lock and `holds_os_lock = 1` is confirmed; before it lets
+    the lease's mutex go, a writer thread finds the lease lost (the verifier or the fence
+    handler). That thread cannot take the mutex and so gives nothing up; the heartbeat thread
+    then gives the lease up itself, so an idle holder does not keep `worker.lock`."""
+    a = env.stalled_owner()
+    c = env.lease(StandInCheck())
+    token = env.take_over(c)
+    held = c._held[env.uid]
+    lock = lock_for(env.lock_path)
+    real_info = lease_module.log.info
+    finders: list[threading.Thread] = []
+    inside: list[bool] = []
+
+    def seam(msg: str, *args: object, **kwargs: object) -> None:
+        real_info(msg, *args, **kwargs)  # type: ignore[arg-type]
+        if msg.startswith("os lock taken") and not finders:
+            # Inside the heartbeat's mutex, after the flag write is confirmed.
+            finder = threading.Thread(target=c._mark_lost, args=(held,), name="test-finder")
+            finders.append(finder)
+            finder.start()
+            finder.join(10)
+            inside.append(lock.held)  # the finder could not give the lock up
+
+    monkeypatch.setattr(lease_module.log, "info", seam)
+    freed = _install(release_hooks, ReleaseHook(env.lock_path))
+    a.kill()
+    wait_for(lambda: bool(inside), timeout=15, what="the lock taken at a heartbeat")
+    assert not finders[0].is_alive() and inside == [True]
+    wait_for(lambda: not lock.held, timeout=5, what="worker.lock freed")
+    probe = env.probe()
+    wait_for(probe.took, timeout=15, what="the probe to take the freed lock")
+    assert freed.events == [("enter", False, True), ("exit", False)]
+    assert held.thread is not None
+    held.thread.join(10)
+    assert not held.thread.is_alive()
+    assert c.lost(token) is True and c._held.get(env.uid) is None
+    row = env.row()
+    assert row["holder_id"] is None and row["holds_os_lock"] == 0
+    assert _both(token) == (False, False)

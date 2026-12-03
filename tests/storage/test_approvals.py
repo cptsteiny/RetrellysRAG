@@ -172,6 +172,15 @@ def test_expired_request_cannot_be_approved__STO_032(data_home: Path) -> None:
     assert decide(reg, approval_id, to="denied", by="cli", now=past, ttl_hours=TTL) is False
     assert _row(reg, approval_id) == row
 
+    # At exactly `requested_at + ttl` a request is still pending (OPS-084: expired is "past
+    # its expires_at"), so `decide` agrees with `effective_state` and approves it (R5-F5).
+    boundary_id = _new(reg, tool="boundary")
+    boundary = _row(reg, boundary_id)
+    at_expiry = _at(boundary, ttl)
+    assert effective_state(boundary, now=at_expiry, ttl_hours=TTL) == "pending"
+    assert decide(reg, boundary_id, to="approved", by="cli", now=at_expiry, ttl_hours=TTL)
+    assert _row(reg, boundary_id).state == "approved"
+
     # expire refuses a request not yet past its expiry (the boundary instant included).
     for early in (_at(row, ttl - ms), _at(row, ttl)):
         assert expire(reg, approval_id, now=early, ttl_hours=TTL, by="startup") is False
