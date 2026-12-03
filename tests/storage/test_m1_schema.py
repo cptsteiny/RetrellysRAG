@@ -151,6 +151,12 @@ def _file_digests(directory: Path) -> dict[str, str]:
     }
 
 
+def _except_shm(files: dict[str, object]) -> dict[str, object]:
+    """`files` without the `-shm` entries: a report-only read may create or change the
+    `-shm` index, which holds no data (spec 02 section 14 as clarified at review FB1-F1)."""
+    return {name: value for name, value in files.items() if not name.endswith("-shm")}
+
+
 def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
@@ -1230,8 +1236,10 @@ def test_report_only_read_leaves_older_corpus_unchanged__STO_253(
         with pytest.raises(migrate.MigrationPending) as info:
             SqliteCorpusStore.open(older.record, "read", older.cfg, migrate=False)
         assert (info.value.found, info.value.expected) == (1, 2)
-        # No file created, changed or removed: `-wal` and `-shm` included (R1-F2).
-        assert _file_digests(directory) == files and _listing(directory) == listing
+        # No file but the `-shm` created, changed or removed: `corpus.db` and `-wal`
+        # byte-identical (R1-F2 as settled at FB1-F1).
+        assert _except_shm(_file_digests(directory)) == _except_shm(files)
+        assert _except_shm(_listing(directory)) == _except_shm(listing)
         # A version held only in the `-wal` is the one the probe sees.
         _run_sql(writer, "PRAGMA user_version = 2")
         assert int.from_bytes(older.db.read_bytes()[60:64], "big") == 1
@@ -1285,8 +1293,9 @@ os._exit(0)
 
 def test_report_only_read_after_a_crash_changes_no_file__STO_253(older: Older) -> None:
     """A writer of the older corpus ended without closing (its `-wal` not empty, no process
-    holding the `-shm`). The report-only read creates, changes and removes no file; with the
-    `-shm` gone it still creates none (R1-F2)."""
+    holding the `-shm`). The report-only read leaves `corpus.db` and `-wal` byte-identical and
+    creates or removes no file other than the `-shm`, which it may rebuild; with the `-shm`
+    gone the same holds (R1-F2, as settled at review FB1-F1)."""
     directory = older.db.parent
     result = subprocess.run(
         [sys.executable, "-c", _CRASHED_WRITER, str(older.db)],
@@ -1304,17 +1313,19 @@ def test_report_only_read_after_a_crash_changes_no_file__STO_253(older: Older) -
     with pytest.raises(migrate.MigrationPending) as info:
         SqliteCorpusStore.open(older.record, "read", older.cfg, migrate=False)
     assert (info.value.found, info.value.expected) == (1, 2)
-    assert _file_digests(directory) == files and _listing(directory) == listing
+    assert _except_shm(_file_digests(directory)) == _except_shm(files)
+    assert _except_shm(_listing(directory)) == _except_shm(listing)
+    assert wal.stat().st_size > 0
 
-    # A `-wal` without its `-shm` (a copy that left it out): nothing is created, and the
-    # version comes from the header, so the corpus is reported pending, never current.
+    # A `-wal` without its `-shm` (a copy that left it out): the corpus is reported pending,
+    # never current, and `corpus.db` and `-wal` stay byte-identical.
     shm.unlink()
     files, listing = _file_digests(directory), _listing(directory)
     with pytest.raises(migrate.MigrationPending) as info:
         SqliteCorpusStore.open(older.record, "read", older.cfg, migrate=False)
     assert (info.value.found, info.value.expected) == (1, 2)
-    assert _file_digests(directory) == files and _listing(directory) == listing
-    assert not shm.exists()
+    assert _except_shm(_file_digests(directory)) == _except_shm(files)
+    assert _except_shm(_listing(directory)) == _except_shm(listing)
 
     # An ordinary read then migrates it, the crashed write kept.
     store = SqliteCorpusStore.open(older.record, "read", older.cfg)
@@ -1324,6 +1335,43 @@ def test_report_only_read_after_a_crash_changes_no_file__STO_253(older: Older) -
     finally:
         store.close()
     assert _version(older.db) == 2
+
+
+def test_probe_rereads_the_header_when_the_wal_goes__STO_253(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The `-wal` holds a newer `user_version` than the header when the probe starts; the last
+    writer then closes, which checkpoints the `-wal` into the file and removes it, before the
+    probe's connection opens. The probe reads the header again and reports the version the
+    file now holds, not the one it read before (spec 02 section 14; review FB1-F3)."""
+    db = tmp_path / "corpus.db"
+    seed = sqlite3.connect(db, isolation_level=None)
+    seed.execute(f"PRAGMA application_id = {APPLICATION_ID['corpus']}")
+    seed.execute("PRAGMA user_version = 1")
+    seed.execute("CREATE TABLE t (x)")
+    assert seed.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    seed.close()
+    writer = sqlite3.connect(db, isolation_level=None)
+    writer.execute("PRAGMA wal_autocheckpoint = 0")
+    writer.execute("PRAGMA user_version = 2")
+    wal = Path(f"{db}-wal")
+    assert wal.stat().st_size > 0
+    assert int.from_bytes(db.read_bytes()[60:64], "big") == 1
+    real = migrate.probe_through_wal
+    calls: list[Path] = []
+
+    def checkpointed_first(path: Path, **kwargs: object) -> tuple[int, int] | None:
+        calls.append(path)
+        writer.close()  # the last connection: SQLite checkpoints and removes the `-wal`
+        assert not wal.exists()
+        return real(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(migrate, "probe_through_wal", checkpointed_first)
+    try:
+        assert migrate.probe_version(db) == (APPLICATION_ID["corpus"], 2)
+    finally:
+        writer.close()
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("code", ["STO_DB_BUSY", "STO_DB_CORRUPT"])

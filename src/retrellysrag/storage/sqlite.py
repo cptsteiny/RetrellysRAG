@@ -433,17 +433,23 @@ def probe_through_wal(
     path: Path, *, budget_s: float | OpenBudget = REOPEN_BUDGET_S
 ) -> tuple[int, int] | None:
     """`(application_id, user_version)` of `path` read through its existing `-wal` and `-shm`
-    by a connection that writes nothing: `mode=ro`, `query_only`, and `readonly_shm=1`, so
-    even the `-shm` is neither created nor changed (spec 02 section 14, review R1-F2).
+    by a connection that writes neither the database nor the `-wal`: `mode=ro` and
+    `query_only` (spec 02 section 14). It may change the `-shm`, a transient index SQLite
+    rebuilds that holds no data: it takes a read mark there, and after a crash rebuilds it.
 
-    `None` when the `-wal` or the `-shm` is missing, before or during the open: the version
-    cannot then be read through the `-wal` without creating a `-shm`, and the caller reads the
-    header. The open retries as `connect` does (STO-341); a damaged file is `STO_DB_CORRUPT`,
-    a busy one `STO_DB_BUSY`.
+    It does not use `readonly_shm=1`. SQLite keeps one `-shm` mapping per file per process,
+    and the first connection to open it decides whether it is read-only, so a probe with a
+    read-only `-shm` made every connection opened beside it in this process read-only for its
+    life: a write store's writes failed (review FB1-F1).
+
+    `None` when the `-wal` or the `-shm` is missing, before or during the open, and the caller
+    reads the header: a version older than the `-wal`'s may then be reported (pending), never a
+    newer one. The open retries as `connect` does (STO-341); a damaged file is
+    `STO_DB_CORRUPT`, a busy one `STO_DB_BUSY`.
     """
     path = Path(path)
     wal, shm = Path(f"{path}-wal"), Path(f"{path}-shm")
-    uri = path.resolve().as_uri() + "?mode=ro&readonly_shm=1"
+    uri = path.resolve().as_uri() + "?mode=ro"
 
     def present() -> bool:
         return wal.exists() and shm.exists()
@@ -458,7 +464,8 @@ def probe_through_wal(
             app_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         except sqlite3.Error as exc:
-            # The `-shm` is opened at the first read: a read-only open of a missing one fails.
+            # The `-wal` or `-shm` went away during the open (the last writer closed and
+            # checkpointed): the caller reads the header, which is then current.
             if _base_code(exc) == _SQLITE_CANTOPEN and not present():
                 return None
             err = _translated(exc)

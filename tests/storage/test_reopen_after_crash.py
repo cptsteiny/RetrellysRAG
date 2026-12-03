@@ -12,7 +12,9 @@ from __future__ import annotations
 import errno
 import logging
 import sqlite3
+import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -104,9 +106,12 @@ def _patch_connect(
     return calls
 
 
-def _flaky_settings(error: Callable[[], BaseException], times: int) -> type[sqlite3.Connection]:
-    """A connection class whose `PRAGMA journal_mode = WAL` raises `error()` `times` times
-    (over all its instances); every instance records whether it was closed."""
+def _flaky_settings(
+    error: Callable[[], BaseException], times: int, statement: str = "journal_mode = WAL"
+) -> type[sqlite3.Connection]:
+    """A connection class whose `PRAGMA <statement>` (default `journal_mode = WAL`) raises
+    `error()` `times` times (over all its instances); every instance records whether it was
+    closed."""
 
     class Flaky(sqlite3.Connection):
         remaining = times
@@ -118,7 +123,7 @@ def _flaky_settings(error: Callable[[], BaseException], times: int) -> type[sqli
             Flaky.instances.append(self)
 
         def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:  # type: ignore[override]
-            if "journal_mode = WAL" in sql and Flaky.remaining > 0:
+            if statement in sql and Flaky.remaining > 0:
                 Flaky.remaining -= 1
                 raise error()
             return super().execute(sql, *args)
@@ -415,8 +420,9 @@ def test_read_open_after_a_crash_retries_the_probe__STO_341__STO_253(
     finally:
         writer.close()
     assert len(clock.sleeps) == 1
-    # The first open is the probe: read-only, and read-only on `-shm` too (R1-F2).
-    assert "mode=ro" in calls[0] and "readonly_shm=1" in calls[0]
+    # The first open is the probe: read-only. It does not ask for a read-only `-shm`, which
+    # would make a connection opened beside it in this process read-only too (FB1-F1).
+    assert "mode=ro" in calls[0] and "readonly_shm" not in calls[0]
     assert len(calls) >= 3  # the probe twice, then the read open itself
 
 
@@ -498,6 +504,168 @@ def test_one_write_open_spends_one_budget__STO_341(
     assert (info.value.code, info.value.detail) == ("STO_DB_BUSY", {"reason": "open_failed"})
     assert flaky.instances  # the connect was reached: inspect_database had succeeded
     assert 4.5 <= sum(clock.sleeps) <= sq.REOPEN_BUDGET_S
+
+
+@pytest.mark.parametrize("migrate", [True, False], ids=["ordinary", "report-only"])
+def test_one_read_open_spends_one_budget__STO_341(
+    data_home: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch, migrate: bool
+) -> None:
+    """`open_for_read`: `inspect_database` succeeds after 4.5 s of retries; `connect`'s first
+    settings statement then fails for good. The open gives up within one 5 s budget, not two
+    (review FB1-F3). The corpus has no `-wal`, so the report-only probe reads the header."""
+    registry, cfg = make_registry(data_home)
+    record = registry.create_corpus("alpha")
+    db = record.path / "corpus.db"
+    assert not Path(f"{db}-wal").exists()
+    flaky = _flaky_settings(_io_error, times=10**6, statement="busy_timeout")
+    real = sqlite3.connect
+    started = clock.now
+
+    def fake(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if database != ":memory:":
+            if clock.now - started < 4.5:
+                raise _io_error()
+            kwargs["factory"] = flaky
+        return real(database, *args, **kwargs)
+
+    monkeypatch.setattr(sq.sqlite3, "connect", fake)
+    with pytest.raises(RagError) as info:
+        Migrator("corpus").open_for_read(db, cfg.snapshot(), migrate=migrate)
+    assert (info.value.code, info.value.detail) == ("STO_DB_BUSY", {"reason": "open_failed"})
+    assert flaky.instances  # the connect was reached: inspect_database had succeeded
+    assert 4.5 <= sum(clock.sleeps) <= sq.REOPEN_BUDGET_S
+
+
+def test_report_only_probe_shares_the_read_budget__STO_341__STO_253(
+    data_home: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A report-only read through a `-wal`: the version probe succeeds after 4.5 s of
+    retries, and every later open fails. The probe, `inspect_database` and `connect` spend one
+    5 s budget together, so the open gives up within 5 s, not 9.5 (review FB1-F3)."""
+    record, cfg, writer, _db_path = _corpus_with_wal(data_home)
+    real = sqlite3.connect
+    started = clock.now
+    succeeded: list[str] = []
+
+    def fake(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if database != ":memory:":
+            if clock.now - started < 4.5 or succeeded:
+                raise _io_error()
+            succeeded.append(str(database))
+        return real(database, *args, **kwargs)
+
+    try:
+        monkeypatch.setattr(sq.sqlite3, "connect", fake)
+        with pytest.raises(RagError) as info:
+            SqliteCorpusStore.open(record, "read", cfg, migrate=False)
+    finally:
+        monkeypatch.undo()
+        writer.close()
+    assert (info.value.code, info.value.detail) == ("STO_DB_BUSY", {"reason": "open_failed"})
+    assert len(succeeded) == 1 and "mode=ro" in succeeded[0]  # the one success was the probe
+    assert 4.5 <= sum(clock.sleeps) <= sq.REOPEN_BUDGET_S
+
+
+# --- the probe beside other opens of this process (review FB1-F1) ---------------------------
+
+
+_CRASHED_WRITER = """
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+conn.execute("PRAGMA wal_autocheckpoint = 0")
+conn.execute("INSERT INTO corpus_meta (key, value) VALUES ('crashed', '1')")
+sys.stdout.write("written\\n")
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+def _held_probe() -> tuple[type[sqlite3.Connection], threading.Event, threading.Event]:
+    """A connection class whose `close` says it was reached, then waits for a release."""
+    reached, release = threading.Event(), threading.Event()
+
+    class Held(sqlite3.Connection):
+        def close(self) -> None:
+            reached.set()
+            release.wait(60)
+            super().close()
+
+    return Held, reached, release
+
+
+def test_probe_never_makes_another_open_read_only__STO_253__STO_341(data_home: Path) -> None:
+    """A corpus whose last writer died (its `-wal` not empty) and no connection to it open in
+    this process. A report-only read's version probe is held open while this thread opens the
+    corpus for writing and for reading; then the probe closes, and a second writer opens while
+    that reader is still open. Both writers write (review FB1-F1: a probe with a read-only
+    `-shm` made every connection opened beside it read-only for its life)."""
+    registry, cfg = make_registry(data_home)
+    record = registry.create_corpus("alpha")
+    db = record.path / "corpus.db"
+    result = subprocess.run(
+        [sys.executable, "-c", _CRASHED_WRITER, str(db)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0 and result.stdout.strip() == "written", result.stderr
+    assert Path(f"{db}-wal").stat().st_size > 0
+
+    held, reached, release = _held_probe()
+    real = sqlite3.connect
+    probes: list[str] = []
+
+    def connect(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if kwargs.get("uri") and "mode=ro" in str(database) and not probes:
+            probes.append(str(database))
+            kwargs["factory"] = held
+        return real(database, *args, **kwargs)
+
+    errors: list[BaseException] = []
+
+    def report_only_read() -> None:
+        try:
+            SqliteCorpusStore.open(record, "read", cfg, migrate=False).close()
+        except BaseException as exc:  # reported by the main thread
+            errors.append(exc)
+
+    stores: list[SqliteCorpusStore] = []
+    reader: sqlite3.Connection | None = None
+    thread = threading.Thread(target=report_only_read, daemon=True)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sq.sqlite3, "connect", connect)
+        thread.start()
+        try:
+            assert reached.wait(60), "the probe connection was never opened"
+            first = SqliteCorpusStore.open(record, "write", cfg)
+            stores.append(first)
+            reader = sq.connect(db, "corpus", mode="read", cfg=cfg.snapshot())
+            release.set()
+            thread.join(60)
+            assert not thread.is_alive() and errors == []
+            with first.write(name="beside-the-probe") as txn:
+                txn.execute("INSERT INTO corpus_meta (key, value) VALUES ('first', '1')")
+            # A writer opened after the probe closed, while the reader opened beside it is open.
+            second = SqliteCorpusStore.open(record, "write", cfg)
+            stores.append(second)
+            with second.write(name="after-the-probe") as txn:
+                txn.execute("INSERT INTO corpus_meta (key, value) VALUES ('second', '1')")
+            rows = reader.execute(
+                "SELECT key FROM corpus_meta WHERE key IN ('crashed', 'first', 'second')"
+                " ORDER BY key"
+            ).fetchall()
+            assert rows == [("crashed",), ("first",), ("second",)]
+        finally:
+            release.set()
+            thread.join(60)
+            if reader is not None:
+                reader.close()
+            for store in stores:
+                store.close()
+    assert len(probes) == 1
 
 
 # --- the failed attempt of a running job (STO-341, STO-166) --------------------------------
@@ -717,7 +885,11 @@ def test_open_right_after_killing_a_writer__STO_341(
                 cfg,
                 migrate=mode != "report",
             )
-            assert time.monotonic() - began < 5.0 + 3.0  # STO-341's budget plus a margin
+            # STO-341's budgets plus a margin for slow runners: a write open and a report-only
+            # read spend one budget; an ordinary read spends two, its version probe's and
+            # `open_for_read`'s (FB-1 deviation 4, review FB1-F2).
+            budgets = 2 if mode == "read" else 1
+            assert time.monotonic() - began < budgets * sq.REOPEN_BUDGET_S + 5.0
             if mode == "write":
                 with store.write(name="after-kill") as txn:
                     txn.execute(

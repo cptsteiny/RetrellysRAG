@@ -29,11 +29,13 @@ M1 (P1 Task 4) adds:
 * `open_for_write(wait=False)`, the no-wait migration of the read path (spec 02 section 14):
   a held `migrate.lock` or in-process mutex raises `MigrationLockHeld` at once;
 * `probe_version` and `open_for_read(migrate=False)`, the report-only read: it takes no lock,
-  writes nothing, and raises `MigrationPending` for an older database (RR-1).
+  writes neither the database nor its `-wal` (the `-shm` index may change), and raises
+  `MigrationPending` for an older database (RR-1).
 
 Fix batch FB-1 (reviews R1 and R2): the probe's connection retries as every other open does
-(STO-341) and leaves `-shm` alone (`readonly_shm=1`); `open_for_read` and `open_for_write`
-each spend one STO-341 budget over all their opens (`OpenBudget`).
+(STO-341); `open_for_read` and `open_for_write` each spend one STO-341 budget over all their
+opens (`OpenBudget`). Fix batch FB-5 (review FB1-F1): the probe no longer opens the `-shm`
+read-only, which made other connections of the process read-only.
 """
 
 from __future__ import annotations
@@ -158,11 +160,12 @@ def probe_version(path: Path, *, budget_s: float | OpenBudget = REOPEN_BUDGET_S)
 
     With no `-wal` file, or an empty one, the values are read from the database header
     (`user_version` bytes 60 to 63, `application_id` bytes 68 to 71, big-endian), which is then
-    current. Otherwise a read-only connection (`mode=ro`, `query_only`, `readonly_shm=1`) reads
-    them through the existing `-wal` and `-shm`, creating and changing no file; it retries a
-    disk I/O or sharing error for up to `budget_s` and then raises `STO_DB_BUSY` (STO-341). A
-    `-wal` whose `-shm` is missing cannot be read without creating one, so the header is read
-    instead: a version older than the `-wal`'s may be reported (pending), never a newer one.
+    current. Otherwise a read-only connection (`mode=ro`, `query_only`) reads them through the
+    existing `-wal` and `-shm`, changing neither the database nor the `-wal` (it may change the
+    `-shm`, review FB1-F1); it retries a disk I/O or sharing error for up to `budget_s` and
+    then raises `STO_DB_BUSY` (STO-341). A `-wal` whose `-shm` is missing, or a `-wal` or
+    `-shm` that goes away during the probe, makes it read the header again: a version older
+    than the `-wal`'s may be reported (pending), never a newer one.
     A missing, empty or foreign file is `STO_NOT_OUR_DB` (STO-250). Any other error (busy,
     damaged) is raised with its own code.
     """
