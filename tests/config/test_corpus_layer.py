@@ -588,6 +588,66 @@ def test_corpus_write_checked_on_effective_values__CFG_103__CFG_120(env) -> None
     assert err.value.code == "CFG_VALUE_INVALID"
 
 
+# --- CFG-103, CFG-120: `unset` is checked like `set` (FB2-F1) ---------------------------------
+
+
+def _unset(store, key, **kw):  # type: ignore[no-untyped-def]
+    with store.write(name="settings") as txn:
+        return CorpusSettings(store, registry=REG).unset(txn, key, **kw)
+
+
+def _effective(store, snap):  # type: ignore[no-untyped-def]
+    return snap.with_corpus(_layer_from_store(store, "alpha"))
+
+
+def test_unset_that_would_break_a_pair_is_refused__CFG_103__CFG_120(env) -> None:  # type: ignore[no-untyped-def]
+    """FB2-F1: with stored `high = 100` and `low = 60`, removing `high` drops it to the default
+    10, which every load would then ignore `low` for. The unset is refused and writes nothing."""
+    store, _, _ = env
+    _set(store, "t6.pair.high", "100")
+    plain = user_snapshot()
+    effective = _effective(store, plain)
+    with store.write(name="settings") as txn:
+        CorpusSettings(store, registry=REG).set(txn, "t6.pair.low", "60", effective=effective)
+    before, epoch = _rows(store), store.epoch().epoch
+    with pytest.raises(RagError) as err:
+        _unset(store, "t6.pair.high", effective=_effective(store, plain))
+    assert err.value.code == "CFG_VALUE_INVALID"
+    assert _rows(store) == before and store.epoch().epoch == epoch
+    # Removing `low` can only help the pair, and is allowed.
+    assert _unset(store, "t6.pair.low", effective=_effective(store, plain)) is True
+    assert _unset(store, "t6.pair.high", effective=_effective(store, plain)) is True
+
+
+def test_unset_falls_back_to_the_user_layer_value__CFG_103__CFG_013(env) -> None:  # type: ignore[no-untyped-def]
+    """The layer below is the user layer, not the default: with a user `high = 100`, removing the
+    corpus `high = 200` keeps `low = 50` valid; with a user `high = 3` it breaks it."""
+    store, _, _ = env
+    _plant(store, "t6.pair.high", "200")
+    _plant(store, "t6.pair.low", "50")
+    roomy = user_snapshot("[t6.pair]\nhigh = 100\n")
+    narrow = user_snapshot("[t6.pair]\nhigh = 3\n")
+    with pytest.raises(RagError) as err:
+        _unset(store, "t6.pair.high", effective=_effective(store, narrow))
+    assert err.value.code == "CFG_VALUE_INVALID"
+    assert ("t6.pair.high", "200") in _rows(store)
+    assert _unset(store, "t6.pair.high", effective=_effective(store, roomy)) is True
+    assert _rows(store) == [("t6.pair.low", "50")]
+    assert roomy.with_corpus(_layer_from_store(store, "alpha")).get("t6.pair.low") == 50
+
+
+def test_unset_of_an_unchanged_effective_value_is_allowed__CFG_103__CFG_013(env) -> None:  # type: ignore[no-untyped-def]
+    """A row the load already ignores changes no effective value when removed, so a broken pair
+    can still be cleaned up; so can a row that equals the layer below."""
+    store, _, _ = env
+    _plant(store, "t6.pair.high", "5")
+    _plant(store, "t6.pair.low", "60")  # ignored on load: 60 > 5 (both dropped)
+    snap = user_snapshot()
+    assert _unset(store, "t6.pair.low", effective=_effective(store, snap)) is True
+    assert _unset(store, "t6.pair.high", effective=_effective(store, snap)) is True
+    assert _rows(store) == []
+
+
 # --- CFG-116, CFG-118, D-105: a held key of a type with no order (R3-F3) --------------------
 
 _POLICY = _spec(

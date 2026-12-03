@@ -93,12 +93,20 @@ _BOUNDARY = re.compile(
 _LITERAL_RUN = re.compile(r"[^%_]{3}")
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
-# A malformed FTS5 expression is a primary `SQLITE_ERROR` of the one fixed statement. Its messages
-# vary ("fts5: syntax error", "unterminated string", "no such column: x", "unknown special query",
-# "expected integer", "fts5 expression tree is too large"), so the rule is the code, less the
-# `no such ...` errors of a missing table, module or function (a database problem, not a caller's).
-_NOT_THE_EXPRESSION = "no such "
-_EXPRESSION_COLUMN = "no such column"
+# A malformed FTS5 expression is a primary `SQLITE_ERROR` of the one fixed statement, and only
+# these messages of the FTS5 query parser say so: "fts5: syntax error near ...", "fts5: parser
+# stack overflow", "unterminated string", "no such column: x", "unknown special query: x",
+# "expected integer, got ...", "fts5 expression tree is too large (maximum depth 256)". Any other
+# `SQLITE_ERROR` ("invalid fts5 file format ... run 'rebuild'", "unable to use function MATCH",
+# "no such table") names the state of the index or the statement, so it is a database error.
+_EXPRESSION_MESSAGES = (
+    "fts5: ",
+    "unterminated string",
+    "no such column",
+    "unknown special query",
+    "expected integer",
+    "fts5 expression tree is too large",
+)
 
 
 @dataclass(frozen=True)
@@ -448,9 +456,9 @@ def _filter_sql(filters: KeywordFilters | None) -> tuple[str, tuple[object, ...]
 
 
 def _is_expression_error(exc: sqlite3.OperationalError) -> bool:
-    """A malformed expression is a primary `SQLITE_ERROR` that is not a missing table, module or
-    function; a busy, locked, corrupt or I/O error keeps its own class."""
+    """A malformed expression is a primary `SQLITE_ERROR` with one of the FTS5 parser's
+    messages. Everything else keeps its class: a busy, locked, corrupt or I/O error by its code,
+    and any other `SQLITE_ERROR` (a damaged or newer index, a missing table) by its message."""
     if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR:
         return False
-    message = str(exc)
-    return message.startswith(_EXPRESSION_COLUMN) or not message.startswith(_NOT_THE_EXPRESSION)
+    return str(exc).startswith(_EXPRESSION_MESSAGES)

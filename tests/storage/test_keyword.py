@@ -700,6 +700,64 @@ def test_a_missing_table_is_not_a_value_error__STO_095(store, index) -> None:  #
     assert not isinstance(caught.value, ValueError)
 
 
+def test_a_damaged_fts5_format_row_is_a_database_error_not_a_value_error__STO_095(  # type: ignore[no-untyped-def]
+    data_home, index
+) -> None:
+    """FB4-F1. `invalid fts5 file format ... run 'rebuild'` is a primary `SQLITE_ERROR` about the
+    index's state (a damaged `chunk_fts_config` row, or an SQLite older than the format), not
+    about the expression. Every query meets it, so it is never the caller's `ValueError`."""
+    _, cfg, record, opened = make_env(data_home)
+    _, (seq,) = seed_version(opened, ["alpha"])
+    with write(opened, "index") as txn:
+        index.add(txn, seq, body("alpha"))
+    opened.close()
+    raw = sqlite3.connect(record.path / "corpus.db")
+    raw.execute("UPDATE chunk_fts_config SET v = 99 WHERE k = 'version'")
+    raw.commit()
+    raw.close()
+    reopened = SqliteCorpusStore.open(record, "write", cfg)
+    try:
+        with reopened.read() as txn, pytest.raises(sqlite3.OperationalError) as caught:
+            index.search(txn, "alpha", weights=WEIGHTS, limit=5)
+    finally:
+        reopened.close()
+    assert not isinstance(caught.value, ValueError)
+    assert "invalid fts5 file format" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "invalid fts5 file format (found 99, expected 4 or 5) - run 'rebuild'",
+        "unable to use function MATCH in the requested context",
+        "no such table: main.chunk_fts",
+        "no such module: fts5",
+        "SQL logic error",
+        "something SQLite says in a later release",
+    ],
+)
+def test_sqlite_error_messages_outside_the_parser_allow_list_are_database_errors__STO_095(
+    store, index, message
+) -> None:  # type: ignore[no-untyped-def]
+    """FB4-F1. The expression rule is an allow-list of the FTS5 parser's messages: any other
+    primary `SQLITE_ERROR` message is a database error, and is re-raised as it came."""
+    _, (seq,) = seed_version(store, ["alpha"])
+    with write(store, "index") as txn:
+        index.add(txn, seq, body("alpha"))
+
+    class FailingTxn:
+        def query(self, sql: str, params: object = ()) -> list[tuple]:
+            if "MATCH" in sql:
+                error = sqlite3.OperationalError(message)
+                error.sqlite_errorcode = sqlite3.SQLITE_ERROR
+                raise error
+            with store.read() as txn:
+                return txn.query(sql, params)  # type: ignore[arg-type]
+
+    with pytest.raises(sqlite3.OperationalError):
+        index.search(FailingTxn(), "alpha", weights=WEIGHTS, limit=5)  # type: ignore[arg-type]
+
+
 def test_artifact_filter_needs_support_to_a_passing_chunk__STO_095__STO_108(store, index) -> None:  # type: ignore[no-untyped-def]
     sa, (ca,) = seed_version(store, ["a"], uri="file:a")
     sb, (cb,) = seed_version(store, ["b"], uri="file:b")
