@@ -263,3 +263,66 @@ Sound: the fixed `ValueError` message is raised `from None` and carries no query
 | R4-F1 to F6, F9, F10 | Closed |
 | FB4-F1 a damaged or incompatible FTS5 index reported as a malformed expression | Confirmed (probe). Fix now: batch FB-7 (allow-list of the parser's messages) |
 | FB4-F2 strict parsing plus "malformed reads as missing" | Task 21: a round-trip test of every `keyword_rebuild` row it writes (tell it at dispatch) |
+
+## Re-review of FB-7 (commit 84d888d, 2026-12-02)
+
+Reviewer: `code-reviewer`. Scope: the FB4-F1 half of FB-7 (`_is_expression_error` and `_EXPRESSION_MESSAGES`, `src/retrellysrag/storage/keyword.py:96-110`, `:458-464`; the two tests in `tests/storage/test_keyword.py`). Method: the fix diff and report read against STO-095, STO-288 and the plan's "Error classes at boundaries". Red run repeated: the two test files of 84d888d copied into a scratch worktree at `84d888d~1`: the 5 keyword tests named by the report fail there (the damaged-format probe and the four non-parser messages), and `no such table` and `no such module` pass, as the report says. Mutations of the fixed code in a scratch worktree at 84d888d: each of the six allow-list entries removed in turn, and each time `tests/storage/test_keyword.py` fails (5, 3, 2, 1, 2 and 1 tests). A probe over the real `chunk_fts` DDL (`detail = full`, the `ident` column) ran under `tests/_review_fb7/` (deleted). Worktrees removed.
+
+| Finding | Verdict |
+|---|---|
+| FB4-F1 | Closed. The repeated probe (`UPDATE chunk_fts_config SET v = 99 WHERE k = 'version'`, fresh connection) now gives the raw `sqlite3.OperationalError` `invalid fts5 file format ... run 'rebuild'`, not `ValueError`. The test goes through the real store and index, and fails on the old code. The allow-list is complete for every message a user expression can raise on the bundled SQLite 3.53.1 (below), so R4-F1 does not come back |
+
+### Completeness of the allow-list (probe)
+
+About 60,000 generated expressions (tokens: quotes, parentheses, `AND`/`OR`/`NOT`, `NEAR(...)` with bad and huge counts, `^`, `*`, `+`, `-`, column filters with unknown, empty and unterminated sets, `*reserved*`-style special queries, NUL and astral characters) plus nesting of 300 to 2,000 levels, 5,000-term `OR` chains and a 100,000-term string, run against the DDL of `chunk_fts`. Every primary `SQLITE_ERROR` was one of seven messages, and `_is_expression_error` is true for all of them:
+
+| Message (start) | Source in FTS5 | Allow-list entry |
+|---|---|---|
+| `fts5: syntax error near ...` | parser | `fts5: ` |
+| `fts5: parser stack overflow` | parser (deep nesting) | `fts5: ` |
+| `unterminated string` | tokenizer of the expression | `unterminated string` |
+| `no such column: x` | column filter | `no such column` |
+| `unknown special query: x` | `*...` and special `MATCH` text | `unknown special query` |
+| `expected integer, got "x"` | `NEAR(a b, x)` | `expected integer` |
+| `fts5 expression tree is too large (maximum depth 256)` | deep `NOT` chains | `fts5 expression tree is too large` |
+
+No Python exception other than `OperationalError` came out of any of them. `detail = none` and `detail = column` messages (`fts5: phrase queries are not supported (detail!=full)`) cannot arise on this table, and would start with `fts5: ` anyway. The message texts have been stable across the FTS5 source for years; the bundled SQLite this project needs (3.43 or later, for `contentless_delete`) uses these.
+
+### FB7-R4-1 A schema-level `no such column` is still taken for a malformed expression
+
+| Field | Content |
+|---|---|
+| Class | note |
+| Status | unverified (no way to produce the state on a healthy database; what would settle it: a corpus whose `chunks` or `chunk_placements` table lacks a column the filter names, such as a corpus that skipped a migration) |
+| Requirement | STO-095; "Error classes at boundaries" |
+| Where | `src/retrellysrag/storage/keyword.py:96-103`, `:464` |
+| Scenario | FTS5's own `no such column: x` (a column filter in the expression) and SQLite's statement error `no such column: c.searchable` have the same prefix and the same code, so a statement over a schema that lacks a column reports as `ValueError("the keyword expression is malformed")`. The remedy offered is wrong in the same way FB4-F1 described. The old rule had the same property, and a corpus is migrated before an ordinary read (STO-253), so this needs a damaged or hand-edited schema |
+| Evidence | Reading: the two errors differ only in text after the prefix, and the table name appears there (`no such column: c.x` for a statement column, a bare name for a column filter). A prefix check on `no such column: ` followed by an identifier without a dot would split them, at the cost of one more heuristic |
+| Suggested fix | None needed now. If kept, add the case with `no such column: c.placement` to the parametrized test so the choice is recorded |
+
+### FB7-R4-2 A raw `OperationalError` for a damaged index has no storage class and no hint
+
+| Field | Content |
+|---|---|
+| Class | note (P4 and Task 21, not a defect of this module) |
+| Status | confirmed (reading) |
+| Requirement | STO-288 (`STO_DB_CORRUPT` only for `SQLITE_CORRUPT` and `SQLITE_NOTADB`); STO-283 (`rebuild_keyword_index`); spec 02 error table |
+| Where | `src/retrellysrag/storage/keyword.py:383-386`; `src/retrellysrag/storage/sqlite.py:183-191` (`translate`) |
+| Scenario | `invalid fts5 file format` has code `SQLITE_ERROR`, which `translate` does not map. It is the same treatment as a missing table or a locked database in this module, so the choice is consistent: the error propagates as `sqlite3.OperationalError`, and the store's transaction leaves it alone. The spec has no class for "derived index unusable". So every search of that corpus raises an unclassified error whose text says `run 'rebuild'`, a word that is FTS5's own and not a `retrellys` command. A caller at the API boundary meets an internal error with no `doctor` or `rebuild_keyword_index` hint. The report's choice not to map it to `STO_DB_CORRUPT` is right (STO-288 names two codes, and the index is derived data that a rebuild repairs) |
+| Evidence | The probe in the repeated red run shows the text. Spec 02 line 441 (STO-288) and the error table list no code for it |
+| Suggested fix | Tell P4's keyword leg at dispatch: an `sqlite3.OperationalError` from `search` is not the caller's fault, and it is logged without its message (the text can hold column names, not query text) with a hint to run `doctor` or queue `rebuild_keyword_index` (STO-283). If the owner wants a class, it is a spec change (a new code, or STO-288 extended) and goes through `change-decision`; it is not a fix for this batch |
+
+### Checked and found sound (FB-7, keyword)
+
+- Busy, locked, corrupt, I/O and full-disk errors have codes other than `SQLITE_ERROR`, so `_is_expression_error` is false for them and they keep their class through the store's transaction (STO-288); the locked-database and missing-table tests still pass.
+- The `ValueError` is raised `from None` and carries a fixed message, so no query text reaches a log; the raw error that now escapes for a damaged index carries only SQLite's own text (the format number), not the expression.
+- A missing `sqlite_errorcode` attribute (an exception built by hand, or a very old driver) gives `False`, so the error propagates raw rather than being hidden as a `ValueError`.
+- The parametrized test drives the real `search` through a `FailingTxn` and so tests the mapping, not the message list; the damaged-format test goes through a real store and real FTS5, and fails on the code before the fix.
+- Messages from the filter side (`json_each` of `source_ids`, for example `malformed JSON`) are not parser messages; they now propagate raw, which is right for a caller's bad argument to the filter, and is not an expression error.
+
+### Audit outcome (to be filled by the coordinator)
+
+| Finding | Outcome |
+|---|---|
+| FB7-R4-1 | Accepted: needs a damaged schema; the allow-list is complete for user expressions (about 60,000 probes) |
+| FB7-R4-2 | Agreed. P4 planning: the keyword leg hints `doctor` or `rebuild_keyword_index` on a raw database error |

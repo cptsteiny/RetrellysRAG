@@ -200,3 +200,78 @@ Sound: `set_status`'s refusal is a `ValueError` naming `rewrite`, an input error
 | FB2-F1 `unset` not checked against CFG-103 | Confirmed (probe). Fix now: batch FB-7, before Task 19 |
 | FB2-F2 an empty `Mapping` reads as no view | Accepted as is: callers pass a snapshot, never an empty mapping |
 | FB2-F3 fallback for a held key with no order | Placed in P3: the per-key order replaces the fallback; it fails closed today (D-105) |
+
+## Re-review of FB-7 (commit 84d888d, 2026-12-02)
+
+Reviewer: `code-reviewer`. Scope: the FB2-F1 half of FB-7 (`CorpusSettings.unset`, `src/retrellysrag/storage/settings.py:135-175`; the three tests in `tests/config/test_corpus_layer.py`). Method: the fix diff and report `docs/plans/reports/m1-p1-fb-7.md` read against CFG-013, CFG-103, CFG-120. The test files of 84d888d copied into a scratch worktree at `84d888d~1`: all three unset tests fail there (with `TypeError: unexpected keyword argument 'effective'`, so the red run shows the API gap, as the report says, not the behaviour). Mutations of the fixed code in a second scratch worktree at 84d888d (below). Probes ran under `tests/_review_fb7/` (deleted). Both worktrees removed; `wt-b3` belongs to another agent and was left alone.
+
+| Finding | Verdict |
+|---|---|
+| FB2-F1 | Closed for the contract the report states: `unset` called with a `ConfigSnapshot` that already holds the corpus layer. The reviewer's scenario (rows `high = 100`, `low = 60`; unset `high`) is refused with `CFG_VALUE_INVALID` and writes no row and no epoch. The call as the original probe made it (no `effective`) still returns `True` and leaves the broken pair (FB7-R3-1) |
+
+Mutations of the fixed code, run against the three unset tests: the check body replaced by `pass` (2 fail: refusal, user-layer fallback); `view=None` (2 fail); lower value taken from the registry default only (1 fails: user-layer fallback); the rule-free early return removed (2 fail). The "effective state does not change" skip removed: all 3 pass (FB7-R3-3).
+
+### FB7-R3-1 `unset` fails open whenever `effective` is missing, lacks the corpus rows, or is not a `ConfigSnapshot`
+
+| Field | Content |
+|---|---|
+| Class | should-fix (latent until P6's `corpus_configure` and `config unset` call it; the same requirement and class as FB2-F1) |
+| Status | confirmed (probe) |
+| Requirement | CFG-120 ("Every writer validates a write before it applies it, so an invalid value is never written"); CFG-103; CFG-013 |
+| Where | `src/retrellysrag/storage/settings.py:171-175` (`_check_unset`) |
+| Scenario | Corpus rows `t6.pair.high = 100`, `t6.pair.low = 60`. (a) `unset(txn, "t6.pair.high")` with no `effective`: returns `True`, leaves `[("t6.pair.low", "60")]`, and the next load ignores `low` (`invalid_value`; `low` becomes the default 1). This is the call the FB2-F1 probe made. (b) `effective=user_snapshot()` (a snapshot without the corpus layer, a natural thing to pass because `set` is given the user snapshot in the report's own tests): `True`, same result. (c) With a user layer `high = 3`, corpus `high = 200`, `low = 5`, and `effective` any view that is not a `ConfigSnapshot` (a thin wrapper, a dict-like object): the layer below is taken as the registry default 10, so the unset is allowed, and the corpus ends with `high = 3`, `low = 5` ignored |
+| Evidence | Probes (a), (b) and (c) each printed `True` and the pair left broken; with the snapshot that holds the corpus layer the same unset is refused. The cause is that the check needs two things from the caller and has no way to tell when it lacks them: (1) a view that holds this corpus's rows, and (2) a `ConfigSnapshot` for the user layer. Without (1) `effective.get(key) == lower` is true for any key and the check returns early; without (2) the layer below is wrong. The report discloses (a) and (c) as deviations 1 and 2; (b) is not disclosed. Because `unset` already holds the transaction, it can read the other rows itself |
+| Suggested fix | Make `unset` build the state after removal from the store: take the user-layer snapshot (`effective` must be a snapshot with no corpus layer, or be refused with `TypeError`), rebuild the corpus layer from the stored rows less this key (`corpus_layer(...)`, then `snapshot.with_corpus(...)`), and refuse when that load ignores any row the current load does not. That removes both the skip and the dependence on the caller's view. At minimum, refuse (`TypeError`) an `effective` that is not a `ConfigSnapshot` for a key with rules, and say in the contract that a snapshot without the corpus layer is wrong. Tell P6 at dispatch |
+
+### FB7-R3-2 The layer below is checked as a `corpus` write, so a value the corpus layer may not hold blocks the removal
+
+| Field | Content |
+|---|---|
+| Class | note (no registered key has `layer_values` yet; reachable once one does) |
+| Status | confirmed (probe) |
+| Requirement | CFG-013 (`unset` returns the key to the layer below); CFG-120 |
+| Where | `src/retrellysrag/storage/settings.py:175` (`validate(canonical, lower, "corpus", ...)`) |
+| Scenario | A ruled key whose `layer_values` limits the corpus layer to `(1, 2)`. User layer `a = 9`, corpus row `a = 2`. Removing the row would make the effective value 9, the user's own value. `unset` raises `CFG_VALUE_INVALID` ("one of: 1, 2 (layer corpus)"), so the row cannot be removed. The value `lower` is not a corpus write, so the corpus layer's value restriction and any layer-specific validator should not apply to it |
+| Evidence | Probe with a test-only key `t7.a`: `P5 refused CFG_VALUE_INVALID`, the effective value before the unset was 2 |
+| Suggested fix | Check only the cross-key rules of the key against the overlay (evaluate `spec.rules` on `_Overlay(view, segments, lower)`), not the layer, bounds or validator of a write. The fix of FB7-R3-1 (compare the loads before and after) has the same effect |
+
+### FB7-R3-3 The "effective value unchanged" skip is untested, and redundant for any real snapshot
+
+| Field | Content |
+|---|---|
+| Class | note |
+| Status | confirmed (mutation) |
+| Requirement | testing rule "a test must fail with its requirement broken" |
+| Where | `src/retrellysrag/storage/settings.py:173-174`; `tests/config/test_corpus_layer.py` `test_unset_of_an_unchanged_effective_value_is_allowed__CFG_103__CFG_013` |
+| Scenario | The test's docstring says it pins the skip, but with the two lines removed all three unset tests still pass: the ignored rows (`high = 5`, `low = 60`; effective 10 and 1) validate against the layer below anyway. A load always leaves the effective values satisfying the rules, so for a snapshot that holds the corpus layer an unchanged key validates as it is. The skip does nothing there, and for a view without the corpus rows it adds nothing either (FB7-R3-1 (b) passes with or without it) |
+| Evidence | Mutation: skip replaced by `if False: return`: `3 passed`. Report deviation 3 calls the skip "my addition" |
+| Suggested fix | Either drop the skip, or add a test in which it matters. If FB7-R3-1 is taken, the skip goes with it |
+
+### FB7-R3-4 Removing an ignored row can switch a stale row on
+
+| Field | Content |
+|---|---|
+| Class | note |
+| Status | confirmed (probe) |
+| Requirement | CFG-103, CFG-110 (ignored rows) |
+| Where | `src/retrellysrag/storage/settings.py:173-174` |
+| Scenario | Corpus rows `high = 5`, `low = 60` (both ignored at load); user layer `high = 100`. The effective `high` is 100, the same as the layer below, so the unset of `high` passes. The load afterwards no longer sees a broken pair, and the old `low = 60` row, never in force before, becomes the effective `low` (1 before, 60 after). The pair is valid, so no rule is broken, but one `unset` changed another key's effective value without a word |
+| Evidence | Probe: `P4 before: high 100 low 1`; `after: high 100 low 60` |
+| Suggested fix | None needed for correctness. The P6 writer's notice should list the keys whose effective value changed (spec 12's `config unset` output), which the load comparison of FB7-R3-1 gives for free |
+
+### Checked and found sound (FB-7, unset)
+
+- A row that is absent returns `False` before any check; the check runs before the `DELETE`; a refusal writes nothing and raises no epoch (tested, and read in the code: `_after_change` runs after the delete).
+- The `DELETE` and the epoch stay in the caller's transaction; `_stored` returns the text of the row, so a stored `null` is still a row.
+- An unknown key, a key with no `corpus` layer and a key with no rules can always be removed, so stale rows of retired keys are cleaned up.
+- `ConfigSnapshot.with_corpus(EMPTY)` gives the user layer or the default; it does not mutate the snapshot passed in.
+- Both keys of the test pair carry the rule, so removing either key is checked.
+
+### Audit outcome (to be filled by the coordinator)
+
+| Finding | Outcome |
+|---|---|
+| FB7-R3-1 | Confirmed. Deferred to the end of P1 (fix batch FB-8): `set` and `unset` rebuild the corpus layer from the stored rows inside the transaction, so no caller-supplied view is needed for the cross-key check. No P1 task calls `unset` |
+| FB7-R3-2 | Note. Applies when a key first registers `layer_values` (P3 keys); revisit then |
+| FB7-R3-3 | FB-8: remove the skip or give it a test |
+| FB7-R3-4 | Accepted: no broken pair results |

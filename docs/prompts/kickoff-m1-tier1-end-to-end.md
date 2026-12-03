@@ -318,6 +318,10 @@ rule; it is done apart from Task 1's re-review.
 | FB3-F1: a later migration that rebuilds `embeddings` must recreate `embeddings_live` | Any later migration of `embeddings` |
 | FB3-F2: the embed job raises the `embeddings` epoch when the returned ids or `rejected` are non-empty | P3 embed job |
 | FB4-F2: round-trip test of every `keyword_rebuild` row written | Task 21 (tell it at dispatch) |
+| FB-7 (FB2-F1, FB4-F1) | Fixed, 84d888d; re-review: FB4-F1 closed; FB7-R3-1 (`unset`, like `set`, fails open without a full snapshot) and FB7-R3-3 (untested skip) | End of P1: fix batch FB-8 rebuilds the corpus layer from stored rows in the transaction |
+| FB7-R3-2: `layer_values` blocks removing a row | P3 (first key with `layer_values`) |
+| FB7-R4-2: hint on a raw keyword database error | P4 planning (keyword leg) |
+| FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
 | R5-F6, R5-F8: Task 18's file-write lock must not deadlock when a `before_lock_release` hook runs on a writer thread; `vector_file_checks` tests `os_lock_held` | Task 18 (tell it at dispatch); R8 checks |
 | R5-F7: STO-342 wording (a clean release older than `lapse_s`) | End-of-P1 spec clarification |
 | In flight (2026-12-02): FB-5 (FB1-F1 drop `readonly_shm`, FB1-F2, FB1-F3; report `m1-p1-fb-5.md`), FB-6 (R5-F1 to F5; report `m1-p1-fb-6.md`), Task 22, FB-7 (FB2-F1, FB4-F1; report `m1-p1-fb-7.md`) | After FB-5: short re-review closes R2, then Task 10. After FB-6: Task 18 (brief: R5-F6, R5-F8, R1-F8, Task 8 deviations 2, 8, 9; delete `PENDING_METHODS`). Task 19 after FB-7 (brief: FB-2's `effective` view). R11 after Task 22 |
