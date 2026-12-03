@@ -59,24 +59,6 @@ PROTOCOL_NAMES = (
     "VectorIndex",
 )
 
-# Methods a default does not have yet, with the task that adds them. The defaults test checks
-# every other method of the protocol and that these are still absent, so the task that adds them
-# must also empty its entry, which restores the full `isinstance` check.
-PENDING_METHODS: dict[str, frozenset[str]] = {
-    # M1 P1 Task 18 adds the vector-file methods to `SqliteVectorIndex`.
-    "VectorIndex": frozenset(
-        {
-            "publish",
-            "tombstone",
-            "search_dense",
-            "rebuild",
-            "delete_space",
-            "tombstone_stale",
-            "sweep_leftovers",
-        }
-    ),
-}
-
 
 # --- the default implementations pass every contract suite (MST-040) ---------------------------
 
@@ -249,6 +231,12 @@ class TestVectorIndexDefault(VectorIndexContract):
 
         return factory
 
+    @pytest.fixture
+    def lease_token(self, _env, accepting_verifier: None) -> Token:  # type: ignore[no-untyped-def]
+        # the fence is 0 in a new corpus; this process holds no worker.lock, so `publish`
+        # writes no file and the SQLite rows serve (STO-111, STO-125)
+        return Token(_env[1].corpus_uid, "holder", 0)
+
 
 def test_storage_defaults_satisfy_protocols__MST_040(data_home: Path) -> None:
     registry, cfg, record, store = make_env(data_home)
@@ -265,21 +253,13 @@ def test_storage_defaults_satisfy_protocols__MST_040(data_home: Path) -> None:
             "VectorIndex": SqliteVectorIndex(store, cfg, record.path),
         }
         assert set(defaults) == set(PROTOCOL_NAMES)
-        assert set(PENDING_METHODS) <= set(PROTOCOL_NAMES)
         for name, instance in defaults.items():
             protocol = getattr(storage, name)
             assert getattr(protocols, name) is protocol
             assert not isinstance(object(), protocol), name  # the check is not vacuous
-            pending = PENDING_METHODS.get(name, frozenset())
-            if not pending:
-                assert isinstance(instance, protocol), name
-                continue
-            methods = {method for method, _ in _public_methods(protocol)}
-            assert pending < methods, name
-            for method in sorted(methods - pending):
+            assert isinstance(instance, protocol), name
+            for method, _ in _public_methods(protocol):
                 assert callable(getattr(instance, method, None)), f"{name}.{method}"
-            # a pending method that now exists must leave the list (Task 18 empties it)
-            assert not [m for m in pending if hasattr(instance, m)], name
     finally:
         store.close()
         set_lease_verifier(None)

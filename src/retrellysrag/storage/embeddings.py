@@ -1,5 +1,6 @@
 """Embeddings in SQLite: spaces, vectors, orphans, reuse by index-text hash and coverage (spec 02
-section 7, STO-100 to STO-109; M1 P1 Task 17). Task 18 adds the vector-file methods.
+section 7, STO-100 to STO-109; M1 P1 Task 17), and the vector-file methods, which delegate to
+`storage/vecfile.py` (spec 02 section 8; Task 18).
 
 `SqliteVectorIndex` is the default `VectorIndex`. Every method of this part runs inside a
 transaction its caller opened and passes in; none opens, commits or raises the epoch.
@@ -25,16 +26,31 @@ is orphaned in the same call, because "the chunk gets no row" (STO-100).
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
 
 from retrellysrag.config.service import ConfigService
+from retrellysrag.model.errors import RagError
+from retrellysrag.model.notices import Notice
 from retrellysrag.model.timefmt import utc_now
+from retrellysrag.storage import vecfile
 from retrellysrag.storage.artifacts import INDEX_ID_BASE
-from retrellysrag.storage.corpus import ReadTxn, SqliteCorpusStore, WriteTxn
-from retrellysrag.storage.protocols import Coverage, SpaceRecord, StoredVector, VectorRow
+from retrellysrag.storage.corpus import LeaseToken, ReadTxn, SqliteCorpusStore, WriteTxn
+from retrellysrag.storage.protocols import (
+    Coverage,
+    DeleteSpaceReport,
+    GenerationSweep,
+    RebuildReport,
+    SpaceRecord,
+    StoredVector,
+    VectorRow,
+)
+
+log = logging.getLogger("retrellysrag.storage.embeddings")
 
 __all__ = ["INDEXABLE_ARTIFACT_KINDS", "SqliteVectorIndex"]
 
@@ -123,12 +139,14 @@ def _normalized(vector: bytes, db_dtype: str) -> bytes | None:
 
 
 class SqliteVectorIndex:
-    """The default `VectorIndex`, SQLite part (spec 02 section 7). Task 18 adds the files."""
+    """The default `VectorIndex`: SQLite rows (spec 02 section 7) and vector files (section 8)."""
 
     def __init__(self, store: SqliteCorpusStore, cfg: ConfigService, corpus_dir: Path) -> None:
         self._store = store
         self._cfg = cfg
-        self._corpus_dir = corpus_dir  # `vectors/` lives here (Task 18)
+        self._corpus_dir = corpus_dir  # `vectors/` lives here
+        # `takes_effect` is `restart`: read once; 0 reads as 1 (R1-F8)
+        self._max_open = max(1, int(cfg.snapshot().get("hardware.max_open_vector_files")))  # type: ignore[arg-type]
 
     # --- spaces (STO-101) ------------------------------------------------------------------
 
@@ -374,9 +392,10 @@ class SqliteVectorIndex:
         return ids
 
     def coverage(self, txn: ReadTxn, fingerprint: str) -> Coverage:
-        """What STO-105 reports, in the caller's snapshot. Until Task 18's file exists every
-        non-orphan row is delta (STO-120). `share` is the chunks' share; artifacts are counted
-        apart (STO-108). Reads no `vector`."""
+        """What STO-105 reports, in the caller's snapshot. The file fields come from a usable
+        vector file's counters; without one they are 0 and every non-orphan row is delta
+        (STO-120). `share` is the chunks' share; artifacts are counted apart (STO-108). Reads
+        no `vector`."""
         chunk_has = _HAS_VECTOR_SQL.format(id="c.chunk_seq")
         indexed, with_vector = txn.query(
             f"SELECT count(*), COALESCE(SUM({chunk_has}), 0) FROM chunks AS c WHERE c.indexed = 1",
@@ -394,14 +413,119 @@ class SqliteVectorIndex:
             (fingerprint,),
         )[0]
         indexed, with_vector = int(indexed), int(with_vector)
+        file_rows, file_live, high_water = vecfile.file_counts(
+            txn, self._store.record.corpus_uid, self._vectors_dir, fingerprint, limit=self._max_open
+        )
+        delta = int(live)
+        if file_rows or high_water:
+            delta = int(
+                txn.query(
+                    "SELECT count(*) FROM embeddings WHERE embedding_id > ?"
+                    " AND model_fingerprint = ? AND orphaned_at IS NULL",
+                    (high_water, fingerprint),
+                )[0][0]
+            )
         return Coverage(
             indexed=indexed,
             with_vector=with_vector,
-            file_rows=0,
-            file_live_rows=0,
-            delta_rows=int(live),
+            file_rows=file_rows,
+            file_live_rows=file_live,
+            delta_rows=delta,
             truncated=int(truncated),
             share=float(with_vector / indexed) if indexed else 0.0,
             artifacts_indexed=int(artifacts),
             artifacts_with_vector=int(artifacts_with_vector),
         )
+
+    # --- vector files (spec 02 section 8; Task 18) -----------------------------------------
+
+    @property
+    def _vectors_dir(self) -> Path:
+        return self._corpus_dir / vecfile.VECTORS_DIR
+
+    def _wanting_count(self, txn: ReadTxn, fingerprint: str) -> int:
+        cov = self.coverage(txn, fingerprint)
+        return (cov.indexed - cov.with_vector) + (cov.artifacts_indexed - cov.artifacts_with_vector)
+
+    def _request_rebuild(self, txn: ReadTxn, fingerprint: str) -> None:
+        """A search found the file unusable or the delta large: one `rebuild_vector_file`
+        unless one is pending. The caller's read transaction cannot write, so the enqueue uses
+        a connection of its own. A failure is logged at warning; the search answers anyway."""
+        if vecfile.rebuild_pending(txn, fingerprint):
+            return
+        try:
+            other = SqliteCorpusStore.open(self._store.record, "write", self._cfg)
+            try:
+                vecfile.enqueue_rebuild(other, fingerprint)
+            finally:
+                other.close()
+        except (RagError, sqlite3.Error, OSError) as exc:
+            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+            log.warning(
+                "rebuild request from a search failed, asked again at the next search:"
+                " corpus_uid=%s code=%s",
+                self._store.record.corpus_uid,
+                code,
+            )
+
+    def publish(self, lease: LeaseToken, fingerprint: str) -> None:
+        """Append the committed rows above the file's `high_water` (STO-111)."""
+        vecfile.publish(self._store, lease, fingerprint)
+
+    def tombstone(self, lease: LeaseToken, fingerprint: str, index_ids: Iterable[int]) -> None:
+        """Tombstone file rows after the commit that unindexed them (STO-115)."""
+        vecfile.tombstone(self._store, lease, fingerprint, index_ids)
+
+    def search_dense(
+        self,
+        txn: ReadTxn,
+        fingerprint: str,
+        query: bytes,
+        k: int,
+        allowed: frozenset[int] | None = None,
+        *,
+        notices: list[Notice] | None = None,
+    ) -> list[tuple[int, float]]:
+        """Exact top `k` `(index_id, score)` pairs by cosine (STO-121). A zero or non-finite
+        query raises `ValueError`."""
+        snap = self._cfg.snapshot()
+        return vecfile.search_dense(
+            txn,
+            corpus_uid=self._store.record.corpus_uid,
+            corpus_id=self._store.record.corpus_id,
+            vectors_dir=self._vectors_dir,
+            fingerprint=fingerprint,
+            query=bytes(query),
+            k=int(k),
+            allowed=allowed,
+            notices=notices,
+            block=max(1, int(snap.get("data.vectors.search_block_rows"))),  # type: ignore[arg-type]
+            scan_rows=int(snap.get("data.vectors.sqlite_scan_rows")),  # type: ignore[arg-type]
+            delta_max=int(snap.get("data.vectors.delta_max_rows")),  # type: ignore[arg-type]
+            max_open=self._max_open,
+            request_rebuild=lambda: self._request_rebuild(txn, fingerprint),
+        )
+
+    def rebuild(
+        self, lease: LeaseToken, fingerprint: str, *, compact: bool = False
+    ) -> RebuildReport:
+        """Build the next file generation from SQLite (STO-113, STO-114)."""
+        return vecfile.rebuild(
+            self._store,
+            lease,
+            fingerprint,
+            wanting=lambda txn: self._wanting_count(txn, fingerprint),
+            compact=compact,
+        )
+
+    def delete_space(self, lease: LeaseToken, fingerprint: str) -> DeleteSpaceReport:
+        """Delete a retired space's rows and files (STO-107)."""
+        return vecfile.delete_space(self._store, lease, fingerprint)
+
+    def tombstone_stale(self, lease: LeaseToken, fingerprint: str) -> int:
+        """STO-115 at lease start; delegates to `vecfile.tombstone_stale_ids` (SR-26)."""
+        return vecfile.tombstone_stale_ids(self._store, lease, fingerprint)
+
+    def sweep_leftovers(self, lease: LeaseToken) -> GenerationSweep:
+        """STO-116; delegates to `vecfile.sweep_leftovers` (SR-26)."""
+        return vecfile.sweep_leftovers(self._store, lease)

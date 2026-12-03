@@ -1,14 +1,16 @@
-"""Contract of the `VectorIndex` protocol, SQLite part (STO-100, STO-101, STO-102, STO-103,
-STO-106, STO-109, STO-320). Task 18 adds the search part to the same class.
+"""Contract of the `VectorIndex` protocol (STO-100, STO-101, STO-102, STO-103, STO-106, STO-109,
+STO-111, STO-121, STO-320): the SQLite part (Task 17) and the search part (Task 18).
 
-A binding class provides five fixtures:
+A binding class provides six fixtures:
 
 - `vector_index`: the index under test, configured to store vectors as `db_dtype` (a fixture
   this class defines, parametrized over `float16` and `float32`): the binding depends on it;
 - `writer` and `reader`: factories of context managers yielding the backend's write and read
   transactions (a write commits when its block returns, with whatever epoch raise the backend
   needs);
-- `seed`: `seed(n) -> list[int]`, the index ids of `n` new indexed chunks.
+- `seed`: `seed(n) -> list[int]`, the index ids of `n` new indexed chunks;
+- `lease_token`: a token the backend accepts as the held lease for `publish` (whether the
+  holder also holds `worker.lock` is the backend's business: the search answer is the same).
 
 Whatever `db_dtype` a backend stores, every vector it hands back (`get_vectors`,
 `StoredVector.vector`) is little-endian float32 bytes of `dim` values (STO-106, STO-320; R1-F3).
@@ -78,7 +80,86 @@ def _builtin_only(value: object, where: str) -> None:
             _builtin_only(item, f"{where}[{n}]")
 
 
-class VectorIndexContract:
+class VectorIndexSearchContract:
+    """The search part (Task 18), mixed into `VectorIndexContract` below."""
+
+    def _corpus(self, writer, vector_index, seed) -> dict[int, list[float]]:  # type: ignore[no-untyped-def]
+        with writer() as txn:
+            vector_index.ensure_space(txn, FP, DIM, '{"model": "contract"}')
+        ids = seed(6)
+        values = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.9, 0.1, 0.0, 0.0],
+            [0.5, 0.5, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+        ]
+        vectors = {i: unit(v) for i, v in zip(ids, values, strict=True)}
+        with writer() as txn:
+            vector_index.add(txn, FP, [row(i, v) for i, v in vectors.items()])
+        return vectors
+
+    @staticmethod
+    def _brute(vectors: dict[int, list[float]], q: list[float], k: int, allowed=None):  # type: ignore[no-untyped-def]
+        qn = unit(q)
+        scored = [
+            (i, sum(a * b for a, b in zip(v, qn, strict=True)))
+            for i, v in vectors.items()
+            if allowed is None or i in allowed
+        ]
+        return sorted(scored, key=lambda p: -p[1])[:k]
+
+    def _check(self, got, want) -> None:  # type: ignore[no-untyped-def]
+        assert [i for i, _ in got] == [i for i, _ in want]
+        assert all(abs(a - b) <= TOLERANCE for (_, a), (_, b) in zip(got, want, strict=True))
+        for index_id, score in got:
+            assert type(index_id) is int and type(score) is float
+
+    def test_contract_search_exact__STO_121(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        vectors = self._corpus(writer, vector_index, seed)
+        q = [1.0, 0.2, 0.1, 0.0]
+        for k in (1, 3, 6, 10):
+            with reader() as txn:
+                got = vector_index.search_dense(txn, FP, pack(unit(q)), k)
+            self._check(got, self._brute(vectors, q, k))
+        with pytest.raises(ValueError):
+            with reader() as txn:
+                vector_index.search_dense(txn, FP, pack([0.0, 0.0, 0.0, 0.0]), 3)
+
+    def test_contract_search_allowed__STO_121(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        vectors = self._corpus(writer, vector_index, seed)
+        ids = list(vectors)
+        allowed = frozenset([ids[2], ids[4], ids[5]])
+        q = [1.0, 0.0, 0.0, 0.0]
+        with reader() as txn:
+            got = vector_index.search_dense(txn, FP, pack(q), 2, allowed)
+        self._check(got, self._brute(vectors, q, 2, allowed))
+        with reader() as txn:
+            assert vector_index.search_dense(txn, FP, pack(q), 5, frozenset()) == []
+
+    def test_contract_publish_then_search__STO_111(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype, lease_token
+    ) -> None:
+        vectors = self._corpus(writer, vector_index, seed)
+        vector_index.publish(lease_token, FP)
+        (extra,) = seed(1)
+        vectors[extra] = unit([0.0, 0.0, 0.0, 1.0])
+        with writer() as txn:
+            vector_index.add(txn, FP, [row(extra, vectors[extra])])
+        vector_index.publish(lease_token, FP)
+        q = [0.1, 0.0, 0.2, 1.0]
+        with reader() as txn:
+            got = vector_index.search_dense(txn, FP, pack(unit(q)), 3)
+        self._check(got, self._brute(vectors, q, 3))
+        assert got[0][0] == extra
+
+
+class VectorIndexContract(VectorIndexSearchContract):
     @pytest.fixture(params=["float16", "float32"])
     def db_dtype(self, request: pytest.FixtureRequest) -> str:
         return str(request.param)

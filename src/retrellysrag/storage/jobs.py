@@ -52,14 +52,31 @@ __all__ = [
     "JobState",
     "LeaseLost",
     "LeaseToken",
+    "PRIORITY_BACKGROUND",
+    "PRIORITY_NORMAL",
     "SlotProbe",
     "SqliteJobQueue",
     "peak_memory_bytes",
+    "row_estimate",
 ]
 
 CostClass = Literal["free", "cpu-heavy", "paid", "delegated"]
 JobState = Literal["queued", "running", "paused", "succeeded", "failed", "cancelled"]
 FinalState = Literal["succeeded", "failed", "cancelled", "paused"]
+
+PRIORITY_NORMAL = 0
+"""The default job priority (spec 02 section 12)."""
+PRIORITY_BACKGROUND = -10
+"""Maintenance work a person did not ask for, such as `rebuild_vector_file` (TIR-028)."""
+
+
+def row_estimate(rows: int, batch_rows: int) -> dict:
+    """The estimate of a job that reads `rows` rows in batches of `batch_rows` (TIR-028): one
+    item per batch. A batch size below 1 counts as 1 (the configuration accepts 0, R1-F8)."""
+    rows = max(0, int(rows))
+    batch = max(1, int(batch_rows))
+    return {"items": -(-rows // batch), "rows": rows, "basis": "row_count"}
+
 
 _FINAL_STATES = ("succeeded", "failed", "cancelled")
 USER_PAUSE_REASON = "deferred"  # the reason a pause request records (OPS-015, STO-164)
