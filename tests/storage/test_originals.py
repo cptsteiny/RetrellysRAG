@@ -219,17 +219,25 @@ def test_file_before_reference__STO_061(env, monkeypatch) -> None:  # type: igno
         ]
         assert txn.query("SELECT original_state FROM source_versions") == [("stored",)]
 
-    # A purge deletes the file while the row still exists, and the row after.
+    # A purge moves the file aside while the row still exists, commits the rows, then deletes
+    # the moved file (STO-061, STO-143).
     seen: dict[str, object] = {}
+    real_move = originals_module.replace_with_retry
     real_unlink = originals_module._unlink
+
+    def moving(src: Path, dst: Path) -> None:
+        seen["row_when_moving"] = _count(store, "originals")
+        real_move(src, dst)
 
     def watching(path: Path) -> None:
         seen["row_when_deleting"] = _count(store, "originals")
         real_unlink(path)
 
+    monkeypatch.setattr(originals_module, "replace_with_retry", moving)
     monkeypatch.setattr(originals_module, "_unlink", watching)
     originals.purge([ABC], lease=Token())
-    assert seen["row_when_deleting"] == 1 and _count(store, "originals") == 0
+    assert seen["row_when_moving"] == 1 and seen["row_when_deleting"] == 0
+    assert _count(store, "originals") == 0
     assert not (record.path / "originals" / "ba" / ABC).exists()
 
 
@@ -259,10 +267,12 @@ def test_crash_between_file_and_row_in_purge_leaves_a_row_to_finish__STO_061(  #
         patch.setattr(store, "write", crash)
         with pytest.raises(RuntimeError):
             originals.purge([ABC], lease=Token())
-    assert not originals.exists(ABC) and _count(store, "originals") == 1
-    # Running the purge again finishes the work: the file is already gone.
+    # M1 (STO-143 step 5): the moved object went back; the row stays.
+    assert originals.exists(ABC) and _count(store, "originals") == 1
+    assert not [p for p in (record.path / "tmp").iterdir() if p.name.startswith("purge-")]
+    # Running the purge again finishes the work.
     report = originals.purge([ABC], lease=Token())
-    assert report.purged == (ABC,) and report.failed == () and report.bytes_freed == 0
+    assert report.purged == (ABC,) and report.failed == () and report.bytes_freed == 3
     assert _count(store, "originals") == 0
     with store.read() as txn:
         assert txn.query("SELECT original_state FROM source_versions") == [("purged",)]
@@ -319,15 +329,15 @@ def test_purge_originals__STO_143(env, monkeypatch) -> None:  # type: ignore[no-
     epoch_before = store.epoch().epoch
 
     stuck_path = record.path / stuck.storage_ref
-    real_unlink = originals_module._unlink
+    real_replace = os.replace
 
-    def failing(path: Path) -> None:
-        if path == stuck_path:
+    def failing(src, dst):  # type: ignore[no-untyped-def]
+        if Path(src) == stuck_path:
             raise PermissionError("sharing violation")
-        real_unlink(path)
+        real_replace(src, dst)
 
-    monkeypatch.setattr(originals_module, "_unlink", failing)
-    monkeypatch.setattr(originals_module, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(os, "replace", failing)
+    monkeypatch.setattr(durable, "_sleep", lambda seconds: None)
     hashes = [shared.content_sha256, solo.content_sha256, stuck.content_sha256, "9" * 64]
     report = originals.purge(hashes, lease=Token())
 
@@ -386,23 +396,23 @@ def test_purge_checks_the_fence_before_deleting_files__STO_143__STO_197(env) -> 
 
 
 def test_purge_rows_are_fenced__STO_143__STO_197(env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    """A successor that raises the fence between the deletes and the row transaction: the rows
-    stay (the file is gone; `check_corpus` reports it and the successor's purge finishes it)."""
+    """A successor that raises the fence between the move aside and the row transaction: the
+    rows stay and the object goes back to its path (M1, STO-143 step 5)."""
     store, originals, record = env
     _stored_version(store, originals, record, b"abc", "file:a")
     successor = SqliteCorpusStore.open(record, "write", store._cfg)
-    real_unlink = originals_module._unlink
+    real_move = originals_module.replace_with_retry
 
-    def unlink_then_lose(path: Path) -> None:
-        real_unlink(path)
+    def move_then_lose(src: Path, dst: Path) -> None:
+        real_move(src, dst)
         _set_fence(successor, Token.generation + 1)
 
-    monkeypatch.setattr(originals_module, "_unlink", unlink_then_lose)
+    monkeypatch.setattr(originals_module, "replace_with_retry", move_then_lose)
     try:
         epoch = store.epoch().epoch
         with pytest.raises(LeaseLost):
             originals.purge([ABC], lease=Token())
-        assert not originals.exists(ABC)
+        assert originals.exists(ABC)
         assert _count(store, "originals") == 1
         with store.read() as txn:
             assert txn.query("SELECT original_state FROM source_versions") == [("stored",)]

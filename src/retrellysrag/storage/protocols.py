@@ -55,6 +55,7 @@ __all__ = [
     "KeywordTable",
     "Maintenance",
     "Migrator",
+    "MovedObject",
     "OriginalsStore",
     "RebuildReport",
     "Registry",
@@ -133,10 +134,22 @@ class CorpusStore(Protocol):
     def set_epoch_above(self, txn: WriteTxn, old_epoch: int) -> int: ...
 
 
+@dataclass(frozen=True)
+class MovedObject:
+    """An object a purge moved aside and has not finished with (`tmp/purge-*`, STO-143,
+    SR-26): its content hash (from the file name), its size, and its age in seconds (now minus
+    the file's modification time, which the move set; RR-15)."""
+
+    content_sha256: str
+    size: int
+    age_s: float
+
+
 @runtime_checkable
 class OriginalsStore(Protocol):
-    """Content-addressed originals (STO-140 to STO-143). `purge` is a content write and needs
-    the held worker lease."""
+    """Content-addressed originals (STO-140 to STO-143). `purge`, `release` and
+    `recover_moved` are content writes of the holder and need the held worker lease; they
+    share a per-corpus purge mutex in the process (SR-17). `moved_pending` needs nothing."""
 
     def put(self, stream: BinaryIO) -> PutResult: ...
 
@@ -155,6 +168,14 @@ class OriginalsStore(Protocol):
     def purge(
         self, content_hashes: Iterable[str], *, lease: StoreLeaseToken | None = None
     ) -> PurgeReport: ...
+
+    def release(
+        self, source_version_ids: Iterable[str], *, lease: StoreLeaseToken
+    ) -> PurgeReport: ...
+
+    def recover_moved(self, lease: StoreLeaseToken) -> int: ...
+
+    def moved_pending(self) -> list[MovedObject]: ...
 
 
 @runtime_checkable

@@ -322,6 +322,8 @@ STORAGE_RESULT_TYPES = frozenset(
         "RebuildReport",
         "DeleteSpaceReport",
         "GenerationSweep",
+        # M1 P1 Task 22: the moved-object listing of `OriginalsStore.moved_pending` (SR-26).
+        "MovedObject",
     }
 )
 TRANSACTION_HANDLES = frozenset({"ReadTxn", "WriteTxn"})
