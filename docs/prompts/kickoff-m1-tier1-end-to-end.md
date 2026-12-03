@@ -313,7 +313,11 @@ rule; it is done apart from Task 1's re-review.
 | Task 8 deviation 1: `LeaseLost` from an `on_os_lock` or `on_acquire` hook at a step-3 acquire propagates; M0's worker loop catches only `RagError` | Task 21 (worker hook registration; tell it at dispatch); R5 to judge |
 | Task 8 deviations 2, 8, 9: Task 18 tests `os_lock_held` (plus STO-198's renewal check) for its own writes and never calls `release()` while holding its file-write lock | Task 18 (tell it at dispatch) |
 | FB-3 points: spec 02 section 5 lists the index `embeddings_live`; TIR-063 narrowed (a chunk whose new vector is refused is not dense-findable until re-embedded) | End-of-P1 spec clarification |
-| FB-2 (R3-F1 to F3, F7) | Fixed, fffed32; short re-review with FB-3 (83aa997) and FB-4 (04ac51f) running. Task 18 waits for it and FB-6; Task 19 waits for it |
+| FB-2 (R3-F1 to F3, F7), FB-3, FB-4 | Fixed, fffed32, 83aa997, 04ac51f; re-review (2026-12-02) closed all 19 findings, R6 closed. Two should-fix: FB2-F1 (`unset` skips CFG-103) and FB4-F1 (damaged FTS5 index reported as a malformed expression), fix batch FB-7 running; Task 19 waits for it |
+| FB2-F3: fallback for a held key with no order can be stricter than both layers | P3 (per-key order) |
+| FB3-F1: a later migration that rebuilds `embeddings` must recreate `embeddings_live` | Any later migration of `embeddings` |
+| FB3-F2: the embed job raises the `embeddings` epoch when the returned ids or `rejected` are non-empty | P3 embed job |
+| FB4-F2: round-trip test of every `keyword_rebuild` row written | Task 21 (tell it at dispatch) |
 | R5-F6, R5-F8: Task 18's file-write lock must not deadlock when a `before_lock_release` hook runs on a writer thread; `vector_file_checks` tests `os_lock_held` | Task 18 (tell it at dispatch); R8 checks |
 | R5-F7: STO-342 wording (a clean release older than `lapse_s`) | End-of-P1 spec clarification |
-| In flight (2026-12-01): FB-5 (FB1-F1 drop `readonly_shm`, FB1-F2, FB1-F3; report `m1-p1-fb-5.md`), FB-6 (R5-F1 to F5; report `m1-p1-fb-6.md`), Task 22, re-review of FB-2/3/4 | After FB-5: short re-review closes R2, then Task 10. After FB-6 and the re-review: Task 18 (brief: R5-F6, R5-F8, R1-F8, Task 8 deviations 2, 8, 9; delete `PENDING_METHODS`). Then Task 19 (brief: FB-2's `effective` view), R11 after Task 22 |
+| In flight (2026-12-02): FB-5 (FB1-F1 drop `readonly_shm`, FB1-F2, FB1-F3; report `m1-p1-fb-5.md`), FB-6 (R5-F1 to F5; report `m1-p1-fb-6.md`), Task 22, FB-7 (FB2-F1, FB4-F1; report `m1-p1-fb-7.md`) | After FB-5: short re-review closes R2, then Task 10. After FB-6: Task 18 (brief: R5-F6, R5-F8, R1-F8, Task 8 deviations 2, 8, 9; delete `PENDING_METHODS`). Task 19 after FB-7 (brief: FB-2's `effective` view). R11 after Task 22 |

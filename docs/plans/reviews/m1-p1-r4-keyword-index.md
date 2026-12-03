@@ -214,3 +214,52 @@ Result: **0 must-fix, 6 should-fix, 5 notes.** No finding changes a decision.
 | R4-F9 | Confirmed. Fix now in FB-4: strict parsing |
 | R4-F10 | Agreed. Fix now in FB-4 |
 | R4-F11 | The spec's reading (STO-092) is accepted; the plan sentence is loose wording, no change |
+
+## Re-review of FB-4 (commit 04ac51f, 2026-12-02)
+
+Reviewer: `code-reviewer`. Method: the fix diff and report `docs/plans/reports/m1-p1-fb-4.md` read against STO-092 to STO-097, STO-255, STO-283 and the audit's class for R4-F4. Red run repeated: the two test files of 04ac51f copied into a scratch worktree at `04ac51f^`: `16 failed, 145 passed`, the same 16 as the report. Mutations of the fixed code, each caught: `_is_expression_error` always true (caught by the locked-database test); the `no such ...` exclusion removed (caught by the missing-table test); the malformed-row warning removed. The report's mutations M1 to M11 cover R4-F2, F3, F5, F6 and F10, whose tests pass on the old code because only tests were missing. A probe ran under `tests/_review_fb/` (deleted). Worktrees removed.
+
+| Finding | Verdict |
+|---|---|
+| R4-F1 | Resolved for the two expressions named, and the message carries no query text. The new rule also catches errors that are not about the expression: FB4-F1 |
+| R4-F2 | Resolved (tests). Per-column `ident` from all four columns, with no cross-column join. The report's M1 and M2 mutations fail the new test |
+| R4-F3 | Resolved (tests). The `context` and `member` links, and support from an unsearchable version, are tested, and M3 and M4 fail the test |
+| R4-F4 | Resolved as the audit decided: a malformed row reads as missing, with one warning that holds no row text. For what it means for Task 21, see FB4-F2 |
+| R4-F5 | Resolved. The contract covers the refusal, a malformed expression, the pending notice and a non-empty `trigram_search`. The fixtures live in the contract class (deviation 1), which is acceptable: a second backend overrides them |
+| R4-F6 | Resolved (tests). A `remove` after the chunk row is gone raises and changes nothing. FTS5 `integrity-check` with `rank = 1` now follows the removes, and M5 to M7 fail the tests |
+| R4-F9 | Resolved. Only JSON booleans parse. For the direction this now fails in, see FB4-F2 |
+| R4-F10 | Resolved. The plan test now asserts the `f` rowid lookup (M8) |
+
+### FB4-F1 The `SQLITE_ERROR` rule reports a damaged or incompatible FTS5 index as a malformed expression
+
+| Field | Content |
+|---|---|
+| Class | should-fix (an error mapped to the wrong class, M0's most common defect) |
+| Status | confirmed (probe) |
+| Requirement | Plan Task 16 ("A malformed FTS5 expression raises `ValueError`"); Global Constraints "Error classes at boundaries"; STO-288 (a damaged database is `STO_DB_CORRUPT`, with a `doctor` path) |
+| Where | `src/retrellysrag/storage/keyword.py:450-456` (`_is_expression_error`), `:96-101` |
+| Scenario | FTS5 reports a `%_config` version it does not know as primary `SQLITE_ERROR`: "invalid fts5 file format (found N, expected 4 or 5) - run 'rebuild'". This happens when the row is damaged, or when an SQLite that predates the file format the index was written with opens the corpus (contentless-delete tables use format 5, which needs SQLite 3.43 or later). Every `search` then raises `ValueError("the keyword expression is malformed")`. Spec 04's keyword leg treats that as the caller's own bug, for every query, instead of a database that needs `rebuild`. Before FB-4, the prefix list let it through as a database error. Other module-level `SQLITE_ERROR` messages that do not start with `no such ` (for example `unable to use function MATCH in the requested context` after a schema change) are reclassified in the same way |
+| Evidence | Probe: after `UPDATE chunk_fts_config SET v = 99 WHERE k = 'version'`, a fresh connection gives a raw `OperationalError: invalid fts5 file format (found 99, expected 4 or 5) - run 'rebuild'`, with `sqlite_errorcode` 1. `SqliteKeywordIndex.search` raised `ValueError - the keyword expression is malformed`. The report's deviation 2 assumes that a statement bug "would show in the first test run". That holds for a statement bug, but not for errors from the state of the index |
+| Suggested fix | Keep the code rule, but exclude every message that names the index's state or the statement: `invalid fts5 file format`, `unable to use function`, and any `no such ` other than `no such column`. Better still, invert it: an allow-list of the parser's messages (`fts5: `, `unterminated string`, `no such column`, `unknown special query`, `expected integer`, `fts5 expression tree is too large`, `parser stack overflow`). Add the probe (a tampered `version` row on a fresh connection) as a test that expects a database error |
+
+### FB4-F2 Strict parsing plus "malformed reads as missing" fails quietly if a writer drifts
+
+| Field | Content |
+|---|---|
+| Class | note (for Task 21's dispatch) |
+| Status | confirmed (reading) |
+| Requirement | STO-283, STO-097, RR-3 |
+| Where | `src/retrellysrag/storage/keyword.py:151-201`, `:262-264`, `:285-286` |
+| Scenario | (a) If Task 21's writer stores a field that `rebuild_state` now refuses (`1` instead of `true`, a string bound), every unit reads `None`, starts over and rewrites the same row. The rebuild never finishes, and the only sign is a warning on every `add` and `remove`. (b) A `keyword_options` row that `recorded_options` now refuses (`{"trigram": 1}`) gives `NEW_CORPUS_OPTIONS` (`trigram=False`). On a corpus with trigram rows, live `remove` then skips the trigram `delete`, which leaves the external-content index wrong until a rebuild (R4-F6). Before FB-4, `1` read as true. The only writers are the migration and Task 21, both of which write JSON booleans |
+| Evidence | `_boolean` raises for any non-`bool` value; `rebuild_state` returns `None` with a warning; `add` and `remove` use `recorded_options(txn) or NEW_CORPUS_OPTIONS` |
+| Suggested fix | In Task 21, add a round-trip test: every row the unit writes is read back by `rebuild_state` and `recorded_options` as the same values. Consider logging the malformed-row warning once per process, not once per call |
+
+Sound: the fixed `ValueError` message is raised `from None` and carries no query text. Busy, locked, corrupt and I/O errors keep their class, because their extended codes are not `SQLITE_ERROR`. A missing table is still a database error. The warning names only the row key.
+
+## Audit of the FB-4 re-review (coordinator, 2026-12-02)
+
+| Finding | Outcome |
+|---|---|
+| R4-F1 to F6, F9, F10 | Closed |
+| FB4-F1 a damaged or incompatible FTS5 index reported as a malformed expression | Confirmed (probe). Fix now: batch FB-7 (allow-list of the parser's messages) |
+| FB4-F2 strict parsing plus "malformed reads as missing" | Task 21: a round-trip test of every `keyword_rebuild` row it writes (tell it at dispatch) |

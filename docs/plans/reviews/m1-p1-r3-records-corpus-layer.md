@@ -142,3 +142,61 @@ spec or plan point for the coordinator).
 | R3-F5 | Unverified; belongs to P3 (tier and switch keys). Placed in the kickoff for P3's planning: a derived change of `index.lexical` must also discard a keyword rebuild |
 | R3-F6 | Agreed. CFG-122 and CFG-251 wording in the end-of-phase spec clarification |
 | R3-F7 | Confirmed against DAT-071 ("For a file touched without a content change: `source_mtime_ns`"). Fix now in FB-2 |
+
+## Re-review of FB-2 (commit fffed32, 2026-12-02)
+
+Reviewer: `code-reviewer`. Method: the fix diff and report `docs/plans/reports/m1-p1-fb-2.md` read against DAT-071, DAT-164, DAT-165, CFG-103, CFG-116, CFG-118, CFG-120 and D-105. Red run repeated: the three test files of fffed32 copied into a scratch worktree at `fffed32^` and run with that worktree's `src`: `4 failed, 55 passed`, exactly the four new or changed tests. Mutations of the fixed code in a second scratch worktree, each caught by the new tests: `check_corpus_write` passing `view=None`; `CorpusSettings.set` dropping `effective`; `_stricter` returning the kept value, or the corpus value, where it now returns the held value; a second tombstone overwriting the first. Probes ran under `tests/_review_fb/` (deleted). Worktrees removed.
+
+| Finding | Verdict |
+|---|---|
+| R3-F1 | Resolved. `set_status` reads the row first (unknown id still `LookupError`), refuses `stale` and `valid` on a tombstoned row, and makes a second `tombstoned` a no-op. The test fails on the old code and under the overwrite mutation |
+| R3-F2 | Resolved for `set`. `effective` reaches `KeyRegistry.validate(view=...)`, which overlays the written value (`_Overlay`), so the check runs on the values the write would produce (CFG-103). Both directions and the corpus's own rows are tested, and each of the two mutations is caught. The residual gap for `unset` is FB2-F1 below |
+| R3-F3 | Resolved (fails closed). A held key of a type other than `bool` never loosens to the kept value. The point about how strict it is goes in FB2-F3 |
+| R3-F7 | Resolved. `reprocess` no longer allows `source_mtime_ns`. The changed test fails on the old code |
+
+### FB2-F1 `unset` of a corpus row is not checked against CFG-103, so it leaves a stored row every load ignores
+
+| Field | Content |
+|---|---|
+| Class | should-fix (latent until P6's `corpus_configure` and `config unset` write corpus rows; the same requirement as R3-F2) |
+| Status | confirmed (probe) |
+| Requirement | CFG-120 ("Every writer validates a write before it applies it, so an invalid value is never written"); CFG-103 (a write that would break a cross-key rule is refused); CFG-013 (`unset` returns the key to the layer below) |
+| Where | `src/retrellysrag/storage/settings.py:133-144` (`unset` checks only fixed and assignment keys, and takes no `effective`) |
+| Scenario | Corpus rows `t6.pair.high = 100` and `t6.pair.low = 60` (no user value). `unset(t6.pair.high)` succeeds, so the effective `high` drops to the default 10. The stored `low = 60` now breaks the rule: each load ignores it (`CFG_KEY_IGNORED`, `invalid_value`) and `low` silently becomes the default 1. The real pair is `ingest.chunk.overlap_tokens` against `target_tokens` once P3 registers them with the corpus layer |
+| Evidence | Probe: `unset` returned `True`, leaving the rows `[('t6.pair.low', '60')]`. After that, `with_corpus` gives `low = 1` from source `default`, with `IgnoredKey('t6.pair.low', 'corpus', 'invalid_value')` |
+| Suggested fix | Give `unset` the same `effective` keyword. Check every rule of the unset key on the view with that key's value replaced by the value of the layer below, and refuse with `CFG_VALUE_INVALID` as `set` does. Add the probe as a test |
+
+### FB2-F2 An empty `Mapping` passed as `effective` silently becomes the defaults
+
+| Field | Content |
+|---|---|
+| Class | note |
+| Status | confirmed (probe) |
+| Requirement | CFG-103; report deviation 2 ("so does a plain `Mapping`") |
+| Where | `src/retrellysrag/config/registry.py:385`, `:391` (`view or _DefaultsView(self)`) |
+| Scenario | A caller passes `effective={}`. The view is falsy, so the defaults stand in. A `Mapping` that leaves out the paired key yields `None` for it, and the rule passes |
+| Evidence | Probe: `effective={}` refused `low = 50` against the default `high = 10`. `effective={"x": 1}` accepted it. A `ConfigSnapshot` defines no `__len__` or `__bool__`, so a snapshot is never affected |
+| Suggested fix | Use `view if view is not None else _DefaultsView(self)`. Type the docstring as "a snapshot", not "any Mapping" |
+
+### FB2-F3 With no order, the fallback can be stricter than either layer
+
+| Field | Content |
+|---|---|
+| Class | note (for P3's per-key order) |
+| Status | confirmed (reading; the test asserts it) |
+| Requirement | CFG-118 ("the stricter of the kept value and any valid value another layer gives applies"); D-062 and D-070 (fail closed) |
+| Where | `src/retrellysrag/config/resolver.py:221-239` |
+| Scenario | A held enum key with held value `never`, kept `always` and a corpus value of `ask` resolves to `never`, a value neither layer gives. For SEC-178's ordering this blocks cloud use that `ask` would allow, while the user file is broken in a running process |
+| Evidence | `_stricter` returns `spec.held_value` with source `default` when both values differ from it. `test_held_unordered_key_never_loosens_to_kept_value__CFG_116__CFG_118__D_105` asserts `ask` gives `never` |
+| Suggested fix | None in P1: it fails closed and never loosens (D-105). P3's per-key order must replace it. That replacement should be listed in P3's phase map, so the extra strictness does not ship |
+
+Sound: `set_status`'s refusal is a `ValueError` naming `rewrite`, an input error that is never retried. No refusal carries document text. The new keyword arguments keep the positional signatures (plan, Interfaces).
+
+## Audit of the FB-2 re-review (coordinator, 2026-12-02)
+
+| Finding | Outcome |
+|---|---|
+| R3-F1, F2, F3, F7 | Closed; the re-review repeated the red runs and caught every mutation |
+| FB2-F1 `unset` not checked against CFG-103 | Confirmed (probe). Fix now: batch FB-7, before Task 19 |
+| FB2-F2 an empty `Mapping` reads as no view | Accepted as is: callers pass a snapshot, never an empty mapping |
+| FB2-F3 fallback for a held key with no order | Placed in P3: the per-key order replaces the fallback; it fails closed today (D-105) |

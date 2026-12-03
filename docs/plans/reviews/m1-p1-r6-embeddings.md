@@ -114,3 +114,51 @@ contract suite, and two behaviour probes. 28 probe items ran, exit 0.
 | R6-F4 | Confirmed. Fix now in FB-3: a duplicate index id in a batch raises `ValueError` before any write |
 | R6-F5 | Confirmed. Fix now in FB-3: the smallest change that lets a caller tell when a space was created, so the epoch is raised with reason `space` exactly then (SR-19) |
 | Deviations 1 to 9 | Accepted, as the reviewer judged |
+
+## Re-review of FB-3 (commit 83aa997, 2026-12-02)
+
+Reviewer: `code-reviewer`. Method: the fix diff and report `docs/plans/reports/m1-p1-fb-3.md` read against STO-100, STO-101, STO-105, STO-109, STO-151, STO-251, STO-320 and SR-19. Red run repeated: the three test files of 83aa997 copied into a scratch worktree at `83aa997^`: `12 failed, 117 passed`, the same 12 as the report. Mutations of the fixed code, each caught: no orphaning on a refused vector; orphaning in every space instead of the one space; `created` appended when an existing space is found. Worktrees removed.
+
+| Finding | Verdict |
+|---|---|
+| R6-F1 | Resolved. `rejected` is on `VectorIndex.add` as keyword-only, default `None`. The contract tests NaN, inf and zero for both dtypes. The report's non-rejecting probe backend fails it; the current SQLite class passes it, as expected |
+| R6-F2 | Resolved. The partial index `embeddings_live (model_fingerprint, chunk_seq, truncated, orphaned_at) WHERE orphaned_at IS NULL` is covering. The STO-105 test asserts `USING COVERING INDEX embeddings_live` on every `embeddings` search of the statements `wanting` and `coverage` really issue, and checks that all of them were captured. The test fails on the old code. Deviation 2 (the fourth column, `INDEXED BY`) is sound: see FB3-F1 for what happens if the index is missing |
+| R6-F3 | Resolved, as the audit decided: the non-orphan row of the refused id is orphaned in that space only. The test fails under both mutations. The spec 02 catalogue row and the narrowing of TIR-063 are already in the kickoff's end-of-P1 clarifications |
+| R6-F4 | Resolved. A duplicate id is refused with `ValueError` in the pre-write pass, and the test shows no row written |
+| R6-F5 | Resolved. `created` is appended only by the call that inserts the space. The caller-pattern test raises `space` exactly once, then `embeddings`. It fails on the old code and under the found-too mutation |
+
+### FB3-F1 `INDEXED BY` turns a missing `embeddings_live` into an unclassified `OperationalError`
+
+| Field | Content |
+|---|---|
+| Class | note |
+| Status | confirmed (reading: SQLite fails to prepare a statement whose `INDEXED BY` names a missing index, with `no such index`) |
+| Requirement | STO-251 (hash check of applied scripts); STO-255 (later table rebuilds); "Error classes at boundaries" |
+| Where | `src/retrellysrag/storage/embeddings.py:61`, `:393` |
+| Scenario | The STO-251 hash check refuses a tampered or older `0002_m1.sql` with `STO_MIGRATION_FAILED`, so a corpus built by the runner always has the index. Two cases remain. A later migration (M3 or later) may rebuild `embeddings` (STO-255) without recreating `embeddings_live`. Or a hand edit or a `doctor` repair may drop it. In either case `wanting` and `coverage` raise `sqlite3.OperationalError: no such index: embeddings_live`, and `translate` passes it through unmapped at `status`, `corpus_info` and job start |
+| Evidence | `translate` (`storage/sqlite.py`) maps only full, corrupt and busy errors. Loud failure is better than the silent full-row read the index replaced, so this is not a defect today |
+| Suggested fix | When a later migration rebuilds `embeddings`, its schema test lists `embeddings_live`, as `test_m1_schema.py` does now. Nothing to change in P1 |
+
+### FB3-F2 A batch whose only change is an orphaning needs the caller's epoch raise too
+
+| Field | Content |
+|---|---|
+| Class | note (for P3's embed job plan) |
+| Status | confirmed (reading) |
+| Requirement | STO-104, STO-151 (a visible change without a raise is rolled back by the guard), STO-167 |
+| Where | `src/retrellysrag/storage/embeddings.py:242-252`; `storage/corpus.py:336-342` (`visible_change`) |
+| Scenario | Every vector in a batch is refused, and one of their ids had a live row. `add` returns `[]` but has updated `embeddings`. An embed job that raises `embeddings` only when the returned ids are non-empty gets its commit refused by the guard, which rolls back the orphaning and the STO-167 failure records written in the same transaction |
+| Evidence | The `UPDATE embeddings SET orphaned_at` marks `visible_change` whatever `add` returns. The docstring says "the caller's epoch raise covers the orphaning", but says nothing about an empty return |
+| Suggested fix | Tell P3's embed job to raise `embeddings` when the returned ids or `rejected` are non-empty, and add one sentence to the `add` docstring |
+
+Sound: the duplicate-id and length checks run before any write. The orphaning `UPDATE` binds the same space and keeps the first `orphaned_at` (`orphaned_at IS NULL`). The new partial index adds no read of `vector`. The protocol's method set is unchanged, so `VECTOR_INDEX_M1_METHODS` still pins it.
+
+## Audit of the FB-3 re-review (coordinator, 2026-12-02)
+
+| Finding | Outcome |
+|---|---|
+| R6-F1 to F5 | Closed |
+| FB3-F1 `INDEXED BY` on a missing `embeddings_live` | Note kept: a later migration that rebuilds `embeddings` must recreate the index (kickoff deferred list) |
+| FB3-F2 a batch with only orphanings needs the caller's epoch raise | Placed in P3's embed job: raise `embeddings` when the returned ids or `rejected` are non-empty |
+
+R6 is closed.
