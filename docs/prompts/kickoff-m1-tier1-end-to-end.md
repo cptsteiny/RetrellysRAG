@@ -286,7 +286,7 @@ rule; it is done apart from Task 1's re-review.
 | R4 Keyword index (16) | Opus high | 0 must-fix, 6 should-fix, 5 notes; fix batch FB-4 running; F7 to the end-of-phase spec clarification, F8 to Task 21 (`m1-p1-r4-keyword-index.md`, Audit) |
 | R5 Lease and approvals (8, 12) | Opus high | 0 must-fix, 4 should-fix, 4 notes; F1 to F5 in fix batch FB-6 (running), F6 and F8 to Task 18, F7 to the end-of-phase spec clarification (`m1-p1-r5-lease-approvals.md`, Audit) |
 | R6 Embeddings (17) | Opus high | 0 must-fix, 2 should-fix, 3 notes; all five in fix batch FB-3 (running) (`m1-p1-r6-embeddings.md`, Audit) |
-| R7 Guard and query log (10, 11) | Opus high | FB-10 8ea5506, follow-up b735214; re-review: RF10b-F1 (hold capped at tick + busy budget), RF10b-N1 (comment; joins owner question); third follow-up running |
+| R7 Guard and query log (10, 11) | Opus high | FB-10 8ea5506, b735214, 8819d22 (hold capped at tick + busy budget); RF10c-F1 accepted as a documented limit, to the owner with R7-F2 (round-robin claim needs a schema change); fourth follow-up (text, N2) running; RF10c-N3 to the end-of-P1 spec clarification |
 | R8 Vector files (18) | Opus high | closed 2026-12-04 (FB-11 6612171; RF11-N2 fixed with the macOS CI fix; RF11-N1, N3 deferred to end of P1) |
 | R9 Indexing and propagation (19, 20) | Opus high | closed 2026-12-04 (FB-12 ed49a75; RF12-N1 to N3 to FB-13) |
 | R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | not started |

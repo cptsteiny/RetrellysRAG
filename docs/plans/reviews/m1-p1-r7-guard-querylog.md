@@ -324,3 +324,116 @@ for long jobs explicitly; RF10b-N1 needs only a comment change and the owner's l
 | RF10b-N1 three or more forever-busy jobs keep the loop from going idle; the comment at `worker.py:905` says otherwise | Fix now (comment and report); the case joins the open owner question from R7-F2 (does a job that is busy forever ever end), asked at the end of P1 |
 
 R7 closes when the third follow-up is verified and committed.
+
+## Re-review of FB-10 third follow-up (commit 8819d22, 2026-12-04)
+
+Scope: the third follow-up (report `docs/plans/reports/m1-p1-fb-10.md`, "Third follow-up"),
+`storage/worker.py` and `tests/storage/test_epoch_guard_m1.py` at 8819d22, against
+`storage/sqlite.py` (`_begin_immediate`, `connect`), spec 02 STO-055 and STO-191, and spec 12
+CFG-007 (`takes_effect`). Probes ran under `tests/_review_r7fb10c/` (deleted); red checks ran
+in a scratch worktree at 8819d22~1 (removed).
+
+- The new test copied onto 8819d22~1: fails with `AssertionError: held 6.00 s`, as the report
+  says. At 8819d22 it passes.
+- `test_epoch_guard_m1.py` and `test_worker.py` at 8819d22 (3.13): 63 passed, exit 0.
+- The new test, the RF10-F1 test and both cases of the CI test, run 4 times with every core
+  of the machine held busy by spin loops: 4 passed each time.
+- The budget formula matches the code: `_begin_immediate` makes `BUSY_RETRIES + 1` tries of
+  `BEGIN IMMEDIATE`, each waiting up to the connection's busy timeout (`connect` sets both
+  `timeout=` and `PRAGMA busy_timeout` from `data.sqlite.busy_timeout_ms`), and sleeps
+  `uniform(BUSY_DELAY_RANGE_S)` between tries (3 sleeps). `4 × T + 3 × 0.25 s` is the worst
+  case; 120.75 s by default. The key is user-level only (spec 12 line 199: `U`), so there is
+  no per-corpus value.
+
+Summary: 1 must-fix, 3 minor.
+
+### Must-fix
+
+#### RF10c-F1: the cap ends RF10-F1's two-job guarantee once a busy run is longer than one tick plus the budget, which happens when a job works more than about a tick before its busy write
+
+| Field | Content |
+|---|---|
+| ID | RF10c-F1 |
+| Severity | must-fix (major: a regression from b735214 of the property RF10-F1 was fixed for, and the new docstrings state it still holds) |
+| Status | confirmed (probe, red at 8819d22, green at 8819d22~1) |
+| Requirement | STO-055, STO-161, STO-191; RF10-F1; the coordinator's RF10b-F1 decision ("keeps the RF10-F1 guarantee for jobs whose run is mostly the busy wait") |
+| Where | `src/retrellysrag/storage/worker.py:845-846` (`hold_s = tick_s + min(run, busy_budget_s)`); docstrings that now say the opposite: `worker.py:298-300` ("so a later due job gets its turn even when each busy run is longer than a tick"), `worker.py:42-43` ("One or two jobs that stay busy let the loop go idle while they are held"); report table at `docs/plans/reports/m1-p1-fb-10.md:462` |
+| Scenario | Jobs A and B on corpus X each run `r = w + b`: `w` of work (parse, embed) before a write that waits the full busy wait `b` (another process holds X's write lock for minutes, the case RF10-F1 was built for), then fail busy. A is held until `A_end + tick + min(r, budget)`; B ends at `A_end + r`. A is due again at B's end whenever `r >= tick + budget`, that is whenever `w >= tick + (budget - b)`. Since `b` is the four timeouts plus three random delays, `budget - b` is at most 0.6 s (0.3 s on average), so the guarantee is lost once each job works more than about 1.3 s (default tick 1 s) before its write. A and B then alternate forever: a later job of the same priority on X is never claimed while the busy lasts, and no pass finds nothing due, so the loop never goes idle. With b735214's hold (tick + whole run) A is due only at `A_end + tick + r`, after B's run, so the later job is reached. "Mostly the busy wait" is not enough: a 2 s embed before a 120 s busy wait is 98% busy wait and still alternates. `stop`, `_refresh` and the other corpora are still served every pass (unchanged), and a later job on a corpus busy that long usually fails busy too (the same argument that the report accepts for three or more jobs). |
+| Evidence | Probe, `busy_timeout_ms=100` (budget 1.15 s), tick 1 s, two jobs that wait 2.65 s (1.5 s of work plus the budget) and raise `STO_DB_BUSY`, a later `other` job on the same corpus, `idle_exit_s=3`, 25 s limit. At 8819d22: `reason=stopped took=26.8 runs={'busy': 10} later=queued`. Same probe at 8819d22~1: `reason=idle took=24.5 runs={'busy': 8, 'other': 1} later=succeeded`. |
+| Suggested fix | No cap below the run keeps both properties; the coordinator chooses. (a) Accept it as a known limit next to the three-job one: say in the docstrings and the report that a later job is reached only while each busy run is shorter than a tick plus the budget, and add it to the owner's forever-busy question. (b) Measure the hold from the later of the handler's start and its last committed checkpoint (the RF10b-F1 suggestion): a job that committed nothing this run (the two-job case) is held for its whole run as at b735214, and a long job that committed units is held only for its uncommitted tail. Either way, add the two-job probe above as a test of whichever behaviour is chosen. |
+
+### Minor
+
+#### RF10c-N1: "three or more ... are never all held at once" is false when the runs differ in length
+
+| Field | Content |
+|---|---|
+| ID | RF10c-N1 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | STO-191; RF10b-N1 (the text was to state exactly when the loop goes idle) |
+| Where | `src/retrellysrag/storage/worker.py:43-44` (module docstring), `worker.py:919-922` (comment in `run()`), `docs/plans/reports/m1-p1-fb-10.md:463` |
+| Scenario | The argument holds for runs of about equal length. With unequal runs it fails: X runs 3 s and is held 4 s; Y and Z run 1.1 s each and are held 2.1 s. After Z's run Y is still held (due 1 s after Z ends) and X is held, so the pass finds nothing due and waits; idle time accrues about a tick per round and the loop goes idle. Every run is at least a tick, so the docstring says it should not. Low impact (going idle with only busy jobs left is what STO-191 and R7-F2 want); the defect is that the text RF10b-N1 asked to make exact is not. |
+| Evidence | Probe, default busy timeout (no cap reached), tick 1 s, three forever-busy jobs of 3.0, 1.1 and 1.1 s, `idle_exit_s=3`, 40 s limit: `reason=idle took=27.5 runs={'x': 4, 'y': 7, 'z': 4}`. |
+| Suggested fix | State the rule, not a job count: a pass finds nothing due, and idle time accrues, when every busy job's hold (a tick plus its run, at most the budget) outlasts the runs of the jobs claimed after it; with three or more jobs of about equal runs of at least a tick that never happens. Fix the report table to match, together with RF10c-F1's text. |
+
+#### RF10c-N2: the budget is fixed when the loop starts, but the busy timeout takes effect at each new connection
+
+| Field | Content |
+|---|---|
+| ID | RF10c-N2 |
+| Severity | minor |
+| Status | confirmed (exact reasoning) |
+| Requirement | CFG-007 / spec 12 line 49 (`connection`: the next database connection the process opens), STO-055, RF10b-F1 |
+| Where | `src/retrellysrag/storage/worker.py:373-376` (budget read once from the start snapshot); `worker.py:495` and `worker.py:738` (`SqliteCorpusStore.open(..., self.cfg)` takes a fresh `cfg.snapshot()`, which `ConfigService.snapshot` reloads when the user file changes) |
+| Scenario | The user raises `data.sqlite.busy_timeout_ms` from 30 000 to 120 000 while the worker runs. A corpus added afterwards (or reopened after an open failure) gets connections that wait up to 480.75 s, but the cap stays 120.75 s, so even a run that is only the busy wait is held for less than another job's run and RF10c-F1's alternation follows with no work before the write. Lowering the timeout only makes a long job's hold longer than needed, up to the old budget. The report says the budget is computed once "like `tick_s`", but `tick_s` comes from a `data.worker.*` key (`restart`), and this one is `connection`. |
+| Evidence | Reasoning from the lines above; not probed. |
+| Suggested fix | Compute the budget per corpus from the snapshot used to open its store (or from `PRAGMA busy_timeout` on the store's connection), and keep it on `_Corpus`. Can wait for the end of P1. |
+
+#### RF10c-N3: STO-055 says "the timeout" once; the code waits it on all four tries (spec wording)
+
+| Field | Content |
+|---|---|
+| ID | RF10c-N3 |
+| Severity | minor (spec wording, no code change) |
+| Status | confirmed (exact reasoning) |
+| Requirement | STO-055 (`docs/specs/02-storage.md:107`) |
+| Where | `src/retrellysrag/storage/sqlite.py:501-514` (`_begin_immediate`, unchanged since ea765db) |
+| Scenario | STO-055: "After the timeout a write retries up to 3 times with a random 50 to 250 ms delay, then raises `STO_DB_BUSY`." The text does not say whether a retry waits the timeout again. The code's retries are full `BEGIN IMMEDIATE` calls on a connection with `busy_timeout` set, so each waits it: the worst case is 4 × 30 s + 0.75 s = 120.75 s, not the 30.75 s a reader of "after the timeout" would compute. The code does not break the text, and the worker budget follows the code correctly, but the spec understates the wait by a factor of four; a later reader sizing a hold, a client timeout or a test from the spec will be wrong. |
+| Evidence | `sqlite.py:502` loops `BUSY_RETRIES + 1` times; `sqlite.py:326` and `sqlite.py:372` set the busy timeout for every statement of the connection. |
+| Suggested fix | A spec 02 wording edit for the coordinator: "each try, the first and up to 3 retries, waits the busy timeout; the longest wait is 4 × `data.sqlite.busy_timeout_ms` plus the delays". Changing the code instead (retries without the timeout) would change STO-233's measured behaviour and is not suggested. |
+
+### Checked and found sound
+
+- RF10b-F1 as specified: the hold is `tick_s + min(run, budget)`, measured after the handler
+  ends and applied when the requeue is written (`worker.py:674`); the formula uses the
+  imported `BUSY_RETRIES` and `max(BUSY_DELAY_RANGE_S)`, so a change of those constants
+  follows. A long job that committed units and then failed busy is held about a tick plus the
+  budget and resumes from its checkpoint (the new test).
+- The new test is meaningful (red at 8819d22~1 with `held 6.00 s`) and its margins fit slow
+  runners: the hold bound has 0.5 s for the time between the raise and `not_before` (a log
+  line and a `min`; `not_before` is computed before the requeue's `BEGIN IMMEDIATE`), the
+  re-claim bound has about 2 s over the worst case of the hold plus one tick, `idle_exit_s` 10 s
+  against a 2.15 s hold, and a 60 s limit ends a hang. Both clocks in the hold assertion are
+  wall time. It does not pin the budget's exact value (a cap of 3 × T + 0.75 s would pass);
+  acceptable, the formula is checked above.
+- Stop and refresh handling, idle accounting and the earlier FB-10 tests: the diff touches only
+  the hold value, the import and text. `run()` is unchanged; RF10-F1, RF10-F2, RF10-N1, R7-F2
+  and the CI tests pass at 8819d22.
+- No new environment read, process launch, path or text in logs; the import from
+  `storage.sqlite` stays inside the `storage` subpackage.
+
+Verdict: R7 can close once the coordinator decides RF10c-F1 (accept as a documented limit
+with corrected text, or measure from the last checkpoint) and RF10c-N1's text is corrected;
+RF10c-N2 and RF10c-N3 can be deferred to the end of P1.
+
+### Audit of the third follow-up re-review (coordinator, 2026-12-04)
+
+| Finding | Outcome |
+|---|---|
+| RF10c-F1 capped hold lets two long busy jobs alternate, starving a later job of the same priority while the busy lasts | Accepted as a documented limit (fourth follow-up corrects the docstrings). Each fix of the hold length moved the starvation case; a real fix needs a round-robin claim (claims are ordered by `priority, created_at`), which is a schema change. It goes to the owner with the R7-F2 question at the end of P1. Stop and other corpora are still served, and the wait ends when the busy ends |
+| RF10c-N1 the "three or more" wording is still not exact | Fix now (fourth follow-up, text) |
+| RF10c-N2 the busy budget is read once at worker start | Fix now if small (read the corpus store's timeout at hold time), else documented |
+| RF10c-N3 STO-055 understates the worst-case busy wait (4 tries each waiting the timeout) | End-of-P1 spec clarification (spec 02 wording) |
+
+R7 closes when the fourth follow-up is verified; being text plus one small change, the coordinator checks it without another re-review unless it changes behaviour beyond N2.
