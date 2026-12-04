@@ -164,3 +164,109 @@ Coordinator, 2026-12-03.
 | R9-F7 raw SQL against index tables in ingest (MST-040) | FB-13 at the end of P1 (needs protocol methods; after FB-11 frees `embeddings.py`) |
 | R9-F8 "crash" test is a clean shutdown; history-toggle case | FB-12: test the `ctx.done` skip; test the history-toggle case and fix if it fails |
 | R9-F9 leftover `expired`+`stored` versions found only for the visited source | P2 (tell its planner): the expiry pass visits unchanged sources too |
+
+## Re-review of FB-12
+
+Reviewer, 2026-12-04. Scope: commit ed49a75 (`ingest/propagate.py`, `tests/ingest/test_propagate.py`,
+`tests/support/records.py`) against R9-F3, F4, F6 and F8, report `docs/plans/reports/m1-p1-fb-12.md`.
+Method: scratch worktrees at ed49a75~1 (new tests copied in) and at ed49a75 (mutants), run with the
+main venv's interpreter and `PYTHONPATH` pointed at the worktree (checked: `retrellysrag` and
+`tests.support` resolved to the worktree). Both worktrees are removed. `tests/ingest` at ed49a75:
+37 passed (slow crash test included), macOS, Python 3.13.
+
+### Assigned findings
+
+| Finding | Fixed | Red on ed49a75~1 | Notes |
+|---|---|---|---|
+| R9-F3 | Yes: `audit_lost` decides "no longer indexed" from placements (`_searchably_placed`, `propagate.py:394`) and adds the flag check | Yes: `[] == ['indexed flag', 'keyword', 'vectors']` | Both mutants (flag check dropped; placement decision reverted to the flag) are caught by the `kinds` assertion |
+| R9-F4 | Yes: `_status_of_links` (`propagate.py:817`) applies step 6 before `rewrite` or `create` | Yes, with an F6-only shim on the old code (the test otherwise fails on the return type): `total_changes` 89 != 81 (tombstoned artifact rewritten), and the deviation-4 test `'valid' == 'stale'` | Mutant "context links ignored" caught (2 failures). Over lost inputs the result is step 6's status, never `valid`: DAT-160, DAT-255 and DAT-170 hold |
+| R9-F6 | Yes: `Regeneration(artifact_id, status, delta)` | Yes (type), and the test passes on the F6-only shim, so it tests the delta itself | Epoch now follows "a row was written", which also covers the stale rewrite and a tombstoned create; the STO-151 guard test still passes |
+| R9-F8 (skip) | Test added with a real kill | Passes on the old code, as expected (the skip existed). Mutant with the skip removed fails: `(2, 0) == (1, 1)` | Only the run-report counts catch the mutant; `calls == [second]` would pass on it because `SqliteJobQueue.checkpoint` never applies a done unit (the report says so). Adequate |
+| R9-F8 (history on again) | Yes: cutoff at the job's `created_at` (`propagate.py:693`), passed as `until` | Yes: a2 cleared though superseded after the job was enqueued | Mutant dropping `until=` in the apply is caught. Both times are DAT-004 text of fixed width (`YYYY-MM-DDTHH:MM:SS.sssZ`), so text comparison orders correctly |
+
+### Changed existing tests (DAT-170)
+
+- `test_regeneration_identity__DAT_165`: re-adding the removed source makes every input live, so the
+  same-id rewrite to `valid` is still tested, now legitimately (the old expectation, `valid` over a
+  lost support chunk, breaks DAT-255). Follows the spec; not weakened.
+- `test_tombstoned_artifact_skipped_and_only_rewritten__DAT_164__DAT_165`: the new expectation
+  (`stale`, `input_lost`, support live and `context` lost) is step 6's text. Follows the spec, but see
+  RF12-N1.
+
+### Must-fix
+
+None.
+
+### Minor
+
+#### RF12-N1: no ingest test now shows a tombstoned artifact rewritten back to `valid`
+
+| Field | Content |
+|---|---|
+| Severity | minor (test coverage lost by deviation 4) |
+| Status | confirmed (mutant) |
+| Requirement | DAT-165 ("otherwise rewrites that row's ... `status`"), R3-F1 (only a rewrite brings a tombstoned artifact back) |
+| Where | `tests/ingest/test_propagate.py:1159-1164`; `src/retrellysrag/ingest/propagate.py:778-791` |
+| Scenario | Before FB-12 the R3-F1 test ended with a tombstoned artifact regenerated to `valid`. It now ends at `stale`, and `test_regeneration_identity__DAT_165` covers only stale to `valid`. A mutant in `_put_artifact` that caps a tombstoned artifact at `stale` (`if existing.status == "tombstoned" and target == "valid": target = "stale"`) passes `tests/ingest` and `tests/storage/test_artifacts.py` (58 passed). In production that bug would make every rewrite of a tombstoned artifact whose inputs are live again end `stale`, so it is never returned under `stale_derived = exclude` (DAT-164) although nothing about it is stale. The repository-level `rewrite` test does not cover `_put_artifact`'s branch. |
+| Suggested fix | In the R3-F1 test, after the `stale` step, commit the context source again and regenerate (or add a case where both inputs are live before the rewrite) and assert `valid` with the text back. |
+
+#### RF12-N2: the artifact-input branch of `_status_of_links` is untested
+
+| Field | Content |
+|---|---|
+| Severity | minor (latent until artifact-on-artifact producers exist, M5/M6) |
+| Status | confirmed (mutants) |
+| Requirement | Spec 01 section 9 step 6 ("a live chunk, or an artifact still `valid`"), DAT-160; report deviation 2 claims this case |
+| Where | `src/retrellysrag/ingest/propagate.py:831` and `:779` |
+| Scenario | Mutant A: an artifact input counts as live unless `tombstoned` (so a `stale` entity grounds a `valid` relation). Mutant B: an existing `stale` artifact with no live support is rewritten to `valid` (the `target == "tombstoned"` early return limited to tombstoned rows). Both pass all 35 non-slow `tests/ingest` tests. Every F4 case uses chunk inputs only. |
+| Suggested fix | Add one case to the F4 test: a `relation` with a `member` link to an artifact that is `stale` regenerates as `tombstoned` (or `stale` with a live chunk support), never `valid`. Can ride with FB-13. |
+
+#### RF12-N3: interface record not carried through
+
+| Field | Content |
+|---|---|
+| Severity | minor |
+| Status | confirmed (reading) |
+| Requirement | `.claude/rules/python.md` (a subpackage is used through its public interface); plan Task 20 Interfaces; R9-F7 |
+| Where | `src/retrellysrag/ingest/__init__.py:12-33` (exports `regenerate_artifact`, not `Regeneration`); `docs/plans/2026-11-29-m1-p1-storage-core.md:3555-3559` (still `-> str`, no `until`); `src/retrellysrag/ingest/propagate.py:394` (new raw SQL over `chunk_placements` and `source_versions`) |
+| Scenario | P4's regeneration job, written from the plan, expects `str` and has no public name to annotate the result with, so it imports `ingest.propagate` directly. FB-13, scoped from R9-F7's list, would miss `_searchably_placed`, the fourth raw-SQL reach into storage's schema. |
+| Suggested fix | Export `Regeneration` from `ingest/__init__`; record the two signature changes against the plan's Interfaces (deviation note); add `ChunkRepo.indexed_by_placement(seqs)` to FB-13's list to replace `_searchably_placed`. |
+
+### Note for P6 (not a finding)
+
+The cutoff makes DAT-074's history job correct only if (a) the settings write enqueues a new job on
+every off switch (the queue does no de-duplication today, so this holds if P6 never reuses an older
+queued job, whose earlier `created_at` would miss versions superseded with history on between the two
+switches), and (b) a commit's `superseded_at` (`ctx.now`) and its `history_searchable` are taken at the
+same moment. Report deviation 6 states the clock half; P6's planner should get both.
+
+### Checked and found sound
+
+- Order in `commit_version` and `reprocess_version`: `put_artifacts` runs after the new version is
+  `current` and its placements are written, so commit-time table summaries see their chunks live; a
+  reprocess of a non-current version now yields `stale` or `tombstoned` summaries, which step 6
+  requires.
+- `_put_artifact` same-id paths: `valid` skipped before any check; `tombstoned` target writes nothing
+  and raises no epoch; `stale` target rewrites then sets `stale` in the same transaction (no reader
+  sees `valid`); `replaces` is tombstoned per DAT-165 whatever the new status.
+- `audit_lost` in normal flows: the flag check agrees with placements under searchable history,
+  removal, expiry and `unsearch_superseded` (DAT-171 tests pass); the new problem text names ids and
+  flags only (DAT-280).
+- History handler: units read with the same cutoff as the apply; `superseded_at` is set on the only
+  path that supersedes (`commit.py:190-198`); error tests still propagate every class unchanged.
+- Crash test: real child kill (tree), job left `running`, successor counts `crash_resumes == 1`; the
+  child seam rebinds the module global that the handler's `apply` looks up at call time.
+
+**Verdict:** R9 can close for FB-12's findings (F3, F4, F6, F8 fixed and red-proven); RF12-N1 to N3
+are minor and can ride with FB-13.
+
+### Audit of the FB-12 re-review (coordinator, 2026-12-04)
+
+| Finding | Outcome |
+|---|---|
+| RF12-N1 no ingest test shows a tombstoned artifact rewritten back to `valid` | Defer to the end of P1: FB-13 adds the test |
+| RF12-N2 two `_status_of_links` branches (`propagate.py:779`, `:831`) have no test | Defer to the end of P1: FB-13 adds unit tests that reach both with constructed rows |
+| RF12-N3 `Regeneration` not exported; plan Interfaces still say `-> str` and omit `until`; raw SQL in `_searchably_placed` | Defer to the end of P1: FB-13 (export, protocol access for the SQL); the plan's Interfaces are corrected at phase close |
+| P6 note: every history-off switch enqueues a new job; `ctx.now` and `history_searchable` read together | Added to the existing P6 planning note for FB-12 |
+
+R9 is closed.

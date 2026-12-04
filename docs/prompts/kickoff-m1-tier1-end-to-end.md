@@ -268,7 +268,7 @@ rule; it is done apart from Task 1's re-review.
 | 11 STO-346 query-log open without waiting | 5 | committed d5bba20; R7 with 10 (moved from wave 4, 2026-11-30) |
 | 20 Document commit and propagation | 5 | committed 1de0d8e; R9 running |
 | 23 Epoch noticing and relocation | 5 | running (Opus high) |
-| 24 Disk usage and counts | 5 | not started |
+| 24 Disk usage and counts | 5 | running (Sonnet high) |
 | 21 Rebuilds, orphan collection, lease-start checks | 6 | not started |
 | 25 Phase completion | 7 | not started |
 
@@ -288,7 +288,7 @@ rule; it is done apart from Task 1's re-review.
 | R6 Embeddings (17) | Opus high | 0 must-fix, 2 should-fix, 3 notes; all five in fix batch FB-3 (running) (`m1-p1-r6-embeddings.md`, Audit) |
 | R7 Guard and query log (10, 11) | Opus high | done; FB-10 committed 8ea5506; second follow-up in verification |
 | R8 Vector files (18) | Opus high | closed 2026-12-04 (FB-11 6612171; RF11-N2 fixed with the macOS CI fix; RF11-N1, N3 deferred to end of P1) |
-| R9 Indexing and propagation (19, 20) | Opus high | done; FB-12 committed ed49a75; re-review running |
+| R9 Indexing and propagation (19, 20) | Opus high | closed 2026-12-04 (FB-12 ed49a75; RF12-N1 to N3 to FB-13) |
 | R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | not started |
 | R11 Originals purge and release (22), before 20 and 21 | Opus high | not started |
 
@@ -335,12 +335,12 @@ rule; it is done apart from Task 1's re-review.
 | FB9-N3: `add_version` can insert `stored` without the file check | Task 20 (told at dispatch); R9 checks |
 | R8 (Task 18): F1 (must-fix, Windows test order), F2 to F6 | FB-11 committed 6612171; CI 47283858974 red on macOS (3.12, 3.13): `test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195` probe never takes worker.lock; implementer diagnosing (also fixes RF11-N2); R8 closed; Task 23 running, Task 24 next |
 | R8-F7: float16 scores are the dot product with the stored value, not exact cosine (2 % of top-10 orders differ on near-ties) | Owner, 2026-12-03: code stays; end-of-P1 spec clarification rewords STO-100 and STO-121 (dot product with float32(stored), equal to cosine up to float16 rounding) |
-| R9 (Tasks 19, 20): F3, F4, F6, F8 | FB-12 committed ed49a75; short re-review running |
+| R9 (Tasks 19, 20): F3, F4, F6, F8 | FB-12 committed ed49a75; R9 closed; RF12-N1 to N3 to FB-13 |
 | R9-F1, F2, F7: header and prefix staleness (`changed`, `reembed`), index access through protocols | End of P1: spec clarification first, then fix batch FB-13. P2 planning assumes the commit detects a changed header (owner told 2026-12-03) |
 | R9-F5: closure over dependents of a replaced artifact | Open point placed in M5/M6 at the spec clarification |
 | R9-F9: the expiry pass visits unchanged sources too | P2 planning |
 | RF11-N1 (torn append with zero rows passes the lease-start check), RF11-N3 (spec 02 omits FB-11's additions) | FB-13 and the end-of-P1 spec clarification |
-| FB-12: the history-off job clears only versions superseded at or before its `created_at`; P6 enqueues it when history is turned off, same UTC clock | P6 planning |
+| FB-12: the history-off job clears only versions superseded at or before its `created_at`; P6 enqueues it when history is turned off (every off switch enqueues a new job), same UTC clock; a commit reads `ctx.now` and `history_searchable` together | P6 planning |
 | CI 47142512846 red on Windows (3.12, 3.13): Task 18's never-run Windows branch of `test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113` (A's `.tmp` removed while A is alive) | R8 diagnoses; fix in the R8 fix batch |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
 | R5-F6, R5-F8: Task 18's file-write lock must not deadlock when a `before_lock_release` hook runs on a writer thread; `vector_file_checks` tests `os_lock_held` | Task 18 (tell it at dispatch); R8 checks |
