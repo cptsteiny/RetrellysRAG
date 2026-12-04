@@ -269,7 +269,7 @@ rule; it is done apart from Task 1's re-review.
 | 20 Document commit and propagation | 5 | committed 1de0d8e; R9 running |
 | 23 Epoch noticing and relocation | 5 | committed (see git log: "task 23"); R10 with 21, 24 |
 | 24 Disk usage and counts | 5 | committed 1244562; R10 with 21, 23 |
-| 21 Rebuilds, orphan collection, lease-start checks | 6 | not started |
+| 21 Rebuilds, orphan collection, lease-start checks | 6 | running (Opus high; started while R7's third follow-up runs: it touches only the busy hold in worker.py, which Task 21 does not build on) |
 | 25 Phase completion | 7 | not started |
 
 ### Reviews
