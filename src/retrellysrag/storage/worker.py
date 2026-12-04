@@ -39,9 +39,16 @@ One tick, for every corpus the loop may serve:
   each of STO-055's retries, plus their delays) ahead, so the claim takes other due jobs first.
   A busy requeue does not count as a job that ran: the loop starts its next pass at once
   (serving `stop` and the other corpora first) but keeps its idle timer. Idle time is only time
-  with no runnable job (STO-191): a pass that finds no due job. One or two jobs that stay busy
-  let the loop go idle while they are held; three or more that each fail busy after a run of
-  at least a tick are never all held at once, so the loop does not go idle while that lasts.
+  with no runnable job (STO-191): it accrues in a pass that finds no due job, that is, when the
+  hold of every busy job outlasts the runs of the jobs claimed after it. One job that stays busy
+  lets the loop go idle. Known limit (accepted; the owner's busy-forever question): while a
+  corpus stays busy, two or more jobs whose runs exceed one tick plus the busy budget can
+  alternate, so a later job of the same priority on that corpus waits until the busy ends and
+  the loop does not go idle meanwhile; `stop` and the other corpora are still served. Whether
+  three or more busy jobs leave a pass with nothing due depends on their run lengths (equal runs
+  of at least a tick: never; runs of 3.0, 1.1 and 1.1 s: they do, and the loop goes idle). The
+  busy budget is computed once, when the loop starts, from `data.sqlite.busy_timeout_ms`; a
+  later change of that key reaches the next connections but not the budget until a restart.
   A requeue that fails stays pending like any other job change, and nothing more is claimed
   meanwhile. An `STO_DB_BUSY` whose `detail.reason` is `open_failed`
   (STO-341) is a failed attempt instead: the job stays `running`, the runner
@@ -296,9 +303,12 @@ class _Leave:
     hold_s: float | None = None
     """A requeue for `STO_DB_BUSY`: the requeue write also holds the job out of the claim for
     this many seconds (`not_before`; STO-055, R7-F2): one tick plus the job's own run, capped
-    at the busy budget (the longest a write waits before `STO_DB_BUSY`), so a later due job
-    gets its turn even when each busy run is longer than a tick (RF10-F1), while a job that
-    worked long before one busy write is not held for its whole run (RF10b-F1)."""
+    at the busy budget (the longest a write waits before `STO_DB_BUSY`), so a job that worked
+    long before one busy write is not held for its whole run (RF10b-F1). A later due job of the
+    same priority gets its turn when this hold outlasts the runs of the jobs claimed after it
+    (RF10-F1); while a corpus stays busy, two or more jobs whose runs exceed one tick plus the
+    budget can alternate and keep it waiting until the busy ends (RF10c-F1, an accepted
+    limit)."""
 
 
 def _disk_pause(job_id: str) -> _Leave:
@@ -375,7 +385,9 @@ class _Runner:
             BUSY_DELAY_RANGE_S
         )
         """The longest a write waits on a busy database before `STO_DB_BUSY` (STO-055): the busy
-        timeout on the first try and on each retry, plus the retry delays."""
+        timeout on the first try and on each retry, plus the retry delays. Read once here; a
+        later change of `data.sqlite.busy_timeout_ms` (which takes effect at the next
+        connection) does not reach it until the loop restarts (RF10c-N2)."""
         self.corpora: dict[str, _Corpus] = {}
         self.next_refresh = 0.0
         self.jobs_run = 0
@@ -916,10 +928,11 @@ class _Runner:
             if self.jobs_run != claims:
                 # A handler ran but its job did not finish (a busy requeue, pending or held, a
                 # lost lease, an open failure): its run is not idle time. Idle time accrues only
-                # in passes that find no due job (STO-191: no runnable job). One busy-forever
-                # job, held between its runs, lets the loop go idle; with three or more that
-                # each fail busy after a run of at least a tick, one is always due again by the
-                # time the others ran, so the loop does not go idle while the busy lasts.
+                # in passes that find no due job (STO-191: no runnable job), that is, when the
+                # hold of every busy job outlasts the runs of the jobs claimed after it. One
+                # busy-forever job lets the loop go idle; two or more whose runs exceed a tick
+                # plus the busy budget can alternate and keep it from going idle while the busy
+                # lasts (an accepted limit, see the module docstring).
                 idle_since += time.monotonic() - now
             if held:
                 continue  # claim the next due job now; a busy requeue is not work (STO-055)

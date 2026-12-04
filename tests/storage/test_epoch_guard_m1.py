@@ -1423,3 +1423,57 @@ def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO
     held_s = parse_utc_text(final.not_before).timestamp() - marks["raised"]
     assert held_s <= tick_s + budget_s + 0.5, f"held {held_s:.2f} s"  # not 1 s + the 5 s run
     assert marks["again"] - marks["raised"] < tick_s + budget_s + 3.0  # claimed soon after
+
+
+def test_two_busy_jobs_past_the_budget_alternate_until_the_busy_ends__STO_055__STO_191(
+    env: Env,
+) -> None:
+    """RF10c-F1, an accepted limit (the coordinator, end-of-P1 owner question): while a corpus
+    stays busy, two jobs whose runs exceed one tick plus the busy budget alternate, so a later
+    job of the same priority waits and the loop does not go idle; when the busy ends the later
+    job runs and the loop goes idle. A change of this behaviour should change this test."""
+    make_registry(env.data_home, data__sqlite__busy_timeout_ms=100)  # budget 1.15 s
+    busy_over = threading.Event()
+    runs: dict[str, int] = {}
+
+    def slow_busy(ctx: JobContext) -> JobOutcome:
+        runs["busy"] = runs.get("busy", 0) + 1
+        threading.Event().wait(2.65)  # 1.5 s of work, then a busy wait of the whole budget
+        if busy_over.is_set():
+            return JobOutcome("succeeded", None, {})
+        raise storage_error("STO_DB_BUSY")
+
+    first = env.queue.enqueue("slow_busy", {}, "free")
+    second = _enqueue_after(env, first, "slow_busy")
+    later = _enqueue_after(env, second, "other")
+    stop = threading.Event()
+    done = threading.Event()
+    result: dict[str, str] = {}
+    kinds = {"slow_busy": slow_busy, "other": counted(runs, "other")}
+
+    def loop() -> None:
+        try:
+            exit_ = run_worker(settings_for(env.data_home), kinds=kinds, idle_exit_s=3, stop=stop)
+            result["reason"] = exit_.reason
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=loop, name="test-worker", daemon=True)
+    worker.start()
+    try:
+        wait_for(lambda: runs.get("busy", 0) >= 5, timeout=60, what="the busy jobs to alternate")
+        assert "other" not in runs  # the later job waits while the corpus stays busy
+        assert env.job(later.job_id).state == "queued"
+        assert not done.is_set()  # and the loop has not gone idle
+        busy_over.set()
+        wait_for(
+            lambda: env.job(later.job_id).state == "succeeded",
+            timeout=60,
+            what="the later job once the busy ended",
+        )
+        assert done.wait(60), "the loop did not go idle after the busy ended"
+        assert result["reason"] == "idle"
+    finally:
+        busy_over.set()
+        stop.set()
+        worker.join(60)
