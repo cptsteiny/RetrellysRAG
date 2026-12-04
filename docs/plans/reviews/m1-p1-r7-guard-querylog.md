@@ -117,3 +117,117 @@ Coordinator, 2026-12-03.
 | R7-N1 four untested error paths; corrupt at release only logged | FB-10: tests for the paths; corrupt at release halts |
 | R7-N2 PASSIVE checkpoint reports True when incomplete | FB-10: return the real outcome |
 | R7-N3 `set_authorizer(None)` disables the guard; re-prepare cost | Note: P8 performance work measures the re-prepare cost; tests do not call `set_authorizer(None)` on a store connection without restoring it |
+
+## Re-review of FB-10 (commit 8ea5506, 2026-12-03)
+
+Scope: the fixes for R7-F1, F2, F3, N1 and N2 (report `docs/plans/reports/m1-p1-fb-10.md`,
+main part and Follow-up), `storage/corpus.py`, `storage/jobs.py`, `storage/protocols.py`,
+`storage/worker.py`, `tests/storage/test_epoch_guard_m1.py`. Probes ran under
+`tests/_review_r7fb10/` (deleted); the red check ran in a scratch worktree at 8ea5506~1
+(removed).
+
+- `tests/storage/test_epoch_guard_m1.py` at 8ea5506: 29 passed (3.13).
+- The same file copied onto 8ea5506~1: 13 failed, 16 passed. The 13 are every new test except
+  R7-N1 paths (1), (3) and (4), which test behaviour that was already right; the report's
+  mutation runs M1, M3 and M4 show those three are not vacuous.
+- The reviewer's two probes are in the file and red on the old code: the trigger writing
+  `sources` plus an FTS5 table (`test_lazy_fts5_prepare_keeps_the_trigger_reach__STO_345`)
+  and the always-busy kind starving a later job (`test_busy_job_waits_a_tick_while_others_run__STO_055`).
+
+Summary: 1 must-fix, 1 should-fix, 2 notes. R7-F1, R7-N1 (as asked) and R7-N2 are closed;
+R7-F2 is closed for a busy job that fails at once but the fix opens RF10-F1; R7-F3 is closed
+for the plain case but RF10-F2 remains.
+
+### Must-fix
+
+#### RF10-F1: `_step` loops without end when two or more due jobs fail busy and each run takes longer than a tick: stop is not honoured and every other corpus starves
+
+| Field | Content |
+|---|---|
+| ID | RF10-F1 |
+| Severity | must-fix (blocker: a regression; a stop request or SIGTERM is not honoured while a busy lasts, and other corpora get no service) |
+| Status | confirmed (probe, red against the fix, green against 8ea5506~1) |
+| Requirement | STO-055, STO-161; plan Task 10 busy rule ("claimed at the next tick"); the worker's stop contract (`run_worker`: "until ... `stop` is set") |
+| Where | `src/retrellysrag/storage/worker.py:566-575` (`_step`: `while True` over `_step_once` while the result is `held`, no stop check, no bound); `worker.py:648-653` (`not_before = now + tick_s`, set when the requeue is written, after the handler's run) |
+| Scenario | The docstring's argument "each such pass holds one more job back, so the loop ends" holds only when a busy run is shorter than `tick_s`. A write that meets `SQLITE_BUSY` raises `STO_DB_BUSY` only after `data.sqlite.busy_timeout_ms` (30 000 ms by default) plus STO-055's retries, while `tick_s` is at most 1 s. With jobs A and B due on corpus X, both failing busy (another process holds the write lock, for example a migration with its backup copy): A runs 30 s, is held until now + 1 s, B is claimed, runs 30 s, is held; A is due again and claimed, and so on. `_step(X)` never returns to `run()`, so `stop` is never checked (a handler checks it only after a committed checkpoint, which a busy write never reaches), no other corpus is stepped, `_refresh` never runs, and `pending_truncate` is not served. Before FB-10 `_step` returned after each job and `run()` checked `stop` and the other corpora every pass. |
+| Evidence | Probe: corpora alpha and beta; alpha has two `busy` jobs whose handler sleeps 1.3 s (over the 1 s tick) then raises `STO_DB_BUSY`; after 3 s an `other` job is enqueued on beta; `stop` is set 10 s later. At 8ea5506: `beta_state=queued busy_runs=16 other_runs=0 worker_alive_8s_after_stop=True`; the worker returned only after the handlers were made to succeed. The same probe at 8ea5506~1: `beta_state=succeeded other_runs=1`, the worker stopped 1.2 s after `stop`. Lease yield and lease loss are still checked in each `_step_once`, so those paths are unaffected; the heartbeat runs on its own thread. |
+| Suggested fix | Do not loop inside `_step`: return the tri-state to `run()`, and have `run()` start its next pass without waiting a tick when any corpus returned `held` (without resetting `idle_since`), so `stop`, the other corpora and `_refresh` are served between claims. Add a test with two busy jobs whose run is longer than a tick: a second corpus's job runs and `stop` ends the loop within one job's run. |
+
+### Should-fix
+
+#### RF10-F2: the unit name outlives the failure it was kept for, so a later open failure dead-letters the wrong subject; a nested unit clears the outer one
+
+| Field | Content |
+|---|---|
+| ID | RF10-F2 |
+| Severity | should-fix (major: STO-341 and STO-167 record the subject of the unit that failed; no P1 handler uses `unit` yet) |
+| Status | confirmed (probes) |
+| Requirement | STO-341, STO-167, MST-042 |
+| Where | `src/retrellysrag/storage/worker.py:146-161` (`unit`: the name is set on entry, cleared only after a normal exit, never restored; `current_unit` reads one slot) |
+| Scenario | (a) Stale name: the MST-042 pattern, record the item and continue. A handler runs `with ctx.unit("document", d1)`, the body raises a parse error, the handler catches it, dead-letters d1 itself and goes on; later, outside any unit (a corpus-level write), it meets an open failure. The name d1 is still set, so the runner counts the failure against d1 and writes an `open` dead letter for a document that did not fail to open. (b) Nesting: `with ctx.unit("document", D): with ctx.unit("artifact", A): ...` then the outer body raises an open failure after the inner block ended normally: the inner exit set the slot to None, so D is lost and no dead letter is written. The docstring of `current_unit` ("the innermost open `unit` block") is wrong in case (b). |
+| Evidence | Probe (a): dead letters after the run `[('document', 'doc-parse-failed')]`, expected none. Probe (b): `[]`, expected `[('document', 'doc-outer')]`. The two FB-10 tests cover only a raise inside a single block and a block that ended before the raise. |
+| Suggested fix | Tie the name to the exception rather than to the context: in `unit`, catch `RagError` from the body, attach the subject to it when none is attached yet (the innermost unit wins) and re-raise; `_open_failure` reads it from the exception, then the `detail` keys. Or keep a stack restored in a `finally`. Add tests for (a) and (b). |
+
+### Notes
+
+#### RF10-N1: an `STO_DB_CORRUPT` from the release hook's list of `running` jobs is not halted
+
+| Field | Content |
+|---|---|
+| ID | RF10-N1 |
+| Severity | note (minor) |
+| Status | confirmed (exact reasoning) |
+| Requirement | STO-288; FB-10 Follow-up F2 ("every `STO_DB_CORRUPT` at release halts") |
+| Where | `src/retrellysrag/storage/worker.py:416` (`state.queue.list(states=["running"])` inside a `try` that catches only `LeaseLost`); `storage/lease.py:1031-1038` (a hook's exception is logged as "lease release hook failed") |
+| Scenario | A release with no pending change and no open failure: the list read is the hook's first touch of the corpus. If it raises `STO_DB_CORRUPT`, the error leaves the hook, the lease logs a warning, `state.halted` stays False, and the runner may acquire the corpus again (acquire step 6 writes the fence and recovery) before a later step halts it. The three paths FB-10 covered are sound: `_mark_halted` does not call `lease.release` (no re-entry into the held mutex), returns before any requeue and before `_truncate`. |
+| Suggested fix | Catch `RagError` around the list too and halt on `STO_DB_CORRUPT`; or note it as accepted. |
+
+#### RF10-N2: the hold is wall-clock time, so a backward clock step holds a busy job for the size of the step
+
+| Field | Content |
+|---|---|
+| ID | RF10-N2 |
+| Severity | note (minor; FB-10 deviation 2) |
+| Status | confirmed (exact reasoning) |
+| Requirement | STO-055, STO-161 |
+| Where | `src/retrellysrag/storage/worker.py:652` (`datetime.now(UTC) + timedelta(seconds=self.tick_s)`) and the claim's `not_before <= utc_now()` |
+| Scenario | The clock steps back by D after a busy requeue: the job is not due for D plus one tick; meanwhile `_has_work` sees nothing due and the worker may exit idle. The job is not lost (a later worker claims it), and every other `not_before` in STO-161 has the same property. |
+| Suggested fix | None needed in P1; mention it if the owner settles the forever-busy question. |
+
+### Checked and found sound
+
+- R7-F1: `after` keeps the first full report and unions every later report; a table found
+  once stays. A stored entry can only gain tables that the text really reached in this
+  connection's schema; the corpus schema changes only through migration on a fresh open
+  (no `CREATE` or `DROP TRIGGER` in `src/` outside `migrations/`), so a stale table cannot
+  appear in practice. Note that an over-report would not be a false epoch raise but a refused
+  commit (`RuntimeError: visible change without epoch raise`, `corpus.py:616`) for a write that
+  skips `bump_epoch`; unreachable today for the reason above. The cap clear and the re-install
+  on an unseen text still give a full report. No path makes a missed epoch raise.
+- R7-F2, `requeue(not_before=...)`: one fenced write; `not_before` set only when the job ends
+  `queued` and only when no later time is stored (`not_before IS NULL OR not_before < ?`, text
+  comparison of one fixed `...sssZ` form from `to_utc_text`); a pending `cancel` or `pause` wins
+  with no `not_before`; a plain requeue (release, preemption) changes nothing. A failed busy
+  requeue keeps `_leave`'s classes (busy and other storage errors pending, nothing claimed
+  until written; `STO_DB_CORRUPT` halt; `STO_DISK_FULL` disk pause; `LeaseLost` given up), and
+  `_run` returns `none` then, so `_step` stops. When every due job fails busy at once (shorter
+  than a tick) the loop ends and the worker goes idle (tested).
+- R7-F3, plain cases: the name is cleared on a normal exit and kept on a raise; the context is
+  built per run, so no name crosses jobs; `detail` keys are used only when no name is set.
+- R7-N1: the three release paths call `_mark_halted` (no `lease.release`, so no deadlock with
+  the lease mutex), return before the requeue loop and before `_truncate`; tested for the
+  reopen, the pending change and the requeue.
+- R7-N2: `busy == 0 and log == checkpointed`; a database not in WAL mode gives `-1, -1` and
+  still returns True, as before.
+- `JobQueue.requeue` in `storage/protocols.py` matches `SqliteJobQueue.requeue` (keyword-only
+  `not_before` with default None); no other implementer exists, and the other callers pass
+  positional arguments only.
+
+### Audit outcome
+
+| Finding | Outcome |
+|---|---|
+| RF10-F1 | Confirmed (probe), regression from FB-10. Fix now: FB-10 second follow-up (return to `run()` after each held job) |
+| RF10-F2 | Confirmed (probes). Fix now in the same follow-up (stack or subject attached to the error) |
+| RF10-N1 | Fix in the same follow-up: corrupt while listing `running` jobs at release halts |
+| RF10-N2 | Accepted: every `not_before` in STO-161 uses the wall clock |

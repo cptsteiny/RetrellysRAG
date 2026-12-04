@@ -327,7 +327,7 @@ rule; it is done apart from Task 1's re-review.
 | FB-5 and FB-6 re-review: no must-fix or should-fix; R2 and R5 closed. FB5-N1 (empty `-wal` left on a clean writer close race) | End-of-P1 spec clarification and docstring |
 | FB6-N1: one try at freeing `worker.lock` on a found loss; a server-side holder would keep it until it touches the corpus again | P6 server holder task (tell it at dispatch) |
 | CI 47041552283: `test_yield_makes_holder_release_and_stay_away__STO_191` (M0) failed on macOS 3.13: the test timed the stay-away from the challenger's stop, the code times it from the yield | Fixed in the test (bound from the last sight of the first holder); a stay-away mutant still fails it |
-| R7 (Tasks 10, 11): F1 partial FTS5 report, F2 busy requeue spin, F3 dead-letter subject, N1, N2 | Fix batch FB-10 running; short re-review |
+| R7 (Tasks 10, 11): F1 partial FTS5 report, F2 busy requeue spin, F3 dead-letter subject, N1, N2 | FB-10 committed 8ea5506; re-review: RF10-F1 (must-fix regression: `_step` never returns with several slow busy jobs), RF10-F2, RF10-N1; second follow-up running, then a short re-review closes R7 |
 | R7-F2 (part): should a job that is busy forever ever end (STO-055 retry class has no cap) | End of P1: ask the owner |
 | R7-N3: cost of re-preparing statements after the authorizer re-install | P8 performance |
 | FB-9 (da36a3c) re-review: R11 closed. FB9-F1 (no test for "re-read and move in one transaction"; probe saved) | End-of-P1 fix batch with FB-8 |
