@@ -144,3 +144,78 @@ Coordinator, 2026-12-03.
 | R8-F6 rebuild disk-full path untested | FB-11 adds the test |
 | R8-F7 float16 ranks by dot product, not exact cosine | Owner, 2026-12-03: keep the code; the end-of-P1 spec clarification rewords STO-100 and STO-121: the score is the dot product of the query with the stored vector as float32, which equals cosine up to float16 rounding. D-051 unchanged |
 | R8-F8 contract suite never searches a file | Accepted: covered by `test_vecfile.py` and the randomized probe |
+
+## Re-review of FB-11
+
+Commit 6612171 (`vecfile.py`, `embeddings.py`, `test_vecfile.py`); report
+`docs/plans/reports/m1-p1-fb-11.md`. Reviewer, 2026-12-04. macOS only.
+
+Red runs: the commit's `test_vecfile.py` copied into a scratch worktree at 6612171~1. The F2 to
+F5 tests fail there (9 failed: `never_waits`, `never_fails[corrupt, migrating]`,
+`ahead_of_sqlite[reused, torn, ahead]`, `moves_ahead[replace, orphan]`, `serialised`). The F3
+control and the two F6 cases pass there, as expected. I checked F6 by mutation: with
+`_remove_own_tmp` removed from the failure path, both cases fail. `never_fails[corrupt]` fails
+before the fix only because the `_open_nowait` seam is missing. Green: `test_vecfile.py` plus
+`test_protocols.py` passed on 3.13 (161 passed) at 6612171, and `test_vecfile.py` passed on 3.12
+(51 passed). I ran two probes under `tests/_review_rf11/` in a scratch worktree, then deleted
+them and removed the worktrees.
+
+Summary: 0 must-fix, 3 minor. F1 to F6 are fixed as the audit assigned them.
+
+### RF11-N1: a torn append whose vector pages are lost passes the new checks
+
+| Field | Content |
+|---|---|
+| Severity | minor (half of R8-F3 (b) not covered; needs a power cut that writes back the counters page but not the row pages) |
+| Status | confirmed (probe P1, simulation) |
+| Requirement | STO-117 ("after a power cut ... runs ahead of SQLite"), STO-121; R8-F3 (b) "the row **or** id pages do not" |
+| Where | `src/retrellysrag/storage/vecfile.py:1612-1647` (`_ahead_of_sqlite` reads the id array only); `vecfile.py:1068-1077` (append writes rows, ids, counters with no ordering barrier) |
+| Scenario | An append of rows 101 to 110 reaches the disk with its ids and counters, but the vector pages read as zero. At lease start, `_ahead_of_sqlite` finds every live `chunk_seq` in the id array and the epoch is not ahead, so the file passes. The zero rows score 0 at candidate selection. Their chunks are at or below `high_water`, so they are not in the delta either. Dense search misses them until an unrelated rebuild. |
+| Evidence | P1: build 100 rows, publish 101 to 110, zero the 10 rows' vector bytes, `CACHE.clear()`, then run `vector_file_checks`. Result: `enqueued=()`, `tombstoned=0`. With chunk 105's stored vector as the query, brute force gave `[105, 35, 3, 8, 4]` and `search_dense` gave `[35, 3, 8, 4, 60]`. |
+| Suggested fix | Either `fsync_file` the rows and ids before the counter writes of an append (one fsync per publish), or have the checks read back the norms of the rows above the last rebuilt `high_water` and invalidate the file when one is zero. Or record the residual in spec 02 (STO-117) at the end-of-P1 clarification. |
+
+### RF11-N2: counters' `epoch` can move backwards between two writer threads, reopening R8-F4
+
+| Field | Content |
+|---|---|
+| Severity | minor (latent: needs two threads of one holder writing one file; no production caller of `publish` or `tombstone` exists yet, and Task 21's runner is meant to be the single writer) |
+| Status | confirmed (probe P2) |
+| Requirement | STO-052, STO-117, STO-121; the invariant the F4 fix relies on: the counters' `epoch` is at least the epoch of every change the file reflects |
+| Where | `vecfile.py:1049` (append reads the epoch before the mutation step), `vecfile.py:1076` (writes it unconditionally); `vecfile.py:1139` (tombstone, same pattern); `vecfile.py:965` (the F4 test) |
+| Scenario | Thread X's `publish` reads its delta and epoch E, then waits for the file-write lock. Meanwhile another connection orphans chunk T (epoch E+1), and thread Y's `tombstone` writes -1 for T with counters epoch E+1. X then appends and writes counters epoch E. A query whose snapshot is at E sees `counters.epoch == snapshot_epoch` and uses the file, but T's row is already tombstoned. T is live in the snapshot and is missing from the result. |
+| Evidence | P2: snapshot epoch 5, counters epoch 5 after both writes. The snapshot's top hit 80 is absent from `search_dense`'s `[53, 79, 154, 39, 205]`. |
+| Suggested fix | Write `max(c.epoch, epoch)` in `_append` and `_tombstone`, using the counters read under the lock. That keeps the epoch monotonic whatever the thread order. |
+
+### RF11-N3: the new lease-start steps and the search fallback are not in spec 02 and not on the clarification list
+
+| Field | Content |
+|---|---|
+| Severity | minor (documentation; behaviour stated nowhere in the spec) |
+| Status | confirmed (reading) |
+| Requirement | Spec 02 section 13 acquire step 6 (line 368: the vector-file steps are rebuild if `seq` odd, tombstone, sweep, append); STO-111 (mutation steps: "the rows, ids and counters of one append; one tombstone; one rename; one unlink"); section 8 step 1 |
+| Where | `vecfile.py:1694-1708` (sequence raise, ahead check, `_invalidate` writing an odd `seq`); `vecfile.py:965-972` (a file newer than the snapshot is not used) |
+| Scenario | FB-11 adds three lease-start actions: raise `sqlite_sequence` for `embeddings`, test whether the file is ahead of SQLite, and make the file unusable with an odd `seq`. That last write is a new kind of mutation step. FB-11 also adds a search rule: counters newer than the snapshot mean SQLite rows are scored. The R8 audit table records no end-of-P1 spec clarification for R8-F3 or R8-F4, unlike R8-F7. A later reader of spec 02 would not expect `seq` to be made odd deliberately, or searches to skip a valid file. |
+| Evidence | `grep` of `docs/` finds R8-F3 and R8-F4 only in this review and the FB-11 report. |
+| Suggested fix | Add R8-F3 and R8-F4 to the end-of-P1 spec clarification: acquire step 6 gains the sequence raise and the ahead check, STO-111 lists the invalidation counter write as a mutation step, and section 8 step 1 states the snapshot-epoch rule. |
+
+### Checked and found sound
+
+- **R8-F1 (test (e) on Windows):** the alive branch now runs B's checks, B's sweep and B's rebuild while A is still stalled in `go.wait()` with its one handle open. Python's `os.open` on Windows shares read and write but not delete, so B's unlink gets a sharing error and the file is kept. `go` is sent only after that. Every wait is a condition wait: `wait_for` on `lost?` and on `os_lock_held(token)`, `take("stopped")`, and a `wait_for` over repeated sweeps (15 s). The only fixed delays are the polling intervals. A frees `worker.lock` from its heartbeat thread while its main thread is outside any mutation step, so B can take the lock on a 2-core runner. With no space file yet, the new F3 checks do nothing in this test. The killed variant is unchanged. The Windows branch still has its first real run in CI.
+- **R8-F2:** `request_rebuild_nowait` uses `open_for_write(wait=False, migrate=False, budget_s=0)`: no migration, no `migrate.lock` wait, no `private_dir` pass. It then runs one autocommit `INSERT ... WHERE NOT EXISTS` through `nowait_write` (`busy_timeout` 0), so the dedupe holds across processes. Errors map as follows: busy or `MigrationDeferred` at debug; other `RagError`, `sqlite3.Error` or `OSError` at warning; the search always answers. STO-053 allows job enqueue and no-wait writes from any process. The test's 0.5 s bound (busy timeout 3 s) passed on macOS. A slow Windows open is the only foreseeable flake, and the 3 s timeout would still tell a real wait apart.
+- **R8-F3:** check (a) has no false positive in normal running: every counter write records an epoch read from committed SQLite, and the epoch only rises (STO-150). Check (b) has none either: rows are never revived (`_insert` deletes and re-inserts, `copy_vector` inserts), and a rebuild's batches can only lose rows at or below `high`. `_raise_sequence` writes only when the sequence is low, as a fenced holder write; `sqlite_sequence` is not a visible table. After `_invalidate`, readers fall back through `read_counters` and the next checks enqueue again (dedupe).
+- **R8-F4:** every embeddings change raises the epoch (STO-151, guarded from M1). The append and the tombstone read their epoch at or after the commit they reflect. A rebuilt file's older epoch is shielded by the swap, because a snapshot before the swap maps the old generation. So the comparison catches the reviewed case. RF11-N2 is the one gap.
+- **R8-F5:** one `threading.Lock` per (corpus, fingerprint), taken around the whole rebuild. No path that holds the write lock or the release hook takes it, and the hooks that `_rebuild` runs never rebuild, so there is no deadlock. The test is deterministic: the second rebuild cannot finish while the first is gated.
+- **R8-F6:** the test bites under mutation, as checked above. The residue in deviation 8 is stated.
+- **Concurrency invariants unchanged:** vector files are written only through `_mutation_step` (fence, write lock, `os_lock_held` re-check). The odd/even `seq` protocol is unchanged, and `_invalidate` leaves `seq` odd under the same lock. `high_water` is re-filtered under the lock in `_append`.
+
+**Verdict: R8 can close.** No must-fix. N1 and N3 go to the end-of-P1 spec clarification (or a small fix). N2 is a one-line monotonic-epoch fix that should land before Task 21 adds a second writer thread.
+
+### Audit of the FB-11 re-review (coordinator, 2026-12-04)
+
+| Finding | Outcome |
+|---|---|
+| RF11-N1 lease-start check reads ids only; a torn append with zero rows passes | Defer to the end of P1: fix batch FB-13 adds a write order (rows synced before counters) or a row-norm check, and the end-of-P1 spec clarification states the guarantee in spec 02 |
+| RF11-N2 `_append`/`_tombstone` epoch read before the write lock can go backwards | Fix now, before Task 21: given to the implementer fixing the macOS CI failure (report m1-p1-fb-11-ci.md); checked when that fix is verified |
+| RF11-N3 spec 02 does not describe FB-11's additions (id-sequence raise, file-ahead check, deliberate odd `seq`, search skips a newer file) | Defer to the end-of-P1 spec clarification |
+
+R8 is closed. CI 47283858974 failed on macOS in `test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195`; that failure is handled as its own fix (m1-p1-fb-11-ci.md) and does not reopen R8 unless its root cause is in FB-11's code.
