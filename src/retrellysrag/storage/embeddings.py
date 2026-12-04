@@ -27,14 +27,12 @@ is orphaned in the same call, because "the chunk gets no row" (STO-100).
 from __future__ import annotations
 
 import logging
-import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
 
 from retrellysrag.config.service import ConfigService
-from retrellysrag.model.errors import RagError
 from retrellysrag.model.notices import Notice
 from retrellysrag.model.timefmt import utc_now
 from retrellysrag.storage import vecfile
@@ -449,24 +447,10 @@ class SqliteVectorIndex:
 
     def _request_rebuild(self, txn: ReadTxn, fingerprint: str) -> None:
         """A search found the file unusable or the delta large: one `rebuild_vector_file`
-        unless one is pending. The caller's read transaction cannot write, so the enqueue uses
-        a connection of its own. A failure is logged at warning; the search answers anyway."""
-        if vecfile.rebuild_pending(txn, fingerprint):
-            return
-        try:
-            other = SqliteCorpusStore.open(self._store.record, "write", self._cfg)
-            try:
-                vecfile.enqueue_rebuild(other, fingerprint)
-            finally:
-                other.close()
-        except (RagError, sqlite3.Error, OSError) as exc:
-            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
-            log.warning(
-                "rebuild request from a search failed, asked again at the next search:"
-                " corpus_uid=%s code=%s",
-                self._store.record.corpus_uid,
-                code,
-            )
+        unless one is pending, as a no-wait write that never blocks the query (STO-055,
+        STO-230; review R8-F2). Given up when the database is busy or the write fails; the
+        search answers anyway and the next search asks again."""
+        vecfile.request_rebuild_nowait(txn, self._store.record, self._cfg.snapshot(), fingerprint)
 
     def publish(self, lease: LeaseToken, fingerprint: str) -> None:
         """Append the committed rows above the file's `high_water` (STO-111)."""
@@ -504,6 +488,7 @@ class SqliteVectorIndex:
             delta_max=int(snap.get("data.vectors.delta_max_rows")),  # type: ignore[arg-type]
             max_open=self._max_open,
             request_rebuild=lambda: self._request_rebuild(txn, fingerprint),
+            snapshot_epoch=self._store.epoch(txn).epoch,
         )
 
     def rebuild(

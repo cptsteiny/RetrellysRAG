@@ -43,8 +43,15 @@ accepts them only between two equal, even `seq` reads.
 * A collector's unlink, `PermissionError` or other `OSError` (a Windows sharing error): kept,
   listed in `kept`, logged at warning, retried at the next sweep.
 * `search_dense`, an unusable file (invalid header, odd `seq`, missing): the notice
-  `STO_VECTOR_FILE_INVALID`, the SQLite rows scored (STO-125), one rebuild requested; a failed
-  request is logged at warning by the caller and the search answers anyway.
+  `STO_VECTOR_FILE_INVALID`, the SQLite rows scored (STO-125), one rebuild requested. The
+  request (`request_rebuild_nowait`) is a no-wait write and never fails the search:
+  `SQLITE_BUSY` or a held migration lock gives it up at debug, any other storage error at
+  warning; the next search asks again (STO-055, STO-230).
+* `search_dense`, a file whose counters are newer than the query's snapshot: the snapshot's
+  SQLite rows scored (STO-125), no notice, no request (review R8-F4).
+* The checks, a valid file ahead of SQLite after a crash (review R8-F3): the id sequence
+  raised to its `high_water` (a fenced write; `LeaseLost` raised), the file made unusable
+  (`seq` odd, a mutation step; an `OSError` logged at error), one rebuild enqueued.
 """
 
 from __future__ import annotations
@@ -53,6 +60,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import struct
 import threading
 import time
@@ -67,17 +75,20 @@ from typing import BinaryIO
 
 import numpy as np
 
+from retrellysrag.config.resolver import ConfigSnapshot
+from retrellysrag.model.errors import RagError
 from retrellysrag.model.ids import canonical_json, new_id
 from retrellysrag.model.notices import Notice, make_notice
-from retrellysrag.model.records import EpochState
+from retrellysrag.model.records import CorpusRecord, EpochState
 from retrellysrag.model.timefmt import utc_now
 from retrellysrag.storage import lease as _lease_module
 from retrellysrag.storage.corpus import LeaseLost, LeaseToken, ReadTxn, SqliteCorpusStore
 from retrellysrag.storage.durable import fsync_dir, fsync_file, replace_with_retry
 from retrellysrag.storage.jobs import PRIORITY_BACKGROUND, row_estimate
 from retrellysrag.storage.lease import file_writes_allowed, os_lock_held, run_due_os_lock_hooks
+from retrellysrag.storage.migrate import MigrationDeferred, Migrator
 from retrellysrag.storage.protocols import DeleteSpaceReport, GenerationSweep, RebuildReport
-from retrellysrag.storage.sqlite import is_disk_full, storage_error
+from retrellysrag.storage.sqlite import is_disk_full, nowait_write, storage_error
 
 log = logging.getLogger("retrellysrag.storage.vecfile")
 
@@ -576,6 +587,91 @@ def enqueue_rebuild(
     return job_id
 
 
+_ENQUEUE_NOWAIT_SQL = (
+    "INSERT INTO jobs (job_id, kind, cost_class, state, parameters_json, estimate_json,"
+    " created_at, priority) SELECT ?, ?, 'free', 'queued', ?, ?, ?, ?"
+    f" WHERE NOT EXISTS ({_PENDING_SQL})"
+)
+
+
+def _open_nowait(record: CorpusRecord, snapshot: ConfigSnapshot) -> sqlite3.Connection:
+    """Seam: the no-wait write open of the query path (the query log's, STO-346): no
+    migration, no wait on `migrate.lock`, one open attempt (budget 0), the schema version
+    checked (STO-056)."""
+    return Migrator("corpus").open_for_write(
+        record.path / "corpus.db",
+        snapshot,
+        backup_dir=record.path / "migrations-backup",
+        wait=False,
+        migrate=False,
+        budget_s=0,
+    )
+
+
+def request_rebuild_nowait(
+    txn: ReadTxn, record: CorpusRecord, snapshot: ConfigSnapshot, fingerprint: str
+) -> str | None:
+    """A search's rebuild request (STO-110, STO-120): one `rebuild_vector_file` job, unless one
+    is queued, running or paused, as one **no-wait write** (STO-055) so the query never waits
+    for the lease holder (STO-230). The estimate counts the non-orphan rows in the caller's
+    snapshot; the pending check and the insert are one statement. Returns the job id, or None.
+
+    Error classes (the search answers from SQLite in every case; the next search asks again):
+    `SQLITE_BUSY` or a held migration lock: given up silently (debug); any other storage error:
+    given up, logged at warning."""
+    uid = record.corpus_uid
+    if rebuild_pending(txn, fingerprint):
+        return None
+    batch = max(1, int(snapshot.get("data.vectors.rebuild_batch_rows")))  # type: ignore[arg-type]
+    job_id = new_id("job")
+    params = (
+        job_id,
+        REBUILD_KIND,
+        canonical_json({"fingerprint": fingerprint, "compact": False}),
+        canonical_json(row_estimate(_live_count(txn, fingerprint), batch)),
+        utc_now(),
+        PRIORITY_BACKGROUND,
+        REBUILD_KIND,
+        fingerprint,
+    )
+    try:
+        conn = _open_nowait(record, snapshot)
+        try:
+            before = conn.total_changes
+            if not nowait_write(conn, _ENQUEUE_NOWAIT_SQL, params):
+                log.debug(
+                    "rebuild request from a search given up, the database is busy; asked again"
+                    " at the next search: corpus_uid=%s fingerprint=%s",
+                    uid,
+                    fingerprint,
+                )
+                return None
+            inserted = conn.total_changes > before
+        finally:
+            conn.close()
+    except MigrationDeferred as exc:
+        log.debug(
+            "rebuild request from a search given up (%s); asked again at the next search:"
+            " corpus_uid=%s",
+            type(exc).__name__,
+            uid,
+        )
+        return None
+    except (RagError, sqlite3.Error, OSError) as exc:
+        code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+        log.warning(
+            "rebuild request from a search failed, asked again at the next search:"
+            " corpus_uid=%s code=%s",
+            uid,
+            code,
+        )
+        return None
+    if not inserted:
+        return None
+    log.info("job enqueued: corpus_uid=%s job_id=%s kind=%s", uid, job_id, REBUILD_KIND)
+    return job_id
+
+
 # --- the mapping cache (STO-116, STO-123) ----------------------------------------------------
 
 
@@ -834,8 +930,14 @@ def search_dense(
     delta_max: int,
     max_open: int,
     request_rebuild: Callable[[], None],
+    snapshot_epoch: int,
 ) -> list[tuple[int, float]]:
-    """Exact search of spec 02 section 8, steps 1 to 6, in the caller's read transaction."""
+    """Exact search of spec 02 section 8, steps 1 to 6, in the caller's read transaction.
+    `snapshot_epoch` is the index epoch of that transaction (STO-152). A file whose counters
+    were written at a later epoch has moved ahead of the snapshot (a publish or a tombstone
+    after the query began): its rows no longer match the snapshot the candidates are confirmed
+    against, so this query scores the snapshot's SQLite rows instead (STO-052, STO-117,
+    STO-125; review R8-F4)."""
     space = _space_row(txn, fingerprint)
     if space is None or k <= 0:
         return []
@@ -860,6 +962,14 @@ def search_dense(
         request_rebuild()
         return _sqlite_scan(txn, space, q, k, allowed, block)
     entry, counters = found
+    if counters.epoch > snapshot_epoch:
+        log.debug(
+            "vector file ahead of the query's snapshot, SQLite rows scored: corpus_uid=%s"
+            " fingerprint=%s",
+            corpus_uid,
+            fingerprint,
+        )
+        return _sqlite_scan(txn, space, q, k, allowed, block)
     delta_rows = _delta(txn, fingerprint, counters.high_water)
     if len(delta_rows) > delta_max:
         if notices is not None:
@@ -1186,6 +1296,20 @@ def _swap(
         store.bump_epoch(txn, "generation")
 
 
+_rebuild_locks: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _rebuild_lock(corpus_uid: str, fingerprint: str) -> threading.Lock:
+    """One lock per space in this process: its rebuilds run one at a time, so a second never
+    reads the generation the first is about to make current and renames onto it (STO-116;
+    review R8-F5). Other processes are excluded by `worker.lock` (STO-111)."""
+    with _write_locks_guard:
+        found = _rebuild_locks.get((corpus_uid, fingerprint))
+        if found is None:
+            found = _rebuild_locks[(corpus_uid, fingerprint)] = threading.Lock()
+        return found
+
+
 def rebuild(
     store: SqliteCorpusStore,
     lease: LeaseToken,
@@ -1196,7 +1320,20 @@ def rebuild(
 ) -> RebuildReport:
     """Build generation `g + 1` from SQLite into this attempt's own `.tmp`, rename it, swap
     (STO-113). Raises `FileWritesStopped` when writes are not allowed or `worker.lock` is lost
-    between batches or before the rename; the `.tmp` is then left for `sweep_leftovers`."""
+    between batches or before the rename; the `.tmp` is then left for `sweep_leftovers`. A
+    second rebuild of the same space in this process waits for the first (R8-F5)."""
+    with _rebuild_lock(store.record.corpus_uid, fingerprint):
+        return _rebuild(store, lease, fingerprint, wanting=wanting, compact=compact)
+
+
+def _rebuild(
+    store: SqliteCorpusStore,
+    lease: LeaseToken,
+    fingerprint: str,
+    *,
+    wanting: Callable[[ReadTxn], int],
+    compact: bool,
+) -> RebuildReport:
     started = time.monotonic()
     store.fence_check(lease)
     run_due_os_lock_hooks(lease)
@@ -1442,10 +1579,97 @@ def file_state(store: SqliteCorpusStore, fingerprint: str) -> FileState:
     return FileState(fingerprint, space.file_name, odd, odd or on_disk.counters is not None)
 
 
+def _raise_sequence(store: SqliteCorpusStore, lease: LeaseToken, high_water: int) -> bool:
+    """The `embeddings` id sequence raised to at least the file's `high_water` (one fenced
+    write, only when it is lower), so no `embedding_id` at or below `high_water` is given
+    again after a power cut lost the commit that issued it (STO-120; review R8-F3)."""
+    sql = "SELECT seq FROM sqlite_sequence WHERE name = 'embeddings'"
+    with store.read() as txn:
+        rows = txn.query(sql)
+    if rows and int(rows[0][0]) >= high_water:
+        return False
+    with store.write(name="vector.sequence", lease=lease) as txn:
+        rows = txn.query(sql)
+        if rows and int(rows[0][0]) >= high_water:
+            return False
+        if rows:
+            txn.execute(
+                "UPDATE sqlite_sequence SET seq = ? WHERE name = 'embeddings'", (high_water,)
+            )
+        else:
+            txn.execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES ('embeddings', ?)", (high_water,)
+            )
+    log.warning(
+        "embedding id sequence below a vector file's high_water after a crash, raised:"
+        " corpus_uid=%s high_water=%d",
+        store.record.corpus_uid,
+        high_water,
+    )
+    return True
+
+
+def _ahead_of_sqlite(
+    store: SqliteCorpusStore, space: _Space, path: Path, header: VecHeader, counters: Counters
+) -> str | None:
+    """Why a valid file is ahead of SQLite after a crash, or None (review R8-F3): its counters
+    were written at an epoch SQLite no longer has (`epoch`), or a non-orphan row at or below its
+    `high_water` is not among its ids (`rows`: a reused id, or ids lost from a torn append).
+    Either way neither the file nor the delta (STO-120) would serve that row."""
+    with store.read() as txn:
+        epoch = store.epoch(txn).epoch
+        live = [
+            int(r[0])
+            for r in txn.query(
+                "SELECT chunk_seq FROM embeddings WHERE model_fingerprint = ?"
+                " AND orphaned_at IS NULL AND embedding_id <= ?",
+                (space.fingerprint, counters.high_water),
+            )
+        ]
+    if counters.epoch > epoch:
+        return "epoch"
+    if not live:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(header.ids_offset)
+            ids = np.frombuffer(fh.read(counters.row_count * 8), dtype="<i8")
+    except OSError as exc:
+        log.warning(
+            "vector file ids unreadable: corpus_uid=%s fingerprint=%s errno=%s",
+            store.record.corpus_uid,
+            space.fingerprint,
+            exc.errno,
+        )
+        return None
+    filed = ids[ids != -1]
+    wanted = np.fromiter(live, dtype=np.int64, count=len(live))
+    return None if bool(np.isin(wanted, filed).all()) else "rows"
+
+
+def _invalidate(store: SqliteCorpusStore, lease: LeaseToken, space: _Space, path: Path) -> None:
+    """Make the file unusable to every reader until its rebuild, as one mutation step: `seq`
+    left odd, the state a crash between the publishing writes leaves (STO-111). Readers then
+    score the SQLite rows (STO-125) and the next checks enqueue the rebuild again if needed."""
+    try:
+        with _mutation_step(store, lease) as ok:
+            if not ok:
+                return
+            current = _read_on_disk(path, space, store.record.corpus_uid)
+            if current is None or current.counters is None:
+                return
+            with open(path, "r+b", buffering=0) as fh:
+                _write_at(fh, SEQ_OFFSET, _SEQ.pack(current.seq + 1))
+    except OSError as exc:
+        _log_write_error(store, space.fingerprint, "invalidation", exc)
+
+
 def vector_file_checks(store: SqliteCorpusStore, lease: LeaseToken) -> VectorCheckReport:
     """The vector part of acquire step 6, run once when the holder first holds `worker.lock`
     (Task 21 registers it on `on_os_lock`). Per space with a file: an odd `seq` or an invalid
-    header enqueues one rebuild; stale ids are tombstoned; a compacting rebuild is enqueued past
+    header enqueues one rebuild; the id sequence is raised to the file's `high_water`; a file
+    ahead of SQLite after a crash (`_ahead_of_sqlite`) is made unusable (`seq` odd) and one
+    rebuild enqueued (R8-F3); stale ids are tombstoned; a compacting rebuild is enqueued past
     `compact_tombstone_pct`. Then `sweep_leftovers`, then the delta of each valid file with
     room is appended (a file without room is skipped and one rebuild enqueued). Needs
     `os_lock_held` only (R5-F8); without it nothing is written."""
@@ -1463,6 +1687,21 @@ def vector_file_checks(store: SqliteCorpusStore, lease: LeaseToken) -> VectorChe
         path = _vectors_dir(store) / str(space.file_name)
         on_disk = _read_on_disk(path, space, uid)
         if on_disk is None or on_disk.counters is None:
+            job = enqueue_rebuild(store, space.fingerprint)
+            if job is not None:
+                enqueued.append(job)
+            continue
+        _raise_sequence(store, lease, on_disk.counters.high_water)
+        why = _ahead_of_sqlite(store, space, path, on_disk.header, on_disk.counters)
+        if why is not None:
+            log.warning(
+                "vector file ahead of SQLite after a crash (%s), made unusable until rebuilt:"
+                " corpus_uid=%s fingerprint=%s",
+                why,
+                uid,
+                space.fingerprint,
+            )
+            _invalidate(store, lease, space, path)
             job = enqueue_rebuild(store, space.fingerprint)
             if job is not None:
                 enqueued.append(job)

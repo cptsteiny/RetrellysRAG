@@ -339,6 +339,7 @@ rule; it is done apart from Task 1's re-review.
 | R9-F1, F2, F7: header and prefix staleness (`changed`, `reembed`), index access through protocols | End of P1: spec clarification first, then fix batch FB-13. P2 planning assumes the commit detects a changed header (owner told 2026-12-03) |
 | R9-F5: closure over dependents of a replaced artifact | Open point placed in M5/M6 at the spec clarification |
 | R9-F9: the expiry pass visits unchanged sources too | P2 planning |
+| FB-12: the history-off job clears only versions superseded at or before its `created_at`; P6 enqueues it when history is turned off, same UTC clock | P6 planning |
 | CI 47142512846 red on Windows (3.12, 3.13): Task 18's never-run Windows branch of `test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113` (A's `.tmp` removed while A is alive) | R8 diagnoses; fix in the R8 fix batch |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
 | R5-F6, R5-F8: Task 18's file-write lock must not deadlock when a `before_lock_release` hook runs on a writer thread; `vector_file_checks` tests `os_lock_held` | Task 18 (tell it at dispatch); R8 checks |

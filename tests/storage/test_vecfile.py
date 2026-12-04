@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import os
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -36,6 +37,7 @@ import numpy as np
 import pytest
 
 from retrellysrag.config.service import ConfigService
+from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.records import CorpusRecord
 from retrellysrag.storage import lease as lease_module
 from retrellysrag.storage import vecfile
@@ -48,6 +50,7 @@ from retrellysrag.storage.corpus import (
 )
 from retrellysrag.storage.embeddings import SqliteVectorIndex
 from retrellysrag.storage.jobs import PRIORITY_BACKGROUND, PRIORITY_NORMAL, row_estimate
+from retrellysrag.storage.migrate import MigrationLockHeld
 from retrellysrag.storage.protocols import VectorRow
 from retrellysrag.storage.registry import SqliteRegistry
 from tests.storage.test_keyword import seed_version
@@ -1252,6 +1255,317 @@ def test_mutation_step_rechecks_under_the_write_lock__STO_343(
     assert space_row(env)[1] == 1
 
 
+# --- review R8 (fix batch FB-11) -------------------------------------------------------------
+
+
+def corrupt_file(env: Env, n: int, seed: int) -> None:
+    """A built file whose magic is damaged: every search finds it unusable (STO-110)."""
+    add_random(env, list(range(1, n + 1)), seed=seed)
+    env.index.rebuild(env.token, FP)
+    patch_header(env.path(1), 0, b"RTRVEC99")
+    vecfile.forget_corpus(env.uid)
+
+
+def raw_corpus(env: Env) -> sqlite3.Connection:
+    """A plain connection to `corpus.db`, outside the store and its guards (simulations)."""
+    return sqlite3.connect(env.record.path / "corpus.db", timeout=30, isolation_level=None)
+
+
+def test_search_rebuild_request_never_waits_for_a_writer__STO_230__STO_055(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    """R8-F2: with the holder inside a write transaction, a search that finds its file
+    unusable answers at once; its rebuild request is a no-wait write, given up silently on
+    `SQLITE_BUSY` and made again by the next search."""
+    env.set("data.sqlite.busy_timeout_ms", 3000)
+    corrupt_file(env, 60, seed=110)
+    q = unit_rows(1, seed=111)[0]
+    want = brute(env, q, 10)
+    holder = raw_corpus(env)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        notices: list = []
+        with caplog.at_level(logging.DEBUG, logger=VECLOG):
+            started = time.monotonic()
+            got = search(env, q, 10, notices=notices)
+            took = time.monotonic() - started
+        holder.execute("ROLLBACK")
+    finally:
+        holder.close()
+    assert took < 0.5, f"the search waited {took:.2f} s for the writer"
+    assert_exact(got, want)
+    assert "STO_VECTOR_FILE_INVALID" in codes(notices)
+    assert rebuild_jobs(env) == []  # the request was given up, not made
+    busy = [r for r in caplog.records if r.name == VECLOG and "busy" in r.getMessage()]
+    assert busy and all(r.levelno == logging.DEBUG for r in busy)
+    assert_exact(search(env, q, 10), want)  # the next search asks again
+    assert len(rebuild_jobs(env)) == 1
+
+
+@pytest.mark.parametrize("failure", ["corrupt", "migrating"])
+def test_search_rebuild_request_failure_never_fails_the_search__STO_110__STO_055(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str
+) -> None:
+    """The request's error classes: a migration lock held (the no-wait open may not run now)
+    is given up at debug like a busy database; any other storage error is logged at warning.
+    Either way the search answers from SQLite and no job is written."""
+    corrupt_file(env, 40, seed=112)
+    q = unit_rows(1, seed=113)[0]
+
+    def broken(record: object, snapshot: object) -> sqlite3.Connection:
+        if failure == "corrupt":
+            raise make_error("STO_DB_CORRUPT")
+        raise MigrationLockHeld("migrate.lock is held")
+
+    monkeypatch.setattr(vecfile, "_open_nowait", broken)
+    notices: list = []
+    with caplog.at_level(logging.DEBUG, logger=VECLOG):
+        assert_exact(search(env, q, 10, notices=notices), brute(env, q, 10))
+    assert "STO_VECTOR_FILE_INVALID" in codes(notices)
+    assert rebuild_jobs(env) == []
+    records = [r for r in caplog.records if r.name == VECLOG and "rebuild request" in r.message]
+    level = logging.WARNING if failure == "corrupt" else logging.DEBUG
+    assert records and all(r.levelno == level for r in records)
+
+
+def sequence(env: Env) -> int:
+    with env.store.read() as txn:
+        rows = txn.query("SELECT seq FROM sqlite_sequence WHERE name = 'embeddings'")
+    return int(rows[0][0]) if rows else 0
+
+
+@pytest.mark.parametrize("crash", ["reused", "torn", "ahead"])
+def test_checks_rebuild_a_file_ahead_of_sqlite_after_a_crash__STO_117__STO_120(
+    env: Env, crash: str
+) -> None:
+    """R8-F3, a power cut under `synchronous = NORMAL` (simulated):
+
+    * `reused`: the WAL tail (an embed commit and its id-sequence raise) is lost, the file's
+      append of it kept; new chunks then reuse `embedding_id`s at or below `high_water`;
+    * `torn`: the counters of an append reach the disk, its id pages do not (ids read 0);
+    * `ahead`: as `reused`, the index epoch lost too, and no id reused yet.
+
+    The lease-start checks raise the id sequence to at least `high_water`, find the file ahead
+    of SQLite (a live row at or below `high_water` missing from its ids, or counters newer than
+    SQLite's epoch), make it unusable to readers and queue one rebuild. Search stays exact
+    throughout, then uses the rebuilt file."""
+    add_random(env, list(range(1, 101)), seed=114)
+    env.index.rebuild(env.token, FP)
+    epoch_before = env.store.epoch().epoch
+    add_random(env, list(range(101, 111)), seed=115)
+    env.index.publish(env.token, FP)
+    path = env.path(1)
+    high_water = int(hdr(path)["high_water"])  # type: ignore[arg-type]
+    assert hdr(path)["row_count"] == 110
+    conn = raw_corpus(env)
+    try:
+        if crash in ("reused", "ahead"):
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM embeddings WHERE chunk_seq > 100")
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq = ? WHERE name = 'embeddings'", (high_water - 10,)
+            )
+            if crash == "ahead":
+                conn.execute("UPDATE index_epoch SET epoch = ? WHERE id = 1", (epoch_before,))
+            conn.execute("COMMIT")
+    finally:
+        conn.close()
+    if crash == "torn":
+        ids_offset = int(hdr(path)["ids_offset"])  # type: ignore[arg-type]
+        with open(path, "r+b") as fh:
+            fh.seek(ids_offset + 100 * 8)
+            fh.write(b"\x00" * 80)
+    if crash == "reused":
+        new = add_random(env, list(range(500, 510)), seed=116)  # ids at or below high_water
+        assert max_eid(env) <= high_water
+    vecfile.CACHE.clear()
+    report = vecfile.vector_file_checks(env.store, env.token)
+    assert len(report.enqueued) == 1 and len(rebuild_jobs(env)) == 1
+    assert report.appended == 0
+    assert sequence(env) >= high_water
+    if crash != "reused":
+        new = add_random(env, list(range(500, 510)), seed=116)
+        with env.store.read() as txn:
+            first = txn.query("SELECT min(embedding_id) FROM embeddings WHERE chunk_seq >= 500")
+        assert int(first[0][0]) > high_water  # no id at or below high_water is given again
+    probes = [new[0], new[5], unit_rows(1, seed=117)[0]]
+    if crash == "torn":
+        with env.store.read() as txn:
+            row = txn.query(
+                "SELECT vector FROM embeddings WHERE chunk_seq = 105 AND orphaned_at IS NULL"
+            )[0][0]
+        probes.append(np.frombuffer(row, dtype="<f2").astype("<f4"))
+    for q in probes:
+        notices: list = []
+        assert_exact(search(env, q, 5, notices=notices), brute(env, q, 5))
+        assert "STO_VECTOR_FILE_INVALID" in codes(notices)
+    report = env.index.rebuild(env.token, FP)
+    assert report.generation == 2 and report.rows == live_count(env)
+    for q in probes:
+        notices = []
+        assert_exact(search(env, q, 5, notices=notices), brute(env, q, 5))
+        assert notices == []
+
+
+def test_checks_leave_a_file_in_step_with_sqlite_alone__STO_117__STO_115(env: Env) -> None:
+    """Control for R8-F3: a file that matches SQLite (rows replaced and orphaned, a delta) is
+    neither made unusable nor rebuilt, and the id sequence is not written."""
+    add_random(env, list(range(1, 41)), seed=118)
+    env.index.rebuild(env.token, FP)
+    add_random(env, [3, 4], seed=119)  # STO-109 replace: delta rows, old file rows stale
+    orphan(env, [7])
+    env.index.publish(env.token, FP)
+    add_random(env, list(range(41, 46)), seed=120)  # the delta
+    seq_before = sequence(env)
+    report = vecfile.vector_file_checks(env.store, env.token)
+    assert report.enqueued == () and report.appended == 5 and rebuild_jobs(env) == []
+    assert sequence(env) == seq_before
+    q = unit_rows(1, seed=121)[0]
+    notices: list = []
+    assert_exact(search(env, q, 10, notices=notices), brute(env, q, 10))
+    assert notices == []
+
+
+def snapshot_brute(txn: object, q: np.ndarray, k: int) -> list[tuple[int, float]]:
+    rows = txn.query(  # type: ignore[attr-defined]
+        "SELECT chunk_seq, vector FROM embeddings WHERE model_fingerprint = ?"
+        " AND orphaned_at IS NULL ORDER BY embedding_id",
+        (FP,),
+    )
+    ids = np.array([r[0] for r in rows], dtype=np.int64)
+    matrix = np.frombuffer(b"".join(r[1] for r in rows), dtype="<f2").astype("<f4")
+    scores = matrix.reshape(len(rows), -1) @ unit(q)
+    order = np.argsort(-scores, kind="stable")[:k]
+    return [(int(ids[i]), float(scores[i])) for i in order]
+
+
+@pytest.mark.parametrize("change", ["replace", "orphan"])
+def test_search_keeps_its_snapshot_when_the_file_moves_ahead__STO_052__STO_117__STO_121(
+    env: Env, change: str
+) -> None:
+    """R8-F4: a query's read transaction starts; another connection then replaces (STO-109) or
+    orphans the snapshot's top hit, and the holder publishes and tombstones. The file now runs
+    ahead of the query's snapshot; the search still returns the snapshot's exact top `k`."""
+    add_random(env, list(range(1, 201)), seed=122)
+    env.index.rebuild(env.token, FP)
+    q = unit_rows(1, seed=123)[0]
+    other = SqliteCorpusStore.open(env.record, "write", env.cfg)
+    oidx = SqliteVectorIndex(other, env.cfg, env.record.path)
+    try:
+        with env.store.read() as txn:
+            want = snapshot_brute(txn, q, 5)
+            top = want[0][0]
+            with other.write(name="test") as w:
+                if change == "replace":
+                    away = (-unit(q)).astype("<f4").tobytes()
+                    oidx.add(w, FP, [VectorRow(top, away, sha("away"), False)])
+                else:
+                    oidx.orphan(w, [top])
+                other.bump_epoch(w, "embeddings")
+            oidx.publish(env.token, FP)
+            oidx.tombstone(env.token, FP, [top])
+            got = env.index.search_dense(txn, FP, unit(q).tobytes(), 5)
+    finally:
+        other.close()
+    assert top in [i for i, _ in got]
+    assert_exact(got, want)
+    assert_exact(search(env, q, 5), brute(env, q, 5))  # the next snapshot: the file again
+
+
+def test_rebuilds_of_one_space_in_one_process_are_serialised__STO_116__STO_113(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8-F5: a second rebuild of one space in this process waits for the first, so it never
+    renames onto the generation the first has made current (STO-116)."""
+    add_random(env, list(range(1, 61)), seed=124)
+    env.index.rebuild(env.token, FP)  # generation 1
+    env.set("data.vectors.rebuild_batch_rows", 7)
+    gate, reached = threading.Event(), threading.Event()
+    real = vecfile._between_batches
+
+    def seam(path: Path, batch: int) -> None:
+        if threading.current_thread().name == "first" and batch == 0:
+            reached.set()
+            gate.wait(60)
+        real(path, batch)
+
+    monkeypatch.setattr(vecfile, "_between_batches", seam)
+    reports: dict[str, object] = {}
+    errors: list[BaseException] = []
+    second_done = threading.Event()
+
+    def run(name: str) -> None:
+        store = SqliteCorpusStore.open(env.record, "write", env.cfg)
+        try:
+            reports[name] = SqliteVectorIndex(store, env.cfg, env.record.path).rebuild(
+                env.token, FP
+            )
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            store.close()
+            if name == "second":
+                second_done.set()
+
+    first = threading.Thread(target=run, args=("first",), name="first")
+    second = threading.Thread(target=run, args=("second",), name="second")
+    first.start()
+    try:
+        assert reached.wait(30)
+        add_random(env, list(range(61, 71)), seed=125)
+        second.start()
+        assert not second_done.wait(1.0), "the second rebuild ran beside the first"
+    finally:
+        gate.set()
+        first.join(60)
+        if second.is_alive() or second.ident is not None:
+            second.join(60)
+    assert errors == []
+    assert reports["first"].generation == 2  # type: ignore[attr-defined]
+    assert reports["second"].generation == 3  # type: ignore[attr-defined]
+    assert space_row(env)[:2] == (f"{FP}.3.vec", 3)
+    assert hdr(env.path(2))["row_count"] == 60 and file_ids(env.path(2)) == list(range(1, 61))
+    assert file_ids(env.path(3)) == list(range(1, 71))
+    q = unit_rows(1, seed=126)[0]
+    assert_exact(search(env, q, 10), brute(env, q, 10))
+
+
+@pytest.mark.parametrize("where", ["batch write", "fsync"])
+def test_rebuild_disk_full_removes_tmp__STO_113__STO_288(
+    env: Env, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """R8-F6: `ENOSPC` while a rebuild writes its `.tmp` (a batch, or the fsync before the
+    rename) raises `STO_DISK_FULL` (the job pauses) and removes that `.tmp`; the space row and
+    the current generation are untouched."""
+    add_random(env, list(range(1, 61)), seed=127)
+    env.index.rebuild(env.token, FP)
+    env.set("data.vectors.rebuild_batch_rows", 7)
+    digest = file_sha(env.path(1))
+    if where == "batch write":
+        calls = {"n": 0}
+
+        def failing_write(fh, offset: int, data: bytes) -> None:  # type: ignore[no-untyped-def]
+            calls["n"] += 1
+            if calls["n"] == 3:  # the second batch's rows
+                raise OSError(errno.ENOSPC, "No space left on device")
+            REAL_WRITE_AT(fh, offset, data)
+
+        monkeypatch.setattr(vecfile, "_write_at", failing_write)
+    else:
+
+        def failing_fsync(fd: int) -> None:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(vecfile, "fsync_file", failing_fsync)
+    with pytest.raises(RagError) as caught:
+        env.index.rebuild(env.token, FP)
+    assert caught.value.code == "STO_DISK_FULL"
+    assert isinstance(caught.value.__cause__, OSError)
+    assert not list(env.vectors_dir.glob("*.tmp"))
+    assert not env.path(2).exists()
+    assert space_row(env)[:2] == (f"{FP}.1.vec", 1) and file_sha(env.path(1)) == digest
+
+
 # --- the contract (search part) is bound in test_protocols.py --------------------------------
 
 
@@ -1705,24 +2019,36 @@ def test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113(
     penv.commit(token, list(range(51, 61)), seed=101)
     a.resume()
     wait_for(lambda: a.ask("lost?", "lost")["lost"] is True, timeout=30, what="A finds its loss")
-    send_line(a.proc, "go")
-    assert a.take("stopped")["stopped"] is True
-    assert file_sha(tmp) == digest
-    assert a.ask("renames?", "renames")["renames"] == []
-    assert not (penv.record.path / "vectors" / f"{FP}.1.vec").exists()
     if "alive" in variants:
-        # Windows: A alive with its handle open. B's checks keep A's file (one warning), B's
-        # own rebuild succeeds under its own name, and the sweep after A stops removes it.
+        # Windows: A alive and still stalled before batch 2, so its one handle on the `.tmp`
+        # is open (STO-113 (1)); no `go` yet, because the stop closes that handle (STO-113 (2)).
+        # B's checks keep A's file (a sharing error, one warning), so does B's own sweep, and
+        # B's own rebuild succeeds under its own name. Then A goes on, finds the lock gone and
+        # stops without a write, and the next sweep removes its file (R8-F1).
         wait_for(lambda: lease_module.os_lock_held(token), timeout=30, what="B takes the lock")
-        assert lease_module.run_due_os_lock_hooks(token)
+        assert lease_module.run_due_os_lock_hooks(token)  # the checks: A's file kept
         assert tmp.exists()
         sweep = vecfile.sweep_leftovers(penv.store, token)
-        assert tmp.name in sweep.kept
+        assert tmp.name in sweep.kept and tmp.exists()
         report = penv.index.rebuild(token, FP)
+        send_line(a.proc, "go")
+        assert a.take("stopped")["stopped"] is True
+        assert file_sha(tmp) == digest
+        assert a.ask("renames?", "renames")["renames"] == []
+        assert a.proc.poll() is None  # A is alive; the stop closed its handle
+
+        def swept() -> bool:
+            return tmp.name in vecfile.sweep_leftovers(penv.store, token).removed
+
+        wait_for(swept, timeout=15, what="the next sweep removes A's .tmp", interval=0.5)
+        assert not tmp.exists()
         a.kill()
-        sweep = vecfile.sweep_leftovers(penv.store, token)
-        assert tmp.name in sweep.removed and not tmp.exists()
     else:
+        send_line(a.proc, "go")
+        assert a.take("stopped")["stopped"] is True
+        assert file_sha(tmp) == digest
+        assert a.ask("renames?", "renames")["renames"] == []
+        assert not (penv.record.path / "vectors" / f"{FP}.1.vec").exists()
         a.kill()
         wait_for(lambda: lease_module.os_lock_held(token), timeout=30, what="B takes the lock")
         assert lease_module.run_due_os_lock_hooks(token)  # the checks remove A's .tmp
