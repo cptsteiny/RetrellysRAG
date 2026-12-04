@@ -142,5 +142,5 @@ Coordinator, 2026-12-03.
 | R8-F4 old snapshot misses a replaced chunk | FB-11 checks spec 02's read rules; fix if a requirement is broken, else documented |
 | R8-F5 two concurrent rebuilds in one process | Fix now (FB-11): per-space rebuild lock |
 | R8-F6 rebuild disk-full path untested | FB-11 adds the test |
-| R8-F7 float16 ranks by dot product, not exact cosine | Brought to the owner (touches D-051's consequence in STO-100 and STO-121) |
+| R8-F7 float16 ranks by dot product, not exact cosine | Owner, 2026-12-03: keep the code; the end-of-P1 spec clarification rewords STO-100 and STO-121: the score is the dot product of the query with the stored vector as float32, which equals cosine up to float16 rounding. D-051 unchanged |
 | R8-F8 contract suite never searches a file | Accepted: covered by `test_vecfile.py` and the randomized probe |
