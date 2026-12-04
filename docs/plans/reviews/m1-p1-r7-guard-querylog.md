@@ -437,3 +437,5 @@ RF10c-N2 and RF10c-N3 can be deferred to the end of P1.
 | RF10c-N3 STO-055 understates the worst-case busy wait (4 tries each waiting the timeout) | End-of-P1 spec clarification (spec 02 wording) |
 
 R7 closes when the fourth follow-up is verified; being text plus one small change, the coordinator checks it without another re-review unless it changes behaviour beyond N2.
+
+R7 closed (coordinator, 2026-12-04): the fourth follow-up changes docstrings only and adds `test_two_busy_jobs_past_the_budget_alternate_until_the_busy_ends__STO_055__STO_191`, which pins the accepted limit and fails with the uncapped hold. RF10c-N2 is stated as a limit (the budget is read at loop start). Open for the owner at the end of P1: R7-F2 with RF10c-F1 (round-robin claim).
