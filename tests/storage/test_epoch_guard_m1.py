@@ -24,7 +24,7 @@ import pytest
 from retrellysrag.model.errors import RagError
 from retrellysrag.model.ids import source_id
 from retrellysrag.model.records import CorpusRecord
-from retrellysrag.model.timefmt import to_utc_text, utc_now
+from retrellysrag.model.timefmt import parse_utc_text, to_utc_text, utc_now
 from retrellysrag.storage import corpus as corpus_module
 from retrellysrag.storage import worker as worker_module
 from retrellysrag.storage.corpus import VISIBLE_TABLES, LeaseLost, SqliteCorpusStore
@@ -1388,3 +1388,38 @@ def test_a_busy_run_is_not_idle_time__STO_055__STO_191(
     else:  # the release requeued it without a hold: it ran again and finished
         assert env.job(busy.job_id).state == "succeeded"
         assert runs == {"busy": 2, "other": 1}
+
+
+def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO_162(
+    env: Env,
+) -> None:
+    """RF10b-F1: the hold is one tick plus the shorter of the job's run and the time a busy
+    write can wait (the busy timeout on each of the first try and STO-055's three retries,
+    plus their delays). A job that worked well past that budget, committing a unit, and then
+    met one `STO_DB_BUSY` is claimed again within about a tick plus the budget, not after a
+    time as long as its whole run."""
+    make_registry(env.data_home, data__sqlite__busy_timeout_ms=100)  # budget 4 x 0.1 + 0.75 s
+    budget_s = 4 * 0.1 + 3 * 0.25
+    tick_s = 1.0  # min(max(election_poll_s / 4, 0.05), 1.0) with the default poll of 30 s
+    marks: dict[str, float] = {}
+    runs: list[int] = []
+
+    def long_then_busy(ctx: JobContext) -> JobOutcome:
+        runs.append(len(runs) + 1)
+        if len(runs) == 1:
+            ctx.checkpoint("u1", {"unit": 1}, lambda txn: None)
+            threading.Event().wait(5.0)  # an hour of work, scaled down; longer than the budget
+            marks["raised"] = time.time()
+            raise storage_error("STO_DB_BUSY")
+        marks["again"] = time.time()
+        assert ctx.done("u1")  # resumes from its checkpoint (STO-162)
+        return JobOutcome("succeeded", None, {})
+
+    job = env.queue.enqueue("long", {}, "free")
+    assert _run_until_idle(env, {"long": long_then_busy}, idle_exit_s=10, limit_s=60) == "idle"
+    final = env.job(job.job_id)
+    assert (final.state, runs) == ("succeeded", [1, 2])
+    assert final.not_before is not None
+    held_s = parse_utc_text(final.not_before).timestamp() - marks["raised"]
+    assert held_s <= tick_s + budget_s + 0.5, f"held {held_s:.2f} s"  # not 1 s + the 5 s run
+    assert marks["again"] - marks["raised"] < tick_s + budget_s + 3.0  # claimed soon after

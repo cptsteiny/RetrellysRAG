@@ -35,11 +35,15 @@ One tick, for every corpus the loop may serve:
 * A handler that raises `STO_DB_BUSY` leaves its job by requeue, not `failed`: the job keeps
   its checkpoints and its `crash_resumes`, and it is claimed at a later tick, not again in the
   same pass (one warning per requeue). The requeue write itself sets its `not_before` one tick
-  plus the length of the job's own run ahead, so the claim takes other due jobs first and a
-  corpus whose only due jobs are busy goes idle. A busy requeue does not count as a job that
-  ran: the loop starts its next pass at once (serving `stop` and the other corpora first) but
-  keeps its idle timer. A requeue that fails stays pending like any other job change, and
-  nothing more is claimed meanwhile. An `STO_DB_BUSY` whose `detail.reason` is `open_failed`
+  plus the job's own run (at most the busy budget: the busy timeout on the first try and on
+  each of STO-055's retries, plus their delays) ahead, so the claim takes other due jobs first.
+  A busy requeue does not count as a job that ran: the loop starts its next pass at once
+  (serving `stop` and the other corpora first) but keeps its idle timer. Idle time is only time
+  with no runnable job (STO-191): a pass that finds no due job. One or two jobs that stay busy
+  let the loop go idle while they are held; three or more that each fail busy after a run of
+  at least a tick are never all held at once, so the loop does not go idle while that lasts.
+  A requeue that fails stays pending like any other job change, and nothing more is claimed
+  meanwhile. An `STO_DB_BUSY` whose `detail.reason` is `open_failed`
   (STO-341) is a failed attempt instead: the job stays `running`, the runner
   claims nothing more on that corpus, and at its next successful open of the corpus store it
   calls `requeue_after_open_failure` (`crash_resumes` + 1, requeued, or `failed` at
@@ -93,6 +97,7 @@ from retrellysrag.storage.limits import raise_open_file_limit
 from retrellysrag.storage.maintenance import Maintenance
 from retrellysrag.storage.registry import SqliteRegistry
 from retrellysrag.storage.slots import CpuHeavySlots
+from retrellysrag.storage.sqlite import BUSY_DELAY_RANGE_S, BUSY_RETRIES
 
 log = logging.getLogger("retrellysrag.storage.worker")
 
@@ -290,9 +295,10 @@ class _Leave:
     pause_reason: str | None = None
     hold_s: float | None = None
     """A requeue for `STO_DB_BUSY`: the requeue write also holds the job out of the claim for
-    this many seconds (`not_before`; STO-055, R7-F2): one tick after a time as long as the
-    job's own run, so a later due job gets its turn even when each busy run is longer than a
-    tick (RF10-F1)."""
+    this many seconds (`not_before`; STO-055, R7-F2): one tick plus the job's own run, capped
+    at the busy budget (the longest a write waits before `STO_DB_BUSY`), so a later due job
+    gets its turn even when each busy run is longer than a tick (RF10-F1), while a job that
+    worked long before one busy write is not held for its whole run (RF10b-F1)."""
 
 
 def _disk_pause(job_id: str) -> _Leave:
@@ -364,6 +370,12 @@ class _Runner:
         self.wal_truncate_bytes = int(snapshot.get("data.sqlite.wal_truncate_bytes"))  # type: ignore[arg-type]
         self.poll_s = float(self.lease.election_poll_s)
         self.tick_s = min(max(self.poll_s / 4, MIN_TICK_S), MAX_TICK_S)
+        busy_timeout_s = int(snapshot.get("data.sqlite.busy_timeout_ms")) / 1000  # type: ignore[arg-type]
+        self.busy_budget_s = (BUSY_RETRIES + 1) * busy_timeout_s + BUSY_RETRIES * max(
+            BUSY_DELAY_RANGE_S
+        )
+        """The longest a write waits on a busy database before `STO_DB_BUSY` (STO-055): the busy
+        timeout on the first try and on each retry, plus the retry delays."""
         self.corpora: dict[str, _Corpus] = {}
         self.next_refresh = 0.0
         self.jobs_run = 0
@@ -828,7 +840,9 @@ class _Runner:
                 return "ran"
             elif exc.code == "STO_DB_BUSY":  # retry: claimed at a later tick (STO-055)
                 log.warning("job requeued, database busy: job_id=%s code=%s", job.job_id, exc.code)
-                run_s = time.monotonic() - started
+                # Held one tick after a time as long as the busy wait could have been: the run,
+                # at most the busy budget (RF10-F1, RF10b-F1).
+                run_s = min(time.monotonic() - started, self.busy_budget_s)
                 leave = _Leave(job.job_id, "requeue", hold_s=self.tick_s + run_s)
             else:
                 outcome = JobOutcome("failed", None, {}, exc.code)
@@ -901,8 +915,11 @@ class _Runner:
                 continue
             if self.jobs_run != claims:
                 # A handler ran but its job did not finish (a busy requeue, pending or held, a
-                # lost lease, an open failure): its run is not idle time, while the waits
-                # between such runs still are, so a job busy forever lets the loop go idle.
+                # lost lease, an open failure): its run is not idle time. Idle time accrues only
+                # in passes that find no due job (STO-191: no runnable job). One busy-forever
+                # job, held between its runs, lets the loop go idle; with three or more that
+                # each fail busy after a run of at least a tick, one is always due again by the
+                # time the others ran, so the loop does not go idle while the busy lasts.
                 idle_since += time.monotonic() - now
             if held:
                 continue  # claim the next due job now; a busy requeue is not work (STO-055)
