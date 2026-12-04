@@ -286,9 +286,9 @@ rule; it is done apart from Task 1's re-review.
 | R4 Keyword index (16) | Opus high | 0 must-fix, 6 should-fix, 5 notes; fix batch FB-4 running; F7 to the end-of-phase spec clarification, F8 to Task 21 (`m1-p1-r4-keyword-index.md`, Audit) |
 | R5 Lease and approvals (8, 12) | Opus high | 0 must-fix, 4 should-fix, 4 notes; F1 to F5 in fix batch FB-6 (running), F6 and F8 to Task 18, F7 to the end-of-phase spec clarification (`m1-p1-r5-lease-approvals.md`, Audit) |
 | R6 Embeddings (17) | Opus high | 0 must-fix, 2 should-fix, 3 notes; all five in fix batch FB-3 (running) (`m1-p1-r6-embeddings.md`, Audit) |
-| R7 Guard and query log (10, 11) | Opus high | not started |
-| R8 Vector files (18) | Opus high | not started |
-| R9 Indexing and propagation (19, 20) | Opus high | not started |
+| R7 Guard and query log (10, 11) | Opus high | done; FB-10 committed 8ea5506; second follow-up in verification |
+| R8 Vector files (18) | Opus high | done; FB-11 committed 6612171; re-review running |
+| R9 Indexing and propagation (19, 20) | Opus high | done; FB-12 committed ed49a75; re-review running |
 | R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | not started |
 | R11 Originals purge and release (22), before 20 and 21 | Opus high | not started |
 
@@ -327,15 +327,15 @@ rule; it is done apart from Task 1's re-review.
 | FB-5 and FB-6 re-review: no must-fix or should-fix; R2 and R5 closed. FB5-N1 (empty `-wal` left on a clean writer close race) | End-of-P1 spec clarification and docstring |
 | FB6-N1: one try at freeing `worker.lock` on a found loss; a server-side holder would keep it until it touches the corpus again | P6 server holder task (tell it at dispatch) |
 | CI 47041552283: `test_yield_makes_holder_release_and_stay_away__STO_191` (M0) failed on macOS 3.13: the test timed the stay-away from the challenger's stop, the code times it from the yield | Fixed in the test (bound from the last sight of the first holder); a stay-away mutant still fails it |
-| R7 (Tasks 10, 11): F1 partial FTS5 report, F2 busy requeue spin, F3 dead-letter subject, N1, N2 | FB-10 committed 8ea5506; re-review: RF10-F1 (must-fix regression: `_step` never returns with several slow busy jobs), RF10-F2, RF10-N1; second follow-up running, then a short re-review closes R7 |
+| R7 (Tasks 10, 11): F1 partial FTS5 report, F2 busy requeue spin, F3 dead-letter subject, N1, N2 | FB-10 committed 8ea5506; re-review: RF10-F1 (must-fix regression: `_step` never returns with several slow busy jobs), RF10-F2, RF10-N1; second follow-up done (hold = one tick plus the job's run time, accepted; three or more slow busy jobs on one corpus can still wait: known limit); CI 47283858974 red on Windows 3.13 in two FB-10 busy tests, routed to the same agent; then a short re-review closes R7 |
 | R7-F2 (part): should a job that is busy forever ever end (STO-055 retry class has no cap) | End of P1: ask the owner |
 | R7-N3: cost of re-preparing statements after the authorizer re-install | P8 performance |
 | FB-9 (da36a3c) re-review: R11 closed. FB9-F1 (no test for "re-read and move in one transaction"; probe saved) | End-of-P1 fix batch with FB-8 |
 | FB9-N1: `collect_orphans` test covers an object put back with no row | Task 21 (tell it at dispatch) |
 | FB9-N3: `add_version` can insert `stored` without the file check | Task 20 (told at dispatch); R9 checks |
-| R8 (Task 18): F1 (must-fix, Windows test order), F2 to F6 | Fix batch FB-11 running; short re-review, then Tasks 23 and 24 |
+| R8 (Task 18): F1 (must-fix, Windows test order), F2 to F6 | FB-11 committed 6612171; CI 47283858974 red on macOS (3.12, 3.13): `test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195` probe never takes worker.lock; implementer diagnosing; re-review running; then Tasks 23 and 24 |
 | R8-F7: float16 scores are the dot product with the stored value, not exact cosine (2 % of top-10 orders differ on near-ties) | Owner, 2026-12-03: code stays; end-of-P1 spec clarification rewords STO-100 and STO-121 (dot product with float32(stored), equal to cosine up to float16 rounding) |
-| R9 (Tasks 19, 20): F3, F4, F6, F8 | Fix batch FB-12 running; short re-review |
+| R9 (Tasks 19, 20): F3, F4, F6, F8 | FB-12 committed ed49a75; short re-review running |
 | R9-F1, F2, F7: header and prefix staleness (`changed`, `reembed`), index access through protocols | End of P1: spec clarification first, then fix batch FB-13. P2 planning assumes the commit detects a changed header (owner told 2026-12-03) |
 | R9-F5: closure over dependents of a replaced artifact | Open point placed in M5/M6 at the spec clarification |
 | R9-F9: the expiry pass visits unchanged sources too | P2 planning |
