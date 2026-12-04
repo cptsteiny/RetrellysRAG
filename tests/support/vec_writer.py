@@ -21,7 +21,8 @@
 * `lease`: a real `WorkerLease` holder. A reader thread reads standard input: `go` lets a stalled
   runner step go on; `lost?`, `write` and `renames?` are answered at once from that thread, so
   they are answered while the runner blocks; every other line is a runner command, run on the
-  main thread. Each answer is one JSON line.
+  main thread. Each answer is one JSON line. On POSIX, SIGUSR1 writes every thread's stack to
+  standard error (`faulthandler`), for the message of a test whose wait timed out.
 
 | Runner command | Answer |
 |---|---|
@@ -45,10 +46,12 @@
 
 from __future__ import annotations
 
+import faulthandler
 import hashlib
 import json
 import os
 import queue
+import signal
 import struct
 import sys
 import threading
@@ -330,6 +333,9 @@ class LeaseChild:
 
 
 def lease_main(data_home: Path, uid: str, fp: str) -> None:
+    # A test whose wait on this child times out sends SIGUSR1 for every thread's stack (POSIX).
+    if hasattr(faulthandler, "register") and hasattr(signal, "SIGUSR1"):
+        faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
     child = LeaseChild(data_home, uid, fp)
     reader = threading.Thread(target=child.read_stdin, name="vec-writer-reader", daemon=True)
     reader.start()

@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import os
+import signal
 import sqlite3
 import struct
 import subprocess
@@ -1472,6 +1473,118 @@ def test_search_keeps_its_snapshot_when_the_file_moves_ahead__STO_052__STO_117__
     assert_exact(search(env, q, 5), brute(env, q, 5))  # the next snapshot: the file again
 
 
+def test_counters_epoch_never_moves_back_between_two_writer_threads__STO_052__STO_117__STO_121(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RF11-N2: thread X's `publish` reads its delta and epoch E, then waits for the file-write
+    lock. Meanwhile another connection orphans the snapshot's top hit (E+1) and a tombstone
+    writes the counters at E+1. X's append then must not write E back: a query whose snapshot
+    is at E would take the file for current and miss its live top hit."""
+    matrix = add_random(env, list(range(1, 201)), seed=128)
+    env.index.rebuild(env.token, FP)
+    add_random(env, list(range(201, 211)), seed=129)  # X's delta, committed at epoch E
+    q = matrix[79]  # row 80 is in the file and is the top hit
+    real_lock = vecfile.write_lock
+    x_waits = threading.Event()
+
+    def spy_lock(corpus_uid: str) -> threading.RLock:
+        if threading.current_thread().name == "x":
+            x_waits.set()  # X has read its delta and epoch; it now waits for the lock
+        return real_lock(corpus_uid)
+
+    monkeypatch.setattr(vecfile, "write_lock", spy_lock)
+    errors: list[BaseException] = []
+
+    def x_publish() -> None:
+        store = SqliteCorpusStore.open(env.record, "write", env.cfg)
+        try:
+            SqliteVectorIndex(store, env.cfg, env.record.path).publish(env.token, FP)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            store.close()
+
+    other = SqliteCorpusStore.open(env.record, "write", env.cfg)
+    oidx = SqliteVectorIndex(other, env.cfg, env.record.path)
+    x = threading.Thread(target=x_publish, name="x")
+    try:
+        with env.store.read() as txn:
+            snapshot_epoch = env.store.epoch(txn).epoch
+            with real_lock(env.uid):  # reentrant: this thread's tombstone passes, X waits
+                x.start()
+                assert x_waits.wait(30), "X never reached the file-write lock"
+                want = snapshot_brute(txn, q, 5)
+                assert want[0][0] == 80
+                with other.write(name="test") as w:
+                    oidx.orphan(w, [80])
+                    other.bump_epoch(w, "embeddings")
+                oidx.tombstone(env.token, FP, [80])
+                assert hdr(env.path(1))["epoch"] == snapshot_epoch + 1
+            x.join(30)
+            assert not x.is_alive() and errors == []
+            assert file_ids(env.path(1))[200:] == list(range(201, 211))  # X appended
+            got = env.index.search_dense(txn, FP, unit(q).tobytes(), 5)
+    finally:
+        if x.is_alive():
+            x.join(30)
+        other.close()
+    assert hdr(env.path(1))["epoch"] == snapshot_epoch + 1  # never back to E
+    assert 80 in [i for i, _ in got]
+    assert_exact(got, want)
+    assert_exact(search(env, q, 5), brute(env, q, 5))
+
+
+def test_tombstone_never_moves_the_counters_epoch_back__STO_052__STO_115__STO_121(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RF11-N2, the mirror order: thread X's `tombstone` reads epoch E, then waits for the
+    file-write lock while a publish appends rows committed at E+1 and writes the counters at
+    E+1. X's tombstone must not write E back over them."""
+    add_random(env, list(range(1, 201)), seed=130)
+    env.index.rebuild(env.token, FP)
+    orphan(env, [80])  # epoch E
+    with env.store.read() as txn:
+        epoch_e = env.store.epoch(txn).epoch
+    real_lock = vecfile.write_lock
+    x_waits = threading.Event()
+
+    def spy_lock(corpus_uid: str) -> threading.RLock:
+        if threading.current_thread().name == "x":
+            x_waits.set()
+        return real_lock(corpus_uid)
+
+    monkeypatch.setattr(vecfile, "write_lock", spy_lock)
+    errors: list[BaseException] = []
+
+    def x_tombstone() -> None:
+        store = SqliteCorpusStore.open(env.record, "write", env.cfg)
+        try:
+            SqliteVectorIndex(store, env.cfg, env.record.path).tombstone(env.token, FP, [80])
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            store.close()
+
+    x = threading.Thread(target=x_tombstone, name="x")
+    try:
+        with real_lock(env.uid):  # reentrant: this thread's publish passes, X waits
+            x.start()
+            assert x_waits.wait(30), "X never reached the file-write lock"
+            add_random(env, list(range(201, 211)), seed=131)  # epoch E+1
+            env.index.publish(env.token, FP)
+            assert hdr(env.path(1))["epoch"] == epoch_e + 1
+        x.join(30)
+        assert not x.is_alive() and errors == []
+    finally:
+        if x.is_alive():
+            x.join(30)
+    ids = file_ids(env.path(1))
+    assert ids[79] == -1 and ids[200:] == list(range(201, 211))  # both steps wrote
+    assert hdr(env.path(1))["epoch"] == epoch_e + 1  # never back to E
+    q = unit_rows(1, seed=132)[0]
+    assert_exact(search(env, q, 10), brute(env, q, 10))
+
+
 def test_rebuilds_of_one_space_in_one_process_are_serialised__STO_116__STO_113(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1578,7 +1691,8 @@ TEST_THREAD = "MainThread"
 
 class VecChild:
     """A `tests.support.vec_writer lease` process. A reader thread collects its lines; `take`
-    returns the next unconsumed line that has a key."""
+    returns the next unconsumed line that has a key. A second thread drains its standard
+    error, so a child that logs never blocks on a full pipe, and `stderr_text` can show it."""
 
     def __init__(self, penv: ProcEnv) -> None:
         self.proc: subprocess.Popen[str] = start_child(
@@ -1590,8 +1704,11 @@ class VecChild:
         self.lines: list[dict] = []
         self.used: set[int] = set()
         self.cond = threading.Condition()
+        self.errors: list[str] = []
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
+        self.err_reader = threading.Thread(target=self._read_err, daemon=True)
+        self.err_reader.start()
 
     def _read(self) -> None:
         assert self.proc.stdout is not None
@@ -1603,6 +1720,33 @@ class VecChild:
         except (OSError, ValueError):
             pass
 
+    def _read_err(self) -> None:
+        assert self.proc.stderr is not None
+        try:
+            for raw in self.proc.stderr:
+                self.errors.append(raw.rstrip("\n"))
+        except (OSError, ValueError):
+            pass
+
+    def stderr_text(self) -> str:
+        return "\n".join(self.errors)
+
+    def thread_dump(self) -> str:
+        """Every thread's stack in the child (`faulthandler` on SIGUSR1; POSIX only), for the
+        message of a failed wait. Empty where the signal does not exist."""
+        signum = getattr(signal, "SIGUSR1", None)
+        if signum is None or self.proc.poll() is not None or self.suspended:
+            return ""
+        before = len(self.errors)
+        os.kill(self.proc.pid, signum)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if any("most recent call first" in line for line in self.errors[before:]):
+                time.sleep(0.5)  # the rest of the dump follows within the same write burst
+                break
+            time.sleep(0.1)
+        return "\n".join(self.errors[before:])
+
     def take(self, key: str, timeout: float = 30.0) -> dict:
         deadline = time.monotonic() + timeout
         with self.cond:
@@ -1613,12 +1757,9 @@ class VecChild:
                         return line
                 left = deadline - time.monotonic()
                 if left <= 0 or self.proc.poll() is not None and not self.cond.wait(0.5):
-                    err = (
-                        self.proc.stderr.read()
-                        if self.proc.poll() is not None and self.proc.stderr
-                        else ""
-                    )
-                    raise AssertionError(f"no line with {key!r}: {self.lines} {err}")
+                    if self.proc.poll() is not None:
+                        self.err_reader.join(5)
+                    raise AssertionError(f"no line with {key!r}: {self.lines} {self.stderr_text()}")
                 self.cond.wait(min(left, 0.5))
 
     def ask(self, command: str, key: str, timeout: float = 30.0) -> dict:
@@ -1879,18 +2020,34 @@ def test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195(penv: P
     penv.orphan(token, [35, 36])
     a.resume()
     wait_for(lambda: a.ask("lost?", "lost")["lost"] is True, timeout=30, what="A finds its loss")
+    # A's free waits for the write lock A's runner holds: neither the probe (polling every
+    # 10 ms) nor B (trying at each heartbeat) gets worker.lock meanwhile.
     probe = LockProbe(penv)
-    probe.never_takes(3 * HEARTBEAT_S)  # A's free waits for the write lock A's runner holds
+    probe.never_takes(3 * HEARTBEAT_S)
+    assert not lease_module.os_lock_held(token)
+    # The probe goes before A's append, so B is then the only process that tries the lock and
+    # which of two contenders takes it is never a race the test depends on.
+    probe.close()
     send_line(a.proc, "go")
     assert a.take("appended")["appended"] == a_max
-    wait_for(probe.took, timeout=15, what="the probe takes worker.lock after A's append")
+    try:
+        wait_for(
+            lambda: lease_module.os_lock_held(token),
+            timeout=30,
+            what="B takes worker.lock after A's append",
+        )
+    except AssertionError as exc:
+        err = a.stderr_text()  # before the dump, which A also writes to its stderr
+        raise AssertionError(
+            f"{exc}\nregistry row: {penv.registry_row()}\nA's stderr:\n{err}"
+            f"\nA's threads:\n{a.thread_dump()}"
+        ) from exc
     assert a.ask("write", "write")["write"] == "LeaseLost"
-    assert hdr(path)["row_count"] == 40
+    assert hdr(path)["row_count"] == 40  # B holds the lock; its hooks have not run yet
     for seed in (83, 84):
         q = unit_rows(1, seed=seed)[0]
         assert_exact(penv_search(penv, q, 10), penv_brute(penv, q, 10))
-    probe.close()
-    wait_for(lambda: lease_module.os_lock_held(token), timeout=30, what="B takes worker.lock")
+    assert lease_module.os_lock_checks_due(token)
     assert lease_module.run_due_os_lock_hooks(token)
     h = hdr(path)
     assert h["row_count"] == 50 and h["high_water"] == b_max

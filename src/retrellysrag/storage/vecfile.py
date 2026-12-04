@@ -1070,10 +1070,18 @@ def _append(
                 with open(path, "r+b", buffering=0) as fh:
                     _write_at(fh, HEADER_BYTES + c.row_count * space.dim * 4, matrix.tobytes())
                     _write_at(fh, current.header.ids_offset + c.row_count * 8, ids.tobytes())
+                    # RF11-N2: `epoch` was read before the lock; another thread's step may have
+                    # written a later one since. The counters' epoch never moves back.
                     _write_counters(
                         fh,
                         c.seq,
-                        Counters(c.row_count + n, c.live_count + n, rows[-1][0], epoch, c.seq + 2),
+                        Counters(
+                            c.row_count + n,
+                            c.live_count + n,
+                            rows[-1][0],
+                            max(c.epoch, epoch),
+                            c.seq + 2,
+                        ),
                     )
     except OSError as exc:
         _log_write_error(store, space.fingerprint, "append", exc)
@@ -1160,7 +1168,7 @@ def _tombstone(
                         now.row_count,
                         now.live_count - int(stale.size),
                         now.high_water,
-                        epoch,
+                        max(now.epoch, epoch),  # RF11-N2: never back, as in `_append`
                         now.seq + 2,
                     ),
                 )
