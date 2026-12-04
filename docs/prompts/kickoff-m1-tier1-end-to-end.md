@@ -267,8 +267,8 @@ rule; it is done apart from Task 1's re-review.
 | 22 Originals purge, release, `moved_pending` | 4 | committed d8976a7, FB-9 da36a3c; R11 closed (moved from wave 5, 2026-11-30) |
 | 11 STO-346 query-log open without waiting | 5 | committed d5bba20; R7 with 10 (moved from wave 4, 2026-11-30) |
 | 20 Document commit and propagation | 5 | committed 1de0d8e; R9 running |
-| 23 Epoch noticing and relocation | 5 | running (Opus high) |
-| 24 Disk usage and counts | 5 | running (Sonnet high) |
+| 23 Epoch noticing and relocation | 5 | committed (see git log: "task 23"); R10 with 21, 24 |
+| 24 Disk usage and counts | 5 | committed 1244562; R10 with 21, 23 |
 | 21 Rebuilds, orphan collection, lease-start checks | 6 | not started |
 | 25 Phase completion | 7 | not started |
 
@@ -286,7 +286,7 @@ rule; it is done apart from Task 1's re-review.
 | R4 Keyword index (16) | Opus high | 0 must-fix, 6 should-fix, 5 notes; fix batch FB-4 running; F7 to the end-of-phase spec clarification, F8 to Task 21 (`m1-p1-r4-keyword-index.md`, Audit) |
 | R5 Lease and approvals (8, 12) | Opus high | 0 must-fix, 4 should-fix, 4 notes; F1 to F5 in fix batch FB-6 (running), F6 and F8 to Task 18, F7 to the end-of-phase spec clarification (`m1-p1-r5-lease-approvals.md`, Audit) |
 | R6 Embeddings (17) | Opus high | 0 must-fix, 2 should-fix, 3 notes; all five in fix batch FB-3 (running) (`m1-p1-r6-embeddings.md`, Audit) |
-| R7 Guard and query log (10, 11) | Opus high | done; FB-10 committed 8ea5506; second follow-up in verification |
+| R7 Guard and query log (10, 11) | Opus high | FB-10 8ea5506, follow-up b735214; re-review: RF10b-F1 (hold capped at tick + busy budget), RF10b-N1 (comment; joins owner question); third follow-up running |
 | R8 Vector files (18) | Opus high | closed 2026-12-04 (FB-11 6612171; RF11-N2 fixed with the macOS CI fix; RF11-N1, N3 deferred to end of P1) |
 | R9 Indexing and propagation (19, 20) | Opus high | closed 2026-12-04 (FB-12 ed49a75; RF12-N1 to N3 to FB-13) |
 | R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | not started |
@@ -340,6 +340,9 @@ rule; it is done apart from Task 1's re-review.
 | R9-F5: closure over dependents of a replaced artifact | Open point placed in M5/M6 at the spec clarification |
 | R9-F9: the expiry pass visits unchanged sources too | P2 planning |
 | RF11-N1 (torn append with zero rows passes the lease-start check), RF11-N3 (spec 02 omits FB-11's additions) | FB-13 and the end-of-P1 spec clarification |
+| Task 23 open point: a read-only `registry.db` open leaves read-only `-wal`/`-shm` files, so later registry writes fail with "readonly database" (M0 code) | End-of-P1 `STO_DB_READONLY` fix |
+| Task 23 open point: P4's result cache drops on `on_relocated` as well as `on_change` (first sight at the new path calls no `on_change`) | P4 planning |
+| Task 23 open point: an idle store on another thread holds the old directory open on Windows after relocation | R10 to judge |
 | FB-12: the history-off job clears only versions superseded at or before its `created_at`; P6 enqueues it when history is turned off (every off switch enqueues a new job), same UTC clock; a commit reads `ctx.now` and `history_searchable` together | P6 planning |
 | CI 47142512846 red on Windows (3.12, 3.13): Task 18's never-run Windows branch of `test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113` (A's `.tmp` removed while A is alive) | R8 diagnoses; fix in the R8 fix batch |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
