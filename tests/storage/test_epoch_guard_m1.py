@@ -15,6 +15,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -22,12 +23,16 @@ import pytest
 from retrellysrag.model.errors import RagError
 from retrellysrag.model.ids import source_id
 from retrellysrag.model.records import CorpusRecord
+from retrellysrag.model.timefmt import to_utc_text, utc_now
 from retrellysrag.storage import corpus as corpus_module
-from retrellysrag.storage.corpus import VISIBLE_TABLES, SqliteCorpusStore
-from retrellysrag.storage.jobs import SqliteJobQueue
+from retrellysrag.storage import worker as worker_module
+from retrellysrag.storage.corpus import VISIBLE_TABLES, LeaseLost, SqliteCorpusStore
+from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
 from retrellysrag.storage.keyword import KeywordOptions, create_rebuild_tables
+from retrellysrag.storage.lease import WorkerLease
 from retrellysrag.storage.sqlite import _open_failed, storage_error
 from retrellysrag.storage.worker import JobContext, JobHandler, JobOutcome, run_worker
+from tests.support.procs import wait_for
 from tests.support.store_fixtures import make_registry, settings_for
 
 NOW = "2026-12-01T10:00:00.000Z"
@@ -624,3 +629,577 @@ def test_open_failure_unsettled_at_release_leaves_the_job_running__STO_341__STO_
     final = env.job(job.job_id)
     assert (final.state, final.crash_resumes) == ("running", 0)
     assert env.rows("SELECT count(*) FROM dead_letters")[0][0] == 0
+
+
+# --- FB-10 (review R7): fixes and the error paths of the open-failure flow ------------------
+
+HALT_LINE = "corpus database corrupt, the worker leaves it"
+
+
+def halt_lines(caplog: pytest.LogCaptureFixture, job_id: str | None = None) -> list[str]:
+    """The runner's own halt line (STO-288), not the error log of `storage_error` itself."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.ERROR
+        and HALT_LINE in r.getMessage()
+        and (job_id is None or job_id in r.getMessage())
+    ]
+
+
+def test_lazy_fts5_prepare_keeps_the_trigger_reach__STO_345(corpus: Corpus) -> None:
+    """R7-F1: while a cached statement runs, FTS5 prepares its shadow-table statements lazily
+    and the authorizer reports only those; the text's stored reach must keep `sources`."""
+    corpus.raw(
+        "CREATE VIRTUAL TABLE t_fts USING fts5(body)",
+        "CREATE TRIGGER t_dead_fan AFTER INSERT ON dead_letters BEGIN"
+        " INSERT INTO sources (source_id, canonical_uri, uri_kind, status, first_seen_at)"
+        " VALUES ('src-' || NEW.subject, 'file:///fan/' || NEW.subject, 'file', 'active',"
+        " NEW.first_seen_at);"
+        " INSERT INTO t_fts (rowid, body) VALUES (NEW.dead_letter_id, NEW.subject);"
+        " DELETE FROM t_fts WHERE rowid = NEW.dead_letter_id - 2; END",
+    )
+    store = corpus.open()
+    try:
+        with store.write(name="test.fan") as txn:  # dead letters 1 and 2: the delete matches none
+            dead_letter(txn, "a")
+            dead_letter(txn, "b")
+            store.bump_epoch(txn, "document")
+        assert "sources" in store._watch.reach(DEAD_LETTER_SQL)
+        start = epoch(store)
+
+        # Dead letter 3: the delete matches row 1, so FTS5 prepares its delete statements now.
+        with pytest.raises(RuntimeError, match="visible change without epoch raise"):
+            with store.write(name="test.fan") as txn:
+                dead_letter(txn, "c")
+        assert "sources" in store._watch.reach(DEAD_LETTER_SQL)
+        assert count(store, "SELECT count(*) FROM sources") == 2
+        assert epoch(store) == start
+
+        with pytest.raises(RuntimeError, match="visible change without epoch raise"):
+            with store.write(name="test.fan") as txn:  # every later run still sees `sources`
+                dead_letter(txn, "d")
+        assert count(store, "SELECT count(*) FROM sources") == 2
+    finally:
+        store.close()
+
+
+def test_passive_checkpoint_is_true_only_when_complete__STO_231(
+    corpus: Corpus, store: SqliteCorpusStore
+) -> None:
+    """R7-N2: PASSIVE never waits; it returns True only when every WAL frame was copied."""
+    _note(store, "p1")
+    assert store.wal_checkpoint("PASSIVE") is True  # nothing pins the WAL
+    reader = SqliteCorpusStore.open(corpus.record, "read", corpus.cfg)  # type: ignore[arg-type]
+    try:
+        with reader.read() as rtxn:
+            rtxn.query("SELECT count(*) FROM dead_letters")  # holds a snapshot
+            _note(store, "p2")
+            assert store.wal_checkpoint("PASSIVE") is False  # frames the reader pins remain
+    finally:
+        reader.close()
+    assert store.wal_checkpoint("PASSIVE") is True
+
+
+def _run_until_idle(
+    env: Env, kinds: Mapping[str, JobHandler], *, idle_exit_s: float = 1, limit_s: float = 15
+) -> str:
+    stop = threading.Event()
+    timer = threading.Timer(limit_s, stop.set)
+    timer.start()
+    try:
+        result = run_worker(
+            settings_for(env.data_home), kinds=kinds, idle_exit_s=idle_exit_s, stop=stop
+        )
+    finally:
+        timer.cancel()
+    return result.reason
+
+
+def _enqueue_after(env: Env, earlier, kind: str):  # type: ignore[no-untyped-def]
+    """Enqueue a job created strictly after `earlier` (same priority, later in the claim)."""
+    wait_for(lambda: utc_now() > earlier.created_at, timeout=5, what="the clock to move")
+    return env.queue.enqueue(kind, {}, "free")
+
+
+def always_busy(runs: dict[str, int]) -> JobHandler:
+    def handler(ctx: JobContext) -> JobOutcome:
+        runs["busy"] = runs.get("busy", 0) + 1
+        raise storage_error("STO_DB_BUSY")
+
+    return handler
+
+
+def counted(runs: dict[str, int], name: str) -> JobHandler:
+    def handler(ctx: JobContext) -> JobOutcome:
+        runs[name] = runs.get(name, 0) + 1
+        return JobOutcome("succeeded", None, {})
+
+    return handler
+
+
+def test_busy_job_waits_a_tick_while_others_run__STO_055(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    """R7-F2: a job requeued for `STO_DB_BUSY` is claimed at the next tick, not again in the
+    same pass: a later job of the same priority runs, and the loop goes idle on its own."""
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    runs: dict[str, int] = {}
+    busy = env.queue.enqueue("busy", {}, "free")
+    other = _enqueue_after(env, busy, "other")
+    reason = _run_until_idle(env, {"busy": always_busy(runs), "other": counted(runs, "other")})
+    assert reason == "idle"  # not ended by the time limit
+    assert runs.get("other") == 1
+    assert env.job(other.job_id).state == "succeeded"
+    held = env.job(busy.job_id)
+    assert (held.state, held.crash_resumes) == ("queued", 0)
+    assert 1 <= runs["busy"] <= 5  # about one claim per tick, never a spin
+    assert len(warnings_naming(caplog, busy.job_id, "STO_DB_BUSY")) == runs["busy"]
+
+
+def _holder_token(env: Env) -> LeaseToken:
+    """Become the holder at generation 1: acquire step 6 (fence raise and recovery)."""
+    token = LeaseToken(env.store.record.corpus_uid, "wk_test", 1)
+    env.queue.requeue_orphaned(token)
+    return token
+
+
+def _in(seconds: float) -> str:
+    return to_utc_text(datetime.now(UTC) + timedelta(seconds=seconds))
+
+
+def test_requeue_with_not_before_holds_the_job_back__STO_055__STO_161(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The busy requeue is one fenced write (R7-F2 follow-up): `requeue(..., not_before=...)`
+    makes the job `queued` and leaves it out of the claim until that time (STO-161's filter);
+    a later `not_before` already set is kept; a pending control still takes effect (STO-164);
+    `requeue` without it changes no `not_before` (preemption and release, STO-165)."""
+    monkeypatch.setattr(corpus_module, "_lease_verifier", lambda token: True)  # no worker lease
+    token = _holder_token(env)
+    first = env.queue.enqueue("k", {}, "free")
+    second = _enqueue_after(env, first, "k")
+    soon = _in(60)
+    assert env.queue.claim_next(token).job_id == first.job_id  # type: ignore[union-attr]
+    env.queue.requeue(token, first.job_id, not_before=soon)
+    held = env.job(first.job_id)
+    assert (held.state, held.not_before, held.crash_resumes) == ("queued", soon, 0)
+    claimed = env.queue.claim_next(token)
+    assert claimed is not None and claimed.job_id == second.job_id  # the held job is skipped
+
+    env.queue.requeue(token, second.job_id)  # plain requeue: no hold
+    assert env.job(second.job_id).not_before is None
+    assert env.queue.claim_next(token).job_id == second.job_id  # type: ignore[union-attr]
+    env.queue.set_control(second.job_id, "pause")
+    env.queue.requeue(token, second.job_id, not_before=soon)
+    paused = env.job(second.job_id)
+    assert (paused.state, paused.not_before) == ("paused", None)  # the control wins
+
+    later = _in(600)
+    with env.store.write(name="test.later") as txn:
+        txn.execute("UPDATE jobs SET not_before = ? WHERE job_id = ?", (later, first.job_id))
+    with env.store.write(name="test.run") as txn:
+        txn.execute(
+            "UPDATE jobs SET state = 'running', lease_holder = 'wk_test', lease_generation = 1"
+            " WHERE job_id = ?",
+            (first.job_id,),
+        )
+    env.queue.requeue(token, first.job_id, not_before=soon)
+    assert env.job(first.job_id).not_before == later  # a later time is kept
+
+
+def _busy_requeue_fails(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException, *, times: int
+) -> list[str | None]:
+    """The first `times` requeues that carry a `not_before` (the busy hold) raise `error`;
+    returns the `not_before` of every requeue call."""
+    real = SqliteJobQueue.requeue
+    calls: list[str | None] = []
+    left = {"n": times}
+
+    def requeue(self: SqliteJobQueue, lease, job_id: str, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(kwargs.get("not_before"))
+        if kwargs.get("not_before") is not None and left["n"] > 0:
+            left["n"] -= 1
+            raise error
+        return real(self, lease, job_id, **kwargs)
+
+    monkeypatch.setattr(SqliteJobQueue, "requeue", requeue)
+    return calls
+
+
+def test_busy_requeue_that_fails_busy_is_written_at_the_next_tick__STO_055(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Error class of the busy requeue (one write with its hold): `STO_DB_BUSY` and other
+    storage errors keep the change pending; nothing more is claimed on the corpus until it is
+    written at the next tick, with its hold, so the loop never spins."""
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    calls = _busy_requeue_fails(monkeypatch, storage_error("STO_DB_BUSY"), times=1)
+    runs: dict[str, int] = {}
+    busy = env.queue.enqueue("busy", {}, "free")
+    other = _enqueue_after(env, busy, "other")
+    reason = _run_until_idle(env, {"busy": always_busy(runs), "other": counted(runs, "other")})
+    assert reason == "idle"
+    assert env.job(other.job_id).state == "succeeded"
+    assert env.job(busy.job_id).state == "queued"
+    assert 1 <= runs["busy"] <= 5
+    assert warnings_naming(caplog, busy.job_id, "job change failed", "STO_DB_BUSY")
+    assert len(calls) >= 2 and all(c is not None for c in calls)  # every busy requeue holds
+
+
+def test_busy_requeue_that_meets_corruption_halts__STO_055__STO_288(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    _busy_requeue_fails(monkeypatch, storage_error("STO_DB_CORRUPT"), times=1)
+    runs: dict[str, int] = {}
+    busy = env.queue.enqueue("busy", {}, "free")
+    other = _enqueue_after(env, busy, "other")
+    reason = _run_until_idle(env, {"busy": always_busy(runs), "other": counted(runs, "other")})
+    assert reason == "idle"
+    assert runs == {"busy": 1}  # nothing more ran on the corpus
+    assert env.job(other.job_id).state == "queued"
+    assert env.job(busy.job_id).state == "running"  # left for doctor
+    assert halt_lines(caplog, busy.job_id)
+
+
+def test_busy_requeue_that_loses_the_lease_gives_it_up__STO_055__STO_195(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _busy_requeue_fails(
+        monkeypatch, LeaseLost("test: the corpus fence holds another generation"), times=1
+    )
+    released: list[int] = []
+    real_release = WorkerLease.release
+
+    def spy_release(self: WorkerLease, token, **kwargs):  # type: ignore[no-untyped-def]
+        released.append(token.generation)
+        return real_release(self, token, **kwargs)
+
+    monkeypatch.setattr(WorkerLease, "release", spy_release)
+    busy = env.queue.enqueue("busy", {}, "free")
+    assert _run_until_idle(env, {"busy": busy_once({}, [])}) == "idle"
+    assert env.job(busy.job_id).state == "succeeded"
+    assert len(set(released)) >= 2  # the lost lease was given up, then a new one taken
+
+
+def test_named_unit_is_dead_lettered_after_an_open_failure__STO_341__STO_167(env: Env) -> None:
+    """R7-F3: a handler names its unit through the job context; the runner records that
+    subject on the dead-letter list when it counts the open failure (STO-341)."""
+    calls: list[int] = []
+
+    def handler(ctx: JobContext) -> JobOutcome:
+        calls.append(ctx.job.crash_resumes)
+        if len(calls) == 1:
+            with ctx.unit("document", "doc-7"):
+                raise _open_failed(sqlite3.OperationalError("disk I/O error"), "corpus", 3, 5.0)
+        return JobOutcome("succeeded", None, {})
+
+    job = env.queue.enqueue("open_fails", {}, "free")
+    run(env, {"open_fails": handler})
+    assert calls == [0, 1]
+    assert env.job(job.job_id).crash_resumes == 1
+    letters = env.rows(
+        "SELECT kind, subject, step, error_code FROM dead_letters WHERE job_id = ?",
+        (job.job_id,),
+    )
+    assert letters == [("document", "doc-7", "open", "STO_DB_BUSY")]
+
+
+def test_open_failure_without_a_named_unit_records_no_dead_letter__STO_341(env: Env) -> None:
+    """STO-341 records a subject only when the unit's subject is a document, work item or
+    artifact: a failure outside any named unit is counted with no dead letter. A unit whose
+    body ended normally is no longer named."""
+    calls: list[int] = []
+
+    def handler(ctx: JobContext) -> JobOutcome:
+        calls.append(ctx.job.crash_resumes)
+        if len(calls) == 1:
+            with ctx.unit("document", "doc-8"):
+                pass  # this unit finished
+            raise _open_failed(sqlite3.OperationalError("disk I/O error"), "corpus", 3, 5.0)
+        return JobOutcome("succeeded", None, {})
+
+    job = env.queue.enqueue("open_fails", {}, "free")
+    run(env, {"open_fails": handler})
+    assert calls == [0, 1]
+    assert env.job(job.job_id).crash_resumes == 1
+    assert env.rows("SELECT count(*) FROM dead_letters")[0][0] == 0
+
+
+def _open_then(env: Env, monkeypatch: pytest.MonkeyPatch, error: RagError) -> dict[str, int]:
+    """Once armed, every corpus open raises `error`; returns the open-attempt counter."""
+    armed = {"on": 0, "opens": 0}
+    real_open = SqliteCorpusStore.open.__func__  # type: ignore[attr-defined]
+
+    def flaky_open(cls, record, mode, cfg, **kwargs):  # type: ignore[no-untyped-def]
+        if armed["on"]:
+            armed["opens"] += 1
+            raise error
+        return real_open(cls, record, mode, cfg, **kwargs)
+
+    monkeypatch.setattr(SqliteCorpusStore, "open", classmethod(flaky_open))
+    return armed
+
+
+def test_corrupt_reopen_after_an_open_failure_halts__STO_341__STO_288(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """R7-N1 (1): the reopen that would count the failure meets `STO_DB_CORRUPT`: halt."""
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    armed = _open_then(env, monkeypatch, storage_error("STO_DB_CORRUPT"))
+
+    def failing(ctx: JobContext) -> JobOutcome:
+        armed["on"] = 1
+        raise open_failure("doc-4")
+
+    job = env.queue.enqueue("open_fails", {}, "free")
+    later = _enqueue_after(env, job, "plain")
+    run(env, {"open_fails": failing, "plain": counted({}, "plain")})
+    final = env.job(job.job_id)
+    assert (final.state, final.crash_resumes) == ("running", 0)  # left for doctor
+    assert env.job(later.job_id).state == "queued"
+    assert armed["opens"] == 1  # no further open of a corrupt corpus
+    assert halt_lines(caplog, job.job_id)
+
+
+def test_lease_lost_while_counting_an_open_failure_stops__STO_341__STO_195__STO_166(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R7-N1 (2): the counting write meets the fence of a successor (`LeaseLost`): the lease
+    is given up and the count is not written; the next holder's recovery counts the job."""
+    real = SqliteJobQueue.requeue_after_open_failure
+    db = env.store.record.path / "corpus.db"
+    tries: list[str] = []
+
+    def successor_first(self: SqliteJobQueue, lease, job_id: str, **kwargs):  # type: ignore[no-untyped-def]
+        if not tries:
+            conn = sqlite3.connect(db, timeout=30, isolation_level=None)
+            try:  # a successor raised the fence (STO-197)
+                conn.execute(
+                    "UPDATE corpus_meta SET value = CAST(value AS INTEGER) + 1"
+                    " WHERE key = 'lease_generation'"
+                )
+            finally:
+                conn.close()
+        try:
+            state = real(self, lease, job_id, **kwargs)
+        except LeaseLost:
+            tries.append("lost")
+            raise
+        tries.append(state)
+        return state
+
+    monkeypatch.setattr(SqliteJobQueue, "requeue_after_open_failure", successor_first)
+    calls: list[int] = []
+
+    def handler(ctx: JobContext) -> JobOutcome:
+        calls.append(ctx.job.crash_resumes)
+        if len(calls) == 1:
+            with ctx.unit("document", "doc-5"):
+                raise open_failure("doc-5")
+        return JobOutcome("succeeded", None, {})
+
+    job = env.queue.enqueue("open_fails", {}, "free")
+    run(env, {"open_fails": handler})
+    assert tries == ["lost"]  # never counted by the lost holder
+    assert calls == [0, 1]
+    final = env.job(job.job_id)
+    assert (final.state, final.crash_resumes) == ("succeeded", 1)  # counted by recovery
+    assert env.rows("SELECT count(*) FROM dead_letters")[0][0] == 0
+
+
+def test_corrupt_count_write_halts__STO_341__STO_288(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """R7-N1 (3): the counting write meets `STO_DB_CORRUPT`: halt, nothing more written."""
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    tries: list[str] = []
+
+    def corrupt(self: SqliteJobQueue, lease, job_id: str, **kwargs):  # type: ignore[no-untyped-def]
+        tries.append(job_id)
+        raise storage_error("STO_DB_CORRUPT")
+
+    monkeypatch.setattr(SqliteJobQueue, "requeue_after_open_failure", corrupt)
+
+    def failing(ctx: JobContext) -> JobOutcome:
+        raise open_failure("doc-6")
+
+    job = env.queue.enqueue("open_fails", {}, "free")
+    later = _enqueue_after(env, job, "plain")
+    run(env, {"open_fails": failing, "plain": counted({}, "plain")})
+    final = env.job(job.job_id)
+    assert (final.state, final.crash_resumes) == ("running", 0)
+    assert env.job(later.job_id).state == "queued"
+    assert tries == [job.job_id]  # halted at once: never retried, not even at release
+    assert len(halt_lines(caplog, job.job_id)) == 1
+
+
+def test_other_count_write_error_is_retried_at_the_next_tick__STO_341(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """R7-N1 (4): any other storage error on the counting write: retried at the next tick."""
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    real = SqliteJobQueue.requeue_after_open_failure
+    tries = {"n": 0}
+
+    def busy_once_write(self: SqliteJobQueue, lease, job_id: str, **kwargs):  # type: ignore[no-untyped-def]
+        tries["n"] += 1
+        if tries["n"] == 1:
+            raise storage_error("STO_DB_BUSY")
+        return real(self, lease, job_id, **kwargs)
+
+    monkeypatch.setattr(SqliteJobQueue, "requeue_after_open_failure", busy_once_write)
+    calls: list[int] = []
+
+    def handler(ctx: JobContext) -> JobOutcome:
+        calls.append(ctx.job.crash_resumes)
+        if len(calls) == 1:
+            raise open_failure("doc-7")
+        return JobOutcome("succeeded", None, {})
+
+    job = env.queue.enqueue("open_fails", {}, "free")
+    run(env, {"open_fails": handler})
+    assert tries["n"] == 2
+    assert calls == [0, 1]
+    final = env.job(job.job_id)
+    assert (final.state, final.crash_resumes) == ("succeeded", 1)
+    assert warnings_naming(caplog, job.job_id, "open failure not counted")
+
+
+def test_corrupt_reopen_at_release_halts__STO_341__STO_288(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """R7-N1: the release's last try to count an open failure meets `STO_DB_CORRUPT`: halt
+    as every other `STO_DB_CORRUPT` path does (no requeue, no checkpoint on the corpus)."""
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    stop = threading.Event()
+    phase = {"now": "normal"}
+    real_open = SqliteCorpusStore.open.__func__  # type: ignore[attr-defined]
+
+    def flaky_open(cls, record, mode, cfg, **kwargs):  # type: ignore[no-untyped-def]
+        if phase["now"] == "fail":  # the runner's reopen in a tick: still failing
+            phase["now"] = "corrupt"
+            stop.set()  # end the loop; the release tries once more
+            raise open_failure("doc-9")
+        if phase["now"] == "corrupt":
+            raise storage_error("STO_DB_CORRUPT")
+        return real_open(cls, record, mode, cfg, **kwargs)
+
+    monkeypatch.setattr(SqliteCorpusStore, "open", classmethod(flaky_open))
+    checkpoints: list[str] = []
+    real_checkpoint = worker_module._wal_checkpoint
+
+    def spy_checkpoint(store: SqliteCorpusStore, mode):  # type: ignore[no-untyped-def]
+        if phase["now"] == "corrupt":
+            checkpoints.append(mode)
+        return real_checkpoint(store, mode)
+
+    monkeypatch.setattr(worker_module, "_wal_checkpoint", spy_checkpoint)
+
+    def failing(ctx: JobContext) -> JobOutcome:
+        phase["now"] = "fail"
+        raise open_failure("doc-9")
+
+    job = env.queue.enqueue("open_fails", {}, "free")
+    timer = threading.Timer(120, stop.set)
+    timer.start()
+    try:
+        run_worker(
+            settings_for(env.data_home), kinds={"open_fails": failing}, idle_exit_s=None, stop=stop
+        )
+    finally:
+        timer.cancel()
+    assert phase["now"] == "corrupt"
+    final = env.job(job.job_id)
+    assert (final.state, final.crash_resumes) == ("running", 0)
+    assert halt_lines(caplog, job.job_id)
+    assert checkpoints == []  # nothing more touched the corrupt corpus
+
+
+def _release_after_a_busy_finish(
+    env: Env, monkeypatch: pytest.MonkeyPatch, *, release_finish: RagError, release_requeue: bool
+) -> tuple[str, list[str], list[str]]:
+    """A job's finish meets `STO_DB_BUSY` (pending) and ends the loop; at release the pending
+    finish raises `release_finish`, and the requeue of the `running` job raises
+    `STO_DB_CORRUPT` when `release_requeue`. Returns the job id, the requeued ids and the
+    checkpoints run after the corrupt error."""
+    stop = threading.Event()
+    phase = {"now": "run"}
+    requeued: list[str] = []
+    checkpoints: list[str] = []
+
+    def finish(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
+        if phase["now"] == "run":
+            phase["now"] = "release"
+            stop.set()  # the loop ends; the release tries the change once more
+            raise storage_error("STO_DB_BUSY")
+        if release_finish.code == "STO_DB_CORRUPT":
+            phase["now"] = "corrupt"
+        raise release_finish
+
+    real_requeue = SqliteJobQueue.requeue
+
+    def requeue(self: SqliteJobQueue, lease, job_id: str, **kwargs):  # type: ignore[no-untyped-def]
+        requeued.append(job_id)
+        if release_requeue and phase["now"] == "release":
+            phase["now"] = "corrupt"
+            raise storage_error("STO_DB_CORRUPT")
+        return real_requeue(self, lease, job_id, **kwargs)
+
+    real_checkpoint = worker_module._wal_checkpoint
+
+    def spy_checkpoint(store: SqliteCorpusStore, mode):  # type: ignore[no-untyped-def]
+        if phase["now"] == "corrupt":
+            checkpoints.append(mode)
+        return real_checkpoint(store, mode)
+
+    monkeypatch.setattr(SqliteJobQueue, "finish", finish)
+    monkeypatch.setattr(SqliteJobQueue, "requeue", requeue)
+    monkeypatch.setattr(worker_module, "_wal_checkpoint", spy_checkpoint)
+    job = env.queue.enqueue("done", {}, "free")
+    timer = threading.Timer(120, stop.set)
+    timer.start()
+    try:
+        run_worker(
+            settings_for(env.data_home),
+            kinds={"done": lambda ctx: JobOutcome("succeeded", None, {})},
+            idle_exit_s=None,
+            stop=stop,
+        )
+    finally:
+        timer.cancel()
+    assert phase["now"] == "corrupt"
+    return job.job_id, requeued, checkpoints
+
+
+def test_corrupt_pending_change_at_release_halts__STO_288(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """FB-10 follow-up: at release, the last try of a pending job change meets
+    `STO_DB_CORRUPT`: halt as every other `STO_DB_CORRUPT` path does; the job is not requeued
+    and no checkpoint runs on the corpus."""
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    job_id, requeued, checkpoints = _release_after_a_busy_finish(
+        env, monkeypatch, release_finish=storage_error("STO_DB_CORRUPT"), release_requeue=False
+    )
+    assert env.job(job_id).state == "running"  # left for doctor
+    assert requeued == []
+    assert checkpoints == []
+    assert halt_lines(caplog, job_id)
+
+
+def test_corrupt_requeue_at_release_halts__STO_288(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """FB-10 follow-up: at release, the requeue of a `running` job meets `STO_DB_CORRUPT`:
+    halt; no checkpoint runs on the corpus."""
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    job_id, requeued, checkpoints = _release_after_a_busy_finish(
+        env, monkeypatch, release_finish=storage_error("STO_DB_BUSY"), release_requeue=True
+    )
+    assert requeued == [job_id]
+    assert env.job(job_id).state == "running"
+    assert checkpoints == []
+    assert halt_lines(caplog, job_id)

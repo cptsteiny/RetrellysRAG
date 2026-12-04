@@ -33,14 +33,21 @@ One tick, for every corpus the loop may serve:
   write hits a full disk pauses its job with `pause_reason = 'disk'` (STO-288). A lost lease,
   by any route, is given up (STO-195).
 * A handler that raises `STO_DB_BUSY` leaves its job by requeue, not `failed`: the job keeps
-  its checkpoints and its `crash_resumes`, and the next tick may claim it again (one warning
-  per requeue). An `STO_DB_BUSY` whose `detail.reason` is `open_failed` (STO-341) is a failed
-  attempt instead: the job stays `running`, the runner claims nothing more on that corpus, and
-  at its next successful open of the corpus store it calls `requeue_after_open_failure`
-  (`crash_resumes` + 1, requeued, or `failed` at `data.worker.max_crash_resumes`). Each failed
-  open is logged at warning. The unit's subject comes from the error's `detail`
-  (`subject_kind`, `subject`) when its handler added them. A release with the failure not yet
-  counted leaves the job `running` for a later holder's recovery (STO-166).
+  its checkpoints and its `crash_resumes`, and it is claimed at the next tick, not again in the
+  same pass (one warning per requeue). The requeue write itself sets its `not_before` one tick
+  ahead, so the claim takes other due jobs first and a corpus whose only due jobs are busy goes
+  idle; a busy requeue does not count as a job that ran. A requeue that fails stays pending
+  like any other job change, and nothing more is claimed meanwhile. An `STO_DB_BUSY` whose
+  `detail.reason` is
+  `open_failed` (STO-341) is a failed attempt instead: the job stays `running`, the runner
+  claims nothing more on that corpus, and at its next successful open of the corpus store it
+  calls `requeue_after_open_failure` (`crash_resumes` + 1, requeued, or `failed` at
+  `data.worker.max_crash_resumes`). Each failed open is logged at warning. The unit's subject is
+  the one the handler named with `JobContext.unit` (the error's `detail` keys `subject_kind`
+  and `subject` are a fallback). A release with the failure not yet counted leaves the job
+  `running` for a later holder's recovery (STO-166). At release, an `STO_DB_CORRUPT` from any
+  of its writes (the open failure's count, a pending job change, a requeue) halts the corpus
+  as any other `STO_DB_CORRUPT` does: nothing more is written and no checkpoint runs.
 * After a job: `wal_checkpoint(PASSIVE)`. At idle, at release, and when the WAL passes
   `data.sqlite.wal_truncate_bytes`: `wal_checkpoint(TRUNCATE)`, retried at the next tick when a
   reader blocks it (STO-231).
@@ -65,8 +72,10 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from retrellysrag.config.process import ProcessSettings, UsageError, resolve_process_settings
@@ -75,7 +84,7 @@ from retrellysrag.config.service import ConfigService
 from retrellysrag.model.errors import RagError
 from retrellysrag.model.notices import NoticeLog
 from retrellysrag.model.records import CorpusRecord
-from retrellysrag.model.timefmt import utc_now
+from retrellysrag.model.timefmt import to_utc_text, utc_now
 from retrellysrag.storage.corpus import Exempt, LeaseLost, SqliteCorpusStore, WriteTxn
 from retrellysrag.storage.jobs import FinalState, JobRecord, LeaseToken, SqliteJobQueue
 from retrellysrag.storage.lease import WorkerLease
@@ -110,6 +119,15 @@ class JobStopped(Exception):
         self.reason: StopReason = reason
 
 
+class _UnitName:
+    """The unit a handler names through `JobContext.unit` (mutable inside a frozen context)."""
+
+    __slots__ = ("value",)
+
+    def __init__(self) -> None:
+        self.value: tuple[str, str] | None = None
+
+
 @dataclass(frozen=True)
 class JobContext:
     """What a handler gets: the claimed job, the lease token, and the corpus's queue and store."""
@@ -125,6 +143,27 @@ class JobContext:
     slots: CpuHeavySlots | None = field(default=None, repr=False, compare=False)
     holds_slot: bool = field(default=False, compare=False)
     """This job holds a `cpu-heavy` slot, which comes back to the next claim at preemption."""
+    _unit: _UnitName = field(default_factory=_UnitName, init=False, repr=False, compare=False)
+
+    @contextmanager
+    def unit(self, subject_kind: str, subject: str) -> Iterator[None]:
+        """Name the unit the handler works on while the body runs: its subject kind
+        (`document`, `work_item`, `artifact`, or another kind of subject) and subject. When the
+        body raises, the name stays for the runner, which records the subject on the
+        dead-letter list if the error is an open failure (STO-341, STO-167); when the body ends
+        normally the name is cleared."""
+        if not (isinstance(subject_kind, str) and subject_kind):
+            raise ValueError("subject_kind is a non-empty string")
+        if not (isinstance(subject, str) and subject):
+            raise ValueError("subject is a non-empty string")
+        self._unit.value = (subject_kind, subject)
+        yield
+        self._unit.value = None  # not reached when the body raises: the runner reads the name
+
+    def current_unit(self) -> tuple[str, str] | None:
+        """The (subject kind, subject) named by the innermost open `unit` block, or the one
+        whose body raised; None outside any."""
+        return self._unit.value
 
     def done(self, unit_key: str) -> bool:
         """True when the unit already committed in an earlier run of this job (STO-162)."""
@@ -223,7 +262,11 @@ class _OpenFailure:
     subject: str | None = None
 
 
-def _open_failure(job_id: str, exc: RagError) -> _OpenFailure:
+def _open_failure(job_id: str, exc: RagError, unit: tuple[str, str] | None) -> _OpenFailure:
+    """The unit's subject is the one the handler named (`JobContext.unit`); the error's
+    `detail` keys are a fallback. With neither, no dead letter is due (STO-341)."""
+    if unit is not None:
+        return _OpenFailure(job_id, exc.message, unit[0], unit[1])
     kind, subject = exc.detail.get("subject_kind"), exc.detail.get("subject")
     if isinstance(kind, str) and isinstance(subject, str):
         return _OpenFailure(job_id, exc.message, kind, subject)
@@ -241,6 +284,9 @@ class _Leave:
     report: dict = field(default_factory=dict)
     error_code: str | None = None
     pause_reason: str | None = None
+    hold_back: bool = False
+    """A requeue for `STO_DB_BUSY`: the requeue write also holds the job out of the claim until
+    the next tick (`not_before`; STO-055, R7-F2)."""
 
 
 def _disk_pause(job_id: str) -> _Leave:
@@ -344,6 +390,11 @@ class _Runner:
                     else:
                         keep.add(failure.job_id)
                 except RagError as exc:
+                    if exc.code == "STO_DB_CORRUPT":
+                        # Halt as every other path does (STO-288): nothing more is written
+                        # and no checkpoint runs; the lease is being given back already.
+                        self._mark_halted(state, failure.job_id)
+                        return
                     log.warning(
                         "open failure not counted at release: job_id=%s code=%s",
                         failure.job_id,
@@ -354,6 +405,9 @@ class _Runner:
                 try:
                     self._apply(state.queue, token, pending)
                 except RagError as exc:
+                    if exc.code == "STO_DB_CORRUPT":
+                        self._mark_halted(state, pending.job_id)  # STO-288, as above
+                        return
                     log.warning(
                         "job change failed at release: job_id=%s code=%s", pending.job_id, exc.code
                     )
@@ -368,6 +422,9 @@ class _Runner:
                     try:
                         state.queue.requeue(token, job.job_id)
                     except RagError as exc:
+                        if exc.code == "STO_DB_CORRUPT":
+                            self._mark_halted(state, job.job_id)  # STO-288, as above
+                            return
                         log.warning(
                             "requeue failed at release: job_id=%s code=%s", job.job_id, exc.code
                         )
@@ -482,6 +539,19 @@ class _Runner:
     def _halt(self, state: _Corpus, token: LeaseToken | None, job_id: str | None) -> None:
         """`STO_DB_CORRUPT` (STO-288): not retried. Log once, give the lease up without another
         write to the corpus, and leave the corpus alone until the process restarts."""
+        self._mark_halted(state, job_id)
+        if token is None:
+            return
+        try:
+            self.lease.release(token)
+        except (RagError, OSError, sqlite3.Error) as exc:
+            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+            log.warning("lease not given back: corpus_uid=%s code=%s", token.corpus_uid, code)
+
+    @staticmethod
+    def _mark_halted(state: _Corpus, job_id: str | None) -> None:
+        """Leave a corrupt corpus alone (STO-288) and log it once; the caller gives the lease
+        up, or is already giving it up (the release hook)."""
         state.halted = True
         state.pending = None
         state.open_failure = None
@@ -492,18 +562,23 @@ class _Runner:
             state.record.corpus_uid,
             job_id,
         )
-        if token is None:
-            return
-        try:
-            self.lease.release(token)
-        except (RagError, OSError, sqlite3.Error) as exc:
-            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
-            log.warning("lease not given back: corpus_uid=%s code=%s", token.corpus_uid, code)
 
     def _step(self, state: _Corpus) -> bool:
-        """One tick of one corpus. True when a job ran."""
+        """One tick of one corpus. True when a job ran. A job requeued for `STO_DB_BUSY` and
+        held back to the next tick does not count; the next due job is claimed at once in its
+        place. Each such pass holds one more job back, so the loop ends."""
+        ran = False
+        while True:
+            result = self._step_once(state)
+            ran = ran or result == "ran"
+            if result != "held":
+                return ran
+
+    def _step_once(self, state: _Corpus) -> Literal["ran", "held", "none"]:
+        """One claim on one corpus: `ran` when a job ran, `held` when it was requeued for
+        `STO_DB_BUSY` and held back, `none` otherwise."""
         if state.halted:
-            return False
+            return "none"
         now = time.monotonic()
         token = state.token
         if token is not None and self.lease.lost(token):
@@ -511,7 +586,7 @@ class _Runner:
             token = None
         if token is None:
             if not self._acquire(state, now):
-                return False
+                return "none"
             token = state.token
             assert token is not None
         if state.open_failure is not None and not self._settle_open_failure(state, token):
@@ -519,30 +594,31 @@ class _Runner:
             # (the release hook tries once more).
             if state.token == token and self.lease.yield_requested(token):
                 self._give_back(state, yielded=True)
-            return False
+            return "none"
         if state.pending is not None:
-            if now < state.retry_at or not self._leave(state, token, state.pending):
+            pending = state.pending
+            if now < state.retry_at or not self._leave(state, token, pending):
                 # Tried again later; nothing new is claimed meanwhile, but a yield request is
                 # honoured (STO-191): the release hook tries the change once more.
                 if state.token == token and self.lease.yield_requested(token):
                     self._give_back(state, yielded=True)
-                return False
+                return "none"
         if self.lease.yield_requested(token):
             self._give_back(state, yielded=True)
-            return False
+            return "none"
         if self._wal_size(state) > self.wal_truncate_bytes:
             self._truncate(state)
         if not self._has_work(state, running=False):
             if state.dirty:
                 self._truncate(state)  # idle
-            return False
+            return "none"
         try:
             return self._claim_and_run(state, token)
         except LeaseLost:
             self._lost(state, token)
-            return False
+            return "none"
 
-    def _claim_and_run(self, state: _Corpus, token: LeaseToken) -> bool:
+    def _claim_and_run(self, state: _Corpus, token: LeaseToken) -> Literal["ran", "held", "none"]:
         slot = self.slots.try_take()  # without waiting (STO-163)
         try:
             job = state.queue.claim_next(
@@ -556,23 +632,27 @@ class _Runner:
             self.slots.release(slot)
             slot = None
         if job is None:
-            return False
+            return "none"
         try:
-            self._run(state, token, job, holds_slot=slot is not None)
+            result = self._run(state, token, job, holds_slot=slot is not None)
         finally:
             if slot is not None:
                 self.slots.release(slot)
         self.jobs_run += 1
         if state.halted:
-            return True  # nothing more touches a corrupt corpus (STO-288)
+            return result  # nothing more touches a corrupt corpus (STO-288)
         state.dirty = True
         _wal_checkpoint(state.store, "PASSIVE")
-        return True
+        return result
 
-    @staticmethod
-    def _apply(queue: SqliteJobQueue, token: LeaseToken, leave: _Leave) -> None:
+    def _apply(self, queue: SqliteJobQueue, token: LeaseToken, leave: _Leave) -> None:
         if leave.op == "requeue":
-            queue.requeue(token, leave.job_id)
+            if leave.hold_back:
+                # Claimed at the next tick, not again in this pass (STO-055, R7-F2): one write.
+                not_before = to_utc_text(datetime.now(UTC) + timedelta(seconds=self.tick_s))
+                queue.requeue(token, leave.job_id, not_before=not_before)
+            else:
+                queue.requeue(token, leave.job_id)
             return
         assert leave.state is not None
         queue.finish(
@@ -690,7 +770,13 @@ class _Runner:
         state.open_failure = None
         return True
 
-    def _run(self, state: _Corpus, token: LeaseToken, job: JobRecord, *, holds_slot: bool) -> None:
+    def _run(
+        self, state: _Corpus, token: LeaseToken, job: JobRecord, *, holds_slot: bool
+    ) -> Literal["ran", "held", "none"]:
+        """Run one claimed job and take it out of `running`. `held` when it was requeued for
+        `STO_DB_BUSY` and held back to the next tick (the caller may claim the next job);
+        `none` when that requeue was not written (it is pending, the lease was lost or the
+        corpus halted: claim nothing more now)."""
         queue = state.queue
         ctx = JobContext(
             job,
@@ -717,7 +803,7 @@ class _Runner:
         except RagError as exc:
             if exc.code == "STO_DB_CORRUPT":  # not retried, nothing more written (STO-288)
                 self._halt(state, token, job.job_id)
-                return
+                return "ran"
             if exc.code == "STO_DISK_FULL":  # paused until `resume` (STO-288)
                 leave = _disk_pause(job.job_id)  # `_leave` logs it
             elif exc.code == "STO_DB_BUSY" and exc.detail.get("reason") == "open_failed":
@@ -728,11 +814,11 @@ class _Runner:
                     job.job_id,
                     exc.code,
                 )
-                state.open_failure = _open_failure(job.job_id, exc)
-                return
-            elif exc.code == "STO_DB_BUSY":  # retry: claimed again at a later tick (STO-055)
+                state.open_failure = _open_failure(job.job_id, exc, ctx.current_unit())
+                return "ran"
+            elif exc.code == "STO_DB_BUSY":  # retry: claimed at the next tick (STO-055)
                 log.warning("job requeued, database busy: job_id=%s code=%s", job.job_id, exc.code)
-                leave = _Leave(job.job_id, "requeue")
+                leave = _Leave(job.job_id, "requeue", hold_back=True)
             else:
                 outcome = JobOutcome("failed", None, {}, exc.code)
         except Exception as exc:  # noqa: BLE001 - a handler's failure fails its job only
@@ -761,11 +847,14 @@ class _Runner:
         if reason == "lease_lost":
             log.warning("lease lost during a job: job_id=%s", job.job_id)
             self._lost(state, token)
-            return
+            return "ran"
         assert leave is not None
         written = self._leave(state, token, leave)
+        if leave.hold_back:
+            return "held" if written and state.token == token else "none"
         if written and reason == "yield" and state.token == token:
             self._give_back(state, yielded=True)
+        return "ran"
 
     # --- the loop --------------------------------------------------------------------------
 

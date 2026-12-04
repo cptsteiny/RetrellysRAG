@@ -488,11 +488,15 @@ class SqliteJobQueue:
         )
         self._write_report(txn, job_id, report)
 
-    def requeue(self, lease: LeaseToken, job_id: str) -> None:
+    def requeue(self, lease: LeaseToken, job_id: str, *, not_before: str | None = None) -> None:
         """Preemption and release (STO-165, spec 02 'Release'): the job leaves `running`
         without a crash, so `crash_resumes` is untouched. A pending control takes effect in the
         same transaction: `cancel` cancels the job, `pause` pauses it with the reason the
-        request recorded; otherwise it is `queued` (STO-164). A lease-carrying write."""
+        request recorded; otherwise it is `queued` (STO-164). A lease-carrying write.
+
+        `not_before` (a UTC timestamp) keeps a `queued` job out of the claim until then, in
+        the same write (STO-161's `not_before` filter): the worker's requeue for `STO_DB_BUSY`,
+        claimed at the next tick (STO-055). A later `not_before` already set is kept."""
         self._check_token(lease)
         with self._store.write(name="job.requeue", lease=lease) as txn:
             control = self._running_control(txn, lease, job_id)
@@ -510,8 +514,10 @@ class SqliteJobQueue:
             else:
                 txn.execute(
                     "UPDATE jobs SET state = 'queued', lease_holder = NULL,"
-                    " lease_generation = NULL WHERE job_id = ?",
-                    (job_id,),
+                    " lease_generation = NULL, not_before = CASE WHEN ? IS NOT NULL AND"
+                    " (not_before IS NULL OR not_before < ?) THEN ? ELSE not_before END"
+                    " WHERE job_id = ?",
+                    (not_before, not_before, not_before, job_id),
                 )
                 outcome = "queued"
         log.info("job requeued: corpus_uid=%s job_id=%s state=%s", self._uid, job_id, outcome)

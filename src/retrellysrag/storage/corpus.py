@@ -328,9 +328,15 @@ class _WriteWatch:
     foreign-key action. A statement served from the statement cache is not prepared again and
     reports nothing, so the tables found for a text are kept per text; installing the
     authorizer again expires every prepared statement, so a text not seen before (or forgotten)
-    is prepared again and reports. A schema change makes SQLite prepare again too, and that
-    report replaces the entry. The callback never denies; an exception inside it marks the
-    statement as reaching every visible table, so a failure can only over-report.
+    is prepared again and reports. A schema change makes SQLite prepare again too.
+
+    A report is merged into the text's entry, never replaces it (R7-F1): while a cached
+    statement runs, SQLite may prepare other statements on the connection, and the authorizer
+    then reports only those. FTS5 does this, preparing its shadow-table statements the first
+    time it needs each one, so such a report is partial. A table found once stays in the
+    entry; a trigger dropped by a later schema change therefore stays too, which can only
+    over-report. The callback never denies; an exception inside it marks the statement as
+    reaching every visible table, so a failure can only over-report.
     """
 
     def __init__(self, conn: sqlite3.Connection) -> None:
@@ -365,12 +371,15 @@ class _WriteWatch:
     def after(self, sql: str) -> frozenset[str]:
         """Called after `sql` ran; returns the tables found for it by the authorizer."""
         seen = frozenset(self._seen)
-        if seen or sql not in self._reached:
-            if sql not in self._reached and len(self._reached) >= _REACH_ENTRIES_MAX:
+        stored = self._reached.get(sql)
+        if stored is None:
+            if len(self._reached) >= _REACH_ENTRIES_MAX:
                 # A forgotten text counts as not seen, so its next run re-installs the
                 # authorizer and reports again.
                 self._reached.clear()
             self._reached[sql] = seen
+        elif not seen <= stored:
+            self._reached[sql] = stored | seen  # merged: a report may be partial (R7-F1)
         return self._reached[sql]
 
     def reach(self, sql: str) -> frozenset[str]:
@@ -526,9 +535,11 @@ class SqliteCorpusStore:
 
     def wal_checkpoint(self, mode: Literal["PASSIVE", "TRUNCATE"]) -> bool:
         """Run `wal_checkpoint(mode)` on the store's connection without waiting for a reader
-        (`busy_timeout` 0 around it; STO-231, R-54). True only when it completed; False when a
-        reader or a writer blocked it (retry at the next tick), when SQLite refused, or inside
-        a transaction."""
+        (`busy_timeout` 0 around it; STO-231, R-54). True only when it completed: SQLite
+        reports it not blocked and every frame in the WAL copied (`log` equals `checkpointed`;
+        a PASSIVE checkpoint is never "blocked" but stops at a reader's snapshot, R7-N2). False
+        when a reader or a writer blocked it or left frames behind (retry at the next tick),
+        when SQLite refused, or inside a transaction."""
         if mode not in ("PASSIVE", "TRUNCATE"):
             raise ValueError("mode is 'PASSIVE' or 'TRUNCATE'")
         conn = self._connection()
@@ -540,12 +551,14 @@ class SqliteCorpusStore:
         except sqlite3.Error:
             return False
         try:
-            busy = int(conn.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()[0])
+            busy, frames, copied = (
+                int(v) for v in conn.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()
+            )
         except sqlite3.Error:
             return False
         finally:
             conn.execute(f"PRAGMA busy_timeout = {old}").fetchall()
-        return busy == 0
+        return busy == 0 and frames == copied
 
     # --- transactions ----------------------------------------------------------------------
 
