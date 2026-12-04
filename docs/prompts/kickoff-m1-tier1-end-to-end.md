@@ -333,7 +333,7 @@ rule; it is done apart from Task 1's re-review.
 | FB-9 (da36a3c) re-review: R11 closed. FB9-F1 (no test for "re-read and move in one transaction"; probe saved) | End-of-P1 fix batch with FB-8 |
 | FB9-N1: `collect_orphans` test covers an object put back with no row | Task 21 (tell it at dispatch) |
 | FB9-N3: `add_version` can insert `stored` without the file check | Task 20 (told at dispatch); R9 checks |
-| R8 (Task 18): F1 (must-fix, Windows test order), F2 to F6 | FB-11 committed 6612171; CI 47283858974 red on macOS (3.12, 3.13): `test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195` probe never takes worker.lock; implementer diagnosing (also fixes RF11-N2); R8 closed; Task 23 running, Task 24 next |
+| R8 (Task 18): F1 (must-fix, Windows test order), F2 to F6 | FB-11 committed 6612171; CI 47283858974 red on macOS (3.12, 3.13): `test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195` probe never takes worker.lock; fixed in the test (probe and B raced for the lock; not caused by FB-11; failure now dumps A's stacks), committed with RF11-N2 (m1-p1-fb-11-ci.md); R10 also reviews this fix |
 | R8-F7: float16 scores are the dot product with the stored value, not exact cosine (2 % of top-10 orders differ on near-ties) | Owner, 2026-12-03: code stays; end-of-P1 spec clarification rewords STO-100 and STO-121 (dot product with float32(stored), equal to cosine up to float16 rounding) |
 | R9 (Tasks 19, 20): F3, F4, F6, F8 | FB-12 committed ed49a75; R9 closed; RF12-N1 to N3 to FB-13 |
 | R9-F1, F2, F7: header and prefix staleness (`changed`, `reembed`), index access through protocols | End of P1: spec clarification first, then fix batch FB-13. P2 planning assumes the commit detects a changed header (owner told 2026-12-03) |
