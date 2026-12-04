@@ -10,6 +10,9 @@
 * `record_pending_approval` inserts a real `pending_approvals` row (D-102 a). Its state
   changes and expiry (STO-032) are the functions of `storage/approvals.py`.
 * `create_corpus` creates the corpus's `vectors/` and `evals/` through `private_dir` (SEC-220).
+* `set_corpus_path` moves a corpus's row to another directory holding the same corpus, under
+  the worker lease, and raises the old database's epoch with the reason `relocated` as its
+  last write (STO-155, M1 P1 plan Task 23).
 * `require_version(needed)` refuses with `STO_SCHEMA_TOO_NEW` when `registry.db` is below the
   version a registry repository needs (spec 02 section 14, SR-11). Each registry repository
   declares that version as its module constant `REGISTRY_VERSION_NEEDED` and calls this at
@@ -51,7 +54,7 @@ from retrellysrag.model.records import (
 )
 from retrellysrag.model.timefmt import utc_now
 from retrellysrag.security.files import private_dir
-from retrellysrag.storage.corpus import CORPUS_SUBDIRS
+from retrellysrag.storage.corpus import CORPUS_SUBDIRS, LeaseToken, SqliteCorpusStore
 from retrellysrag.storage.migrate import Migrator
 from retrellysrag.storage.oslock import long_path
 from retrellysrag.storage.paths import ensure_data_home
@@ -378,6 +381,53 @@ class SqliteRegistry:
         record = CorpusRecord(uid, final, directory, "external", "active", meta["created_at"], now)
         self._insert_corpus_row(record)
         return record
+
+    def set_corpus_path(
+        self, corpus_uid: str, new_path: Path, *, lease: LeaseToken
+    ) -> CorpusRecord:
+        """Point the corpus's row at `new_path` (STO-155; used by restore and move, OPS-161).
+
+        `new_path` is checked as `register` checks a path: a directory, the STO-013 rules, and a
+        `corpus.db` whose `corpus_uid` is this corpus's (else `STO_NOT_OUR_DB`). The lease is
+        required: the epoch raise is a content write of the holder (STO-053). `fence_check` on
+        the old database runs before anything is written, so a stale lease raises `LeaseLost`
+        and changes nothing (STO-197). Then the row's `path` and `location_kind` (`home` for a
+        directory directly under `<data home>/corpora/`, else `external`) are committed, and,
+        as the operation's last write, the old database's epoch is raised with the reason
+        `relocated` in one lease-carrying transaction. Nothing else is written to either
+        database; the old directory stays; `graph_generation` is unchanged.
+
+        If the old database cannot be written at that last step, the registry already names
+        the new path and the error is raised to the caller.
+        """
+        self._require_writable()
+        record = self._row(corpus_uid)
+        directory = Path(os.path.abspath(new_path))
+        if not directory.is_dir():
+            raise make_error("STO_NOT_OUR_DB")
+        self._check_dir(directory)
+        meta = self._read_corpus_meta(directory)
+        if meta is None or meta["corpus_uid"] != record.corpus_uid:
+            raise make_error("STO_NOT_OUR_DB")
+        # Report-only open: nothing is written before the fence check. The holder's acquire
+        # (step 6) opened this database for writing, so it is already at the code's version.
+        with SqliteCorpusStore.open(record, "read", self._cfg, migrate=False) as old:
+            old.fence_check(lease)
+        kind: LocationKind = (
+            "home" if _same_path(directory.parent, self.data_home / "corpora") else "external"
+        )
+        with self._write("corpus_set_path") as conn:
+            changed = conn.execute(
+                "UPDATE corpora SET path = ?, location_kind = ? WHERE corpus_uid = ?",
+                (str(directory), kind, record.corpus_uid),
+            ).rowcount
+        if changed == 0:
+            raise make_error("COR_CORPUS_NOT_FOUND")
+        with SqliteCorpusStore.open(record, "write", self._cfg) as old:
+            with old.write(name="relocated", lease=lease, content=True) as txn:
+                old.bump_epoch(txn, "relocated")
+        log.info("corpus path changed: corpus_uid=%s location_kind=%s", record.corpus_uid, kind)
+        return replace(record, path=directory, location_kind=kind)
 
     def set_state(self, corpus_uid: str, state: Literal["active", "deleting", "missing"]) -> None:
         with self._write("corpus_set_state") as conn:
