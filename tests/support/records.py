@@ -10,6 +10,14 @@ The module is also a child process for the expiry crash test (DAT-077):
 
 It commits one `expire_versions` pass, prints `committed <releasable ids as JSON>` and then
 blocks on standard input, so the test can kill it between the commit and the release.
+
+And a worker for the history job's crash test (DAT-074, review R9-F8):
+
+    python -m tests.support.records history <data_home>
+
+It runs the worker loop with the `history_unsearchable` handler, whose apply changes nothing
+(so the unit stays listed), prints `committed <unit key>` after the first unit's checkpoint
+commits and then blocks on standard input, holding the job, until the test kills it.
 """
 
 from __future__ import annotations
@@ -532,7 +540,45 @@ def _expire_child(argv: Sequence[str]) -> int:
     return 0
 
 
+def _history_child(argv: Sequence[str]) -> int:
+    (data_home,) = argv
+    import retrellysrag.ingest.propagate as propagate
+    from retrellysrag.ingest import history_unsearchable_handler
+    from retrellysrag.storage.worker import JobContext, JobOutcome, run_worker
+    from tests.support.store_fixtures import settings_for
+
+    def unchanged(txn: object, ctx: CommitContext, source_id: str, **kw: object) -> object:
+        return propagate.nothing_done()  # the seam: the unit commits and changes nothing
+
+    propagate.unsearch_superseded = unchanged  # type: ignore[assignment]
+    handler = history_unsearchable_handler(lambda jctx: commit_ctx(jctx.store))
+
+    def blocking(jctx: JobContext) -> JobOutcome:
+        real = jctx.checkpoint
+
+        def once(unit_key: str, *args: object, **kwargs: object) -> None:
+            real(unit_key, *args, **kwargs)  # type: ignore[arg-type]
+            print(f"committed {unit_key}", flush=True)
+            sys.stdin.readline()  # the test kills this process here, holding the job
+            raise SystemExit(1)
+
+        object.__setattr__(jctx, "checkpoint", once)
+        return handler(jctx)
+
+    run_worker(
+        settings_for(Path(data_home)),
+        kinds={"history_unsearchable": blocking},
+        idle_exit_s=None,
+    )
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "history":
+        raise SystemExit(_history_child(sys.argv[2:]))
     if len(sys.argv) != 8 or sys.argv[1] != "expire":
-        raise SystemExit("usage: records expire <data_home> <uid> <sid> <now> <versions> <days>")
+        raise SystemExit(
+            "usage: records expire <data_home> <uid> <sid> <now> <versions> <days>"
+            " | records history <data_home>"
+        )
     raise SystemExit(_expire_child(sys.argv[2:]))

@@ -53,12 +53,14 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from retrellysrag.ingest.commit import (
+    EMPTY_DELTA,
     CommitContext,
     PropagationReport,
     check_document,
     nothing_done,
 )
 from retrellysrag.model.data import (
+    ArtifactStatus,
     DerivationLink,
     DerivedArtifact,
     DocumentCommit,
@@ -74,7 +76,7 @@ from retrellysrag.storage.chunks import ChunkRepo
 from retrellysrag.storage.documents import DocumentRepo
 from retrellysrag.storage.originals import PurgeReport
 from retrellysrag.storage.worker import JobOutcome
-from retrellysrag.tiers import AddedChunk, index_changes
+from retrellysrag.tiers import AddedChunk, IndexDelta, index_changes
 
 if TYPE_CHECKING:
     from retrellysrag.storage import LeaseToken, OriginalsStore
@@ -84,6 +86,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("retrellysrag.ingest.propagate")
 
 __all__ = [
+    "Regeneration",
     "audit_lost",
     "expire_versions",
     "history_unsearchable_handler",
@@ -98,6 +101,7 @@ _LIVE_ROLES = frozenset({"support", "member"})  # step 6: links that ground an a
 _REASON_LOST = "input_lost"
 _REASON_CHANGED = "input_changed"
 _REASON_REGENERATED = "regenerated"
+_BATCH = 500  # ids per IN list, below SQLite's variable limit
 
 
 @dataclass(frozen=True)
@@ -155,7 +159,9 @@ def put_artifacts(
     became `valid` here (created or rewritten), for `index_changes`."""
     added: list[str] = []
     for artifact, links in artifacts:
-        _, became_valid, _ = _put_artifact(txn, ctx, artifact, links, item_key=None, replaces=None)
+        _, became_valid, _, _ = _put_artifact(
+            txn, ctx, artifact, links, item_key=None, replaces=None
+        )
         added.extend(became_valid)
     return added
 
@@ -324,10 +330,13 @@ def audit_lost(
     lets a call after the commit check the index rows of a chunk whose row step 9 deleted.
     Without it, only chunks whose rows remain are checked for index rows.
 
-    Checks: a `chunk_fts` row, or a non-orphan `embeddings` row, of a lost chunk that is not
-    `indexed` (an indexed one is kept by searchable history, DAT-074; orphans are no index
-    entry, DAT-147); a `valid` artifact with a link of any role to a lost chunk; a lost chunk
-    placed in a `current` version, or with no retained placement and still a `chunks` row; an
+    Checks: a `chunk_fts` row, or a non-orphan `embeddings` row, of a lost chunk that is no
+    longer indexed, decided from its placements (no placement in a `searchable` version,
+    DAT-012), not from the stored `indexed` flag, so a flag left unrefreshed cannot hide the rows
+    it also left (review R9-F3; an indexed one is kept by searchable history, DAT-074; orphans
+    are no index entry, DAT-147); a lost chunk whose `indexed` flag differs from its placements;
+    a `valid` artifact with a link of any role to a lost chunk; a lost chunk placed in a
+    `current` version, or with no retained placement and still a `chunks` row; an
     `llm_cache_inputs` row naming a lost chunk's text hash (only when the table exists, M4; the
     hash is read from the chunk row, so a deleted chunk's is not checked)."""
     ids = list(lost)
@@ -336,6 +345,8 @@ def audit_lost(
     chunks = ChunkRepo(txn)
     artifacts = ArtifactRepo(txn)
     stored = chunks.chunk_seqs(ids)
+    seqs = list(index_ids) if index_ids is not None else [stored.get(c) for c in ids]
+    indexed = _searchably_placed(txn, [seq for seq in seqs if seq is not None])
     live = chunks.live(stored.values())
     retained = set(stored.values()) - set(chunks.unplaced(stored.values()))
     cache = bool(
@@ -344,8 +355,13 @@ def audit_lost(
     problems: list[str] = []
     for position, chunk_id in enumerate(ids):
         row = chunks.get_chunk(chunk_id) if chunk_id in stored else None
-        seq = index_ids[position] if index_ids is not None else stored.get(chunk_id)
-        if seq is not None and not (row is not None and row.indexed):
+        seq = seqs[position]
+        if row is not None and seq is not None and row.indexed != (seq in indexed):
+            problems.append(
+                f"indexed flag: lost chunk {chunk_id} (index id {seq}) has indexed ="
+                f" {int(row.indexed)}, its placements say {int(seq in indexed)}"
+            )
+        if seq is not None and seq not in indexed:
             if txn.query("SELECT 1 FROM chunk_fts WHERE rowid = ?", (seq,)):
                 problems.append(f"keyword: lost chunk {chunk_id} (index id {seq}) has a row")
             if txn.query(
@@ -373,6 +389,23 @@ def audit_lost(
             ):
                 problems.append(f"cache: an LLM cache entry has lost chunk {chunk_id} as input")
     return problems
+
+
+def _searchably_placed(txn: ReadTxn | WriteTxn, seqs: Sequence[int]) -> set[int]:
+    """The seqs among `seqs` with a placement in a `searchable` version: indexed by DAT-012."""
+    found: set[int] = set()
+    ordered = sorted(set(seqs))
+    for start in range(0, len(ordered), _BATCH):
+        batch = ordered[start : start + _BATCH]
+        marks = ", ".join("?" * len(batch))
+        rows = txn.query(
+            "SELECT DISTINCT p.chunk_seq FROM chunk_placements AS p"
+            " JOIN source_versions AS v ON v.source_version_id = p.source_version_id"
+            f" WHERE v.searchable = 1 AND p.chunk_seq IN ({marks})",  # noqa: S608
+            tuple(batch),
+        )
+        found.update(int(row[0]) for row in rows)
+    return found
 
 
 # --- removal, expiry, reprocessing --------------------------------------------------------------
@@ -582,16 +615,26 @@ def reprocess_version(txn: WriteTxn, ctx: CommitContext, doc: DocumentCommit) ->
 # --- searchable history turned off (DAT-074) -----------------------------------------------------
 
 
-def unsearch_superseded(txn: WriteTxn, ctx: CommitContext, source_id: str) -> PropagationReport:
+def unsearch_superseded(
+    txn: WriteTxn, ctx: CommitContext, source_id: str, *, until: str | None = None
+) -> PropagationReport:
     """Clear `searchable` on the source's superseded versions and take their chunks that are no
     longer indexed out of the indexes (DAT-074): steps 4, 8 and 12, epoch reason `propagation`,
     no ledger event (no status changes). Nothing is lost here (the lost set was handled at the
     supersession), so `lost` is empty; the audit runs over the chunks that became unindexed.
-    With no searchable superseded version it writes nothing."""
+    With no searchable superseded version it writes nothing.
+
+    `until` (a UTC timestamp) limits it to versions superseded at or before that time: history
+    turned on again after it was turned off keeps the versions superseded afterwards
+    searchable (DAT-074, review R9-F8). None: every superseded version."""
     started = time.monotonic()
     docs = DocumentRepo(txn)
     chunks = ChunkRepo(txn)
-    targets = [v for v in docs.versions(source_id, statuses=("superseded",)) if v.searchable]
+    targets = [
+        v
+        for v in docs.versions(source_id, statuses=("superseded",))
+        if v.searchable and _superseded_by(v, until)
+    ]
     if not targets:
         return nothing_done()
     seqs: set[int] = set()
@@ -623,23 +666,39 @@ def unsearch_superseded(txn: WriteTxn, ctx: CommitContext, source_id: str) -> Pr
     return report
 
 
+def _superseded_by(version: SourceVersion, until: str | None) -> bool:
+    if until is None:
+        return True
+    return version.superseded_at is not None and version.superseded_at <= until
+
+
 def history_unsearchable_handler(build: Callable[[JobContext], CommitContext]) -> JobHandler:
     """The `history_unsearchable` job (DAT-074). Its units are the `source_id`s with a
-    superseded `searchable = 1` version, read in one read transaction at the start; each unit is
-    one checkpoint whose transaction runs `unsearch_superseded`, and a unit already done is
-    skipped (STO-162). `build` makes the `CommitContext` from the job context.
+    superseded `searchable = 1` version superseded at or before the job's `created_at`, read in
+    one read transaction at the start; each unit is one checkpoint whose transaction runs
+    `unsearch_superseded` with that cutoff, and a unit already done is skipped (STO-162).
+    `build` makes the `CommitContext` from the job context.
+
+    The cutoff is the job's `created_at`: the settings write enqueues the job when history is
+    turned off (P6), so a version superseded later was superseded with history on again (it
+    stays searchable: "turning the setting on affects only versions superseded afterwards") or
+    with history still off (it was never searchable). Both times are UTC text of one form
+    (DAT-004), compared as text (review R9-F8).
 
     The handler catches nothing: `STO_DB_BUSY` propagates and the worker requeues the job for
     the next tick (Task 10); `STO_DISK_FULL` pauses it, `STO_DB_CORRUPT` halts the corpus, and
     `LeaseLost` or `JobStopped` stop it, all by the worker's rules (M0)."""
 
     def handler(ctx: JobContext) -> JobOutcome:
+        until = ctx.job.created_at
         with ctx.store.read() as txn:
             units = [
                 str(row[0])
                 for row in txn.query(
                     "SELECT DISTINCT source_id FROM source_versions"
-                    " WHERE status = 'superseded' AND searchable = 1 ORDER BY source_id"
+                    " WHERE status = 'superseded' AND searchable = 1 AND superseded_at <= ?"
+                    " ORDER BY source_id",
+                    (until,),
                 )
             ]
         commit = build(ctx)
@@ -651,7 +710,8 @@ def history_unsearchable_handler(build: Callable[[JobContext], CommitContext]) -
                 continue
 
             def apply(txn: WriteTxn, source_id: str = source_id) -> None:
-                unindexed.append(unsearch_superseded(txn, commit, source_id).unindexed)
+                report = unsearch_superseded(txn, commit, source_id, until=until)
+                unindexed.append(report.unindexed)
 
             ctx.checkpoint(
                 source_id,
@@ -669,6 +729,18 @@ def history_unsearchable_handler(build: Callable[[JobContext], CommitContext]) -
 # --- regeneration (DAT-165) ---------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Regeneration:
+    """What `regenerate_artifact` did (review R9-F6). `status`: the artifact's status after the
+    call. `delta`: the result of its one `index_changes` call, `EMPTY_DELTA` when nothing was
+    indexed or unindexed; `delta.jobs` names the `embed` job the caller enqueues after the
+    commit (TIR-026, TIR-204)."""
+
+    artifact_id: str
+    status: ArtifactStatus
+    delta: IndexDelta
+
+
 def _put_artifact(
     txn: WriteTxn,
     ctx: CommitContext,
@@ -677,10 +749,18 @@ def _put_artifact(
     *,
     item_key: str | None,
     replaces: str | None,
-) -> tuple[str, list[str], list[str]]:
+) -> tuple[str, list[str], list[str], bool]:
     """DAT-165 without the index or the epoch. Returns (id, ids that became `valid`, ids that
-    left `valid`). The id is computed from the kind, the inputs, the generator and `item_key`;
-    the links and the fingerprint are given that id."""
+    left `valid`, whether a row was written). The id is computed from the kind, the inputs, the
+    generator and `item_key`; the links and the fingerprint are given that id.
+
+    The links are checked first by spec 01 section 9 step 6 (`_status_of_links`; DAT-160,
+    review R9-F4): an input lost since the generator read it (a regeneration accepted after a
+    removal committed) keeps the artifact from becoming `valid`, and the artifact gets step 6's
+    status instead, reason `input_lost`. A new id is created `stale`, or `tombstoned` with no
+    text. An existing id that is not `valid` is rewritten (DAT-165: text, hash, `generated_at`
+    and status) with status `stale`; with no live support it is left as it is, writing
+    nothing."""
     if artifact.text is None:
         raise ValueError("a generated artifact has text")
     if artifact.text_sha256 != sha256_hex(artifact.text.encode("utf-8")):
@@ -692,24 +772,32 @@ def _put_artifact(
     named = tuple(dataclasses.replace(link, artifact_id=artifact_id) for link in links)
     repo = ArtifactRepo(txn)
     existing = repo.get(artifact_id)
+    if existing is not None and existing.status == "valid":
+        return artifact_id, [], [], False  # skipped while valid
+    target = _status_of_links(txn, named)
     if existing is not None:
-        if existing.status == "valid":
-            return artifact_id, [], []  # skipped while valid
+        if target == "tombstoned":
+            return artifact_id, [], [], False  # no live support: nothing to rewrite (DAT-160)
         repo.rewrite(
             artifact_id,
             text=artifact.text,
             text_sha256=artifact.text_sha256,
             generated_at=artifact.generated_at,
         )
-        return artifact_id, [artifact_id], []
+        if target == "stale":  # in this transaction: no reader sees it `valid`
+            repo.set_status(artifact_id, "stale", at=ctx.now, reason=_REASON_LOST)
+            return artifact_id, [], [], True
+        return artifact_id, [artifact_id], [], True
+    valid = target == "valid"
     repo.create(
         dataclasses.replace(
             artifact,
             artifact_id=artifact_id,
+            text=None if target == "tombstoned" else artifact.text,
             input_fingerprint=input_fingerprint(named, generator_fp),
-            status="valid",
-            invalidated_at=None,
-            invalid_reason=None,
+            status=target,
+            invalidated_at=None if valid else ctx.now,
+            invalid_reason=None if valid else _REASON_LOST,
         ),
         named,
         item_key=item_key,
@@ -723,7 +811,31 @@ def _put_artifact(
             repo.set_status(replaces, "tombstoned", at=ctx.now, reason=_REASON_REGENERATED)
             if old.status == "valid":
                 left.append(replaces)
-    return artifact_id, [artifact_id], left
+    return artifact_id, [artifact_id] if valid else [], left, True
+
+
+def _status_of_links(txn: WriteTxn, links: Sequence[DerivationLink]) -> ArtifactStatus:
+    """Spec 01 section 9 step 6 applied to an artifact's links before it is written: `valid`
+    when every input is live (a chunk placed in a `current` version, or a `valid` artifact);
+    otherwise `stale` when a `support` or `member` input is live, else `tombstoned`."""
+    repo = ArtifactRepo(txn)
+    chunks = ChunkRepo(txn)
+    stored = chunks.chunk_seqs(link.input_id for link in links if link.input_kind == "chunk")
+    live_seqs = chunks.live(stored.values())
+    live_chunks = {chunk_id for chunk_id, seq in stored.items() if seq in live_seqs}
+
+    def live(link: DerivationLink) -> bool:
+        if link.input_kind == "chunk":
+            return link.input_id in live_chunks
+        found = repo.get(link.input_id)
+        return found is not None and found.status == "valid"
+
+    states = [(link.role, live(link)) for link in links]
+    if all(ok for _, ok in states):
+        return "valid"
+    if any(ok for role, ok in states if role in _LIVE_ROLES):
+        return "stale"
+    return "tombstoned"
 
 
 def regenerate_artifact(
@@ -734,18 +846,25 @@ def regenerate_artifact(
     *,
     item_key: str | None = None,
     replaces: str | None = None,
-) -> str:
+) -> Regeneration:
     """Regenerate an artifact (DAT-165). Same id and `valid`: returns it, writing nothing. Same
     id otherwise: `rewrite` (text, hash, `generated_at`, status). A new id: `create`, and the
-    artifact `replaces` names is tombstoned. Index changes go through `index_changes`; the epoch
-    is raised with `artifact` (inside a commit the commit's reason stands, STO-151)."""
-    artifact_id, added, removed = _put_artifact(
+    artifact `replaces` names is tombstoned. An input that is no longer live keeps it from
+    becoming `valid` (DAT-160, `_put_artifact`). Index changes go through `index_changes`, whose
+    delta is returned; the epoch is raised with `artifact` (inside a commit the commit's reason
+    stands, STO-151)."""
+    artifact_id, added, removed, wrote = _put_artifact(
         txn, ctx, artifact, links, item_key=item_key, replaces=replaces
     )
+    delta = EMPTY_DELTA
     if added or removed:
-        index_changes(txn, ctx.indexing, [], [], added, removed)
+        delta = index_changes(txn, ctx.indexing, [], [], added, removed)
+    if wrote:
         ctx.store.bump_epoch(txn, "artifact")
-    return artifact_id
+    found = ArtifactRepo(txn).get(artifact_id)
+    if found is None:  # _put_artifact just wrote or read it
+        raise LookupError(f"no such artifact: {artifact_id}")
+    return Regeneration(artifact_id, found.status, delta)
 
 
 # --- originals after an expiry (DAT-077, SR-7) ---------------------------------------------------

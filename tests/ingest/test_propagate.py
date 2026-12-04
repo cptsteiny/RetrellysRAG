@@ -15,6 +15,7 @@ import logging
 import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -37,8 +38,9 @@ from retrellysrag.model.data import DocumentCommit
 from retrellysrag.model.errors import make_error
 from retrellysrag.model.ids import source_id
 from retrellysrag.model.records import CorpusRecord
+from retrellysrag.model.timefmt import parse_utc_text, to_utc_text
 from retrellysrag.storage.artifacts import ArtifactRepo
-from retrellysrag.storage.chunks import ChunkRepo
+from retrellysrag.storage.chunks import ChunkRepo, IndexedChange
 from retrellysrag.storage.corpus import (
     LeaseLost,
     SqliteCorpusStore,
@@ -52,6 +54,7 @@ from retrellysrag.storage.worker import JobContext, JobOutcome, JobStopped, run_
 from tests.support.maint_fixtures import make_env
 from tests.support.procs import read_line, run_py, stop, wait_for
 from tests.support.records import (
+    GENERATOR,
     NOW,
     artifact,
     chunk_input,
@@ -142,6 +145,10 @@ def env(data_home: Path) -> Iterator[Env]:
 
 
 def regen(env: Env, ctx: CommitContext, art, links, **kw) -> str:  # type: ignore[no-untyped-def]
+    return regen_result(env, ctx, art, links, **kw).artifact_id
+
+
+def regen_result(env: Env, ctx: CommitContext, art, links, **kw):  # type: ignore[no-untyped-def]
     with env.store.write(name="test.regen") as txn:
         return regenerate_artifact(txn, ctx, art, links, **kw)
 
@@ -225,9 +232,9 @@ def test_history_searchable_keeps_superseded_indexed__DAT_074(
     calls: list[str] = []
     real = propagate_module.unsearch_superseded
 
-    def counting(txn, ctx, source_id):  # type: ignore[no-untyped-def]
+    def counting(txn, ctx, source_id, **kw):  # type: ignore[no-untyped-def]
         calls.append(source_id)
-        return real(txn, ctx, source_id)
+        return real(txn, ctx, source_id, **kw)
 
     monkeypatch.setattr(propagate_module, "unsearch_superseded", counting)
     handler = history_unsearchable_handler(lambda jctx: commit_ctx(jctx.store))
@@ -255,7 +262,10 @@ def test_history_searchable_keeps_superseded_indexed__DAT_074(
 
     assert queue.get(job.job_id).state == "succeeded"
     assert sorted(calls) == sorted([a1.source.source_id, c1.source.source_id])
-    assert calls.count(first) == 1  # the done unit was not run again
+    # The committed unit stays committed and is not run again. A done unit is not listed again
+    # here (its versions are no longer searchable); the `ctx.done` skip itself is tested after a
+    # real kill in `test_history_job_skips_done_unit_after_real_crash__DAT_074`.
+    assert calls.count(first) == 1
     for svid in (a1_id, c1_id, b1_id):
         version = env.version(svid)
         assert version.status == "superseded" and not version.searchable
@@ -290,7 +300,7 @@ class _FakeJobContext:
 
     def __init__(self, store: SqliteCorpusStore) -> None:
         self.store = store
-        self.job = type("Job", (), {"job_id": "job_fake"})()
+        self.job = type("Job", (), {"job_id": "job_fake", "created_at": LATER})()
         self.units: list[str] = []
 
     def done(self, unit_key: str) -> bool:
@@ -309,7 +319,7 @@ def _assert_handler_propagates(
     seed_source(env, on, "file:a.txt", "alpha kept", "bravo only")
     run_commit(env.store, on, doc(env.uid, "file:a.txt", [((), "alpha kept")]))
 
-    def raising(txn, ctx, source_id):  # type: ignore[no-untyped-def]
+    def raising(txn, ctx, source_id, **kw):  # type: ignore[no-untyped-def]
         raise error
 
     monkeypatch.setattr(propagate_module, "unsearch_superseded", raising)
@@ -317,6 +327,138 @@ def _assert_handler_propagates(
     with pytest.raises(type(error)) as caught:
         handler(_FakeJobContext(env.store))  # type: ignore[arg-type]
     assert caught.value is error
+
+
+FAST_LEASE = {
+    "data.worker.heartbeat_s": 1,
+    "data.worker.lapse_s": 3,
+    "data.worker.election_poll_s": 2,
+}
+
+
+def _settled(env: Env, job_id: str) -> bool:
+    """The job row is readable (the first read after a killed writer may fail on Windows)."""
+    try:
+        SqliteJobQueue(env.store, env.cfg).get(job_id)  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(150)
+def test_history_job_skips_done_unit_after_real_crash__DAT_074(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review R9-F8: the `ctx.done` skip (STO-162) after a real kill. A child worker runs the
+    job and is killed, tree and all, right after its first unit's checkpoint committed. The
+    child's apply for that unit changes nothing (`tests.support.records history`), so the unit
+    is still listed when the job resumes: only the done-unit record can make the successor skip
+    it. Without that seam a done unit is never listed again (its versions are no longer
+    searchable), and the skip could not be seen."""
+    for key, value in FAST_LEASE.items():
+        env.cfg.write_user(key, value, actor="test")  # type: ignore[attr-defined]
+    on = commit_ctx(env.store, history=True)
+    a1 = seed_source(env, on, "file:a.txt", "alpha kept", "alphaword only")
+    run_commit(env.store, on, doc(env.uid, "file:a.txt", [((), "alpha kept")]))
+    c1 = seed_source(env, on, "file:c.txt", "charlie kept", "charlieword only")
+    run_commit(env.store, on, doc(env.uid, "file:c.txt", [((), "charlie kept")]))
+    first, second = sorted([a1.source.source_id, c1.source.source_id])
+    version_of = {
+        a1.source.source_id: a1.version.source_version_id,
+        c1.source.source_id: c1.version.source_version_id,
+    }
+    queue = SqliteJobQueue(env.store, env.cfg)  # type: ignore[arg-type]
+    job = queue.enqueue("history_unsearchable", {}, "free")
+
+    child = run_py("records", "history", str(env.data_home))
+    try:
+        assert read_line(child) == f"committed {first}"
+    finally:
+        stop(child)  # killed, tree and all: no release, no requeue
+    wait_for(lambda: _settled(env, job.job_id), timeout=WAIT_S, what="the job row")
+    assert queue.get(job.job_id).state == "running"
+    assert set(queue.done_units(job.job_id)) == {first}
+    assert env.version(version_of[first]).searchable  # the seam: the unit changed nothing
+
+    calls: list[str] = []
+    real = propagate_module.unsearch_superseded
+
+    def counting(txn, ctx, source_id, **kw):  # type: ignore[no-untyped-def]
+        calls.append(source_id)
+        return real(txn, ctx, source_id, **kw)
+
+    monkeypatch.setattr(propagate_module, "unsearch_superseded", counting)
+    handler = history_unsearchable_handler(lambda jctx: commit_ctx(jctx.store))
+    stop_event = threading.Event()
+    errors: list[BaseException] = []
+
+    def target() -> None:
+        try:
+            run_worker(
+                settings_for(env.data_home),
+                kinds={"history_unsearchable": handler},
+                idle_exit_s=None,
+                stop=stop_event,
+            )
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    thread = threading.Thread(target=target, name="test-successor")
+    thread.start()
+    try:
+        wait_for(
+            lambda: queue.get(job.job_id).state == "succeeded",
+            timeout=90,
+            what="the successor to finish the job",
+        )
+    finally:
+        stop_event.set()
+        thread.join(60)
+    assert not thread.is_alive() and errors == []
+
+    final = queue.get(job.job_id)
+    assert final.crash_resumes == 1
+    assert calls == [second]  # the done unit, still listed, was skipped
+    assert env.version(version_of[first]).searchable
+    assert not env.version(version_of[second]).searchable
+    report = env.rows("SELECT report_json FROM run_reports WHERE job_id = ?", (job.job_id,))
+    counts = json.loads(report[0][0])["counts"]
+    assert (counts["sources"], counts["skipped"]) == (1, 1)
+
+
+def test_history_turned_on_again_keeps_later_versions_searchable__DAT_074(env: Env) -> None:
+    """Review R9-F8's unverified case. History is turned off (the job is enqueued) and on again
+    before the job runs. DAT-074: turning it on affects only versions superseded afterwards, so
+    a version superseded after the job was enqueued stays searchable and indexed; the versions
+    superseded before are still cleared, also when both belong to one source."""
+    on = commit_ctx(env.store, history=True)
+    a1 = seed_source(env, on, "file:a.txt", "alpha kept", "alphaoldword one")
+    a2 = doc(env.uid, "file:a.txt", [((), "alpha kept"), ((), "alphanewword two")])
+    embed_all(env.store, on, run_commit(env.store, on, a2).delta)  # a1 superseded, searchable
+
+    queue = SqliteJobQueue(env.store, env.cfg)  # type: ignore[arg-type]
+    job = queue.enqueue("history_unsearchable", {}, "free")  # history turned off
+    # Turned on again: these supersessions come after the job was enqueued.
+    later = with_now(on, to_utc_text(parse_utc_text(job.created_at) + timedelta(seconds=1)))
+    run_commit(env.store, later, doc(env.uid, "file:a.txt", [((), "alpha kept")]))
+    b1 = seed_source(env, later, "file:b.txt", "bravo kept", "bravoword old")
+    run_commit(env.store, later, doc(env.uid, "file:b.txt", [((), "bravo kept")]))
+    a2_new = env.seq(a2.chunks[1].chunk_id)
+    a1_old = env.seq(a1.chunks[1].chunk_id)
+    b_old = env.seq(b1.chunks[1].chunk_id)
+
+    _run(env, {"history_unsearchable": history_unsearchable_handler(
+        lambda jctx: commit_ctx(jctx.store))})  # fmt: skip
+
+    assert queue.get(job.job_id).state == "succeeded"
+    assert not env.version(a1.version.source_version_id).searchable
+    assert env.search("alphaoldword", on) == [] and env.orphaned(a1_old) == [True]
+    for svid in (a2.version.source_version_id, b1.version.source_version_id):
+        version = env.version(svid)
+        assert version.status == "superseded" and version.searchable, svid
+    assert env.search("alphanewword", on) == [a2_new] and env.orphaned(a2_new) == [False]
+    assert env.search("bravoword", on) == [b_old]
 
 
 # --- DAT-075 -------------------------------------------------------------------------------------
@@ -702,6 +844,11 @@ def test_regeneration_identity__DAT_165(env: Env) -> None:
     run_remove(env.store, ctx, a.source.source_id)
     old = env.art(aid)
     assert old.status == "stale"
+    # Its lost input is placed in a current version again, so every input is live: over a lost
+    # input the rewrite would not be `valid` (DAT-160, DAT-170; review R9-F4).
+    readded = doc(env.uid, "file:a.txt", [((), "alpha chunk")], content=b"alpha again")
+    run_commit(env.store, ctx, readded)
+    assert env.art(aid).status == "stale"
 
     again, again_links = artifact(
         "table_summary", [chunk_input(a, 0), chunk_input(b, 0)], roles=["support"] * 2,
@@ -720,7 +867,7 @@ def test_regeneration_identity__DAT_165(env: Env) -> None:
     # A valid one is skipped: nothing written.
     with env.store.write(name="test.regen") as txn:
         changes = txn.query("SELECT total_changes()")[0][0]
-        assert regenerate_artifact(txn, ctx, again, again_links) == aid
+        assert regenerate_artifact(txn, ctx, again, again_links).artifact_id == aid
         assert txn.query("SELECT total_changes()")[0][0] == changes
     assert env.epoch() == (before[0] + 1, "artifact")
 
@@ -747,6 +894,115 @@ def test_regeneration_identity__DAT_165(env: Env) -> None:
 def _artifact_index(env: Env, aid: str) -> int:
     with env.store.read() as txn:
         return ArtifactRepo(txn).index_id(aid)
+
+
+def test_regeneration_returns_its_index_delta__TIR_026__DAT_165(env: Env) -> None:
+    """Review R9-F6: the caller learns the `embed` job a regenerated indexable artifact needs."""
+    ctx = commit_ctx(env.store)  # dense on
+    a = seed_source(env, ctx, "file:a.txt", "alpha chunk")
+    art, links = artifact(
+        "table_summary", [chunk_input(a, 0)], roles=["support"], text="summaryword one"
+    )
+    made = regen_result(env, ctx, art, links)
+    index = _artifact_index(env, made.artifact_id)
+    assert made.status == "valid"
+    assert made.delta.wanting_vector == (index,) and made.delta.jobs == ("embed",)
+
+    skipped = regen_result(env, ctx, art, links)  # valid: written nothing, nothing to embed
+    assert (skipped.artifact_id, skipped.status) == (made.artifact_id, "valid")
+    assert skipped.delta.wanting_vector == () and skipped.delta.jobs == ()
+
+
+def test_regeneration_after_support_lost_is_not_valid__DAT_160__DAT_165(env: Env) -> None:
+    """Review R9-F4: a regeneration job reads its inputs, the source holding its only support is
+    removed and committed, then the job's accepting transaction calls `regenerate_artifact`.
+    Spec 01 section 9 step 6 gives the status (DAT-160: never `valid` with only lost support):
+    no live `support` or `member` input, `tombstoned`; some, `stale` (a lost `context` input
+    too). The same id is left as the propagation made it; a new id is created with that status.
+    None is indexed, and the audit of the removal stays empty."""
+    ctx = commit_ctx(env.store)
+    x = seed_source(env, ctx, "file:x.txt", "xray chunk")
+    y = seed_source(env, ctx, "file:y.txt", "yankee chunk")
+    art, links = artifact(
+        "table_summary", [chunk_input(x, 0)], roles=["support"], text="sameword first"
+    )
+    aid = regen(env, ctx, art, links)
+    pair, pair_links = artifact(
+        "table_summary", [chunk_input(x, 0), chunk_input(y, 0)], roles=["support"] * 2,
+        text="pairword first",
+    )  # fmt: skip
+    pair_id = regen(env, ctx, pair, pair_links)
+    # What the job read before the removal.
+    pair_again, pair_again_links = artifact(
+        "table_summary", [chunk_input(x, 0), chunk_input(y, 0)], roles=["support"] * 2,
+        text="pairword again",
+    )  # fmt: skip
+    again, again_links = artifact(
+        "table_summary", [chunk_input(x, 0)], roles=["support"], text="sameword again",
+        generated_at=DAY2,
+    )  # fmt: skip
+    gen2 = dataclasses.replace(GENERATOR, generator_fingerprint="e" * 64)
+    other, other_links = artifact(
+        "table_summary", [chunk_input(x, 0)], roles=["support"], text="newgenword",
+        generator=gen2,
+    )  # fmt: skip
+    mixed, mixed_links = artifact(
+        "table_summary", [chunk_input(x, 0), chunk_input(y, 0)], roles=["support"] * 2,
+        text="mixedword",
+    )  # fmt: skip
+    context, context_links = artifact(
+        "table_summary", [chunk_input(y, 0), chunk_input(x, 0)], roles=["support", "context"],
+        text="contextword", item_key="context",
+    )  # fmt: skip
+
+    removal = run_remove(env.store, ctx, x.source.source_id)
+    assert env.art(aid).status == "tombstoned" and env.art(pair_id).status == "stale"
+
+    # The same id: left tombstoned, nothing written, no epoch raise.
+    before = env.epoch()
+    with env.store.write(name="test.regen") as txn:
+        changes = txn.query("SELECT total_changes()")[0][0]
+        same = regenerate_artifact(txn, ctx, again, again_links)
+        assert txn.query("SELECT total_changes()")[0][0] == changes
+    assert (same.artifact_id, same.status) == (aid, "tombstoned")
+    assert same.delta.wanting_vector == () and same.delta.jobs == ()
+    assert env.art(aid).status == "tombstoned" and env.art(aid).text is None
+    assert env.epoch() == before
+
+    # The same id with support left: rewritten (DAT-165) with step 6's status, `stale`.
+    rewritten = regen_result(env, ctx, pair_again, pair_again_links)
+    assert (rewritten.artifact_id, rewritten.status) == (pair_id, "stale")
+    assert rewritten.delta.wanting_vector == () and rewritten.delta.jobs == ()
+    found = env.art(pair_id)
+    assert (found.status, found.text, found.invalid_reason) == (
+        "stale",
+        "pairword again",
+        "input_lost",
+    )
+    assert env.epoch() == (before[0] + 1, "artifact")
+
+    # New ids over the lost chunk.
+    created = {
+        "tombstoned": regen_result(env, ctx, other, other_links),
+        "stale": regen_result(env, ctx, mixed, mixed_links),
+        "stale ": regen_result(env, ctx, context, context_links, item_key="context"),
+    }
+    for want, made in created.items():
+        found = env.art(made.artifact_id)
+        assert made.status == found.status == want.strip(), want
+        assert found.invalid_reason == "input_lost" and found.invalidated_at == NOW
+        assert made.delta.wanting_vector == () and made.delta.jobs == ()
+        assert not env.fts(_artifact_index(env, made.artifact_id))
+    assert env.art(created["tombstoned"].artifact_id).text is None
+    assert env.art(created["stale"].artifact_id).text == "mixedword"
+    assert env.art(created["stale "].artifact_id).text == "contextword"
+    assert len({m.artifact_id for m in created.values()}) == 3
+    for word in ("sameword", "pairword", "newgenword", "mixedword", "contextword"):
+        assert env.search(word, ctx) == [], word
+    with env.store.read() as txn:
+        ids = [aid, pair_id, *(m.artifact_id for m in created.values())]
+        assert ArtifactRepo(txn).returnable(ids, stale_derived="exclude") == {}
+    assert _audit_after(env, removal) == []
 
 
 # --- DAT-166 -------------------------------------------------------------------------------------
@@ -899,8 +1155,13 @@ def test_tombstoned_artifact_skipped_and_only_rewritten__DAT_164__DAT_165(env: E
     with pytest.raises(ValueError):  # `valid` needs text: only `rewrite` brings it back
         with env.store.write(name="test.valid") as txn:
             ArtifactRepo(txn).set_status(aid, "valid", at=NOW, reason=None)
+    # Only a rewrite brings it back. Its context input is lost and its support live, so step 6
+    # gives `stale`, not `valid` (DAT-160, DAT-170; review R9-F4).
     assert regen(env, ctx, art, links) == aid
-    assert env.art(aid).status == "valid" and env.art(aid).text == "e"
+    assert env.art(aid).status == "stale" and env.art(aid).text == "e"
+    assert env.art(aid).invalid_reason == "input_lost"
+    with env.store.read() as txn:
+        assert ArtifactRepo(txn).returnable([aid], stale_derived="flag") == {aid: "stale"}
 
 
 # --- DAT-171, DAT-170 ----------------------------------------------------------------------------
@@ -960,6 +1221,35 @@ def test_audit_reports_without_rollback__DAT_170(
     x = env.seq(w.chunks[1].chunk_id)
     assert report.lost == (w.chunks[1].chunk_id,) and env.fts(x)
     assert report.audit == () and _audit_after(env, report) == []
+
+
+def test_audit_decides_indexed_from_placements__DAT_170__DAT_012(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review R9-F3: a defect that leaves `indexed = 1` on a lost chunk with no placement in a
+    searchable version (here `refresh_indexed` writes nothing) also leaves its keyword row and
+    live vector, because `index_changes` follows the same flag. The audit decides "no longer
+    indexed" from placements (DAT-012), so it reports the rows, and the stale flag too."""
+    ctx = commit_ctx(env.store)
+    v1 = seed_source(env, ctx, "file:a.txt", "alpha kept", "bravo lost")
+    lost_id = v1.chunks[1].chunk_id
+    b = env.seq(lost_id)
+    monkeypatch.setattr(ChunkRepo, "refresh_indexed", lambda self, seqs: IndexedChange((), ()))
+    caplog.set_level(logging.ERROR, logger="retrellysrag.ingest.propagate")
+    report = run_commit(env.store, ctx, doc(env.uid, "file:a.txt", [((), "alpha kept")]))
+
+    assert report.lost == (lost_id,)
+    with env.store.read() as txn:  # the defect: flag, keyword row and vector all kept
+        assert ChunkRepo(txn).get_chunk(lost_id).indexed  # type: ignore[union-attr]
+    assert env.fts(b) and env.orphaned(b) == [False]
+    assert not env.version(v1.version.source_version_id).searchable
+
+    kinds = sorted(p.split(":")[0] for p in report.audit)
+    assert kinds == ["indexed flag", "keyword", "vectors"]
+    assert all(lost_id in p for p in report.audit)
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and lost_id in errors[0]
+    assert sorted(p.split(":")[0] for p in _audit_after(env, report)) == kinds
 
 
 # --- STO-151 -------------------------------------------------------------------------------------
