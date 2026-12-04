@@ -304,6 +304,8 @@ STORAGE_RESULT_TYPES = frozenset(
         "GenerationSweep",
         # M1 P1 Task 22: the moved-object listing of `OriginalsStore.moved_pending` (SR-26).
         "MovedObject",
+        # M1 P1 Task 21: the report of `Maintenance.collect_orphans` (STO-282).
+        "OrphanReport",
     }
 )
 TRANSACTION_HANDLES = frozenset({"ReadTxn", "WriteTxn"})

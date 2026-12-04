@@ -39,7 +39,7 @@ from retrellysrag.storage.corpus import Exempt, ReadTxn, WriteTxn
 from retrellysrag.storage.corpus import LeaseToken as StoreLeaseToken
 from retrellysrag.storage.jobs import CostClass, FinalState, JobRecord, JobState, LeaseToken
 from retrellysrag.storage.lease import AcquireResult, LeaseStatus
-from retrellysrag.storage.maintenance import CheckReport, CollectReport
+from retrellysrag.storage.maintenance import CheckReport, CollectReport, OrphanReport
 from retrellysrag.storage.migrate import Migration
 from retrellysrag.storage.originals import OriginalRecord, PurgeReport, PutResult
 
@@ -304,6 +304,26 @@ class Maintenance(Protocol):
     def check_data_home(self) -> CheckReport: ...
 
     def check_corpus(self, corpus_uid: str, level: Literal["quick", "full"]) -> CheckReport: ...
+
+    # M1 (P1 Task 21, SR-26): orphan collection, the keyword rebuild's enqueue, and the two
+    # acquire step 6 hooks the lease-start registration installs.
+    def collect_orphans(
+        self, corpus_uid: str, *, lease: StoreLeaseToken, apply: bool = False
+    ) -> OrphanReport:
+        """STO-282, under the lease; a dry run (`apply=False`) counts and deletes nothing."""
+        ...
+
+    def rebuild_keyword_index(self, corpus_uid: str) -> str | None:
+        """Enqueue one `rebuild_keyword_index` job unless one is pending (STO-283)."""
+        ...
+
+    def recover_moved_hook(self, token: LeaseToken) -> None:
+        """Acquire step 6, before `collect_tmp`: `recover_moved` of the corpus (STO-143)."""
+        ...
+
+    def vector_file_checks(self, token: LeaseToken) -> None:
+        """The `on_os_lock` hook: the vector-file steps of acquire step 6 (STO-111)."""
+        ...
 
 
 @runtime_checkable

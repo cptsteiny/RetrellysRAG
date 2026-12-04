@@ -1,0 +1,65 @@
+--- a/src/retrellysrag/storage/worker.py
++++ b/src/retrellysrag/storage/worker.py
+@@ -92,7 +92,7 @@
+ from retrellysrag.model.timefmt import to_utc_text, utc_now
+ from retrellysrag.storage.corpus import Exempt, LeaseLost, SqliteCorpusStore, WriteTxn
+ from retrellysrag.storage.jobs import FinalState, JobRecord, LeaseToken, SqliteJobQueue
+-from retrellysrag.storage.lease import WorkerLease
++from retrellysrag.storage.lease import WorkerLease, file_writes_allowed, run_due_os_lock_hooks
+ from retrellysrag.storage.limits import raise_open_file_limit
+ from retrellysrag.storage.maintenance import Maintenance
+ from retrellysrag.storage.registry import SqliteRegistry
+@@ -112,6 +112,7 @@
+ ]
+ 
+ StopReason = Literal["cancel", "pause", "stop", "yield", "preempt", "lease_lost"]
++_VECTOR_KIND = "rebuild_vector_file"  # claimed only while file writes are allowed (RR-5)
+ MIN_TICK_S = 0.05  # [CAL]
+ MAX_TICK_S = 1.0  # [CAL]
+ DISK_RETRY_MAX_S = 600.0  # [CAL] the longest wait between tries of a pause that met a full disk
+@@ -228,6 +229,11 @@
+             epoch_reason=epoch_reason,
+             exempt=exempt,
+         )
++        if self.lease_api is not None:
++            # STO-111 (RR-4): vector-file steps due since a heartbeat took worker.lock run at
++            # each unit boundary, on this thread. `LeaseLost` stops the job; `STO_DB_CORRUPT`
++            # halts the corpus (the runner's rules for a handler's errors).
++            run_due_os_lock_hooks(self.lease)
+         reason = self.stop_reason()
+         if reason is not None:
+             raise JobStopped(reason)
+@@ -366,6 +372,12 @@
+         # Step 6 itself raises the fence and recovers older jobs (STO-166, STO-197).
+         self.lease.on_acquire.extend([self._collect_tmp, self._passive])
+         self.lease.on_release.append(self._on_release)
++        # M1 (Task 21): the lease-start checks: `recover_moved` before `collect_tmp`, the
++        # keyword checks after it, the vector-file checks on `on_os_lock`. Imported here because
++        # `storage.rebuild` imports this module.
++        from retrellysrag.storage.rebuild import register_lease_hooks
++
++        register_lease_hooks(self.lease, self.registry, self.cfg)
+         snapshot = self.cfg.snapshot()
+         self.wal_truncate_bytes = int(snapshot.get("data.sqlite.wal_truncate_bytes"))  # type: ignore[arg-type]
+         self.poll_s = float(self.lease.election_poll_s)
+@@ -641,11 +653,17 @@
+             return "none"
+ 
+     def _claim_and_run(self, state: _Corpus, token: LeaseToken) -> Literal["ran", "held", "none"]:
++        # STO-111 (RR-4, RR-5): the vector-file steps due since a heartbeat took worker.lock run
++        # on this thread before the claim (`LeaseLost` gives the lease up, `STO_DB_CORRUPT`
++        # halts, by `_step` and `run`); `rebuild_vector_file` is claimed only while file writes
++        # are allowed, so without worker.lock such jobs stay `queued`.
++        run_due_os_lock_hooks(token)
++        kinds = tuple(k for k in self.kinds if k != _VECTOR_KIND or file_writes_allowed(token))
++        if not kinds:
++            return "none"
+         slot = self.slots.try_take()  # without waiting (STO-163)
+         try:
+-            job = state.queue.claim_next(
+-                token, skip_cpu_heavy=slot is None, kinds=tuple(self.kinds)
+-            )
++            job = state.queue.claim_next(token, skip_cpu_heavy=slot is None, kinds=kinds)
+         except BaseException:
+             if slot is not None:
+                 self.slots.release(slot)
