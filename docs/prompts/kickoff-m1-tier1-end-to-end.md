@@ -269,7 +269,7 @@ rule; it is done apart from Task 1's re-review.
 | 20 Document commit and propagation | 5 | committed 1de0d8e; R9 running |
 | 23 Epoch noticing and relocation | 5 | committed (see git log: "task 23"); R10 with 21, 24 |
 | 24 Disk usage and counts | 5 | committed 1244562; R10 with 21, 23 |
-| 21 Rebuilds, orphan collection, lease-start checks | 6 | running (Opus high; started while R7's third follow-up runs: it touches only the busy hold in worker.py, which Task 21 does not build on) |
+| 21 Rebuilds, orphan collection, lease-start checks | 6 | committed 9979eb0 (its worker.py changes landed as a patch after FB-10); R10 running |
 | 25 Phase completion | 7 | not started |
 
 ### Reviews
@@ -289,7 +289,7 @@ rule; it is done apart from Task 1's re-review.
 | R7 Guard and query log (10, 11) | Opus high | closed 2026-12-04 (FB-10 8ea5506, b735214, 8819d22, fourth follow-up); owner question at end of P1: R7-F2 with RF10c-F1 (round-robin claim, schema change); RF10c-N3 to the spec clarification |
 | R8 Vector files (18) | Opus high | closed 2026-12-04 (FB-11 6612171; RF11-N2 fixed with the macOS CI fix; RF11-N1, N3 deferred to end of P1) |
 | R9 Indexing and propagation (19, 20) | Opus high | closed 2026-12-04 (FB-12 ed49a75; RF12-N1 to N3 to FB-13) |
-| R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | not started |
+| R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | running (also covers the macOS CI fix 48ba9ef) |
 | R11 Originals purge and release (22), before 20 and 21 | Opus high | not started |
 
 ### Deferred findings
@@ -344,6 +344,8 @@ rule; it is done apart from Task 1's re-review.
 | Task 23 open point: P4's result cache drops on `on_relocated` as well as `on_change` (first sight at the new path calls no `on_change`) | P4 planning |
 | Task 23 open point: an idle store on another thread holds the old directory open on Windows after relocation | R10 to judge |
 | CI flakes seen once each (2026-12-04): `test_cpu_heavy_limit_across_corpora__STO_163` (run 47353999293, timing margin 8.1 s against 4 s) and `test_three_process_race__STO_193` (run 47352929143); CI at b735214 green on all six legs | End-of-P1 fix batch: diagnose both and harden the margins or ordering |
+| End-of-P1 spec clarification (2026-12-04) | Running: spec 02 (Opus), spec 04 (Opus), specs 01 and 12 (Sonnet); change lists in docs/plans/reports/m1-p1-spec-clarification-*.md; then spec-reviewer, the spec 16 rows, and FB-13 |
+| CI paused (owner, 2026-12-04): GitHub Actions minutes ran out; commit locally, no pushes or CI until the owner says go; CI strategy settled after P1 | Local runs on macOS only until then; Windows and Linux branches unproven |
 | FB-12: the history-off job clears only versions superseded at or before its `created_at`; P6 enqueues it when history is turned off (every off switch enqueues a new job), same UTC clock; a commit reads `ctx.now` and `history_searchable` together | P6 planning |
 | CI 47142512846 red on Windows (3.12, 3.13): Task 18's never-run Windows branch of `test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113` (A's `.tmp` removed while A is alive) | R8 diagnoses; fix in the R8 fix batch |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
