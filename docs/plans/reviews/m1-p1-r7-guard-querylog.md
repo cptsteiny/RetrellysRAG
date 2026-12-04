@@ -231,3 +231,96 @@ for the plain case but RF10-F2 remains.
 | RF10-F2 | Confirmed (probes). Fix now in the same follow-up (stack or subject attached to the error) |
 | RF10-N1 | Fix in the same follow-up: corrupt while listing `running` jobs at release halts |
 | RF10-N2 | Accepted: every `not_before` in STO-161 uses the wall clock |
+
+## Re-review of FB-10 follow-up (commit b735214, 2026-12-04)
+
+Scope: the second follow-up (report `docs/plans/reports/m1-p1-fb-10.md`, "Second follow-up"
+and "CI failure on Windows Python 3.13"), `storage/worker.py` and
+`tests/storage/test_epoch_guard_m1.py` at b735214. Probes ran under `tests/_review_r7fb10b/`
+(deleted); red checks ran in a scratch worktree at b735214~1 (removed).
+
+- The six new tests copied onto b735214~1: 6 failed (RF10-F1, RF10-F2 a and b, RF10-N1, and
+  both cases of the CI test).
+- Mutations on b735214's `worker.py` in the worktree: the idle fix removed (line 906 made a
+  no-op): both `test_a_busy_run_is_not_idle_time` cases fail; the hold set back to `tick_s`
+  alone: `test_slow_busy_jobs_leave_stop_and_other_work_served` times out after 30 s. Each
+  part of the change is held by a test.
+- `test_epoch_guard_m1.py` and `test_worker.py` at b735214 (3.13): 62 passed.
+
+Summary: 1 must-fix, 1 minor. RF10-F1, RF10-F2 and RF10-N1 are fixed.
+
+### Must-fix
+
+#### RF10b-F1: the busy hold counts the job's whole run, so a long job that meets one busy write is held out for as long as it has run
+
+| Field | Content |
+|---|---|
+| ID | RF10b-F1 |
+| Severity | must-fix (major: the plan's error table says a job handler's `STO_DB_BUSY` is "requeued and claimed at the next tick"; a resumable job can wait hours) |
+| Status | confirmed (probe) |
+| Requirement | STO-055 (retryable), STO-161, STO-162 (resume from checkpoints); plan error table row "Any job handler (worker, Task 10) / `STO_DB_BUSY` / requeued and claimed at the next tick"; R7-F2 audit ("claimed at the next tick, as the plan says") |
+| Where | `src/retrellysrag/storage/worker.py:802` (`started` taken before the handler), `worker.py:831-832` (`run_s = time.monotonic() - started`; `hold_s = tick_s + run_s`), `worker.py:662` (`not_before = now + hold_s`) |
+| Scenario | The accepted deviation was argued for a run that is only the busy wait (about 30 s, the busy timeout). But `run_s` is the handler's whole run. A job that commits units for an hour (STO-162 checkpoints) and then meets one `STO_DB_BUSY` (another process's migration with its backup copy, or a long write of another process) is requeued with `not_before` one hour and one tick ahead. Its committed progress is kept, but it is not claimed for an hour; with no other due work the worker loop exits idle after `idle_exit_s` (300 s) and leaves it held. The longer a job has run, the longer one transient busy delays it. |
+| Evidence | Probe: one job whose handler works 6 s and then raises `STO_DB_BUSY`; `idle_exit_s=1`. Result: `reason=idle`, the job `queued`, `not_before` 7.01 s after the raise (expected about one tick, 1 s). |
+| Suggested fix | Bound the hold by the busy wait, not the run: measure from the job's last committed checkpoint (or the handler's start when it has none), or cap it at one tick plus the busy write's worst case (`data.sqlite.busy_timeout_ms` plus STO-055's retries). Either keeps RF10-F1's guarantee for the case it was built for (a run that is only a busy wait). Add a test with a job that commits a checkpoint, works longer than the cap, then fails busy: it is claimed again within the cap plus a tick. |
+
+### Minor
+
+#### RF10b-N1: with three or more busy-forever jobs slower than a tick, the loop never goes idle, though the code says a job busy forever lets it
+
+| Field | Content |
+|---|---|
+| ID | RF10b-N1 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | STO-191 (idle exit), R7-F2 audit (whether a forever-busy job should ever end is the owner's question at the end of P1) |
+| Where | `src/retrellysrag/storage/worker.py:903-908` (a pass that claimed a job but finished none is not idle time; `held` starts the next pass with no wait) |
+| Scenario | Jobs A, B and C on one corpus each fail busy after a run `r` longer than a tick. A is held until `A_end + tick + r`; C ends at about `A_end + 2r`, so A is due at once whenever `r >= tick`. Every pass claims a job and returns `held`; no pass waits, so `idle_since` moves forward by each pass's whole length and idle time never accrues. The comment at line 905 ("a job busy forever lets the loop go idle") and the report's statement hold only for one or two such jobs. With two, idle time accrues about one tick per `2r`: with production values (`r` about 31 s, tick 1 s, `idle_exit_s` 300) the loop exits idle only after about five hours. `stop`, `_refresh` and the other corpora are still served every pass (checked), so this is not a starvation. Not a regression: at b735214~1 two such jobs already kept `_step` from returning (RF10-F1). STO-191 counts only time "with no runnable job", and a due busy job is runnable, so the behaviour is defensible; the comment is not. |
+| Evidence | Probe, `idle_exit_s=1`, three jobs that wait 1.3 s then raise `STO_DB_BUSY`: the 25 s limit stopped the loop (`reason=stopped`, 19 runs). Two such jobs: `reason=idle` after 6.3 s, 4 runs. |
+| Suggested fix | Correct the comment and the report to state the limit, and add it to the forever-busy question already on the end-of-P1 list for the owner. A fix of RF10b-F1 that shortens the hold does not change this. |
+
+### Checked and found sound
+
+- RF10-F1: `_step` returns after one claim; `run()` checks `stop` before each pass and each
+  corpus, calls `_refresh` every pass and truncates a `pending_truncate` corpus every pass, so
+  neither `stop` nor `_refresh` can starve; a handler's own run is the only unbounded wait, as
+  before FB-10. `held` needs a claim and a run, so the immediate next pass cannot spin: a pass
+  that claims nothing returns `none` and waits a tick. The hold is one tick plus the run,
+  computed when the requeue is written (after the run), as described; a pending held requeue
+  recomputes `not_before` from its write time on each retry.
+- Idle accounting: `idle_since` moves forward only by the length of a pass that claimed a job
+  and finished none, never past the current time; waits between such passes count. With one
+  busy-forever job the loop goes idle after about `idle_exit_s` of waiting (the existing R7-F2
+  test still passes, and the probe with two jobs idles). Passes that end with `ran` (lease
+  lost, open failure, a halt) reset the timer as before. A pending requeue retried each tick
+  claims nothing, so its time counts as idle, unchanged from before.
+- RF10-F2: the subject is set on the exception only when none is set yet (innermost wins) and
+  the same object is re-raised, so the `contextmanager` exit sees its own exception
+  (`StopIteration` from a body also takes the standard path); an exception the handler caught
+  names nothing later; an inner unit that ended normally leaves the outer one; a new error
+  raised `from` an inner one carries the unit it leaves. `_open_failure` reads the ending
+  error, then `detail`. `current_unit` had no other caller.
+- RF10-N1: `STO_DB_CORRUPT` from the `running` list calls `_mark_halted` (no `lease.release`,
+  so no re-entry into the lease mutex) and returns before the requeue loop and `_truncate`;
+  another storage error skips the requeues and still truncates. The test fails without the
+  catch (the error leaves the hook, logged as "lease release hook failed").
+- Test timing: assertions use `wait_for`, `done.wait` and measured times; the handler waits
+  stand for a busy timeout and are not assertions; the RF10-F1 test allows 30 s for the later
+  jobs and 10 s for a stop that needs one 1.3 s run, and a watchdog ends a red run. The CI
+  test's `[busy]` case relies on the 2.5 s hold outlasting the idle exit (1 s plus a tick);
+  a probe that slowed every WAL checkpoint by 0.2, 0.4 and 0.6 s still passed, so the margin
+  covers the slow Windows writes seen in CI.
+- Spec 02 STO-191 and STO-231 (PASSIVE after each job, TRUNCATE at idle and release) and the
+  decision log: no conflict found beyond RF10b-F1's departure from the plan's "next tick".
+
+Verdict: R7 can close once RF10b-F1 is fixed or the coordinator accepts the run-length hold
+for long jobs explicitly; RF10b-N1 needs only a comment change and the owner's list.
+
+### Audit of the FB-10 follow-up re-review (coordinator, 2026-12-04)
+
+| Finding | Outcome |
+|---|---|
+| RF10b-F1 the busy hold is one tick plus the whole run, so a long job that fails busy once is held for its run length | Fix now (third follow-up, same implementer): hold = one tick + min(run time, the busy wait budget). Keeps the RF10-F1 guarantee for jobs whose run is mostly the busy wait, and matches the plan's "claimed at the next tick" for long jobs. Overrides my earlier acceptance of the full run-length hold |
+| RF10b-N1 three or more forever-busy jobs keep the loop from going idle; the comment at `worker.py:905` says otherwise | Fix now (comment and report); the case joins the open owner question from R7-F2 (does a job that is busy forever ever end), asked at the end of P1 |
+
+R7 closes when the third follow-up is verified and committed.
