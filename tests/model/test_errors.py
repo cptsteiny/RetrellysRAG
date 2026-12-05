@@ -129,7 +129,7 @@ def test_code_with_unknown_prefix_is_an_import_error__MST_101() -> None:
 
 def test_storage_codes_match_spec_table__STO_287() -> None:
     table = _spec_storage_table()
-    assert len(table) == 23
+    assert len(table) == 24
     sto = {c: d for c, d in catalog().items() if c.startswith("STO_")}
     assert set(sto) == set(table)
     for code, (kind, retryable, hint) in table.items():

@@ -173,4 +173,12 @@ CODES: tuple[ErrorDef, ...] = (
         "Run `doctor`; restore from a snapshot if it reports loss",
         "A corpus database is damaged.",
     ),
+    ErrorDef(
+        "STO_DB_READONLY",
+        "error",
+        False,
+        "Make the named database file, its `-wal` and `-shm` files and their directory "
+        "writable, then try again (STO-288)",
+        "The write to {file} was refused as read-only and rolled back.",
+    ),
 )

@@ -9,7 +9,12 @@ The stdlib `sqlite3` module is imported only under `retrellysrag/storage/` (STO-
   Each takes a budget (`budget_s`, default 5 s): a number, or an `OpenBudget` that several
   opens of one logical open spend from together.
 * `write_txn`, `read_txn` and `nowait_write` follow STO-051, STO-052, STO-055 and STO-056.
-* Disk-full and corruption errors map to `STO_DISK_FULL` and `STO_DB_CORRUPT` (STO-288).
+* Disk-full, corruption and read-only errors map to `STO_DISK_FULL`, `STO_DB_CORRUPT` and
+  `STO_DB_READONLY` (STO-288). A read-only error is a fail, never a retry; its message names the
+  file by its name (the first of the file, its `-wal` and its `-shm` that cannot be written,
+  else a directory that cannot be written, else the file).
+* `connect` in write mode makes read-only `-wal` and `-shm` files writable when the main file
+  is (a read-only open leaves them with the main file's mode, STO-288).
 
 Logging follows STO-289: warnings and errors carry a code and a transaction or query name, never
 a statement, its parameters or a path.
@@ -19,8 +24,10 @@ from __future__ import annotations
 
 import errno
 import logging
+import os
 import random
 import sqlite3
+import stat
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -66,6 +73,7 @@ _WINDOWS = sys.platform == "win32"
 
 _SQLITE_BUSY = 5
 _SQLITE_LOCKED = 6
+_SQLITE_READONLY = 8
 _SQLITE_IOERR = 10
 _SQLITE_CORRUPT = 11
 _SQLITE_FULL = 13
@@ -130,6 +138,46 @@ def _is_full(exc: BaseException) -> bool:
     return False
 
 
+_SIBLINGS = ("-wal", "-shm")
+_chmod = os.chmod  # a seam for tests: another owner's file cannot be changed
+
+
+def make_siblings_writable(path: Path) -> None:
+    """When `path` can be written, give its `-wal` and `-shm` files their write permission
+    back (STO-288). A read-only open of a read-only database creates them with the main file's
+    read-only mode, so once the main file is writable again SQLite cannot write them and every
+    write fails. A file this process may not change (another owner) is left as it is: the write
+    then fails with `STO_DB_READONLY` naming it. Nothing else about the files changes."""
+    try:
+        if not os.access(path, os.W_OK):
+            return
+        for suffix in _SIBLINGS:
+            side = path.with_name(path.name + suffix)
+            if side.exists() and not os.access(side, os.W_OK):
+                _chmod(side, side.stat().st_mode | stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+
+
+def _connection_path(conn: sqlite3.Connection) -> Path | None:
+    """The file of the main database of `conn`, or None (an in-memory database, an error)."""
+    try:
+        for _seq, name, file in conn.execute("PRAGMA database_list").fetchall():
+            if name == "main" and file:
+                return Path(file)
+    except sqlite3.Error:
+        pass
+    return None
+
+
+def _is_readonly(exc: BaseException) -> bool:
+    if isinstance(exc, sqlite3.Error):
+        if _base_code(exc) == _SQLITE_READONLY:
+            return True
+        return "attempt to write a readonly database" in str(exc).lower()
+    return False
+
+
 def _is_corrupt(exc: BaseException) -> bool:
     if isinstance(exc, sqlite3.Error):
         if _base_code(exc) in (_SQLITE_CORRUPT, _SQLITE_NOTADB):
@@ -167,6 +215,7 @@ _LOG_LEVEL = {
     "STO_DB_BUSY": logging.WARNING,
     "STO_DB_CORRUPT": logging.ERROR,
     "STO_DISK_FULL": logging.ERROR,
+    "STO_DB_READONLY": logging.ERROR,
     "STO_MIGRATION_FAILED": logging.ERROR,
 }
 
@@ -180,12 +229,52 @@ def storage_error(code: str, *, logger: logging.Logger | None = None, **fmt: obj
     return err
 
 
-def translate(exc: BaseException, *, busy: bool = True) -> RagError | None:
-    """The storage error an exception stands for, or None for any other exception."""
+def readonly_file_label(path: Path | None, corpus_id: str | None = None) -> str:
+    """The one file a refused write names (STO-288), by its name, never its path: the first of
+    the database file, its `-wal` and its `-shm` that the process cannot write; when all three
+    can be written or are absent, the directory that holds them if it cannot be written, else
+    the database file. `corpus.db` and its siblings carry the corpus id when it is known.
+    `a database file` when there is no path to look at."""
+    if path is None:
+        return "a database file"
+    path = Path(path)
+    chosen = path.name
+    for suffix in ("", *_SIBLINGS):
+        side = path.with_name(path.name + suffix)
+        try:
+            if side.exists() and not os.access(side, os.W_OK):
+                chosen = side.name
+                break
+        except OSError:
+            continue
+    else:
+        try:
+            if not os.access(path.parent, os.W_OK | os.X_OK):
+                chosen = f"directory {path.parent.name}"
+        except OSError:
+            pass
+    if corpus_id and path.name == "corpus.db":
+        return f"{chosen} of corpus {corpus_id}"
+    return chosen
+
+
+def translate(
+    exc: BaseException,
+    *,
+    busy: bool = True,
+    path: Path | None = None,
+    corpus_id: str | None = None,
+) -> RagError | None:
+    """The storage error an exception stands for, or None for any other exception.
+
+    `path` (the database file) and `corpus_id` only name the file in the message of
+    `STO_DB_READONLY`."""
     if _is_full(exc):
         return storage_error("STO_DISK_FULL")
     if _is_corrupt(exc):
         return storage_error("STO_DB_CORRUPT")
+    if _is_readonly(exc):
+        return storage_error("STO_DB_READONLY", file=readonly_file_label(path, corpus_id))
     if busy and _is_busy(exc):
         return storage_error("STO_DB_BUSY")
     return None
@@ -297,11 +386,11 @@ def _open_with_retry[T](
         budget.remaining = max(0.0, limit - (_monotonic() - started))
 
 
-def _translated(exc: BaseException) -> RagError | None:
+def _translated(exc: BaseException, path: Path | None = None) -> RagError | None:
     """The storage error of an open's `exc` (STO-288), or None to raise it as it is. A
     retryable open error stays as it is, so `_open_with_retry` sees it."""
     if isinstance(exc, sqlite3.Error) and not is_reopen_retryable(exc):
-        return translate(exc)
+        return translate(exc, path=path)
     return None
 
 
@@ -369,6 +458,7 @@ def connect(
     def open_once() -> sqlite3.Connection:
         if mode == "write":
             private_file(path)
+            make_siblings_writable(path)
         elif not path.exists():
             raise FileNotFoundError("database file does not exist")
         conn = sqlite3.connect(long_path(path), timeout=busy_ms / 1000, isolation_level=None)
@@ -376,7 +466,7 @@ def connect(
             _apply_settings(conn, kind, mode, cfg)
         except BaseException as exc:
             conn.close()
-            err = _translated(exc)
+            err = _translated(exc, path)
             if err is not None:
                 raise err from exc
             raise
@@ -498,14 +588,14 @@ def _rollback(conn: sqlite3.Connection) -> None:
             pass  # SQLite already ended the transaction after a severe error
 
 
-def _begin_immediate(conn: sqlite3.Connection) -> None:
+def _begin_immediate(conn: sqlite3.Connection, corpus_id: str | None = None) -> None:
     for attempt in range(BUSY_RETRIES + 1):
         try:
             conn.execute("BEGIN IMMEDIATE")
             return
         except sqlite3.Error as exc:
             if not _is_busy(exc):
-                err = translate(exc)
+                err = translate(exc, path=_connection_path(conn), corpus_id=corpus_id)
                 if err is not None:
                     raise err from exc
                 raise
@@ -516,17 +606,24 @@ def _begin_immediate(conn: sqlite3.Connection) -> None:
 
 @contextmanager
 def write_txn(
-    conn: sqlite3.Connection, *, name: str, bound_s: float = 1.0, expected_version: int
+    conn: sqlite3.Connection,
+    *,
+    name: str,
+    bound_s: float = 1.0,
+    expected_version: int,
+    corpus_id: str | None = None,
 ) -> Iterator[sqlite3.Connection]:
     """One write transaction: `BEGIN IMMEDIATE`, the body, one `COMMIT` (STO-051).
 
     The lock wait (the busy timeout and up to three retries, STO-055) is not counted against
     `bound_s`; a transaction that commits later is logged at warning with `name`. The schema
-    version is checked first (STO-056). The `-wal` and `-shm` files are never touched.
+    version is checked first (STO-056). The `-wal` and `-shm` files are never touched. A write
+    that SQLite refuses as read-only rolls back and raises `STO_DB_READONLY` (STO-288); the
+    message names the file, with `corpus_id` for a corpus database.
     """
     if conn.in_transaction:
         raise RuntimeError("write_txn does not nest")
-    _begin_immediate(conn)
+    _begin_immediate(conn, corpus_id)
     started = time.perf_counter()
     try:
         _check_schema(conn, expected_version)
@@ -534,7 +631,9 @@ def write_txn(
         conn.execute("COMMIT")
     except BaseException as exc:
         _rollback(conn)
-        err = translate(exc) if isinstance(exc, sqlite3.Error | OSError) else None
+        err = None
+        if isinstance(exc, sqlite3.Error | OSError):
+            err = translate(exc, path=_connection_path(conn), corpus_id=corpus_id)
         if err is not None:
             raise err from exc
         raise
@@ -571,7 +670,11 @@ def read_txn(
         conn.execute("COMMIT")
     except BaseException as exc:
         _rollback(conn)
-        err = translate(exc, busy=False) if isinstance(exc, sqlite3.Error | OSError) else None
+        # A write inside a read transaction is refused by SQLite and is never a read-only file
+        # (STO-051): it stays the raw error, not `STO_DB_READONLY`.
+        err = None
+        if isinstance(exc, sqlite3.Error | OSError) and not _is_readonly(exc):
+            err = translate(exc, busy=False)
         if err is not None:
             raise err from exc
         raise
@@ -595,7 +698,7 @@ def nowait_write(conn: sqlite3.Connection, sql: str, params: Sequence[object] = 
     except sqlite3.Error as exc:
         if _is_busy(exc):
             return False
-        err = translate(exc)
+        err = translate(exc, path=_connection_path(conn))
         if err is not None:
             raise err from exc
         raise

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-29 |
+| Last changed | 2026-12-04 |
 | Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-037 (provenance parts); D-075, D-077; D-109 |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
@@ -74,7 +74,7 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 |---|---|---|---|
 | extracted text | `source_version_id` | id | |
 | | `text`, `text_sha256` | text, hex | The exact text all offsets refer to, stored compressed, with any secret replaced by a same-length mask (MST-124). `text_sha256` equals `extracted_text_sha256` on the version. |
-| | `char_count`, `line_count` | integer | |
+| | `char_count`, `line_count` | integer | Code points of `text` (DAT-100); lines of `text` as DAT-104 counts them. |
 | original | `content_sha256` | hex | Key. Shared by every version in the corpus with identical bytes. |
 | | `size_bytes`, `stored_at`, `ref_count` | | `ref_count` is the number of versions with `original_state = stored` that use it. |
 | | `storage_ref` | text | Location in the corpus directory (spec 02). |
@@ -102,7 +102,7 @@ chunk in every version in which it appears. Where it sits in one version is a
 | | `heading_path` | list of text | Part of the identity. |
 | | `occurrence` | integer | Distinguishes repeated identical text in one source. |
 | | `block_type` | enum | `paragraph`, `code`, `table`, `figure`, `list`, `heading`, `formula`. Spec 03 maps its parse blocks to these: a chunk made only of `list_item` blocks is `list`, and a text chunk that mixes kinds is `paragraph` (ING section 11, step 10). |
-| | `index_header` | text, null | A repeated table header, or the signature of the function or class a code fragment belongs to (MST-064). Part of index text; never quoted. |
+| | `index_header` | text, null | A repeated table header, or the signature of the function or class a code fragment belongs to (MST-064). Part of index text; never quoted. Not part of the identity (master section 5): it takes the value of the latest commit or reprocess that places the chunk, and it is the one field of a stored chunk that a later commit or reprocess changes in place (section 9, step 1; spec 04, section 2.4). |
 | | `chunker_name`, `chunker_version` | text | |
 | chunk placement | `chunk_id`, `source_version_id` | ids | One row per chunk per version. |
 | | `ordinal` | integer | Position among the version's chunks, from 0. |
@@ -231,6 +231,7 @@ Decision D-017.
 | DAT-101 | The extracted text uses `\n` as its only line break. Lines are 1-based and inclusive. |
 | DAT-102 | Page numbers are 1-based physical page indexes. The printed label, when the format gives one, is kept as `page_label`. |
 | DAT-103 | Code byte offsets are 0-based, end exclusive, and count bytes of the original file in its encoding. |
+| DAT-104 | `line_count` of an extracted text is the number of lines of DAT-101, so it is the highest line number a locator can name in that text. The empty text has `line_count` 0. Any other text has one more line than it has `\n` characters, except that a final `\n` ends a line and opens none. So `"a"` has 1 line, `"a\nb"` has 2, `"a\nb\n"` has 2 and `"\n"` has 1. A producer computes it with this rule, and the repository refuses to store an extracted text whose `line_count` differs from it. |
 
 A locator is a set of parts, each present only when the format can provide it.
 
@@ -338,13 +339,17 @@ A `table_summary` is grounded in the row-group chunks of its table through
 
 Runs inside the job that caused the change, when a source version is superseded,
 removed, expired or reprocessed (DAT-166). Because chunk identity is content-based, a chunk that appears in
-both the old and the new version keeps its `chunk_id` and so keeps its embeddings,
-index rows and dependents; it only gets a new placement. Only chunks that disappear
-trigger invalidation.
+both the old and the new version keeps its `chunk_id` and so keeps its dependents, and
+its embeddings and index rows unless its index header changed (step 1); it only gets a
+new placement, and that new header. Only chunks that disappear trigger invalidation.
 
 1. Open one write transaction. For a supersession, write the new version's chunks and
    placements. A chunk whose `chunk_id` already exists gets only a new placement; any
-   other chunk gets a new row.
+   other chunk gets a new row. When such a kept chunk's incoming `index_header` differs
+   from the stored one, the new header is written in place, and the chunk, when it stays
+   indexed, is passed to spec 04's indexing entry point in `changed` (spec 04, section
+   2.4, TIR-025), which replaces its keyword row and lists it for re-embedding (TIR-063).
+   A reprocess (DAT-166) does the same for the chunks it keeps.
 2. Update statuses: the new version `current` and the old `superseded`, or `removed`
    or `expired`.
 3. Compute the **lost set**: chunks with a placement in the changed version and no
@@ -355,7 +360,10 @@ trigger invalidation.
 6. For each affected artifact, count its `support` and `member` links whose input is
    live (a live chunk, or an artifact still `valid`). If none, set `tombstoned`, erase
    `text`, and keep id, kind, generator, fingerprint and links. Otherwise set `stale`.
-   A lost `context` input sets `stale` when support remains.
+   A lost `context` input sets `stale` when support remains. A `context_prefix` that
+   leaves `valid` here while its support chunk stays indexed passes that chunk to the
+   indexing entry point in `changed`, so its keyword row is rebuilt in this transaction
+   from the prefix that stays `valid`, if any (spec 04, TIR-125).
 7. Repeat 5 and 6 for artifacts whose inputs include an artifact just changed, until no
    artifact is added. The closure uses a recursive query over links.
 8. Invalidate caches holding old content. Raise the index epoch (MST-123), on which
@@ -374,10 +382,10 @@ trigger invalidation.
 |---|---|
 | DAT-160 | Steps 1 to 10 happen in one transaction. A reader never sees an unindexed-version chunk in an index, or a `valid` artifact whose only support is a lost chunk. |
 | DAT-161 | A sync that finds a source unchanged (same `content_sha256`) runs none of this. |
-| DAT-162 | A new version whose chunks all existed in the old version invalidates no artifact and re-embeds nothing. |
+| DAT-162 | A new version whose chunks all existed in the old version invalidates no artifact and re-embeds nothing, except a chunk whose index text changed (TIR-063). |
 | DAT-163 | An artifact supported by chunks of two sources survives the removal of one as `stale`, and is tombstoned only when its last supporting chunk is lost. |
 | DAT-164 | Stale artifacts are not returned unless `query.stale_derived` is `flag`, in which case they carry `verification` `stale`. Tombstoned artifacts are never returned. |
-| DAT-165 | Regeneration with changed inputs or a changed generator creates a new artifact, with the new `artifact_id` that master section 5 derives, and tombstones the old one. Regeneration with the same kind, inputs and generator has the same `artifact_id`: it is skipped while that artifact is `valid`, and otherwise rewrites that row's `text`, `text_sha256`, `generated_at` and `status`. No other field of an artifact is edited in place. |
+| DAT-165 | Regeneration with changed inputs or a changed generator creates a new artifact, with the new `artifact_id` that master section 5 derives, and tombstones the old one. Regeneration with the same kind, inputs and generator has the same `artifact_id`: it is skipped while that artifact is `valid`, and otherwise rewrites that row's `text`, `text_sha256`, `generated_at` and `status`. No other field of an artifact is edited in place. For a `context_prefix` accepted from a work item, the old prefix is tombstoned in the owning job's follow-on step, not in the accepting transaction (spec 04, TIR-125). |
 | DAT-166 | **Reprocessing** a version (MST-126, ING-045) runs steps 1 to 12 with that version as both the old and the new one. Step 1 replaces its extracted text, placements, regions and secret findings and adds date candidates (DAT-092). Step 2 changes no status. The lost set of step 3 is the chunks that had a placement in the version before and have none in any `current` version after; a changed chunker version changes chunk identifiers, so every old chunk of the version can be lost. Step 10 writes a `reprocessed` event with the processing fingerprint before and after and the chunk counts. |
 | DAT-170 | After propagation, the audit query finds no index entry, cache entry, `valid` artifact, or live reference to a lost chunk that is no longer indexed. Under searchable history (DAT-074) a lost chunk may stay indexed while a retained version holds it; the audit does not count its index entries. A non-empty result is logged at error level and written to the run report; it does not roll back the change. |
 | DAT-171 | A test supersedes a version, removes a source and expires a version, and checks after each that the audit query is empty. |

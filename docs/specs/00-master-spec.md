@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-29 |
+| Last changed | 2026-12-04 |
 | Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101, D-103, D-104, D-106; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
@@ -250,7 +250,7 @@ Identifiers that only one spec's tables or protocol use, such as `event_id`, `en
 
 | ID | Requirement |
 |---|---|
-| MST-062 | A chunk's identifier does not depend on the source version or on the chunk's position. A chunk whose text and heading path are unchanged in a new version keeps its identifier, so its embeddings and derived artifacts stay valid. |
+| MST-062 | A chunk's identifier does not depend on the source version or on the chunk's position. A chunk whose text and heading path are unchanged in a new version keeps its identifier, so its embeddings and derived artifacts stay valid; its embeddings are replaced only when its index text changes (spec 04, TIR-063). |
 | MST-063 | Where a chunk sits in a given source version (character offsets, lines, page, regions) is recorded separately, as a **chunk placement**, one per chunk per version. |
 | MST-064 | A chunk has two texts. Its **text** is the exact span of extracted text it covers, and is what is quoted. Its **index text** is what is embedded and keyword-indexed: the heading path, an **index header** where there is one (a repeated table header, or the signature of the function or class a code fragment belongs to), a context prefix where there is one, then the text. Index text is never quoted. |
 | MST-065 | A figure is a chunk whose text is its caption, which may be empty, and whose placement carries the figure's region. A figure description is a derived artifact grounded in that figure chunk. A figure chunk with neither caption nor description is never returned as evidence. |

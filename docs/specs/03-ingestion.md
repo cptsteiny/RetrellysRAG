@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-29 |
+| Last changed | 2026-12-04 |
 | Implements decisions | D-006, D-030, D-037, D-045; ingestion parts of D-016, D-017, D-020, D-032; D-075 to D-077; D-108 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -377,11 +377,11 @@ Algorithm per code file.
 
 | ID | Requirement |
 |---|---|
-| ING-250 | In the step 8 transaction ingestion calls spec 04's indexing entry point with the added and removed chunk identifiers; it writes keyword rows for the corpus's enabled switches (`index.lexical`). A document is keyword-searchable when its transaction commits. |
-| ING-251 | After commit ingestion enqueues jobs and never runs them inline: `embed` for chunks with no vector (cost class `free`, or `cpu-heavy` when the estimate exceeds 5 minutes `[CAL]`); `figure_describe` (ING-133); and only where the corpus's switches are `eager`, the higher-tier jobs spec 04 names, subject to consent. Lazy switches enqueue nothing. |
+| ING-250 | In the step 8 transaction ingestion calls spec 04's indexing entry point with the added and removed chunk identifiers, and in `changed` each kept chunk whose incoming index header differs from the stored one (spec 04, section 2.4); it writes keyword rows for the corpus's enabled switches (`index.lexical`). A document is keyword-searchable when its transaction commits. |
+| ING-251 | After commit ingestion enqueues jobs and never runs them inline: `embed` for chunks with no vector, and for the re-embed list (`IndexDelta.reembed`, TIR-063) once per space TIR-063 names (cost class `free`, or `cpu-heavy` when the estimate exceeds 5 minutes `[CAL]`); `figure_describe` (ING-133); and only where the corpus's switches are `eager`, the higher-tier jobs spec 04 names, subject to consent. Lazy switches enqueue nothing. |
 | ING-252 | The hand-off per chunk is `chunk_id` and its index header (null when none). It also lists new `table_summary` and `figure_description` artifacts to index. Spec 04 builds index text from heading path, index header, any context prefix and `text`. |
 | ING-253 | Chunks with and without vectors are reported to `corpus_info` and `status`, so a half-embedded corpus is visible (D-022). |
-| ING-254 | A chunk present in the previous version keeps its identifier (MST-062) and so its vectors and derived artifacts (DAT-162). Only new chunk identifiers are queued. |
+| ING-254 | A chunk present in the previous version keeps its identifier (MST-062) and so its vectors and derived artifacts (DAT-162). Only new chunk identifiers are queued, plus a kept chunk whose index text changed (TIR-063). |
 
 ## 14. Updates and deletions
 

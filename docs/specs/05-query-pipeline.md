@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-20 |
+| Last changed | 2026-12-04 |
 | Implements decisions | D-003, D-015 (retrieval weight), D-032 (fan-out, rank fusion, joint reranking, linked groups at query time), D-036 level 1, D-040 (explain mode, exact-match result cache), D-023 (answer mode); observes D-010, D-039, D-042; D-078 to D-081; D-088 |
 | Requirement prefix | `QRY` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `04-retrieval-tiers.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 06, 10, 12, 13, 15 (section 16) |
@@ -167,23 +167,23 @@ Each rule adds its weight to one shape when it matches. All weights and all coun
 
 | ID | Requirement |
 |---|---|
-| QRY-064 | A candidate is kept when one holds: (a) it was reranked and its rerank probability is at least `query.relevance.min_rerank_prob` (0.05 `[CAL]`; reranker scores are uncalibrated, research 05 section 1.2); (b) it was not reranked and it was found by both keyword and dense search; (c) not reranked, keyword only, with `bm25` at least `query.relevance.bm25_ratio` (0.3 `[CAL]`) of the corpus's top `bm25` for the query; (d) not reranked, dense only, with cosine at least `query.relevance.dense_ratio` (0.8 `[CAL]`) of the corpus's top cosine; (e) a T0 span with `bm25` meeting (c); (f) from `graph_walk` within its top `query.relevance.walk_top` (10 `[CAL]`); (g) a `point` candidate (`community_point` or `global_point`) that survived cite-or-discard (TIR-180, TIR-240). An `artifact` candidate of the base lists (a table summary or figure description, TIR-053) faces (a) to (d) as a chunk does, with its own `bm25` and cosine. The bar for report `artifact` candidates of `global_search` is open point 11. |
+| QRY-064 | A candidate is kept when one holds: (a) it was reranked and its rerank probability is at least `query.relevance.min_rerank_prob` (0.05 `[CAL]`; reranker scores are uncalibrated, research 05 section 1.2); (b) it was not reranked and it was found by both keyword and dense search; (c) not reranked, keyword only, with `bm25` at least `query.relevance.bm25_ratio` (0.3 `[CAL]`) of the corpus's top `bm25` for the query; (d) not reranked, dense only, with dense score at least `query.relevance.dense_ratio` (0.8 `[CAL]`) of the corpus's top dense score, the dense score being the dot product of TIR-055, which equals cosine up to float16 rounding (STO-100); (e) a T0 span with `bm25` meeting (c); (f) from `graph_walk` within its top `query.relevance.walk_top` (10 `[CAL]`); (g) a `point` candidate (`community_point` or `global_point`) that survived cite-or-discard (TIR-180, TIR-240). An `artifact` candidate of the base lists (a table summary or figure description, TIR-053) faces (a) to (d) as a chunk does, with its own `bm25` and dense score. The bar for report `artifact` candidates of `global_search` is open point 11. |
 | QRY-065 | Candidates added by the floor that fail the bar are dropped. The final order is the reranked or fused order of the kept candidates. |
 
 ## 7. Weak-result signals and confidence
 
 ### 7.1 Signals
 
-All values come from `RetrievalStats` (TIR-105) and candidate scores, per corpus, before cross-corpus fusion (EVL-111); QRY-077 says which run supplies them. No signal uses a fused score. A value is null where TIR-105 gives null.
+All values come from `RetrievalStats` (TIR-105) and candidate scores, per corpus, before cross-corpus fusion (EVL-111); QRY-077 says which run supplies them. No signal uses a fused score. A value is null where TIR-105 gives null. A dense score is the dot product of TIR-055, which equals cosine up to float16 rounding (STO-100); TIR-105 calls it cosine.
 
 | Name | Raw value | Basis | Higher is worse |
 |---|---|---|---|
 | `top_rerank` | Highest rerank probability among the corpus's candidates | joint rerank | false |
 | `rerank_gap` | First minus second rerank probability | joint rerank | false |
 | `rerank_top5_mean` | Mean rerank probability of the corpus's top 5 | joint rerank | false |
-| `top_dense` | Highest dense cosine | dense list | false |
-| `dense_gap` | First minus second dense cosine | dense list | false |
-| `dense_spread` | Standard deviation of the 10 highest cosines of the dense list (research 05, section 1.2, `dense_variance`); null when the list holds fewer than 10 `[CAL]`, the count TIR-105 uses | dense list | null (spec 14 fits it) |
+| `top_dense` | Highest dense score | dense list | false |
+| `dense_gap` | First minus second dense score | dense list | false |
+| `dense_spread` | Standard deviation of the 10 highest dense scores of the dense list (research 05, section 1.2, `dense_variance`); null when the list holds fewer than 10 `[CAL]`, the count TIR-105 uses | dense list | null (spec 14 fits it) |
 | `top_bm25` | Highest `bm25`; null when the keyword list is empty (TIR-105) | keyword list or T0 scan | false |
 | `lex_dense_overlap` | Chunks shared by the keyword and dense top 10, divided by the length of the shorter of the two lists; null when either list is empty (TIR-105) | both lists | false |
 | `requery` | 1 when this query is a `reformulation` of an earlier query of the session, else 0. Conditions as spec 14 section 3.2: within `evaluation.signals.requery_window_s` of that query's response, a shared corpus, different normalized text, and token-set Jaccard at least `evaluation.signals.requery_jaccard` or, when both query vectors are still in QRY-050's store, cosine at least `evaluation.signals.requery_cosine` | session | true Its `SignalValue` carries `detail` (`earlier_query_id`, `jaccard`, `cosine` or null, `arm`), which `log_query` passes to spec 14 (EVL-030); no vector is logged. |

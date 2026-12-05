@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-29 |
+| Last changed | 2026-12-04 |
 | Implements decisions | D-007, D-036, D-041, D-043, D-044, D-045, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-083; D-093, D-095; D-099 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -337,7 +337,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | TIR | 013 | 014 | M5 | no `ner` or `summarize` |
 | TIR | 015 | 015 | M6 | no `extract` |
 | TIR | 016 | 020 | M4 | no `query_assist`; LLM artifact validity |
-| TIR | 021 | 070 | M1 | indexing; T0; keyword; dense; embed job; `rrf` (parts: TIR-062, the embed job's `fingerprint` for a `building` space is M3) |
+| TIR | 021 | 070 | M1 | indexing; T0; keyword; dense; embed job; `rrf` (parts: TIR-062, the embed job's `fingerprint` for a `building` space is M3; TIR-063, the re-embed job for a `building` space is M3) |
 | TIR | 071 | 073 | M3 | `convex`; calibration |
 | TIR | 074 | 089 | M1 | hybrid; parent expansion |
 | TIR | 090 | 100 | M2 | rerank; multi-phrasing (parts) |

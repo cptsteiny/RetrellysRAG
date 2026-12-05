@@ -608,7 +608,13 @@ class SqliteCorpusStore:
         try:
             if lease is not None:
                 self._verify_lease(lease)
-            with write_txn(conn, name=name, bound_s=bound, expected_version=self._expected):
+            with write_txn(
+                conn,
+                name=name,
+                bound_s=bound,
+                expected_version=self._expected,
+                corpus_id=self.record.corpus_id,
+            ):
                 txn = WriteTxn(conn, self._watch)
                 if lease is not None:
                     self._fence(conn, lease, name)

@@ -670,6 +670,63 @@ def test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191(
 
 
 @pytest.mark.timeout(100)
+def test_readonly_inside_a_handler_fails_the_job_with_its_code__STO_288__STO_168(
+    make_env: Callable[..., Env],
+) -> None:
+    """A handler that meets `STO_DB_READONLY` is not retried: its job fails with that code and
+    the next job runs."""
+    env = make_env()
+    queue = env.queues["alpha"]
+    attempts: list[int] = []
+
+    def readonly(ctx: JobContext) -> JobOutcome:
+        attempts.append(1)
+        raise storage_error("STO_DB_READONLY")
+
+    bad = queue.enqueue("readonly", {}, "free", priority=10)
+    nxt = queue.enqueue("count_units", {"units": 1}, "free")
+    running = Loop(
+        env.data_home, {**make_kinds(env.data_home), "readonly": readonly}, idle_exit_s=None
+    )
+    wait_for(lambda: env.state("alpha", nxt.job_id) == "succeeded", 30, "the next job")
+    failed = queue.get(bad.job_id)
+    assert (failed.state, failed.error_code) == ("failed", "STO_DB_READONLY")
+    assert attempts == [1]  # no retry
+    running.finish()
+
+
+@pytest.mark.timeout(100)
+def test_readonly_at_a_job_change_stays_pending_and_is_retried__STO_288(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job change that meets `STO_DB_READONLY` is not given up and not turned into a pause:
+    the job stays `running`, the change is tried again at each tick, and it is written at the
+    first tick after the file is writable."""
+    env = make_env()
+    queue = env.queues["alpha"]
+    real = SqliteJobQueue.finish
+    calls: list[str] = []
+    writable = threading.Event()
+
+    def readonly_until_writable(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
+        calls.append(str(args[2]))
+        if not writable.is_set():
+            raise storage_error("STO_DB_READONLY")
+        real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(SqliteJobQueue, "finish", readonly_until_writable)
+    job = queue.enqueue("count_units", {"units": 1}, "free")
+    running = loop(env, idle_exit_s=None)
+    wait_for(lambda: len(calls) >= 3, 30, "three tries of the finish")
+    assert env.state("alpha", job.job_id) == "running"  # not failed, not paused
+    writable.set()
+    wait_for(lambda: env.state("alpha", job.job_id) == "succeeded", 30, "the retried finish")
+    assert set(calls) == {"succeeded"}  # the same change each time, never a pause
+    assert queue.get(job.job_id).pause_reason is None
+    running.finish()
+
+
+@pytest.mark.timeout(100)
 def test_corrupt_database_inside_a_handler_stops_the_corpus__STO_288(
     make_env: Callable[..., Env],
     monkeypatch: pytest.MonkeyPatch,

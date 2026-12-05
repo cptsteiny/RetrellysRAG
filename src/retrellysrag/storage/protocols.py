@@ -579,7 +579,8 @@ class VectorIndex(Protocol):
         *,
         notices: list[Notice] | None = None,
     ) -> list[tuple[int, float]]:
-        """Exact top `k` `(index_id, score)` pairs by cosine (STO-121). Appends
+        """Exact top `k` `(index_id, score)` pairs by score (STO-121): the dot product with
+        float32 of the stored value, cosine up to float16 rounding. Appends
         `STO_VECTOR_FILE_INVALID` or `STO_VECTOR_DELTA_LARGE` to `notices` when given."""
         ...
 
