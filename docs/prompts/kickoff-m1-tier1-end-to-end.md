@@ -289,7 +289,7 @@ rule; it is done apart from Task 1's re-review.
 | R7 Guard and query log (10, 11) | Opus high | closed 2026-12-04 (FB-10 8ea5506, b735214, 8819d22, fourth follow-up); owner question at end of P1: R7-F2 with RF10c-F1 (round-robin claim, schema change); RF10c-N3 to the spec clarification |
 | R8 Vector files (18) | Opus high | closed 2026-12-04 (FB-11 6612171; RF11-N2 fixed with the macOS CI fix; RF11-N1, N3 deferred to end of P1) |
 | R9 Indexing and propagation (19, 20) | Opus high | closed 2026-12-04 (FB-12 ed49a75; RF12-N1 to N3 to FB-13) |
-| R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | 1 must-fix (F1 worker ignores relocation), 6 minor; FB-14 running (F1, N1 to N4, N6); N5 to the spec fixes; short re-review closes R10 |
+| R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | FB-14 committed 61aab92 (F1, N1 to N4, N6; N5 in the spec clarification); re-review running, also judging a one-off 3.13 failure of `test_checks_wait_for_the_os_lock__STO_115__STO_116` under load |
 | R11 Originals purge and release (22), before 20 and 21 | Opus high | not started |
 
 ### Deferred findings
@@ -350,6 +350,13 @@ rule; it is done apart from Task 1's re-review.
 | Spec clarification 12: `check_corpus_write` makes no class or scope checks of CFG-251 step 4 | P6 planning: the `config` tool adds them where they apply |
 | Spec 04 open point 13 (2026-12-04): jobs are enqueued after the commit (ING-251), so a crash between commit and enqueue loses the re-embed list of kept chunks whose index text changed; nothing finds them again | P2 planning (the commit and its enqueue); FB-13 states the gap in code comments only |
 | Spec 04 clarification: TIR-125 (a prefix turning valid or not valid passes its chunk in `changed`), M4 | Already in spec 16's M4 range TIR-110 to 139; M4 planning |
+| Spec fix S9: `check_corpus_write` parses the value (step 5) before checking allowed layers (step 4); CFG-251 now requires layers first | FB-13: check layers before parsing, with a test |
+| Spec fix M4: after a prefix acceptance the owning `prefix` job's follow-on unit (lease holder) rewrites the keyword row; two valid prefixes: index text uses the earlier `generated_at`; spec 04 open point 14 (re-claim after acceptance) | M4 planning |
+| STO_DB_READONLY fix (2026-12-04): coordinator accepts `read_txn` leaving READONLY raw (a write in a read transaction is a caller bug, STO-051), chmod healing of read-only `-wal`/`-shm` in `connect`, and the message wording | Done with the fix (m1-p1-sto-db-readonly.md) |
+| STO_DB_READONLY: callers passing no path (`originals`, `maintenance`, `copy`, `migrate`) name "a database file"; `migrate._script_error` maps read-only to `STO_MIGRATION_FAILED` | FB-13: pass the path; map read-only in migrate to `STO_DB_READONLY` |
+| End-of-P1 spec clarification | Committed e4ed4db with the STO_DB_READONLY fix (reviewed twice) |
+| FB-13 (end-of-P1 fix batch), split | FB-13a running (R9-F1/F2/F7, RF12-N1 to N3, DAT-104 test, open point 13 comments, R1-F4, R1-F5); FB-13b running (FB-8 + FB9-F1, CFG-251 order, RF11-N1, R1-F6, STO_DB_READONLY paths, CI flakes STO-163 and STO-193) |
+| FB-14 notes | P5: a retried relocation passes `previous_path`; P6: the server follows a relocation like the worker; STO-282 could say orphan collection creates and removes `tmp/purge-*` files (wording, next spec pass) |
 | FB-12: the history-off job clears only versions superseded at or before its `created_at`; P6 enqueues it when history is turned off (every off switch enqueues a new job), same UTC clock; a commit reads `ctx.now` and `history_searchable` together | P6 planning |
 | CI 47142512846 red on Windows (3.12, 3.13): Task 18's never-run Windows branch of `test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113` (A's `.tmp` removed while A is alive) | R8 diagnoses; fix in the R8 fix batch |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
