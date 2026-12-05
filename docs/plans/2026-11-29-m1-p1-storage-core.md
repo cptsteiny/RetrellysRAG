@@ -233,6 +233,7 @@ class SqliteKeywordIndex:
                notices: list[Notice] | None = None) -> list[tuple[int, float]]   # [] + STO_KEYWORD_REBUILDING while pending (STO-255)
     def trigram_search(self, txn: ReadTxn, substring: str, *, limit: int) -> list[int]   # ValueError without a 3-char literal run (STO-094)
     def count(self, txn: ReadTxn) -> int
+    def has_rows(self, txn: ReadTxn, index_ids: Iterable[int]) -> set[int]   # FB-13a (R9-F7)
     def available(self, txn: ReadTxn) -> bool        # false while a migration's rebuild is pending (STO-255)
     # add and remove with table="live" also apply the change to chunk_fts_new and chunk_trgm_new
     # while a `keyword_rebuild` row exists, whoever calls them (STO-283, SR-4)
@@ -258,6 +259,7 @@ class SqliteVectorIndex:
     def copy_vector(self, txn: WriteTxn, stored: StoredVector, index_id: int) -> int
     def get_vectors(self, txn: ReadTxn, fingerprint: str, index_ids: Iterable[int]) -> dict[int, bytes]
     def orphan(self, txn: WriteTxn, index_ids: Iterable[int]) -> int
+    def live_ids(self, txn: ReadTxn, index_ids: Iterable[int]) -> set[int]   # FB-13a (R9-F7)
     def wanting(self, txn: ReadTxn, fingerprint: str, *, limit: int) -> list[int]
     def coverage(self, txn: ReadTxn, fingerprint: str) -> Coverage
     # Task 18:
@@ -278,9 +280,11 @@ class IndexingContext: keyword: KeywordIndex; vectors: VectorIndex; lexical: boo
     embed_fingerprint: str | None; eager: frozenset[str]
 @dataclass(frozen=True)
 class IndexDelta: wanting_vector: tuple[int, ...]; counts: Mapping[str, int]; jobs: tuple[str, ...]
+    reembed: tuple[int, ...] = ()        # FB-13a (R9-F1): TIR-063's re-embed list, dense only
 def build_index_text(heading_path: Sequence[str], index_header: str | None, prefix: str | None, text: str) -> str
 def index_changes(txn: WriteTxn, ctx: IndexingContext, added: Sequence[AddedChunk], removed: Sequence[str],
-                  artifacts_added: Sequence[str], artifacts_removed: Sequence[str]) -> IndexDelta
+                  artifacts_added: Sequence[str], artifacts_removed: Sequence[str],
+                  changed: Sequence[AddedChunk] = ()) -> IndexDelta   # `changed`: FB-13a, TIR-025
 
 # ingest/commit.py and ingest/propagate.py (Task 20)
 @dataclass(frozen=True)
@@ -290,7 +294,8 @@ def commit_version(txn: WriteTxn, ctx: CommitContext, doc: DocumentCommit) -> Pr
 def remove_source(txn: WriteTxn, ctx: CommitContext, source_id: str, *, by_user: bool) -> PropagationReport
 def expire_versions(txn: WriteTxn, ctx: CommitContext, source_id: str, *, now: str) -> list[PropagationReport]
 def reprocess_version(txn: WriteTxn, ctx: CommitContext, doc: DocumentCommit) -> PropagationReport
-def audit_lost(txn: ReadTxn, lost: Sequence[str]) -> list[str]           # DAT-170
+def audit_lost(txn: ReadTxn, lost: Sequence[str], *, indexing: IndexingContext,
+               index_ids: Sequence[int] | None = None) -> list[str]   # DAT-170 (FB-12, FB-13a)
 
 # storage/originals.py (Task 22); protocol OriginalsStore gains the three new methods (Task 22)
 class DirOriginalsStore:
@@ -2237,6 +2242,7 @@ keeping a retry safe.
       def add_version(self, version: SourceVersion) -> None
       def get_version(self, source_version_id: str) -> SourceVersion | None
       def versions(self, source_id: str, *, statuses: Collection[VersionStatus] | None = None) -> list[SourceVersion]
+      def sources_with_searchable_superseded(self, *, until: str) -> list[str]   # FB-13a (R9-F7), DAT-074
       def update_version(self, source_version_id: str, changes: Mapping[str, object], *,
                          context: Literal["status", "touch", "reprocess"] = "status") -> None
       def append_event(self, event: LedgerEvent) -> None
@@ -2332,6 +2338,7 @@ caller's transaction rolls back.
       def get_text(self, source_version_id: str) -> ExtractedText | None
       def delete_text(self, source_version_id: str) -> bool
       def upsert_chunk(self, chunk: Chunk) -> int              # chunk_seq
+      def set_index_header(self, chunk_id: str, index_header: str | None) -> bool   # FB-13a, STO-093
       def get_chunk(self, chunk_id: str) -> Chunk | None
       def chunk_seqs(self, chunk_ids: Iterable[str]) -> dict[str, int]
       def chunk_ids(self, chunk_seqs: Iterable[int]) -> dict[int, str]
@@ -2350,6 +2357,8 @@ caller's transaction rolls back.
       def live(self, chunk_seqs: Iterable[int]) -> set[int]
       def lost(self, chunk_seqs: Iterable[int]) -> list[int]      # no placement in a current version
       def unplaced(self, chunk_seqs: Iterable[int]) -> list[int]  # no placement in a retained version
+      def indexed_by_placement(self, chunk_seqs: Iterable[int]) -> set[int]   # FB-13a (R9-F7)
+      def cached_text_hashes(self, text_sha256s: Iterable[str]) -> set[str]    # FB-13a (R9-F7)
       def delete_chunks(self, chunk_seqs: Iterable[int]) -> int
   ```
 
@@ -3552,11 +3561,14 @@ rolls back; the calling unit fails (P2 classifies it).
   # (`ConfigSnapshot.with_corpus`, Task 6), keys of Task 5's `keys_m1.py`.
   # PropagationReport gains releasable_versions: tuple[str, ...] = ()   (source_version_ids, SR-7)
   #   and ledger_event_id becomes str | None (None for the history job, which changes no status)
-  def unsearch_superseded(txn: WriteTxn, ctx: CommitContext, source_id: str) -> PropagationReport
+  def unsearch_superseded(txn: WriteTxn, ctx: CommitContext, source_id: str, *,
+                          until: str | None = None) -> PropagationReport   # `until`: FB-12 (R9-F8)
   def history_unsearchable_handler(build: Callable[[JobContext], CommitContext]) -> JobHandler
   def regenerate_artifact(txn: WriteTxn, ctx: CommitContext, artifact: DerivedArtifact,
                           links: Sequence[DerivationLink], *, item_key: str | None = None,
-                          replaces: str | None = None) -> str
+                          replaces: str | None = None) -> Regeneration
+  # Regeneration (FB-12, R9-F6; exported from `ingest`, FB-13a): artifact_id: str,
+  #   status: ArtifactStatus, delta: IndexDelta
   def release_originals(originals: OriginalsStore, reports: Iterable[PropagationReport], *,
                         lease: LeaseToken) -> PurgeReport   # after the commit (DAT-077)
   ```

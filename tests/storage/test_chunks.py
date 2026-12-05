@@ -838,3 +838,97 @@ def test_chunks_of_version_lists_seqs_in_ordinal_order__DAT_012(setup) -> None: 
         assert repo.chunks_of_version(v1) == [seqs[c.chunk_id] for c in chunks]
         assert repo.chunks_of_version("sv_none") == []
         store.bump_epoch(txn, "document")
+
+
+# --- FB-13a: DAT-104, STO-093 (a changed index header), DAT-012, DAT-170 --------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "lines"),
+    [("", 0), ("a", 1), ("a\nb", 2), ("a\nb\n", 2), ("\n", 1), ("\n\n", 2), ("a\n\nb", 3)],
+)
+def test_line_count_refused_unless_dat_104_rule__DAT_104(setup, text, lines) -> None:  # type: ignore[no-untyped-def]
+    """`line_count` is the number of lines of DAT-101: 0 for the empty text, else one more than
+    the `\\n` characters, except that a final `\\n` ends a line and opens none. The repository
+    refuses any other value, in particular the `count("\\n") + 1` of a text ending in `\\n`."""
+    store, record = setup
+    assert line_count_of(text) == lines
+    wrong = {text.count("\n") + 1, lines + 1, lines - 1} - {lines}
+    with store.write(name="t") as txn:
+        sid = add_source(txn, record)
+        svid = add_version(txn, sid, "v1")
+        repo = ChunkRepo(txn)
+        for count in sorted(wrong):
+            bad = ExtractedText(svid, text, sha256_hex(text.encode("utf-8")), len(text), count)
+            with pytest.raises(ValueError, match="line_count"):
+                repo.put_text(bad)
+            assert txn.query("SELECT COUNT(*) FROM extracted_texts") == [(0,)]
+        repo.put_text(ExtractedText(svid, text, sha256_hex(text.encode("utf-8")), len(text), lines))
+        assert repo.get_text(svid).line_count == lines  # type: ignore[union-attr]
+        store.bump_epoch(txn, "document")
+
+
+def test_set_index_header_changes_only_the_header__STO_093(setup) -> None:  # type: ignore[no-untyped-def]
+    """A kept chunk's `index_header` takes the value of the latest commit or reprocess that
+    places it, written in place; no other column changes (spec 01 section 2.3, STO-093). The
+    call says whether the stored value changed."""
+    store, record = setup
+    with store.write(name="t") as txn:
+        sid = add_source(txn, record)
+        repo = ChunkRepo(txn)
+        chunk = Chunk(**{**chunk_record(sid, "kept body").__dict__, "index_header": "old"})
+        seq = repo.upsert_chunk(chunk)
+        before = txn.query("SELECT * FROM chunks WHERE chunk_seq = ?", (seq,))[0]
+        assert repo.set_index_header(chunk.chunk_id, "old") is False  # the same value
+        assert repo.set_index_header(chunk.chunk_id, "new") is True
+        stored = repo.get_chunk(chunk.chunk_id)
+        assert stored is not None and stored.index_header == "new"
+        after = txn.query("SELECT * FROM chunks WHERE chunk_seq = ?", (seq,))[0]
+        columns = [r[1] for r in txn.query("PRAGMA table_info(chunks)")]
+        changed = {c for c, x, y in zip(columns, before, after, strict=True) if x != y}
+        assert changed == {"index_header"}
+        assert repo.set_index_header(chunk.chunk_id, None) is True  # a header dropped
+        assert repo.get_chunk(chunk.chunk_id).index_header is None  # type: ignore[union-attr]
+        assert repo.set_index_header(chunk.chunk_id, None) is False
+        assert repo.set_index_header("ch_unknown", "x") is False  # no such chunk: no row
+        store.bump_epoch(txn, "document")
+    with store.read() as rtxn, pytest.raises(TypeError):
+        ChunkRepo(rtxn).set_index_header(chunk.chunk_id, "other")
+
+
+def test_indexed_by_placement_reads_placements_not_the_flag__DAT_012(setup) -> None:  # type: ignore[no-untyped-def]
+    """`indexed_by_placement` answers DAT-012 from the placements (a placement in a
+    `searchable` version), whatever the stored flag says (review R9-F3, R9-F7)."""
+    store, record = setup
+    text = "alpha beta"
+    with store.write(name="t") as txn:
+        sid = add_source(txn, record)
+        old = add_version(txn, sid, "old", status="superseded", searchable=0)
+        cur = add_version(txn, sid, "cur", status="current", searchable=1)
+        repo = ChunkRepo(txn)
+        a, b = place_text(repo, sid, old, text, [(0, 5), (6, 10)])
+        repo.put_text(text_record(cur, "alpha"))
+        repo.put_placements([placement(a, cur, 0, 0, 5, text="alpha")])
+        seqs = repo.chunk_seqs([a.chunk_id, b.chunk_id])
+        sa, sb = seqs[a.chunk_id], seqs[b.chunk_id]
+        assert not repo.get_chunk(a.chunk_id).indexed  # type: ignore[union-attr]  # not refreshed
+        assert repo.indexed_by_placement([sa, sb, 999_999]) == {sa}
+        assert repo.indexed_by_placement([]) == set()
+        store.bump_epoch(txn, "document")
+    with store.read() as rtxn:  # a read transaction is enough
+        assert ChunkRepo(rtxn).indexed_by_placement([sa, sb]) == {sa}
+
+
+def test_cached_text_hashes_empty_until_the_cache_table_exists__DAT_170(setup) -> None:  # type: ignore[no-untyped-def]
+    """The audit's cache check (DAT-170) reads `llm_cache_inputs` through the repository; the
+    table arrives in M4, so before it exists nothing is named."""
+    store, record = setup
+    with store.read() as rtxn:
+        assert ChunkRepo(rtxn).cached_text_hashes(["a" * 64]) == set()
+    with store.write(name="t") as txn:
+        txn.execute("CREATE TABLE llm_cache_inputs (cache_key TEXT, text_sha256 TEXT)")
+        txn.execute("INSERT INTO llm_cache_inputs VALUES ('k', ?)", ("a" * 64,))
+    with store.read() as rtxn:
+        repo = ChunkRepo(rtxn)
+        assert repo.cached_text_hashes(["a" * 64, "b" * 64]) == {"a" * 64}
+        assert repo.cached_text_hashes([]) == set()

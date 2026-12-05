@@ -341,6 +341,25 @@ class SqliteVectorIndex:
                 found[int(index_id)] = _to_float32_bytes(vector, space.db_dtype)
         return found
 
+    def live_ids(self, txn: ReadTxn, index_ids: Iterable[int]) -> set[int]:
+        """The ids among `index_ids` with a non-orphan row in any space (the DAT-170 audit asks
+        this instead of reading `embeddings`, review R9-F7). Reads no `vector`; one statement
+        per space and batch, so the (`model_fingerprint`, `chunk_seq`) key serves it."""
+        ids = sorted({int(i) for i in index_ids})
+        if not ids:
+            return set()
+        spaces = [str(r[0]) for r in txn.query("SELECT model_fingerprint FROM embedding_spaces")]
+        found: set[int] = set()
+        for fingerprint in spaces:
+            for batch in _batches(ids):
+                rows = txn.query(
+                    "SELECT chunk_seq FROM embeddings WHERE model_fingerprint = ?"
+                    f" AND chunk_seq IN ({_placeholders(len(batch))}) AND orphaned_at IS NULL",
+                    (fingerprint, *batch),
+                )
+                found.update(int(r[0]) for r in rows)
+        return found
+
     # --- orphans (STO-103) -----------------------------------------------------------------
 
     def orphan(self, txn: WriteTxn, index_ids: Iterable[int]) -> int:

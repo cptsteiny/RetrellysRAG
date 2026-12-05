@@ -185,6 +185,20 @@ class ChunkRepo:
         )
         return int(inserted[0][0])
 
+    def set_index_header(self, chunk_id: str, index_header: str | None) -> bool:
+        """Write a stored chunk's `index_header` in place and return whether it changed (spec 01
+        section 2.3, STO-093). The header is not part of the identity: it takes the value of
+        the latest commit or reprocess that places the chunk. No other column changes; an
+        unknown chunk or an equal header writes nothing and returns False."""
+        txn = self._writer()
+        return (
+            txn.execute(
+                "UPDATE chunks SET index_header = ? WHERE chunk_id = ? AND index_header IS NOT ?",
+                (index_header, chunk_id, index_header),
+            )
+            > 0
+        )
+
     def get_chunk(self, chunk_id: str) -> Chunk | None:
         rows = self._txn.query(
             f"SELECT {_CHUNK_COLUMNS} FROM chunks WHERE chunk_id = ?", (chunk_id,)
@@ -500,6 +514,30 @@ class ChunkRepo:
         given = sorted(set(chunk_seqs))
         retained = self._placed(given, "v.status != 'expired'")
         return [seq for seq in given if seq not in retained]
+
+    def indexed_by_placement(self, chunk_seqs: Iterable[int]) -> set[int]:
+        """Seqs with a placement in a `searchable` version: indexed by DAT-012, read from the
+        placements, not from the stored `indexed` flag (the DAT-170 audit, review R9-F3)."""
+        return self._placed(chunk_seqs, "v.searchable = 1")
+
+    def cached_text_hashes(self, text_sha256s: Iterable[str]) -> set[str]:
+        """The hashes among `text_sha256s` that an `llm_cache_inputs` row names (the cache
+        check of the DAT-170 audit). Empty while the table does not exist: it arrives with the
+        query-time LLM cache in M4 (TIR-276, spec 02 section 5)."""
+        wanted = sorted(set(text_sha256s))
+        if not wanted or not self._txn.query(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'llm_cache_inputs'"
+        ):
+            return set()
+        found: set[str] = set()
+        for batch in _batches(wanted):
+            rows = self._txn.query(
+                "SELECT DISTINCT text_sha256 FROM llm_cache_inputs"
+                f" WHERE text_sha256 IN ({_marks(len(batch))})",
+                batch,
+            )
+            found.update(str(r[0]) for r in rows)
+        return found
 
     def refresh_indexed(self, chunk_seqs: Iterable[int]) -> IndexedChange:
         """Recompute `indexed` as "has a placement in a searchable version" (DAT-012); write

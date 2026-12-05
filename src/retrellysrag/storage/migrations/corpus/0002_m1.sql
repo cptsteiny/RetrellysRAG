@@ -1,7 +1,7 @@
 -- additive: true
 -- rebuilds: chunk_fts
 -- The M1 corpus tables of spec 02 section 5 (M1 P1 plan, Task 4). Additive (STO-252): new
--- tables, indexes, two triggers that refuse writes and two new `corpus_meta` rows; nothing
+-- tables, indexes, four triggers that refuse writes and two new `corpus_meta` rows; nothing
 -- that exists changes, so an M0 plugin can still read the database.
 -- The keyword table is created here, empty; on an existing corpus the runner records the
 -- rebuild its header declares (STO-255), and the rebuild job fills it.
@@ -187,4 +187,28 @@ BEFORE UPDATE OF artifact_id, artifact_seq, kind, generator_kind, provider, mode
 ON derived_artifacts
 BEGIN
     SELECT RAISE(ABORT, 'derived_artifacts identity fields are fixed');
+END;
+
+-- The two triggers above do not fire when a row is replaced: SQLite's REPLACE conflict
+-- resolution (INSERT OR REPLACE, REPLACE INTO) deletes and inserts, firing neither UPDATE
+-- triggers nor, with recursive_triggers off, DELETE triggers (review R1-F4). A BEFORE INSERT
+-- trigger runs before any conflict resolution, so these two refuse an insert over a kept row,
+-- and an upsert too.
+CREATE TRIGGER origin_records_keep_replace BEFORE INSERT ON origin_records
+WHEN EXISTS (
+    SELECT 1 FROM origin_records AS o JOIN ledger_events AS e
+        ON e.source_version_id = o.source_version_id
+    WHERE o.origin_id = NEW.origin_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'origin_records are kept while the version has a ledger entry');
+END;
+
+CREATE TRIGGER derived_artifacts_no_replace BEFORE INSERT ON derived_artifacts
+WHEN EXISTS (
+    SELECT 1 FROM derived_artifacts
+    WHERE artifact_id = NEW.artifact_id OR artifact_seq = NEW.artifact_seq
+)
+BEGIN
+    SELECT RAISE(ABORT, 'derived_artifacts rows are never replaced');
 END;

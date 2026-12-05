@@ -1048,12 +1048,11 @@ def test_reprocess_runs_full_propagation__DAT_166(env: Env) -> None:
     assert env.epoch() == (before[0] + 1, "propagation")
 
 
-def test_reprocess_with_changed_index_header_keeps_old_entries__DAT_166(env: Env) -> None:
-    """Task 19 report, section 7: what happens today to a chunk re-indexed with a changed index
-    header. The chunk id leaves the header out, so the chunk row (and its header) stays; the
-    chunk stays indexed, so it is neither re-added to the keyword index nor listed as wanting a
-    vector. Its keyword row and its vector keep the old header (spec 04 section 2.4 calls such a
-    vector stale; placed for review R9)."""
+def test_reprocess_with_changed_index_header_replaces_row__DAT_166__TIR_063(env: Env) -> None:
+    """Spec 01 section 9 step 1 (a reprocess does the same for the chunks it keeps): the kept
+    chunk's header is written in place, its keyword row is rebuilt from the new header, and it is
+    listed for re-embedding, its vector not orphaned (review R9-F1; until FB-13a the old header,
+    row and vector were kept)."""
     ctx = commit_ctx(env.store)
     v1 = doc(env.uid, "file:a.txt", [((), "alpha body", "oldheaderword")])
     r1 = run_commit(env.store, ctx, v1)
@@ -1065,11 +1064,13 @@ def test_reprocess_with_changed_index_header_keeps_old_entries__DAT_166(env: Env
     report = run_reprocess(env.store, ctx, v1b)
 
     assert report.lost == () and report.delta.wanting_vector == ()
+    assert report.delta.reembed == (seq,) and report.delta.jobs == ("embed",)
     with env.store.read() as txn:
-        assert ChunkRepo(txn).get_chunk(v1.chunks[0].chunk_id).index_header == "oldheaderword"  # type: ignore[union-attr]
-    assert env.search("oldheaderword", ctx) == [seq]
-    assert env.search("newheaderword", ctx) == []
+        assert ChunkRepo(txn).get_chunk(v1.chunks[0].chunk_id).index_header == "newheaderword"  # type: ignore[union-attr]
+    assert env.search("newheaderword", ctx) == [seq]
+    assert env.search("oldheaderword", ctx) == []
     assert env.orphaned(seq) == [False]
+    assert report.audit == () and _audit_after(env, report) == []
 
 
 # --- DAT-141, DAT-143 ----------------------------------------------------------------------------
@@ -1168,8 +1169,9 @@ def test_tombstoned_artifact_skipped_and_only_rewritten__DAT_164__DAT_165(env: E
 
 
 def _audit_after(env: Env, report: PropagationReport) -> list[str]:
+    indexing = commit_ctx(env.store).indexing
     with env.store.read() as txn:
-        return audit_lost(txn, report.lost, index_ids=report.lost_index_ids)
+        return audit_lost(txn, report.lost, indexing=indexing, index_ids=report.lost_index_ids)
 
 
 def test_audit_empty_after_each_operation__DAT_171(env: Env) -> None:
@@ -1198,9 +1200,9 @@ def test_audit_reports_without_rollback__DAT_170(
     lost_id = v1.chunks[1].chunk_id
     real = propagate_module.index_changes
 
-    def skipping(txn, ictx, added, removed, artifacts_added, artifacts_removed):  # type: ignore[no-untyped-def]
+    def skipping(txn, ictx, added, removed, artifacts_added, artifacts_removed, **kw):  # type: ignore[no-untyped-def]
         kept = [r for r in removed if r != lost_id]
-        return real(txn, ictx, added, kept, artifacts_added, artifacts_removed)
+        return real(txn, ictx, added, kept, artifacts_added, artifacts_removed, **kw)
 
     monkeypatch.setattr(propagate_module, "index_changes", skipping)
     caplog.set_level(logging.ERROR, logger="retrellysrag.ingest.propagate")
@@ -1329,3 +1331,270 @@ def test_each_operation_raises_epoch_once__STO_151(
                 with env.store.write(name="test.op", exempt="propagation") as txn:
                     act(txn, subject)
         assert env.epoch() == before, name
+
+
+# --- FB-13a: a changed index header (TIR-063, STO-093; review R9-F1) -----------------------------
+
+
+def test_kept_chunk_with_new_header_found_by_new_header__TIR_063__STO_093(env: Env) -> None:
+    """A new version keeps a chunk (same `chunk_id`) with another index header, as a table's
+    row group does when a header column is renamed (ING-142). The commit writes the header in
+    place, the chunk's other columns unchanged; keyword search finds it by the new header and
+    not the old one, in the commit's transaction and after it; it is in `reembed` with `embed`
+    named, and its vector is not orphaned (TIR-063, STO-109)."""
+    ctx = commit_ctx(env.store)
+    v1 = doc(env.uid, "file:t.csv", [((), "row one", "oldhdr"), ((), "row two")])
+    embed_all(env.store, ctx, run_commit(env.store, ctx, v1).delta)
+    kept = v1.chunks[0].chunk_id
+    seq = env.seq(kept)
+    with env.store.read() as txn:
+        before = ChunkRepo(txn).get_chunk(kept)
+    vectors_before = env.rows("SELECT * FROM embeddings ORDER BY embedding_id")
+
+    v2 = doc(env.uid, "file:t.csv", [((), "row one", "newhdr"), ((), "row three")])
+    assert v2.chunks[0].chunk_id == kept
+    assert v2.version.source_version_id != v1.version.source_version_id
+    with env.store.write(name="test.commit", exempt="document") as txn:
+        report = commit_version(txn, ctx, v2)
+        inside = ctx.indexing.keyword.search(txn, "newhdr", weights=WEIGHTS, limit=5)
+        assert [i for i, _ in inside] == [seq]
+        assert ctx.indexing.keyword.search(txn, "oldhdr", weights=WEIGHTS, limit=5) == []
+
+    assert env.search("newhdr", ctx) == [seq]
+    assert env.search("oldhdr", ctx) == []
+    with env.store.read() as txn:
+        after = ChunkRepo(txn).get_chunk(kept)
+    assert after == dataclasses.replace(before, index_header="newhdr")  # type: ignore[type-var]
+    added_seq = env.seq(v2.chunks[1].chunk_id)
+    assert report.delta.reembed == (seq,)
+    assert report.delta.wanting_vector == (added_seq,)
+    assert report.delta.jobs == ("embed",)
+    assert env.rows("SELECT * FROM embeddings WHERE chunk_seq = ?", (seq,)) == [
+        r for r in vectors_before if r[2] == seq
+    ]  # the old vector still serves (STO-109)
+    assert env.orphaned(seq) == [False]
+    assert report.audit == () and _audit_after(env, report) == []
+
+    # Dense off: the row follows, nothing is listed.
+    off = with_now(ctx, DAY1, indexing=dataclasses.replace(ctx.indexing, dense=False))
+    v3 = doc(env.uid, "file:t.csv", [((), "row one", "thirdhdr"), ((), "row four")])
+    report = run_commit(env.store, off, v3)
+    assert report.delta.reembed == () and "embed" not in report.delta.jobs
+    assert env.search("thirdhdr", ctx) == [seq] and env.search("newhdr", ctx) == []
+
+
+def test_unchanged_header_lists_nothing__DAT_162__TIR_063(env: Env) -> None:
+    """A kept chunk with the same header is neither rewritten nor listed (DAT-162)."""
+    ctx = commit_ctx(env.store)
+    v1 = doc(env.uid, "file:u.txt", [((), "same body", "samehdr"), ((), "first")])
+    embed_all(env.store, ctx, run_commit(env.store, ctx, v1).delta)
+    v2 = doc(env.uid, "file:u.txt", [((), "same body", "samehdr"), ((), "second")])
+    report = run_commit(env.store, ctx, v2)
+    assert report.delta.reembed == ()
+    assert report.delta.counts["keyword_replaced"] == 0
+
+
+# --- FB-13a: a prefix that becomes or leaves `valid` (STO-093, TIR-063; review R9-F2) ------------
+
+
+def test_prefix_becoming_or_leaving_valid_replaces_chunk_row__STO_093__TIR_063(
+    env: Env,
+) -> None:
+    """Spec 01 section 9 step 6 and TIR-125 (a), the holder's own transactions: a prefix that
+    becomes `valid` (regenerated, including one that replaces another) or leaves it (staled by
+    propagation) rewrites its support chunk's keyword row from the prefix then `valid`, and
+    lists the chunk for re-embedding, its vector kept serving."""
+    ctx = commit_ctx(env.store)
+    x = seed_source(env, ctx, "file:x.txt", "xray body")
+    y = seed_source(env, ctx, "file:y.txt", "yankee body")
+    z = seed_source(env, ctx, "file:z.txt", "zulu body")
+    xs = env.seq(x.chunks[0].chunk_id)
+
+    first, first_links = artifact(
+        "context_prefix", [chunk_input(x, 0), chunk_input(y, 0)], roles=["support", "context"],
+        text="prefixword one",
+    )  # fmt: skip
+    made = regen_result(env, ctx, first, first_links)
+    assert made.status == "valid"
+    assert env.search("prefixword", ctx) == [xs]
+    assert made.delta.reembed == (xs,) and made.delta.jobs == ("embed",)
+
+    # Its context chunk is lost: the prefix is `stale` and leaves the chunk's row.
+    removal = run_remove(env.store, ctx, y.source.source_id)
+    assert env.art(made.artifact_id).status == "stale"
+    assert env.search("prefixword", ctx) == []
+    assert env.search("xray", ctx) == [xs]
+    assert removal.delta.reembed == (xs,) and "embed" in removal.delta.jobs
+    assert env.orphaned(xs) == [False]
+    assert removal.audit == () and _audit_after(env, removal) == []
+
+    # Regenerated over another context chunk (a new id), replacing the stale one.
+    second, second_links = artifact(
+        "context_prefix", [chunk_input(x, 0), chunk_input(z, 0)], roles=["support", "context"],
+        text="newprefixword two",
+    )  # fmt: skip
+    again = regen_result(env, ctx, second, second_links, replaces=made.artifact_id)
+    assert again.status == "valid" and env.art(made.artifact_id).status == "tombstoned"
+    assert env.search("newprefixword", ctx) == [xs]
+    assert again.delta.reembed == (xs,)
+
+    # A valid prefix replaced by another valid one: the row holds the new one only.
+    gen2 = dataclasses.replace(GENERATOR, generator_fingerprint="e" * 64)
+    third, third_links = artifact(
+        "context_prefix", [chunk_input(x, 0), chunk_input(z, 0)], roles=["support", "context"],
+        text="thirdprefixword", generator=gen2,
+    )  # fmt: skip
+    last = regen_result(env, ctx, third, third_links, replaces=again.artifact_id)
+    assert env.art(again.artifact_id).status == "tombstoned"
+    assert env.search("thirdprefixword", ctx) == [xs]
+    assert env.search("newprefixword", ctx) == []
+    assert last.delta.reembed == (xs,)
+
+    # The support chunk itself is lost: removed from the indexes, nothing to re-embed.
+    gone = run_remove(env.store, ctx, x.source.source_id)
+    assert env.art(last.artifact_id).status == "tombstoned"
+    assert gone.delta.reembed == () and not env.fts(xs)
+
+
+# --- FB-13a: the audit and the history job through storage's interfaces (review R9-F7) ----------
+
+
+class _RowsEverywhere:
+    """A keyword or vector index of another backend that holds a row for every id."""
+
+    def has_rows(self, txn, ids):  # type: ignore[no-untyped-def]
+        return set(ids)
+
+    def live_ids(self, txn, ids):  # type: ignore[no-untyped-def]
+        return set(ids)
+
+
+def test_audit_asks_the_index_protocols__DAT_170__MST_040(env: Env) -> None:
+    """The audit finds index rows through `KeywordIndex.has_rows` and `VectorIndex.live_ids`,
+    not by reading `chunk_fts` or `embeddings`, so another backend's rows are seen too."""
+    ctx = commit_ctx(env.store)
+    v1 = seed_source(env, ctx, "file:a.txt", "alpha kept", "bravo lost")
+    lost_id = v1.chunks[1].chunk_id
+    report = run_commit(env.store, ctx, doc(env.uid, "file:a.txt", [((), "alpha kept")]))
+    assert report.lost == (lost_id,) and report.audit == ()
+    other = dataclasses.replace(ctx.indexing, keyword=_RowsEverywhere(), vectors=_RowsEverywhere())
+    with env.store.read() as txn:
+        found = audit_lost(txn, report.lost, indexing=other, index_ids=report.lost_index_ids)
+        assert audit_lost(txn, report.lost, indexing=ctx.indexing) == []
+    assert sorted(p.split(":")[0] for p in found) == ["keyword", "vectors"]
+    assert all(lost_id in p for p in found)
+
+
+def test_ingest_reaches_storage_through_its_interfaces__MST_040() -> None:
+    """No module of `ingest` runs SQL: every read and write goes through storage's repositories
+    and the index protocols (review R9-F7, RF12-N3). A heuristic: no `.query(` or `.execute(`
+    call and no SQL keyword at the start of a string."""
+    import ast
+
+    import retrellysrag.ingest as ingest_package
+
+    root = Path(ingest_package.__file__).parent
+    found: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr in ("query", "execute", "executemany", "executescript"):
+                    found.append(f"{path.name}:{node.lineno} .{node.func.attr}(")
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                head = node.value.lstrip().split(" ", 1)[0]
+                if head in ("SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "REPLACE"):
+                    found.append(f"{path.name}:{node.lineno} {head}")
+    assert found == []
+
+
+def test_regeneration_result_exported__DAT_165() -> None:
+    """Review RF12-N3: `Regeneration`, the result of `regenerate_artifact`, is public."""
+    import retrellysrag.ingest as ingest_package
+
+    assert "Regeneration" in ingest_package.__all__
+    assert ingest_package.Regeneration is propagate_module.Regeneration
+
+
+# --- FB-13a: rewrites and `_status_of_links` (reviews RF12-N1, RF12-N2) -------------------------
+
+
+def test_tombstoned_artifact_rewritten_to_valid_when_inputs_live__DAT_165(env: Env) -> None:
+    """RF12-N1: a tombstoned artifact whose inputs are all live again is rewritten (DAT-165:
+    text, hash, `generated_at`, status) to `valid`, returned under `exclude` and indexed again."""
+    ctx = commit_ctx(env.store)
+    a = seed_source(env, ctx, "file:a.txt", "alpha support")
+    art, links = artifact(
+        "table_summary", [chunk_input(a, 0)], roles=["support"], text="summaryword first"
+    )
+    aid = regen(env, ctx, art, links)
+    run_remove(env.store, ctx, a.source.source_id)
+    assert env.art(aid).status == "tombstoned" and env.art(aid).text is None
+    again = doc(env.uid, "file:a.txt", [((), "alpha support")], content=b"alpha bytes again")
+    run_commit(env.store, ctx, again)  # the support chunk is live again
+    assert env.art(aid).status == "tombstoned"
+
+    rewritten, rewritten_links = artifact(
+        "table_summary", [chunk_input(a, 0)], roles=["support"], text="summaryword back",
+        generated_at=DAY2,
+    )  # fmt: skip
+    made = regen_result(env, ctx, rewritten, rewritten_links)
+    assert (made.artifact_id, made.status) == (aid, "valid")
+    found = env.art(aid)
+    assert (found.status, found.text, found.generated_at) == ("valid", "summaryword back", DAY2)
+    assert (found.invalidated_at, found.invalid_reason) == (None, None)
+    with env.store.read() as txn:
+        assert ArtifactRepo(txn).returnable([aid], stale_derived="exclude") == {aid: "valid"}
+    assert env.search("summaryword", ctx) == [_artifact_index(env, aid)]
+
+
+def _set_status(env: Env, artifact_id: str, status: str) -> None:
+    """A constructed row: the status written directly, no propagation (RF12-N2)."""
+    with env.store.write(name="test.status") as txn:
+        ArtifactRepo(txn).set_status(artifact_id, status, at=DAY1, reason="input_changed")  # type: ignore[arg-type]
+        env.store.bump_epoch(txn, "artifact")
+
+
+def test_artifact_input_live_only_while_valid__DAT_160__DAT_165(env: Env) -> None:
+    """RF12-N2, spec 01 section 9 step 6: an artifact input is live only while it is `valid`.
+    Over a `stale` entity, a relation whose only grounding input it is is created `tombstoned`;
+    with a live chunk support beside it, `stale`; never `valid`."""
+    ctx = commit_ctx(env.store)
+    x = seed_source(env, ctx, "file:x.txt", "xray chunk")
+    entity, entity_links = artifact("entity", [chunk_input(x, 0)], roles=["support"], text="ent")
+    eid = regen(env, ctx, entity, entity_links)
+    _set_status(env, eid, "stale")
+    member = ("artifact", eid, entity.text_sha256)
+
+    only, only_links = artifact("relation", [member], roles=["member"], text="rel only")
+    made = regen_result(env, ctx, only, only_links)
+    assert made.status == env.art(made.artifact_id).status == "tombstoned"
+
+    both, both_links = artifact(
+        "relation", [member, chunk_input(x, 0)], roles=["member", "support"], text="rel both"
+    )
+    made = regen_result(env, ctx, both, both_links)
+    assert made.status == env.art(made.artifact_id).status == "stale"
+
+
+def test_stale_artifact_without_live_support_not_rewritten__DAT_160__DAT_165(env: Env) -> None:
+    """RF12-N2: an existing `stale` artifact whose grounding inputs are none of them live is
+    left as it is by a same-id regeneration (step 6 gives `tombstoned`; DAT-165 rewrites only
+    toward a status the links allow): nothing is written, it is never made `valid`."""
+    ctx = commit_ctx(env.store)
+    x = seed_source(env, ctx, "file:x.txt", "xray chunk")
+    entity, entity_links = artifact("entity", [chunk_input(x, 0)], roles=["support"], text="ent")
+    eid = regen(env, ctx, entity, entity_links)
+    member = ("artifact", eid, entity.text_sha256)
+    rel, rel_links = artifact("relation", [member], roles=["support"], text="rel first")
+    rid = regen(env, ctx, rel, rel_links)
+    _set_status(env, eid, "stale")  # its only support is no longer live
+    _set_status(env, rid, "stale")
+    before = env.art(rid)
+
+    again, again_links = artifact("relation", [member], roles=["support"], text="rel again")
+    with env.store.write(name="test.regen") as txn:
+        changes = txn.query("SELECT total_changes()")[0][0]
+        made = regenerate_artifact(txn, ctx, again, again_links)
+        assert txn.query("SELECT total_changes()")[0][0] == changes
+    assert (made.artifact_id, made.status) == (rid, "stale")
+    assert env.art(rid) == before

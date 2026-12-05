@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from retrellysrag.model.ids import ID_PATTERNS, new_id, source_id
+from retrellysrag.storage.chunks import line_count_of
 from retrellysrag.storage.migrate import Migrator
 from retrellysrag.storage.sqlite import DbKind
 from retrellysrag.storage.texts import (
@@ -240,7 +241,7 @@ def _add_text(conn: sqlite3.Connection, svid: str, text: str, level: int) -> Non
         text_z=compress_text(text, level),
         text_sha256=sha(text),
         char_count=len(text),
-        line_count=text.count("\n") + 1,
+        line_count=line_count_of(text),  # DAT-104: a final "\n" opens no line
     )
 
 

@@ -765,3 +765,48 @@ def test_update_leaves_fixed_columns_alone__DAT_038(setup) -> None:  # type: ign
         repo.update_source(sid, {"status": "removed", "removed_by_user": True})
         assert repo.origins(svid) == [origin]
         store.bump_epoch(txn, "document")
+
+
+# --- DAT-074 (FB-13a, review R9-F7) --------------------------------------------------------------
+
+
+def test_sources_with_searchable_superseded_until__DAT_074(setup) -> None:  # type: ignore[no-untyped-def]
+    """The units of the `history_unsearchable` job: the sources with a `superseded`,
+    `searchable` version superseded at or before the cutoff, in `source_id` order, read through
+    the repository rather than by SQL in `ingest` (review R9-F7)."""
+    store, record = setup
+    early, cutoff, late = "2026-11-30T08:00:00.000Z", NOW, LATER
+    with store.write(name="t") as txn:
+        repo = DocumentRepo(txn)
+        rows = {
+            "file:a": [("v1", "superseded", True, early)],  # a unit
+            "file:b": [("v1", "superseded", True, cutoff)],  # a unit: at the cutoff
+            "file:c": [("v1", "superseded", True, late)],  # superseded after the cutoff
+            "file:d": [("v1", "superseded", False, early)],  # not searchable
+            "file:e": [("v1", "removed", True, early)],  # not superseded
+            "file:f": [("v1", "superseded", True, early), ("v2", "superseded", True, early)],
+        }
+        sids: dict[str, str] = {}
+        for uri, versions in rows.items():
+            source = make_source(record, uri)
+            repo.add_source(source)
+            sids[uri] = source.source_id
+            for name, status, searchable, at in versions:
+                repo.add_version(
+                    make_version(
+                        source.source_id,
+                        uri + name,
+                        status=status,
+                        searchable=searchable,
+                        superseded_at=at if status == "superseded" else None,
+                        removed_at=at if status == "removed" else None,
+                    )
+                )
+        store.bump_epoch(txn, "document")
+    with store.read() as rtxn:
+        found = DocumentRepo(rtxn).sources_with_searchable_superseded(until=cutoff)
+    assert found == sorted([sids["file:a"], sids["file:b"], sids["file:f"]])
+    with store.read() as rtxn:
+        assert DocumentRepo(rtxn).sources_with_searchable_superseded(until=early) == sorted(
+            [sids["file:a"], sids["file:f"]]
+        )

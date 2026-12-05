@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from retrellysrag.ingest.commit import CommitContext, PropagationReport, commit_version
 from retrellysrag.ingest.propagate import (
+    Regeneration,
     audit_lost,
     expire_versions,
     history_unsearchable_handler,
@@ -22,6 +23,7 @@ from retrellysrag.ingest.propagate import (
 __all__ = [
     "CommitContext",
     "PropagationReport",
+    "Regeneration",
     "audit_lost",
     "commit_version",
     "expire_versions",

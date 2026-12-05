@@ -375,6 +375,18 @@ class DocumentRepo:
         sql += " ORDER BY ingested_at, source_version_id"
         return [_version_from(row) for row in self._txn.query(sql, params)]
 
+    def sources_with_searchable_superseded(self, *, until: str) -> list[str]:
+        """The `source_id`s with a `superseded`, `searchable` version superseded at or before
+        `until` (a UTC timestamp of DAT-004, compared as text), in `source_id` order: the units
+        of the `history_unsearchable` job (DAT-074; review R9-F7 moved its SQL here)."""
+        rows = self._txn.query(
+            "SELECT DISTINCT source_id FROM source_versions"
+            " WHERE status = 'superseded' AND searchable = 1 AND superseded_at <= ?"
+            " ORDER BY source_id",
+            (until,),
+        )
+        return [str(row[0]) for row in rows]
+
     def update_version(
         self,
         source_version_id: str,

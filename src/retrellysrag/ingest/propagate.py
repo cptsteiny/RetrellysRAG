@@ -9,7 +9,10 @@ shared (`finish`):
 4. `refresh_indexed` over the chunks of the old and new placements, then one `index_changes`:
    chunks that became indexed are added (with their stored `index_header`), chunks that became
    unindexed are removed (keyword rows deleted, vectors orphaned), new valid table summaries are
-   added and indexable artifacts that left `valid` in steps 6 and 7 are removed.
+   added and indexable artifacts that left `valid` in steps 6 and 7 are removed. Chunks that
+   stay indexed while their index text changes go in `changed` (row replaced, listed for
+   re-embedding, TIR-025, TIR-063): the kept chunks whose `index_header` step 1 changed, and the
+   support chunks of `context_prefix` artifacts that became or left `valid` (review R9-F1, F2).
 5. to 7. The affected artifacts: direct dependents of the lost chunks, then of each artifact
    just changed, until none is added. A tombstoned artifact is skipped (it changes only through
    a rewrite, DAT-165; review R3-F1). Otherwise its `support` and `member` links whose input is
@@ -82,6 +85,7 @@ if TYPE_CHECKING:
     from retrellysrag.storage import LeaseToken, OriginalsStore
     from retrellysrag.storage.corpus import ReadTxn, WriteTxn
     from retrellysrag.storage.worker import JobContext, JobHandler
+    from retrellysrag.tiers import IndexingContext
 
 log = logging.getLogger("retrellysrag.ingest.propagate")
 
@@ -101,7 +105,6 @@ _LIVE_ROLES = frozenset({"support", "member"})  # step 6: links that ground an a
 _REASON_LOST = "input_lost"
 _REASON_CHANGED = "input_changed"
 _REASON_REGENERATED = "regenerated"
-_BATCH = 500  # ids per IN list, below SQLite's variable limit
 
 
 @dataclass(frozen=True)
@@ -134,20 +137,38 @@ def event(
     return event_id
 
 
-def write_document_rows(txn: WriteTxn, doc: DocumentCommit) -> list[int]:
+@dataclass(frozen=True)
+class DocumentRows:
+    """What step 1 wrote: the `chunk_seq` of each chunk of the document, and the ids of the
+    kept chunks whose stored `index_header` it changed (spec 01 section 9 step 1)."""
+
+    seqs: list[int]
+    header_changed: list[str]
+
+
+def write_document_rows(txn: WriteTxn, doc: DocumentCommit) -> DocumentRows:
     """Step 1's per-version rows of `doc`: text, chunks, placements, regions, tables and cells,
-    secret findings. Returns the `chunk_seq` of each chunk."""
+    secret findings. A chunk already stored keeps its row; when its incoming `index_header`
+    differs from the stored one, the new header is written in place (`set_index_header`,
+    spec 01 section 2.3, STO-093) and the chunk is named in `header_changed`, for `finish` to
+    pass to `index_changes` in `changed` (TIR-025; review R9-F1)."""
     chunks = ChunkRepo(txn)
     vid = doc.version.source_version_id
     chunks.put_text(doc.text)
     seqs = [chunks.upsert_chunk(chunk) for chunk in doc.chunks]
+    # A chunk inserted just now holds its header already, so only a kept chunk can change here.
+    header_changed = [
+        chunk.chunk_id
+        for chunk in doc.chunks
+        if chunks.set_index_header(chunk.chunk_id, chunk.index_header)
+    ]
     chunks.put_placements(doc.placements)
     if doc.regions:
         chunks.put_regions(doc.regions)
     if doc.tables or doc.cells:
         chunks.put_tables(doc.tables, doc.cells)
     DocumentRepo(txn).replace_secret_findings(vid, doc.secret_findings)
-    return seqs
+    return DocumentRows(seqs, header_changed)
 
 
 def put_artifacts(
@@ -181,9 +202,16 @@ def finish(
     at: str,
     started: float,
     releasable: tuple[str, ...] = (),
+    header_changed: Sequence[str] = (),
 ) -> PropagationReport:
     """Steps 3 to 12 after the caller's steps 1 and 2 (module docstring). `before` holds the
-    `chunk_seq`s the changed version placed before step 1; `refresh` the ones placed after."""
+    `chunk_seq`s the changed version placed before step 1; `refresh` the ones placed after;
+    `header_changed` the kept chunks whose index header step 1 changed.
+
+    `changed` of the one `index_changes` call (TIR-025) holds those chunks and the support
+    chunks of the `context_prefix` artifacts that became `valid` in step 1 or left `valid` in
+    steps 6 and 7 (spec 01 section 9 step 6, TIR-125 (a); review R9-F2); `index_changes` skips
+    one that is not indexed or is added or removed in the same call."""
     chunks = ChunkRepo(txn)
     before = sorted(set(before))
     # Step 3: the lost set.
@@ -199,6 +227,8 @@ def finish(
     added_names = chunks.chunk_ids(change.became_indexed)
     removed_names = chunks.chunk_ids(change.became_unindexed)
     added = [_added_chunk(chunks, added_names[seq]) for seq in change.became_indexed]
+    prefixed = _prefix_support_chunks(txn, [*artifacts_added, *left_valid])
+    stored = chunks.chunk_seqs([*header_changed, *prefixed])
     delta = index_changes(
         txn,
         ctx.indexing,
@@ -206,6 +236,11 @@ def finish(
         [removed_names[seq] for seq in change.became_unindexed],
         list(artifacts_added),
         left_valid,
+        changed=[
+            _added_chunk(chunks, chunk_id)
+            for chunk_id in dict.fromkeys([*header_changed, *prefixed])
+            if chunk_id in stored
+        ],
     )
     # Step 8: the epoch (STO-151); no LLM cache before M4.
     ctx.store.bump_epoch(txn, reason)
@@ -218,7 +253,7 @@ def finish(
     counts = Counts(len(lost), len(change.became_unindexed), staled, tombstoned)
     event_id = write_events(counts)
     # Step 12: the audit, last, inside the transaction (DAT-170).
-    audit = tuple(audit_lost(txn, lost_ids, index_ids=lost_seqs))
+    audit = tuple(audit_lost(txn, lost_ids, indexing=ctx.indexing, index_ids=lost_seqs))
     report = PropagationReport(
         lost=tuple(lost_ids),
         unindexed=len(change.became_unindexed),
@@ -237,9 +272,27 @@ def finish(
 
 def _added_chunk(chunks: ChunkRepo, chunk_id: str) -> AddedChunk:
     chunk = chunks.get_chunk(chunk_id)
-    if chunk is None:  # refresh_indexed just read it
+    if chunk is None:  # refresh_indexed or step 1 just read or wrote it
         raise LookupError(f"no such chunk: {chunk_id}")
     return AddedChunk(chunk_id, chunk.index_header)
+
+
+def _prefix_support_chunks(txn: WriteTxn, artifact_ids: Iterable[str]) -> list[str]:
+    """The chunks with a `support` link from the `context_prefix` artifacts among
+    `artifact_ids`, in order, once each: their index text holds the prefix (TIR-027), so a
+    prefix that became or left `valid` changes it (TIR-125)."""
+    repo = ArtifactRepo(txn)
+    found: list[str] = []
+    for artifact_id in dict.fromkeys(artifact_ids):
+        artifact = repo.get(artifact_id)
+        if artifact is None or artifact.kind != "context_prefix":
+            continue
+        found.extend(
+            link.input_id
+            for link in repo.links(artifact_id)
+            if link.role == "support" and link.input_kind == "chunk"
+        )
+    return list(dict.fromkeys(found))
 
 
 def _artifact_closure(
@@ -322,10 +375,16 @@ def _log(
 
 
 def audit_lost(
-    txn: ReadTxn | WriteTxn, lost: Sequence[str], *, index_ids: Sequence[int] | None = None
+    txn: ReadTxn | WriteTxn,
+    lost: Sequence[str],
+    *,
+    indexing: IndexingContext,
+    index_ids: Sequence[int] | None = None,
 ) -> list[str]:
     """One string per problem with the lost chunks `lost`, naming ids only (DAT-170).
 
+    `indexing` names the corpus's indexes: their rows are found through `KeywordIndex.has_rows`
+    and `VectorIndex.live_ids`, so another backend's rows are seen too (MST-040; review R9-F7).
     `index_ids` gives each lost chunk's index id (its `chunk_seq`), in the order of `lost`; it
     lets a call after the commit check the index rows of a chunk whose row step 9 deleted.
     Without it, only chunks whose rows remain are checked for index rows.
@@ -346,15 +405,18 @@ def audit_lost(
     artifacts = ArtifactRepo(txn)
     stored = chunks.chunk_seqs(ids)
     seqs = list(index_ids) if index_ids is not None else [stored.get(c) for c in ids]
-    indexed = _searchably_placed(txn, [seq for seq in seqs if seq is not None])
+    known = [seq for seq in seqs if seq is not None]
+    indexed = chunks.indexed_by_placement(known)
+    unindexed = [seq for seq in known if seq not in indexed]
+    keyword_rows = indexing.keyword.has_rows(txn, unindexed)
+    vector_rows = indexing.vectors.live_ids(txn, unindexed)
     live = chunks.live(stored.values())
     retained = set(stored.values()) - set(chunks.unplaced(stored.values()))
-    cache = bool(
-        txn.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'llm_cache_inputs'")
-    )
+    rows = {chunk_id: chunks.get_chunk(chunk_id) for chunk_id in ids if chunk_id in stored}
+    cached = chunks.cached_text_hashes(r.text_sha256 for r in rows.values() if r is not None)
     problems: list[str] = []
     for position, chunk_id in enumerate(ids):
-        row = chunks.get_chunk(chunk_id) if chunk_id in stored else None
+        row = rows.get(chunk_id)
         seq = seqs[position]
         if row is not None and seq is not None and row.indexed != (seq in indexed):
             problems.append(
@@ -362,12 +424,9 @@ def audit_lost(
                 f" {int(row.indexed)}, its placements say {int(seq in indexed)}"
             )
         if seq is not None and seq not in indexed:
-            if txn.query("SELECT 1 FROM chunk_fts WHERE rowid = ?", (seq,)):
+            if seq in keyword_rows:
                 problems.append(f"keyword: lost chunk {chunk_id} (index id {seq}) has a row")
-            if txn.query(
-                "SELECT 1 FROM embeddings WHERE chunk_seq = ? AND orphaned_at IS NULL LIMIT 1",
-                (seq,),
-            ):
+            if seq in vector_rows:
                 problems.append(f"vectors: lost chunk {chunk_id} (index id {seq}) has a vector")
         for artifact_id in artifacts.dependents([("chunk", chunk_id)], transitive=False):
             found = artifacts.get(artifact_id)
@@ -384,28 +443,9 @@ def audit_lost(
                 problems.append(
                     f"live reference: lost chunk {chunk_id} has a row and no retained placement"
                 )
-            if cache and txn.query(
-                "SELECT 1 FROM llm_cache_inputs WHERE text_sha256 = ? LIMIT 1", (row.text_sha256,)
-            ):
+            if row.text_sha256 in cached:
                 problems.append(f"cache: an LLM cache entry has lost chunk {chunk_id} as input")
     return problems
-
-
-def _searchably_placed(txn: ReadTxn | WriteTxn, seqs: Sequence[int]) -> set[int]:
-    """The seqs among `seqs` with a placement in a `searchable` version: indexed by DAT-012."""
-    found: set[int] = set()
-    ordered = sorted(set(seqs))
-    for start in range(0, len(ordered), _BATCH):
-        batch = ordered[start : start + _BATCH]
-        marks = ", ".join("?" * len(batch))
-        rows = txn.query(
-            "SELECT DISTINCT p.chunk_seq FROM chunk_placements AS p"
-            " JOIN source_versions AS v ON v.source_version_id = p.source_version_id"
-            f" WHERE v.searchable = 1 AND p.chunk_seq IN ({marks})",  # noqa: S608
-            tuple(batch),
-        )
-        found.update(int(row[0]) for row in rows)
-    return found
 
 
 # --- removal, expiry, reprocessing --------------------------------------------------------------
@@ -557,7 +597,7 @@ def reprocess_version(txn: WriteTxn, ctx: CommitContext, doc: DocumentCommit) ->
     # Step 1.
     chunks.delete_placements(vid)
     chunks.delete_tables(vid)
-    after = write_document_rows(txn, doc)
+    rows = write_document_rows(txn, doc)
     docs.add_date_candidates(doc.date_candidates)
     new = doc.version
     docs.update_version(
@@ -604,11 +644,12 @@ def reprocess_version(txn: WriteTxn, ctx: CommitContext, doc: DocumentCommit) ->
         source_id=sid,
         versions=(vid,),
         before=before,
-        refresh=after,
+        refresh=rows.seqs,
         artifacts_added=artifacts_added,
         write_events=events,
         at=ctx.now,
         started=started,
+        header_changed=rows.header_changed,
     )
 
 
@@ -654,7 +695,9 @@ def unsearch_superseded(
         [],
     )
     ctx.store.bump_epoch(txn, "propagation")
-    audit = tuple(audit_lost(txn, unindexed, index_ids=change.became_unindexed))
+    audit = tuple(
+        audit_lost(txn, unindexed, indexing=ctx.indexing, index_ids=change.became_unindexed)
+    )
     report = dataclasses.replace(nothing_done(), unindexed=len(unindexed), audit=audit, delta=delta)
     _log(
         "unsearch",
@@ -692,15 +735,7 @@ def history_unsearchable_handler(build: Callable[[JobContext], CommitContext]) -
     def handler(ctx: JobContext) -> JobOutcome:
         until = ctx.job.created_at
         with ctx.store.read() as txn:
-            units = [
-                str(row[0])
-                for row in txn.query(
-                    "SELECT DISTINCT source_id FROM source_versions"
-                    " WHERE status = 'superseded' AND searchable = 1 AND superseded_at <= ?"
-                    " ORDER BY source_id",
-                    (until,),
-                )
-            ]
+            units = DocumentRepo(txn).sources_with_searchable_superseded(until=until)
         commit = build(ctx)
         done = skipped = 0
         unindexed: list[int] = []
@@ -852,13 +887,23 @@ def regenerate_artifact(
     artifact `replaces` names is tombstoned. An input that is no longer live keeps it from
     becoming `valid` (DAT-160, `_put_artifact`). Index changes go through `index_changes`, whose
     delta is returned; the epoch is raised with `artifact` (inside a commit the commit's reason
-    stands, STO-151)."""
+    stands, STO-151). The caller enqueues the jobs `delta.jobs` names after the commit, `embed`
+    with `delta.wanting_vector` and `delta.reembed`; a crash between the commit and that enqueue
+    loses the re-embed list (spec 04 open point 13, settled in M1 P2)."""
     artifact_id, added, removed, wrote = _put_artifact(
         txn, ctx, artifact, links, item_key=item_key, replaces=replaces
     )
+    # A `context_prefix` that became or left `valid` changes its support chunk's index text:
+    # this is the holder's own transaction, so the chunk's row follows here (TIR-125 (a),
+    # STO-093; review R9-F2). A prefix accepted from a host-delegated work item (M4) must not
+    # come through here: its accepting transaction leaves the row to the follow-on step (b).
+    chunks = ChunkRepo(txn)
+    prefixed = _prefix_support_chunks(txn, [*added, *removed])
+    stored = chunks.chunk_seqs(prefixed)
+    changed = [_added_chunk(chunks, chunk_id) for chunk_id in prefixed if chunk_id in stored]
     delta = EMPTY_DELTA
-    if added or removed:
-        delta = index_changes(txn, ctx.indexing, [], [], added, removed)
+    if added or removed or changed:
+        delta = index_changes(txn, ctx.indexing, [], [], added, removed, changed=changed)
     if wrote:
         ctx.store.bump_epoch(txn, "artifact")
     found = ArtifactRepo(txn).get(artifact_id)

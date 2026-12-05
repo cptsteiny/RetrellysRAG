@@ -83,6 +83,7 @@ TRIGRAM_SEARCH_SQL = (
 
 _LIVE = ("chunk_fts", "chunk_trgm")
 _NEW = ("chunk_fts_new", "chunk_trgm_new")
+_ID_BATCH = 500  # ids per IN list, below SQLite's variable limit
 
 # Identifiers and their camelCase boundaries (STO-092). ASCII classes only, so a non-ASCII
 # letter ends a match.
@@ -415,6 +416,19 @@ class SqliteKeywordIndex:
 
     def count(self, txn: ReadTxn) -> int:
         return int(txn.query("SELECT count(*) FROM chunk_fts")[0][0])
+
+    def has_rows(self, txn: ReadTxn, index_ids: Iterable[int]) -> set[int]:
+        """The ids among `index_ids` that hold a row in the live table `chunk_fts` (the DAT-170
+        audit asks this instead of reading the table, review R9-F7). Existence is read from the
+        contentless table itself, as `_delete` does."""
+        ids = sorted({int(i) for i in index_ids})
+        found: set[int] = set()
+        for start in range(0, len(ids), _ID_BATCH):
+            batch = ids[start : start + _ID_BATCH]
+            marks = ", ".join("?" * len(batch))
+            rows = txn.query(f"SELECT rowid FROM chunk_fts WHERE rowid IN ({marks})", batch)
+            found.update(int(r[0]) for r in rows)
+        return found
 
     def available(self, txn: ReadTxn) -> bool:
         """False while the `corpus_meta` row `keyword_rebuild_pending` exists (STO-255)."""

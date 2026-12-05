@@ -405,13 +405,14 @@ VECTOR_INDEX_M1_METHODS = frozenset(
         "delete_space",
         "tombstone_stale",
         "sweep_leftovers",
+        "live_ids",  # FB-13a: the DAT-170 audit asks the index (review R9-F7)
     }
 )
 VECTOR_INDEX_M3_METHODS = frozenset(
     {"build_beside", "activate_space", "reopen_space", "abort_build"}
 )
 KEYWORD_INDEX_METHODS = frozenset(
-    {"add", "remove", "search", "trigram_search", "count", "available"}
+    {"add", "remove", "search", "trigram_search", "count", "available", "has_rows"}
 )
 
 

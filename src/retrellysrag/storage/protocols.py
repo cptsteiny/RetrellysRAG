@@ -494,6 +494,11 @@ class KeywordIndex(Protocol):
 
     def count(self, txn: ReadTxn) -> int: ...
 
+    def has_rows(self, txn: ReadTxn, index_ids: Iterable[int]) -> set[int]:
+        """The ids among `index_ids` that hold a row in the live tables (the DAT-170 audit,
+        MST-040; review R9-F7)."""
+        ...
+
     def available(self, txn: ReadTxn) -> bool:
         """False while a migration's keyword rebuild is pending (STO-255)."""
         ...
@@ -553,6 +558,11 @@ class VectorIndex(Protocol):
         ...
 
     def orphan(self, txn: WriteTxn, index_ids: Iterable[int]) -> int: ...
+
+    def live_ids(self, txn: ReadTxn, index_ids: Iterable[int]) -> set[int]:
+        """The ids among `index_ids` with a non-orphan row in any space (the DAT-170 audit,
+        MST-040; review R9-F7). Orphans are no index entry (STO-103)."""
+        ...
 
     def wanting(self, txn: ReadTxn, fingerprint: str, *, limit: int) -> list[int]: ...
 

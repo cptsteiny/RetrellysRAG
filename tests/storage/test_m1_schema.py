@@ -604,6 +604,89 @@ def test_m1_triggers_refuse_writes__STO_252(data_home: Path) -> None:
         conn.close()
 
 
+def test_m1_triggers_refuse_replace__DAT_146__DAT_038(data_home: Path) -> None:
+    """R1-F4: SQLite's replace conflict clause deletes and inserts without firing an UPDATE or
+    (with `recursive_triggers` off) a DELETE trigger, so `INSERT OR REPLACE`, `REPLACE INTO` or
+    an upsert would change an artifact's fixed fields or drop a kept origin record unseen. The
+    M1 script refuses an insert over an existing artifact (by `artifact_id` or `artifact_seq`)
+    and over an origin record its trigger keeps; every refusal leaves the rows as they were."""
+    conn = open_db("corpus", data_home)
+    try:
+        assert conn.execute("PRAGMA recursive_triggers").fetchone() == (0,)
+        sid, svid = add_source(conn)
+        insert(
+            conn,
+            "ledger_events",
+            event_id="ev_1",
+            at=NOW,
+            source_id=sid,
+            source_version_id=svid,
+            kind="added",
+        )
+        origin = {
+            "origin_id": "or_kept",
+            "source_id": sid,
+            "source_version_id": svid,
+            "acquired_at": NOW,
+            "acquired_on_host": "h",
+        }
+        free = {**origin, "origin_id": "or_free", "source_version_id": "sv_without_ledger"}
+        insert(conn, "origin_records", **origin)
+        insert(conn, "origin_records", **free)
+        artifact = {
+            "artifact_id": "ar_1",
+            "artifact_seq": 1,
+            "kind": "table_summary",
+            "text_sha256": sha("t"),
+            "generator_kind": "llm",
+            "parameters_json": "{}",
+            "code_version": "0.1",
+            "generator_fingerprint": sha("g"),
+            "input_fingerprint": sha("i"),
+            "status": "valid",
+            "generated_at": NOW,
+        }
+        insert(conn, "derived_artifacts", **artifact)
+        artifacts = conn.execute("SELECT * FROM derived_artifacts").fetchall()
+        origins = conn.execute("SELECT * FROM origin_records ORDER BY origin_id").fetchall()
+
+        def statement(verb: str, table: str, row: dict[str, object], tail: str = "") -> str:
+            names = ", ".join(row)
+            marks = ", ".join(f":{k}" for k in row)
+            return f"{verb} {table} ({names}) VALUES ({marks}){tail}"
+
+        same_id = {**artifact, "artifact_seq": 99, "kind": "entity", "input_fingerprint": sha("j")}
+        same_seq = {**artifact, "artifact_id": "ar_2", "input_fingerprint": sha("j")}
+        upsert = " ON CONFLICT (artifact_id) DO UPDATE SET status = excluded.status"
+        for sql, row in (
+            (statement("INSERT OR REPLACE INTO", "derived_artifacts", same_id), same_id),
+            (statement("REPLACE INTO", "derived_artifacts", same_id), same_id),
+            (statement("INSERT OR REPLACE INTO", "derived_artifacts", same_seq), same_seq),
+            (statement("INSERT INTO", "derived_artifacts", same_id, upsert), same_id),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="never replaced"):
+                conn.execute(sql, row)
+        assert conn.execute("SELECT * FROM derived_artifacts").fetchall() == artifacts
+
+        replaced = {**origin, "acquired_on_host": "other"}
+        for verb in ("INSERT OR REPLACE INTO", "REPLACE INTO"):
+            with pytest.raises(sqlite3.IntegrityError, match="origin_records are kept"):
+                conn.execute(statement(verb, "origin_records", replaced), replaced)
+        assert conn.execute("SELECT * FROM origin_records ORDER BY origin_id").fetchall() == origins
+
+        # Not over a kept row: a new artifact and a new origin record are inserted as before,
+        # and a version with no ledger entry has no such protection (the keep trigger's scope).
+        insert(conn, "derived_artifacts", **{**artifact, "artifact_id": "ar_3", "artifact_seq": 3})
+        insert(conn, "origin_records", **{**origin, "origin_id": "or_new"})
+        moved = {**free, "acquired_on_host": "x"}
+        conn.execute(statement("INSERT OR REPLACE INTO", "origin_records", moved), moved)
+        assert conn.execute(
+            "SELECT acquired_on_host FROM origin_records WHERE origin_id = 'or_free'"
+        ).fetchall() == [("x",)]
+    finally:
+        conn.close()
+
+
 # --- the registry script ------------------------------------------------------------------
 
 REGISTRY_COLUMNS: dict[str, dict[str, tuple[int, int]]] = {

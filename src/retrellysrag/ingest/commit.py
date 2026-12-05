@@ -67,7 +67,13 @@ class PropagationReport:
     the event carrying the counts (`superseded`, else `added`; `removed`; `expired`;
     `reprocessed`), `None` when no event was written (an unchanged sync, the history job, an
     expiry pass that only lists earlier versions). `releasable_versions`: versions whose stored
-    original `release_originals` releases after the commit (DAT-077, SR-7)."""
+    original `release_originals` releases after the commit (DAT-077, SR-7).
+
+    `delta`: the one `index_changes` result. The caller enqueues the jobs `delta.jobs` names
+    after the commit (ING-251), `embed` with `delta.wanting_vector` and the re-embed list
+    `delta.reembed` (TIR-063). A crash between the commit and that enqueue loses the list: the
+    changed chunks keep their new keyword rows and their old vectors, and nothing lists them
+    again (spec 04 open point 13; M1 P2 settles it, ING-002's resume being one candidate)."""
 
     lost: tuple[str, ...]
     unindexed: int
@@ -179,7 +185,7 @@ def commit_version(txn: WriteTxn, ctx: CommitContext, doc: DocumentCommit) -> Pr
             replaced_by=None,
         )
     )
-    after = steps.write_document_rows(txn, doc)
+    rows = steps.write_document_rows(txn, doc)
     docs.add_date_candidates(doc.date_candidates)
     if doc.origin is not None:
         docs.add_origin(doc.origin)
@@ -225,9 +231,10 @@ def commit_version(txn: WriteTxn, ctx: CommitContext, doc: DocumentCommit) -> Pr
         source_id=sid,
         versions=(vid,) if old_id is None else (old_id, vid),
         before=before,
-        refresh=after,
+        refresh=rows.seqs,
         artifacts_added=artifacts_added,
         write_events=events,
         at=ctx.now,
         started=started,
+        header_changed=rows.header_changed,
     )

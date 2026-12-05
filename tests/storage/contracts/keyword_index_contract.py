@@ -216,3 +216,23 @@ class KeywordIndexContract:
         assert self._search(reader, keyword_index, "alpha", notices=notices) == []
         assert [n.code for n in notices] == ["STO_KEYWORD_REBUILDING"]
         assert self._search(reader, keyword_index, "alpha") == []  # no list given: still no rows
+
+    def test_contract_has_rows__STO_093(  # type: ignore[no-untyped-def]
+        self, keyword_index, writer, reader, seed
+    ) -> None:
+        """`has_rows` names the ids among those given that hold a row, chunks and artifacts
+        alike, so a caller checks rows without reading the backend's tables (DAT-170, MST-040;
+        review R9-F7)."""
+        a = seed("alpha", source_id="src_a", searchable=True)
+        b = seed("beta", source_id="src_a", searchable=True)
+        artifact = ARTIFACT_BASE + 3
+        self._add(writer, keyword_index, [(a, _fields("alpha")), (artifact, _fields("summary"))])
+        with reader() as txn:
+            assert keyword_index.has_rows(txn, [a, b, artifact, ARTIFACT_BASE + 4]) == {
+                a,
+                artifact,
+            }
+            assert keyword_index.has_rows(txn, []) == set()
+        with writer() as txn:
+            keyword_index.remove(txn, [a])
+            assert keyword_index.has_rows(txn, [a, artifact]) == {artifact}  # in a write too

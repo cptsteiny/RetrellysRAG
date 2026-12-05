@@ -84,12 +84,18 @@ class IndexingContext:
 
 @dataclass(frozen=True)
 class IndexDelta:
-    """What one call changed: the index ids wanting a vector (id order), counts, and the job
-    names to enqueue after commit (TIR-026)."""
+    """What one call changed: the index ids wanting a vector (id order), counts, the job names
+    to enqueue after commit (TIR-026), and `reembed`, the indexed chunks whose index text
+    changed in the call (id order), listed only while `index.dense` is on (TIR-063).
+
+    The re-embed list lives in the `embed` job's parameters once the caller enqueues the job
+    after the commit (TIR-063, STO-093): a crash between the commit and that enqueue loses it,
+    and nothing lists those chunks again (spec 04 open point 13, settled in M1 P2)."""
 
     wanting_vector: tuple[int, ...]
     counts: Mapping[str, int]
     jobs: tuple[str, ...]
+    reembed: tuple[int, ...] = ()
 
 
 def build_index_text(
@@ -139,13 +145,21 @@ def index_changes(
     removed: Sequence[str],
     artifacts_added: Sequence[str],
     artifacts_removed: Sequence[str],
+    changed: Sequence[AddedChunk] = (),
 ) -> IndexDelta:
     """Index added chunks and artifacts and unindex removed ones inside `txn` (TIR-025).
 
     Keyword rows are written only while `ctx.lexical` is on (STO-093); removes always run, so no
     row outlives its entry. Removed ids' vectors are orphaned in every space (STO-103). Artifact
     kinds outside `INDEXABLE_ARTIFACT_KINDS` are skipped and counted nowhere. An unknown chunk
-    or artifact id is a `LookupError`, raised before any write."""
+    or artifact id is a `LookupError`, raised before any write.
+
+    `changed` holds chunks that stay indexed while their index text changes: a new
+    `index_header` (spec 04 section 2.4) or a context prefix that became or left `valid`
+    (TIR-125). For each one that is indexed, and is neither added nor removed in this call, the
+    keyword row is replaced from the new index text through `KeywordIndex.remove` then `add`, so
+    a running rebuild's dual writes follow (STO-283), and with `ctx.dense` on the chunk is
+    listed in `IndexDelta.reembed`; its vector is not orphaned (TIR-063, STO-109)."""
     chunk_repo = ChunkRepo(txn)
     artifact_repo = ArtifactRepo(txn)
 
@@ -157,6 +171,7 @@ def index_changes(
         raise LookupError(f"no such chunk: {unknown[0]}")
     added_artifacts = _indexable(artifact_repo, artifacts_added)
     removed_artifacts = _indexable(artifact_repo, artifacts_removed)
+    changed_chunks = _changed(chunk_repo, changed, {i.chunk_id for i in added}, set(removed))
 
     # 2. Added chunks: heading path, index header, valid context prefix, text (TIR-027).
     keyword_added = 0
@@ -188,7 +203,18 @@ def index_changes(
         ctx.keyword.remove(txn, removed_ids)
         orphaned = ctx.vectors.orphan(txn, removed_ids)
 
-    # 5 and 6: the dual writes are inside the index (STO-283); no graph rows exist in M1.
+    # 5. Changed chunks: the row rebuilt from the new index text, remove then add (TIR-025).
+    keyword_replaced = 0
+    if ctx.lexical:
+        for item, chunk in changed_chunks:
+            prefix = artifact_repo.valid_context_prefix(chunk.chunk_id)
+            fields = keyword_fields(chunk.heading_path, item.index_header, prefix, chunk.text)
+            ctx.keyword.remove(txn, [_seq(chunk)])
+            ctx.keyword.add(txn, _seq(chunk), fields)
+            keyword_replaced += 1
+    reembed = sorted(_seq(c) for _, c in changed_chunks) if ctx.dense else []
+
+    # 6. The dual writes are inside the index (STO-283); no graph rows exist in M1.
 
     # 7. Ids wanting a vector for the assigned fingerprint (TIR-026); every added id before an
     # embedder is assigned (RDM-110).
@@ -203,7 +229,7 @@ def index_changes(
 
     # 8. Jobs: `embed` when a vector is wanted, then each eager switch's job (ING-251).
     jobs: list[str] = []
-    if ctx.dense and wanting:
+    if ctx.dense and (wanting or reembed):
         jobs.append("embed")
     if added:
         jobs.extend(job for switch, job in EAGER_JOBS.items() if switch in ctx.eager)
@@ -215,9 +241,14 @@ def index_changes(
         "artifacts_indexed": len(added_artifacts),
         "artifacts_removed": len(removed_artifacts),
         "wanting_vector": len(wanting),
+        "keyword_replaced": keyword_replaced,
+        "reembed": len(reembed),
     }
     return IndexDelta(
-        wanting_vector=tuple(wanting), counts=MappingProxyType(counts), jobs=tuple(jobs)
+        wanting_vector=tuple(wanting),
+        counts=MappingProxyType(counts),
+        jobs=tuple(jobs),
+        reembed=tuple(reembed),
     )
 
 
@@ -226,6 +257,21 @@ def _chunk(repo: ChunkRepo, chunk_id: str) -> Chunk:
     if chunk is None:
         raise LookupError(f"no such chunk: {chunk_id}")
     return chunk
+
+
+def _changed(
+    repo: ChunkRepo, changed: Sequence[AddedChunk], added: set[str], removed: set[str]
+) -> list[tuple[AddedChunk, Chunk]]:
+    """The `changed` items to apply, once each (the last item of an id wins): indexed, and
+    neither added (the add writes the whole row) nor removed in the call. `LookupError` for an
+    unknown id."""
+    latest = {item.chunk_id: item for item in changed}
+    found: list[tuple[AddedChunk, Chunk]] = []
+    for chunk_id, item in latest.items():
+        chunk = _chunk(repo, chunk_id)
+        if chunk.indexed and chunk_id not in added and chunk_id not in removed:
+            found.append((item, chunk))
+    return found
 
 
 def _seq(chunk: Chunk) -> int:

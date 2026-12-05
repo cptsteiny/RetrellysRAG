@@ -85,6 +85,8 @@ COUNT_KEYS = {
     "artifacts_indexed",
     "artifacts_removed",
     "wanting_vector",
+    "keyword_replaced",  # FB-13a: rows replaced for `changed` (TIR-025)
+    "reembed",  # FB-13a: ids listed in `reembed` (TIR-063)
 }
 TRANSACTION_WORDS = ("BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "END")
 _serial = itertools.count(1)
@@ -587,6 +589,8 @@ def test_lexical_off_removes_but_adds_nothing__TIR_025(env: Env) -> None:
         "artifacts_indexed": 1,
         "artifacts_removed": 1,
         "wanting_vector": 0,
+        "keyword_replaced": 0,
+        "reembed": 0,
     }
     assert table_id not in {c[1] for c in keyword.calls if c[0] == "add"}
 
@@ -903,3 +907,152 @@ def test_sqlite_error_from_an_index_propagates__TIR_025(env: Env) -> None:
         doc = seed_doc(txn, [Piece("phi")])
     with pytest.raises(sqlite3.OperationalError), write(env.store) as txn:
         index_changes(txn, fake_ctx(FailingKeyword(), RecordingVectors()), added(doc), [], [], [])
+
+
+# --- FB-13a: `changed` (TIR-025, TIR-026, TIR-063, STO-093, STO-283; review R9-F1) ----------------
+
+
+def test_changed_chunk_row_replaced_and_listed_for_reembed__TIR_025__TIR_063(env: Env) -> None:
+    """A kept chunk whose index header changed: its keyword row is rebuilt from the new index
+    text in the caller's transaction, and with dense on it is listed in `reembed` and `embed` is
+    named, its vector not orphaned (the old vector serves until the job replaces it, STO-109)."""
+    make_space(env)
+    with write(env.store) as txn:
+        doc = seed_doc(txn, [Piece("omega body", header="oldheaderword"), Piece("other body")])
+        first = [AddedChunk(doc.chunk_ids[0], "oldheaderword"), AddedChunk(doc.chunk_ids[1], None)]
+        index_changes(txn, env.ctx(), first, [], [], [])
+    add_vectors(env, doc.seqs)
+    vectors_before = embedding_rows(env.store)
+    kept = doc.chunk_ids[0]
+
+    with write(env.store) as txn:
+        assert ChunkRepo(txn).set_index_header(kept, "newheaderword")
+        delta = index_changes(
+            txn, env.ctx(), [], [], [], [], changed=[AddedChunk(kept, "newheaderword")]
+        )
+        hits = env.keyword.search(txn, "newheaderword", weights=WEIGHTS, limit=5)
+        assert [i for i, _ in hits] == [doc.seqs[0]]  # in the transaction already
+    assert search(env, "newheaderword") == [doc.seqs[0]]
+    assert search(env, "oldheaderword") == []
+    assert search(env, "omega") == [doc.seqs[0]]  # the rest of the row is kept
+    assert matches(env.store, "header : newheaderword") == {doc.seqs[0]}
+    assert delta.reembed == (doc.seqs[0],)
+    assert delta.wanting_vector == ()
+    assert delta.jobs == ("embed",)  # named for the re-embed list alone (TIR-026)
+    assert delta.counts["keyword_replaced"] == 1 and delta.counts["reembed"] == 1
+    assert delta.counts["keyword_added"] == 0 and delta.counts["keyword_removed"] == 0
+    assert embedding_rows(env.store) == vectors_before  # not orphaned, not replaced
+
+    # Dense off: the row is replaced, nothing listed, nothing named.
+    with write(env.store) as txn:
+        ChunkRepo(txn).set_index_header(kept, "thirdheaderword")
+        delta = index_changes(
+            txn, env.ctx(dense=False), [], [], [], [], changed=[AddedChunk(kept, "thirdheaderword")]
+        )
+    assert (delta.reembed, delta.jobs) == ((), ())
+    assert search(env, "thirdheaderword") == [doc.seqs[0]]
+    assert search(env, "newheaderword") == []
+
+
+def test_changed_goes_through_remove_then_add__TIR_025(env: Env) -> None:
+    """`changed` replaces a row through `KeywordIndex.remove` then `add`; a chunk that is not
+    indexed, or that is also added or removed in the call, is not replaced or listed again; an
+    unknown id is a `LookupError` before any write; eager switches name nothing for it."""
+    keyword, vectors = RecordingKeyword(), RecordingVectors()
+    with write(env.store) as txn:
+        doc = seed_doc(txn, [Piece("rho", header="h1"), Piece("sigma"), Piece("tau")])
+        txn.execute("UPDATE chunks SET indexed = 0 WHERE chunk_seq = ?", (doc.seqs[2],))
+        every = frozenset(EAGER_JOBS)
+        delta = index_changes(
+            txn,
+            fake_ctx(keyword, vectors, eager=every),
+            [],
+            [],
+            [],
+            [],
+            changed=[
+                AddedChunk(doc.chunk_ids[0], "h2"),
+                AddedChunk(doc.chunk_ids[0], "h2"),  # named twice: replaced once
+                AddedChunk(doc.chunk_ids[2], "h3"),  # not indexed: skipped
+            ],
+        )
+        fields = keyword_fields((), "h2", None, "rho")
+        assert keyword.calls == [
+            ("remove", [doc.seqs[0]], "live"),
+            ("add", doc.seqs[0], fields, "live"),
+        ]
+        assert delta.reembed == (doc.seqs[0],)
+        assert delta.jobs == ("embed",)  # no eager job: nothing was added
+        assert not any(c[0] == "orphan" and c[1] for c in vectors.calls)
+
+        # Also added or removed in the same call: the add or the remove stands alone.
+        keyword.calls.clear()
+        delta = index_changes(
+            txn,
+            fake_ctx(keyword, vectors),
+            [AddedChunk(doc.chunk_ids[1], None)],
+            [doc.chunk_ids[0]],
+            [],
+            [],
+            changed=[AddedChunk(doc.chunk_ids[0], "h2"), AddedChunk(doc.chunk_ids[1], None)],
+        )
+        assert [c[0] for c in keyword.calls] == ["add", "remove"]
+        assert delta.reembed == ()
+
+        # Lexical off: no keyword write, still listed with dense on.
+        keyword.calls.clear()
+        delta = index_changes(
+            txn,
+            fake_ctx(keyword, vectors, lexical=False),
+            [],
+            [],
+            [],
+            [],
+            changed=[AddedChunk(doc.chunk_ids[0], "h4")],
+        )
+        assert keyword.calls == []
+        assert delta.reembed == (doc.seqs[0],) and delta.jobs == ("embed",)
+
+        keyword.calls.clear()
+        with pytest.raises(LookupError):
+            index_changes(
+                txn,
+                fake_ctx(keyword, vectors),
+                [AddedChunk(doc.chunk_ids[1], None)],
+                [],
+                [],
+                [],
+                changed=[AddedChunk("ch_unknown", None)],
+            )
+        assert keyword.calls == []
+
+
+def test_changed_follows_a_running_keyword_rebuild__STO_283(env: Env) -> None:
+    """The replacement goes through `remove` and `add`, so a rebuild's new tables follow it for
+    an id the rebuild has covered, and are left alone for one it has not reached."""
+    with write(env.store) as txn:
+        doc = seed_doc(txn, [Piece(f"word{n} chunk", header="oldhdr") for n in range(1, 13)])
+        index_changes(
+            txn, env.ctx(dense=False), [AddedChunk(c, "oldhdr") for c in doc.chunk_ids], [], [], []
+        )
+    by_seq = dict(zip(doc.seqs, doc.chunk_ids, strict=True))
+    plant_rebuild_row(env.store)  # covered up to 4, bound 10
+    with write(env.store, None) as txn:  # chunk 3's row as a unit would have written it
+        env.keyword.add(txn, 3, KeywordFields("", "oldhdr", "", "word3 chunk"), table="rebuild")
+    with write(env.store) as txn:
+        repo = ChunkRepo(txn)
+        for seq in (3, 7):
+            repo.set_index_header(by_seq[seq], "newhdr")
+        index_changes(
+            txn,
+            env.ctx(dense=False),
+            [],
+            [],
+            [],
+            [],
+            changed=[AddedChunk(by_seq[3], "newhdr"), AddedChunk(by_seq[7], "newhdr")],
+        )
+    assert matches(env.store, "header : newhdr") == {3, 7}
+    assert matches(env.store, "header : newhdr", "chunk_fts_new") == {3}
+    assert matches(env.store, "header : oldhdr", "chunk_fts_new") == set()
+    assert rowids(env.store, "chunk_fts_new") == {3}  # 7 is left to the rebuild's units

@@ -311,6 +311,24 @@ class VectorIndexContract(VectorIndexSearchContract):
             stored = vector_index.find_vector(txn, FP, text_hash("ta"))
         assert stored is not None and stored.orphaned and stored.index_id == a
 
+    def test_contract_live_ids__STO_103(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        """`live_ids` names the ids among those given that hold a non-orphan row in any space,
+        so the DAT-170 audit asks the index instead of its tables (MST-040; review R9-F7)."""
+        with reader() as txn:
+            assert vector_index.live_ids(txn, [1, 2]) == set()  # no space yet
+        self._space(writer, vector_index)
+        a, b, c = seed(3)
+        self._add(writer, vector_index, [row(a, [1.0, 0, 0, 0]), row(b, [0, 1.0, 0, 0])])
+        with writer() as txn:
+            vector_index.orphan(txn, [b])
+        with reader() as txn:
+            assert vector_index.live_ids(txn, [a, b, c]) == {a}
+            assert vector_index.live_ids(txn, []) == set()
+        with writer() as txn:
+            assert vector_index.live_ids(txn, [a, b]) == {a}  # in a write too
+
     def test_contract_find_copy__STO_102(  # type: ignore[no-untyped-def]
         self, vector_index, writer, reader, seed, db_dtype
     ) -> None:
