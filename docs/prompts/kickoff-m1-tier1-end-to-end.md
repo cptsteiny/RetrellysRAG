@@ -269,7 +269,7 @@ rule; it is done apart from Task 1's re-review.
 | 20 Document commit and propagation | 5 | committed 1de0d8e; R9 running |
 | 23 Epoch noticing and relocation | 5 | committed (see git log: "task 23"); R10 with 21, 24 |
 | 24 Disk usage and counts | 5 | committed 1244562; R10 with 21, 23 |
-| 21 Rebuilds, orphan collection, lease-start checks | 6 | committed 9979eb0 (its worker.py changes landed as a patch after FB-10); R10 running |
+| 21 Rebuilds, orphan collection, lease-start checks | 6 | committed 9979eb0 (its worker.py changes landed as a patch after FB-10); R10 closed 055fffe |
 | 25 Phase completion | 7 | not started |
 
 ### Reviews
@@ -289,7 +289,7 @@ rule; it is done apart from Task 1's re-review.
 | R7 Guard and query log (10, 11) | Opus high | closed 2026-12-04 (FB-10 8ea5506, b735214, 8819d22, fourth follow-up); owner question at end of P1: R7-F2 with RF10c-F1 (round-robin claim, schema change); RF10c-N3 to the spec clarification |
 | R8 Vector files (18) | Opus high | closed 2026-12-04 (FB-11 6612171; RF11-N2 fixed with the macOS CI fix; RF11-N1, N3 deferred to end of P1) |
 | R9 Indexing and propagation (19, 20) | Opus high | closed 2026-12-04 (FB-12 ed49a75; RF12-N1 to N3 to FB-13) |
-| R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | FB-14 committed 61aab92 (F1, N1 to N4, N6; N5 in the spec clarification); re-review running, also judging a one-off 3.13 failure of `test_checks_wait_for_the_os_lock__STO_115__STO_116` under load |
+| R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | FB-14 committed 61aab92 (F1, N1 to N4, N6; N5 in the spec clarification); re-review done, **closed** 055fffe. RF14-N1 (`previous_path` repair only under the failing generation) to P5 with OPS-161/162; the `test_checks_wait_for_the_os_lock` failure was a test race (B wrote before its corpus fence was raised), test fixed |
 | R11 Originals purge and release (22), before 20 and 21 | Opus high | not started |
 
 ### Deferred findings
@@ -302,6 +302,8 @@ rule; it is done apart from Task 1's re-review.
 | R1-F6: a registry in a read-only directory fails at start with a raw error (M0 behaviour; choice 4's directory clause) | Deferred to the end of P1 |
 | R1-F4 (part): harden `derived_artifacts_fixed` and `origin_records_keep` against `INSERT OR REPLACE` | Deferred to the end of P1 (Tasks 13 and 15 told to avoid REPLACE) |
 | R1-F7, R2-F5: spec 02 section 18 (no `KeywordIndex.rebuild`, `compact` is `rebuild(compact=True)`) and STO-164 (open-failure requeue) wording | End-of-P1 spec clarification |
+| FB-13a: spec 02 section 18 should list `KeywordIndex.has_rows` and `VectorIndex.live_ids` | Next spec 02 pass (wording) |
+| FB-13a found: `valid_context_prefix` took the newest prefix; TIR-027 says earliest `generated_at`, then lowest `artifact_id` | Fixed directly by the coordinator (test first) |
 | R1-F8: batch and size keys accept 0 | Tasks 18 and 21 clamp to at least 1 (tell them at dispatch) |
 | R2-F2: the query-log open's budget 0 on the query path | Task 11 (tell it at dispatch); FB-1 adds the parameter |
 | FB-1 (R1-F1, R1-F2, R2-F1 to R2-F4) | Fixed, 5771dfb; re-review: 1 must-fix (FB1-F1: `readonly_shm=1` can make a concurrent writer's `-shm` read-only), 2 notes; fix batch FB-5 drops `readonly_shm`. Spec 02 section 14 clarification (end of phase): a report-only read may create or change `-shm`, never the database or `-wal` |
@@ -355,8 +357,8 @@ rule; it is done apart from Task 1's re-review.
 | STO_DB_READONLY fix (2026-12-04): coordinator accepts `read_txn` leaving READONLY raw (a write in a read transaction is a caller bug, STO-051), chmod healing of read-only `-wal`/`-shm` in `connect`, and the message wording | Done with the fix (m1-p1-sto-db-readonly.md) |
 | STO_DB_READONLY: callers passing no path (`originals`, `maintenance`, `copy`, `migrate`) name "a database file"; `migrate._script_error` maps read-only to `STO_MIGRATION_FAILED` | FB-13: pass the path; map read-only in migrate to `STO_DB_READONLY` |
 | End-of-P1 spec clarification | Committed e4ed4db with the STO_DB_READONLY fix (reviewed twice) |
-| FB-13 (end-of-P1 fix batch), split | FB-13a running (R9-F1/F2/F7, RF12-N1 to N3, DAT-104 test, open point 13 comments, R1-F4, R1-F5); FB-13b running (FB-8 + FB9-F1, CFG-251 order, RF11-N1, R1-F6, STO_DB_READONLY paths, CI flakes STO-163 and STO-193) |
-| FB-14 notes | P5: a retried relocation passes `previous_path`; P6: the server follows a relocation like the worker; STO-282 could say orphan collection creates and removes `tmp/purge-*` files (wording, next spec pass) |
+| FB-13 (end-of-P1 fix batch), split | FB-13a committed 2494c8b, re-review running (R9-F1/F2/F7, RF12-N1 to N3, DAT-104 test, open point 13 comments, R1-F4, R1-F5); FB-13b running (FB-8 + FB9-F1, CFG-251 order, RF11-N1, R1-F6, STO_DB_READONLY paths, CI flakes STO-163 and STO-193) |
+| FB-14 notes | P5: a retried relocation passes `previous_path`, and works after a release and re-take (RF14-N1); P6: the server follows a relocation like the worker; STO-282 could say orphan collection creates and removes `tmp/purge-*` files (wording, next spec pass) |
 | FB-12: the history-off job clears only versions superseded at or before its `created_at`; P6 enqueues it when history is turned off (every off switch enqueues a new job), same UTC clock; a commit reads `ctx.now` and `history_searchable` together | P6 planning |
 | CI 47142512846 red on Windows (3.12, 3.13): Task 18's never-run Windows branch of `test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113` (A's `.tmp` removed while A is alive) | R8 diagnoses; fix in the R8 fix batch |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
