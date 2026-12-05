@@ -152,9 +152,21 @@ class CorpusSettings:
         `TypeError`."""
         if not isinstance(txn, WriteTxn):
             raise TypeError("set needs the transaction of a write()")
-        view = self._layered(txn, effective, self.rows(txn))
+        rows = self.rows(txn)
+        view = self._layered(txn, effective, rows)
         canonical, normalized = check_corpus_write(
             key, value_json, registry=self._registry, effective=view
+        )
+        self._check_layer_after(
+            txn,
+            canonical,
+            effective,
+            now=view,
+            rows_after=[
+                *(r for r in rows if _canonical(r[0]) != canonical),
+                (canonical, normalized),
+            ],
+            written=True,
         )
         old = self._stored(txn, canonical)
         txn.execute(
@@ -198,9 +210,33 @@ class CorpusSettings:
     def _check_unset(self, txn: WriteTxn, canonical: str, effective: ConfigSnapshot | None) -> None:
         """Raise `CFG_VALUE_INVALID` when removing the row makes the load ignore another row."""
         rows = self.rows(txn)
-        now = self._layered(txn, effective, rows)
-        after = self._layered(txn, effective, [r for r in rows if _canonical(r[0]) != canonical])
-        newly = _ignored(after) - _ignored(now) - {canonical}
+        self._check_layer_after(
+            txn,
+            canonical,
+            effective,
+            now=self._layered(txn, effective, rows),
+            rows_after=[r for r in rows if _canonical(r[0]) != canonical],
+            written=False,
+        )
+
+    def _check_layer_after(
+        self,
+        txn: WriteTxn,
+        canonical: str,
+        effective: ConfigSnapshot | None,
+        *,
+        now: ConfigSnapshot,
+        rows_after: list[tuple[str, str]],
+        written: bool,
+    ) -> None:
+        """Raise `CFG_VALUE_INVALID` when the load of ``rows_after`` would ignore a row the
+        load now applies, or, for a write (``written``), the written row itself: a row that
+        the load already ignores can make a new value ignored too (review FB13b-F1)."""
+        after = self._layered(txn, effective, rows_after)
+        ignored_after = _ignored(after)
+        newly = ignored_after - _ignored(now) - {canonical}
+        if written and canonical in ignored_after:
+            newly.add(canonical)
         if not newly:
             return
         spec = self._registry.lookup(canonical)

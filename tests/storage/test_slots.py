@@ -284,9 +284,13 @@ def test_cpu_heavy_limit_across_corpora__STO_163(
                     last_held = time.monotonic()
             time.sleep(0.05)
         seen = time.monotonic()
-        # election_poll_s, plus a tick of the worker (election_poll_s / 4), plus a margin for its
-        # claim and this test's read on a slow 2-core runner.
-        assert seen - (last_held if free_at is None else free_at) <= 2.0 + 3.0
+        # election_poll_s plus a margin for the worker's claim and this test's read; counted
+        # from `free_at`, no release delay is in it, so a worker that tries a freed slot only
+        # every 2 * election_poll_s fails it (review FB13b-F3). When the worker takes the slot
+        # before this process sees it free, `available()` keeps seeing it held (by the new
+        # holder), so that branch only checks the job starts soon after: a weaker check, kept
+        # because counting from `stop()` would bring the Windows release delay back.
+        assert seen - (last_held if free_at is None else free_at) <= 2.0 + 1.0
     finally:
         for store in stores.values():
             store.close()

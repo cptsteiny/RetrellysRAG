@@ -765,6 +765,29 @@ def test_unset_allowed_while_rows_the_load_already_ignores_stay_ignored__CFG_103
     assert _rows(store) == []
 
 
+def test_set_refused_when_a_stored_ignored_row_would_make_it_ignored__CFG_103__CFG_120(
+    env,  # type: ignore[no-untyped-def]
+) -> None:
+    """FB13b-F1: with a broken pair stored (`high = 5`, `low = 30`, both ignored, so the
+    effective values are the defaults), `set low = 8` passes the check against the defaults,
+    but the next load would ignore it with `high = 5`. The write is refused and writes nothing;
+    a write that repairs the pair, or one to an unrelated key, is allowed."""
+    store, _, _ = env
+    _plant(store, "t6.pair.high", "5")
+    _plant(store, "t6.pair.low", "30")
+    before, epoch = _rows(store), store.epoch().epoch
+    for key, value in (("t6.pair.low", "8"), ("t6.pair.high", "6")):
+        with pytest.raises(RagError) as err:
+            _set_kw(store, key, value)
+        assert err.value.code == "CFG_VALUE_INVALID"
+        assert _rows(store) == before and store.epoch().epoch == epoch
+    _set_kw(store, "t6.plain", "4")
+    _set_kw(store, "t6.pair.low", "3")
+    plain = user_snapshot()
+    effective = _effective(store, plain)
+    assert (effective.get("t6.pair.low"), effective.get("t6.pair.high")) == (3, 5)
+
+
 # --- CFG-116, CFG-118, D-105: a held key of a type with no order (R3-F3) --------------------
 
 _POLICY = _spec(

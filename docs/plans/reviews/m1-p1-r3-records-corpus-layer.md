@@ -275,3 +275,73 @@ Mutations of the fixed code, run against the three unset tests: the check body r
 | FB7-R3-2 | Note. Applies when a key first registers `layer_values` (P3 keys); revisit then |
 | FB7-R3-3 | FB-8: remove the skip or give it a test |
 | FB7-R3-4 | Accepted: no broken pair results |
+
+## Re-review of FB-13b (commit 9bf1e07, 2026-12-05)
+
+Reviewer: `code-reviewer`. Scope: the whole of FB-13b (report `docs/plans/reports/m1-p1-fb-13b.md`): FB-8 (FB7-R3-1, FB7-R3-3), FB9-F1, the CFG-251 order, RF11-N1, R1-F6, the `STO_DB_READONLY` follow-up and the two CI flakes. Method: the diff read against STO-111, STO-113, STO-117, STO-163, STO-193, STO-253, STO-288, spec 02 section 14 (read path of an older corpus), CFG-013, CFG-103, CFG-120, CFG-251, CFG-354. Red runs repeated: the four changed test files copied into a scratch worktree at `9bf1e07~1`, the new tests run there: `11 failed, 5 passed`, the same split the report gives (the five that pass are two CFG-251 values that already passed, the already-ignored unset test, and the two FB9-F1 cases, which guard against a mutant). Mutant of the slot test in a second scratch worktree. Probes ran under `tests/_review_fb13b/` (deleted). Both worktrees removed. At HEAD, `tests/config/test_corpus_layer.py`, `tests/storage/test_vecfile.py`, `tests/storage/test_db_readonly.py`, the STO-193 race and the STO-163 test: `110 passed` (macOS, 3.13).
+
+| Finding | Verdict |
+|---|---|
+| FB7-R3-1 | Closed for `unset`: the layer is read from the stored rows in the write transaction (`BEGIN IMMEDIATE`, so no other writer between the read and the delete), whatever view is passed; a non-snapshot view is a `TypeError`. `set` still has a gap of the same kind (FB13b-F1) |
+| FB7-R3-2 | Closed as a side effect: `unset` compares two loads and never validates the layer below as a corpus write |
+| FB7-R3-3 | Closed: the skip is gone; the already-ignored test pins the "newly ignored" rule (the report's mutant) |
+| FB9-F1 | Closed: the test passes on the code and fails on the D3 mutant (report) |
+| CFG-251 order | Closed: the allowed-layers check is before the JSON parse, with the detail `validate` gives |
+| RF11-N1 | Closed. `_append` syncs (the STO-140 full sync) after the row and id writes and before the first write at 160; a raising sync leaves `_write_counters` unreached and the `OSError` handler returns `(0, False)`, so the delta serves (`_delta` reads from the unchanged `high_water`). No other counter write in the append path precedes the sync. The rebuild path writes its header into its own `.tmp` file, syncs, then renames (unchanged, sound). The test fails on the old code |
+| R1-F6, `STO_DB_READONLY` callers | Closed for the message; the migration change has a side effect on the read path (FB13b-F2) |
+| STO-193 flake | Closed, with teeth: `lapse_s = 60` is written through `write_user` before the children start (the fixture's own `lapse_s = 3` is set the same way, so the override wins). The overlap and generation checks are unchanged, and the report's 0.05 s-lapse mutant fails them. Lapse takeovers keep their own tests |
+| STO-163 flake | Release jitter handled, but the bound lost the test's teeth (FB13b-F3) |
+
+### FB13b-F1 `set` accepts a row that a stored, already-ignored row then makes ignored
+
+| Field | Content |
+|---|---|
+| Class | minor (latent until P6's writers call `set`; the same requirement as FB7-R3-1) |
+| Status | confirmed (probe) |
+| Requirement | CFG-120 ("Every writer validates a write before it applies it, so an invalid value is never written"); CFG-103 |
+| Where | `src/retrellysrag/storage/settings.py:155-158` (`set` validates the key's rules on the loaded view only) |
+| Scenario | Stored rows `t6.pair.high = 5`, `t6.pair.low = 30`: a broken pair, both ignored, so the effective values are the defaults 1 and 10. `set(t6.pair.low, 8)` is checked against the effective `high = 10` and accepted. The next load sees `low = 8`, `high = 5`, breaks the rule and ignores both: the row just written never applies, and each load logs `config key ignored` for it. The same holds for `set(t6.pair.high, 6)`. `unset` compares the load before and after; `set` does not |
+| Evidence | Probe: after the write, rows `[('t6.pair.high', '5'), ('t6.pair.low', '8')]`, and `with_corpus` lists both `t6.pair.low` and `t6.pair.high` as ignored (`invalid_value`) |
+| Suggested fix | After `check_corpus_write`, build the layer from the stored rows with the new row in place (`_layered`) and refuse with `CFG_VALUE_INVALID` when the written key, or any row the current load applies, is ignored by it, as `_check_unset` does. Add the probe as a test |
+
+### FB13b-F2 A read-only refusal in a migration script now escapes the read path as `STO_DB_READONLY`, not `STO_SCHEMA_TOO_NEW`
+
+| Field | Content |
+|---|---|
+| Class | must-fix (a regression of this batch; a stated code of spec 02 section 14 changes on the Windows path that rule was written for) |
+| Status | confirmed (probe, real SQLite) |
+| Requirement | Spec 02 section 14, `corpus.db` read path: "A file or directory that is not writable, or a read-only file system, gives `STO_SCHEMA_TOO_NEW` for every read of that corpus ... so does a migration that fails creating its backup copy or the database's journal for lack of permission while the source is unchanged (a read-only directory on Windows, which the writability test does not see)"; STO-253; STO-288 |
+| Where | `src/retrellysrag/storage/migrate.py:751` (`_script_error` now returns `STO_DB_READONLY`); `src/retrellysrag/storage/corpus.py:273` (`_read_only_cause` treats a `RagError` as a permission cause only when its code is `STO_MIGRATION_FAILED`) |
+| Scenario | An older corpus (version 1) whose `corpus.db` SQLite can open only read-only while `os.access` says it is writable: on Windows, a file or directory whose ACL denies writing (`os.access` there checks the read-only attribute only). The read open migrates; the backup copy succeeds; the script's first write fails with `SQLITE_READONLY`. Before FB-13b, `_script_error` gave `STO_MIGRATION_FAILED` chained to that error, `_read_only_cause` found it, and the read got `STO_SCHEMA_TOO_NEW` with one warning. Now `_script_error` gives `STO_DB_READONLY`, `_read_only_cause` returns `None` for any other code, and the read gets `STO_DB_READONLY` (logged at error) |
+| Evidence | Probe on POSIX simulating the ACL case: `corpus.os.access` patched to return `True`, `corpus.db` made read-only with `read_only_file`, `SqliteCorpusStore.open(record, "read", cfg)`. At HEAD: `STO_DB_READONLY: The write to corpus.db of corpus older was refused as read-only and rolled back.` At `9bf1e07~1`: `STO_SCHEMA_TOO_NEW`. The file and `user_version` are unchanged in both. A second probe that injects the read-only error into `_run_script` gives the same split. No existing test covers it: `test_older_corpus_read_refused_when_migration_impossible__STO_253` is caught by `os.access` before any script runs |
+| Suggested fix | In `_read_only_cause`, accept a `RagError` with code `STO_DB_READONLY` as a permission cause (the version check that follows still guards it). Add the probe as a test under `tests/storage/test_m1_schema.py` |
+
+### FB13b-F3 The STO-163 bound now passes a worker that breaks "starts within `election_poll_s`"
+
+| Field | Content |
+|---|---|
+| Class | must-fix (the test of a requirement passes with the requirement broken; test only, no code change) |
+| Status | confirmed (mutant) |
+| Requirement | STO-163 ("kills the running process and checks the other job starts within `election_poll_s`"); testing rule "a test must fail with its requirement broken" |
+| Where | `tests/storage/test_slots.py:289` (`<= 2.0 + 3.0`), `:274-284` (`last_held`) |
+| Scenario | Mutant: the worker's tick set to `2 * election_poll_s` (4 s), so a freed slot is tried only every 4 s, twice the spec's bound. The new test passed 3 of 3 runs (`1 passed in 8.8s` each). The old test (`9bf1e07~1`) failed 4 of 4 runs on the same mutant (`assert (987718.56 - 987714.45) <= (2.0 + 2.0)`, about 4.1 s). Counting from `free_at` removes the Windows release delay, so the extra second of margin is no longer needed for it; with it, the bound is 2.5 times the spec's 2 s. A second, smaller gap: when the worker takes the slot before this process first sees it free, every later `available()` call sees the slot held by the new holder and moves `last_held` forward, so the measured interval shrinks to one 50 ms poll whatever the delay between the worker's slot take and its `running` write |
+| Evidence | Mutant runs above, in a scratch worktree at HEAD (removed) |
+| Suggested fix | Tighten the bound counted from `free_at` to about `election_poll_s + 1.0` (the spec's 2 s plus a margin for the claim and the read; the expected delay is one 0.5 s tick), which the 4 s mutant fails; check it against a few POSIX runs before committing. The worker-first branch (the worker must win inside one 50 ms poll of the release) can stay as it is if its weakness is stated in the comment; counting it from `stop()` instead would bring back the Windows release delay |
+
+### Checked and found sound (FB-13b)
+
+- `set` and `unset` read rows and facts through the caller's `WriteTxn` (`BEGIN IMMEDIATE`): the check and the write see the same rows. A snapshot's own corpus layer is replaced (`with_corpus` starts from `_attach(None)`), so a stale view cannot pass a write.
+- `unset`'s rule (refuse only rows newly ignored) is sound for rules over user and corpus keys: the user layer is checked against the defaults at load (`userfile.py:146`), so a rule whose only corpus key is the one removed cannot be broken by the removal.
+- `log=False` is passed only by `CorpusSettings._layered`; the load paths (`engine/jobkinds.py:56`, `with_corpus` default) still log CFG-354's warnings. The fact-unreadable warning is still logged on a write's check (noise only).
+- The `STO_DB_READONLY` messages name a file name or `directory <name>`, never a path; `_corpus_id_of` falls back to `None` on any SQLite error after the rollback.
+- The vecfile test asserts the order spec 02 states (sync between the id write and the write at 160), the failure path for EIO and ENOSPC, exact search meanwhile, and that the lease-start checks then append. `_tombstone` writes no sync before its counters; spec 02 asks the sync of an append only.
+
+### Audit outcome (to be filled by the coordinator)
+
+| Finding | Outcome |
+|---|---|
+| FB13b-F1 | Fixed directly (coordinator, 2026-12-05): `set` compares the load with the new row against the load now, as `unset` does (`_check_layer_after`), and refuses `CFG_VALUE_INVALID` when the written row or a row applied now would be ignored. Test `test_set_refused_when_a_stored_ignored_row_would_make_it_ignored` (red first: DID NOT RAISE) |
+| FB13b-F2 | Fixed directly: `_read_only_cause` accepts `STO_DB_READONLY` as a permission cause. Test `test_older_corpus_read_script_refused_read_only_is_too_new__STO_253` (the reviewer's probe; red first: `STO_DB_READONLY` != `STO_SCHEMA_TOO_NEW`) |
+| FB13b-F3 | Fixed directly: bound from `free_at` tightened to `election_poll_s + 1.0`; the worker-first branch's weakness stated in the comment. The reviewer's mutant (tick `2 * election_poll_s`) fails 3 of 3; the test passes 5 of 5 on macOS. Windows unproven until CI resumes |
+
+**FB-13b closed; R3 stays closed.**

@@ -1511,6 +1511,22 @@ def test_older_corpus_read_refused_when_migration_impossible__STO_253(
     assert _digest(older.db) == digest and _version(older.db) == 1
 
 
+def test_older_corpus_read_script_refused_read_only_is_too_new__STO_253(
+    older: Older, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file SQLite can open only read-only while the writability test passes (an ACL that
+    denies writing on Windows, where `os.access` sees the read-only attribute only): the backup
+    succeeds, the script's first write is refused as read-only, and the read still gets
+    `STO_SCHEMA_TOO_NEW` with the file unchanged (spec 02 section 14; review FB13b-F2)."""
+    digest = _digest(older.db)
+    monkeypatch.setattr(corpus_module.os, "access", lambda *args, **kwargs: True)
+    with read_only_file(older.db):
+        with pytest.raises(RagError) as info:
+            SqliteCorpusStore.open(older.record, "read", older.cfg)
+    assert _code(info) == "STO_SCHEMA_TOO_NEW" and info.value.retryable is False
+    assert _digest(older.db) == digest and _version(older.db) == 1
+
+
 def test_older_corpus_read_backup_failure_is_too_new__STO_253(
     older: Older,
     monkeypatch: pytest.MonkeyPatch,

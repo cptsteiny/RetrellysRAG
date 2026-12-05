@@ -259,8 +259,9 @@ def _migrate_before_read(
 def _read_only_cause(exc: BaseException) -> BaseException | None:
     """The permission or read-only error behind a failed read-path migration, or None.
 
-    A `RagError` counts only as `STO_MIGRATION_FAILED` wrapping such an error (the backup
-    copy's failure); every other code (no space, corruption, busy) is not a permission matter.
+    A `RagError` counts as `STO_DB_READONLY` (a script's write refused as read-only, STO-288)
+    or as `STO_MIGRATION_FAILED` wrapping such an error (the backup copy's failure); every
+    other code (no space, corruption, busy) is not a permission matter.
     """
     seen: set[int] = set()
     pending: list[BaseException] = [exc]
@@ -270,6 +271,8 @@ def _read_only_cause(exc: BaseException) -> BaseException | None:
             continue
         seen.add(id(current))
         if isinstance(current, RagError):
+            if current.code == "STO_DB_READONLY":
+                return current
             if current.code != "STO_MIGRATION_FAILED":
                 return None
         elif isinstance(current, PermissionError):
