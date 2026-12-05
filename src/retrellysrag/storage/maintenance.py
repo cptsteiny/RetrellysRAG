@@ -21,8 +21,11 @@
   (`storage/rebuild.py`, `register_lease_hooks`); each opens the corpus store itself.
 
 Error classes of `collect_orphans` (P1 plan, "Error boundaries"): an originals object whose
-deletion meets a sharing error is retried with the file retry rule (STO-140) and, when it still
-fails, listed in `kept`, logged at warning and tried again at the next collection; any other
+move aside or deletion meets a sharing error is retried with the file retry rule (STO-140),
+outside any write transaction (STO-051), and, when it still fails, listed in `kept` (at its
+path, or as the moved `tmp/purge-*` file that `recover_moved` deletes later), logged at warning
+and tried again at the next collection; `LeaseLost` at the decision puts every moved object
+back before it propagates; any other
 error propagates (`LeaseLost` stops; `STO_DB_BUSY`, `STO_DISK_FULL` and `STO_DB_CORRUPT` are
 classed by the worker running the job).
 
@@ -34,7 +37,6 @@ from __future__ import annotations
 
 import logging
 import os
-import random
 import re
 import sqlite3
 import time
@@ -49,7 +51,6 @@ from retrellysrag.model.errors import RagError
 from retrellysrag.model.records import CorpusRecord
 from retrellysrag.model.timefmt import parse_utc_text, to_utc_text
 from retrellysrag.storage.corpus import SqliteCorpusStore
-from retrellysrag.storage.durable import REPLACE_DELAY_RANGE_S, REPLACE_RETRIES
 from retrellysrag.storage.jobs import LeaseToken
 from retrellysrag.storage.migrate import Migrator
 from retrellysrag.storage.oslock import long_path
@@ -113,29 +114,10 @@ _LEFTOVER_TMP = (
 )
 
 _unlink_real = os.unlink
-_sleep = time.sleep  # seam: the delays of the file retry rule (STO-140)
 
 
 def _unlink(path: Path) -> None:
     _unlink_real(long_path(path))
-
-
-def _delete_with_retry(path: Path) -> int:
-    """Delete `path` with the file retry rule of STO-140: a sharing error (`PermissionError`)
-    is retried up to `REPLACE_RETRIES` times with random delays. Returns the bytes freed (0 when
-    the file is already gone); raises the last `OSError` when the retries run out."""
-    for attempt in range(REPLACE_RETRIES + 1):
-        try:
-            size = path.stat().st_size
-            _unlink(path)
-            return size
-        except FileNotFoundError:
-            return 0
-        except PermissionError:
-            if attempt == REPLACE_RETRIES:
-                raise
-            _sleep(random.uniform(*REPLACE_DELAY_RANGE_S))
-    return 0  # pragma: no cover
 
 
 @dataclass(frozen=True)
@@ -801,8 +783,10 @@ def collect_corpus_orphans(
     """STO-282 on one open corpus store, under `lease`. In order: `recover_moved` (STO-143;
     `apply` only); the corpus's files of `collect_tmp` (STO-279, the same skips); vector files
     below the current generation (`sweep_below_current`, STO-116); originals objects with no
-    `originals` row, each decided inside a fenced write transaction and deleted with the file
-    retry rule (STO-140; still failing: `kept`, one warning); `embeddings` rows orphaned
+    `originals` row, moved aside, decided in one short fenced write transaction and deleted
+    after its commit, every move and deletion with the file retry rule outside any
+    transaction (`DirOriginalsStore.collect_unreferenced`, STO-051, STO-140, review R10-N4;
+    still failing: `kept`, one warning); `embeddings` rows orphaned
     longer than `data.vectors.reuse_grace_hours` (STO-103; 0: every orphan); chunks with no
     placement (DAT-011, their keyword rows first); then `incremental_vacuum`. Row deletions
     are fenced writes of `ORPHAN_BATCH` rows, each raising the epoch with reason `orphans`. It
@@ -837,30 +821,19 @@ def collect_corpus_orphans(
     # Originals objects with no `originals` row (STO-140, STO-282); no crops before M7.
     with store.read() as txn:
         referenced = {str(r[0]) for r in txn.query("SELECT content_sha256 FROM originals")}
-    for path in _object_files(store):
-        digest = path.name
-        if digest in referenced:
-            continue
-        if not apply:
-            counts["originals"] += 1
-            sizes["originals"] += _file_size(path)
-            continue
-        # Decided inside a fenced write: no row can commit between the check and the delete.
-        with store.write(name="orphans.originals", lease=lease) as txn:
-            if txn.query("SELECT 1 FROM originals WHERE content_sha256 = ?", (digest,)):
-                continue
-            try:
-                freed = _delete_with_retry(path)
-            except OSError as exc:
-                log.warning(
-                    "an unreferenced original could not be deleted; it is kept: %s errno=%s",
-                    digest,
-                    exc.errno,
-                )
-                kept.append(f"originals/{digest[:2]}/{digest}")
-                continue
-        counts["originals"] += 1
-        sizes["originals"] += freed
+    unreferenced = [path for path in _object_files(store) if path.name not in referenced]
+    if apply:
+        # Moved aside, decided in a short fenced transaction, deleted after its commit: no
+        # file work inside a write transaction (STO-051, review R10-N4).
+        freed, kept_files = DirOriginalsStore(store, record.path).collect_unreferenced(
+            [path.name for path in unreferenced], lease=lease
+        )
+        counts["originals"] = len(freed)
+        sizes["originals"] = sum(freed.values())
+        kept.extend(kept_files)
+    else:
+        counts["originals"] = len(unreferenced)
+        sizes["originals"] = sum(_file_size(path) for path in unreferenced)
 
     # `embeddings` rows orphaned longer than the grace (STO-103).
     hours = int(cfg.snapshot().get("data.vectors.reuse_grace_hours"))  # type: ignore[arg-type]

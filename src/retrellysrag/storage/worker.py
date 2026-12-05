@@ -60,6 +60,12 @@ One tick, for every corpus the loop may serve:
   `running` for a later holder's recovery (STO-166). At release, an `STO_DB_CORRUPT` from any
   of its writes (the open failure's count, a pending job change, a requeue) halts the corpus
   as any other `STO_DB_CORRUPT` does: nothing more is written and no checkpoint runs.
+* A relocation (STO-155, R10-F1): when the registry names another directory for a corpus the
+  loop serves (seen at each refresh, every `data.worker.election_poll_s`, and before each try
+  to acquire), the loop gives back any lease it holds for it without writing to the old
+  database, drops the job change or open failure pending there, closes the old store and opens
+  the corpus at the new path. Jobs enqueued at the new path then run, and the lease is never
+  taken for a database the registry no longer names.
 * After a job: `wal_checkpoint(PASSIVE)`. At idle, at release, and when the WAL passes
   `data.sqlite.wal_truncate_bytes`: `wal_checkpoint(TRUNCATE)`, retried at the next tick when a
   reader blocks it (STO-231).
@@ -88,6 +94,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Literal
 
 from retrellysrag.config.process import ProcessSettings, UsageError, resolve_process_settings
@@ -125,6 +132,12 @@ MAX_TICK_S = 1.0  # [CAL]
 DISK_RETRY_MAX_S = 600.0  # [CAL] the longest wait between tries of a pause that met a full disk
 
 
+def _claimable_kinds(kinds: Sequence[str], token: LeaseToken) -> tuple[str, ...]:
+    """The kinds a claim under `token` takes: `rebuild_vector_file` only while file writes are
+    allowed (STO-111, RR-5); the claim and preemption use this one filter (STO-165)."""
+    return tuple(k for k in kinds if k != _VECTOR_KIND or file_writes_allowed(token))
+
+
 class JobStopped(Exception):
     """Raised by `JobContext.checkpoint` (or by a handler) when the job must stop now."""
 
@@ -154,7 +167,8 @@ class JobContext:
     lease_api: WorkerLease | None = field(default=None, repr=False, compare=False)
     stop_event: threading.Event | None = field(default=None, repr=False, compare=False)
     kinds: tuple[str, ...] | None = field(default=None, compare=False)
-    """The kinds the worker has a handler for: preemption counts only jobs it could claim."""
+    """The kinds the worker has a handler for: preemption counts only jobs it could claim,
+    that is, these kinds less `rebuild_vector_file` while file writes are not allowed."""
     slots: CpuHeavySlots | None = field(default=None, repr=False, compare=False)
     holds_slot: bool = field(default=False, compare=False)
     """This job holds a `cpu-heavy` slot, which comes back to the next claim at preemption."""
@@ -199,10 +213,18 @@ class JobContext:
         if self.lease_api is not None and self.lease_api.yield_requested(self.lease):
             return "yield"
         if self.queue.should_preempt(
-            self.lease, self.job, skip_cpu_heavy=self._skip_cpu_heavy(), kinds=self.kinds
+            self.lease, self.job, skip_cpu_heavy=self._skip_cpu_heavy(), kinds=self._claim_kinds()
         ):
             return "preempt"
         return None
+
+    def _claim_kinds(self) -> tuple[str, ...] | None:
+        """The handled kinds of the next claim (STO-161, STO-165): `rebuild_vector_file` only
+        while file writes are allowed (STO-111, RR-5), read again at each check, since the
+        heartbeat can take `worker.lock` while the job runs (R10-N1)."""
+        if self.kinds is None:
+            return None
+        return _claimable_kinds(self.kinds, self.lease)
 
     def _skip_cpu_heavy(self) -> bool:
         """The slot state of the next claim (STO-161, STO-165): a slot this job holds comes
@@ -315,6 +337,11 @@ class _Leave:
     (RF10-F1); while a corpus stays busy, two or more jobs whose runs exceed one tick plus the
     budget can alternate and keep it waiting until the busy ends (RF10c-F1, an accepted
     limit)."""
+
+
+def _same_dir(a: Path, b: Path) -> bool:
+    """The same directory, as the registry and the store name it (case-folded on Windows)."""
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 def _disk_pause(job_id: str) -> _Leave:
@@ -511,22 +538,89 @@ class _Runner:
             return
         live = {r.corpus_uid for r in records if r.state == "active"}
         for record in records:
-            if record.state != "active" or record.corpus_uid in self.corpora:
+            if record.state != "active":
+                continue
+            state = self.corpora.get(record.corpus_uid)
+            if state is not None:
+                if not _same_dir(state.record.path, record.path):
+                    self._follow(state, record)  # STO-155 (R10-F1)
                 continue
             if self.only is not None and not ({record.corpus_id, record.corpus_uid} & self.only):
                 continue
-            try:
-                store = SqliteCorpusStore.open(record, "write", self.cfg)
-            except (RagError, OSError) as exc:
-                code = exc.code if isinstance(exc, RagError) else type(exc).__name__
-                log.warning(
-                    "corpus could not be opened: corpus_uid=%s code=%s", record.corpus_uid, code
-                )
-                continue
-            queue = SqliteJobQueue(store, self.cfg, slots=self.slots)
-            self.corpora[record.corpus_uid] = _Corpus(record, store, queue)
+            self._add(record)
         for uid in [u for u in self.corpora if u not in live]:
             self._drop(uid)
+
+    def _add(self, record: CorpusRecord) -> None:
+        """Open the corpus's store at the record's path and serve it. An open that fails is
+        logged at warning; the next refresh tries again."""
+        try:
+            store = SqliteCorpusStore.open(record, "write", self.cfg)
+        except (RagError, OSError) as exc:
+            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+            log.warning(
+                "corpus could not be opened: corpus_uid=%s code=%s", record.corpus_uid, code
+            )
+            return
+        queue = SqliteJobQueue(store, self.cfg, slots=self.slots)
+        self.corpora[record.corpus_uid] = _Corpus(record, store, queue)
+
+    def _follow(self, state: _Corpus, record: CorpusRecord) -> None:
+        """The registry names another directory for a corpus the loop serves (STO-155,
+        R10-F1): a relocation (`set_corpus_path`; P5's move and restore). The loop gives up
+        everything tied to the old database and serves the corpus at the new path.
+
+        A lease still held is given back first, with the corpus out of the table so the
+        release hook writes nothing to the old database (that lease is either lost already,
+        since the mover needed the lease, or was taken at the new path a moment ago; any job
+        change pending under it is dropped, as at a lost lease, STO-195). The old store is
+        closed and the job queue, the pending change, the open failure and the WAL flags are
+        forgotten. The store at the new path is opened at once; if that fails, the corpus
+        leaves the table and the next refresh opens it as a new corpus (with its warning and
+        retries). A halted corpus (STO-288) stays halted: its old store is closed and nothing
+        is opened until the process restarts."""
+        uid = record.corpus_uid
+        token, state.token = state.token, None
+        if token is not None:
+            self.corpora.pop(uid, None)
+            try:
+                self.lease.release(token)
+            except (RagError, OSError, sqlite3.Error) as exc:
+                code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+                log.warning("lease not given back at relocation: corpus_uid=%s code=%s", uid, code)
+            finally:
+                self.corpora[uid] = state
+        old = state.store
+        state.record = record
+        state.pending = None
+        state.open_failure = None
+        state.failures = 0
+        state.retry_at = 0.0
+        state.retry_delay = 0.0
+        state.dirty = False
+        state.pending_truncate = False
+        state.next_try = 0.0
+        old.close()
+        if state.halted:
+            log.info("corpus relocated, left alone (halted): corpus_uid=%s", uid)
+            return
+        log.info(
+            "corpus relocated, the worker reopens it at the registry's path: corpus_uid=%s", uid
+        )
+        try:
+            store = SqliteCorpusStore.open(record, "write", self.cfg)
+        except (RagError, OSError) as exc:
+            code = exc.code if isinstance(exc, RagError) else type(exc).__name__
+            log.warning(
+                "corpus could not be opened at its new path, tried again at the next refresh:"
+                " corpus_uid=%s code=%s",
+                uid,
+                code,
+            )
+            self.corpora.pop(uid, None)
+            return
+        state.store = store
+        state.queue = SqliteJobQueue(store, self.cfg, slots=self.slots)
 
     def _drop(self, uid: str) -> None:
         state = self.corpora.pop(uid)
@@ -570,6 +664,13 @@ class _Runner:
             return False
         if not self._has_work(state, running=True):
             return False
+        # STO-155 (R10-F1): never take the lease for a database the registry no longer names.
+        # Step 6 raises the fence of the registry's path, so a claim on the old store would
+        # be refused and the lease lost at every poll.
+        record = self.registry.get_corpus(state.record.corpus_uid)
+        if not _same_dir(state.record.path, record.path):
+            self._follow(state, record)
+            return False  # the next tick looks for work at the new path
         result = self.lease.try_acquire(state.record.corpus_uid, request_yield=self.request_yield)
         if result.token is None:
             state.next_try = now + self.poll_s
@@ -670,7 +771,7 @@ class _Runner:
         # halts, by `_step` and `run`); `rebuild_vector_file` is claimed only while file writes
         # are allowed, so without worker.lock such jobs stay `queued`.
         run_due_os_lock_hooks(token)
-        kinds = tuple(k for k in self.kinds if k != _VECTOR_KIND or file_writes_allowed(token))
+        kinds = _claimable_kinds(tuple(self.kinds), token)
         if not kinds:
             return "none"
         slot = self.slots.try_take()  # without waiting (STO-163)

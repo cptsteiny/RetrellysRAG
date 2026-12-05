@@ -12,7 +12,8 @@
 * `create_corpus` creates the corpus's `vectors/` and `evals/` through `private_dir` (SEC-220).
 * `set_corpus_path` moves a corpus's row to another directory holding the same corpus, under
   the worker lease, and raises the old database's epoch with the reason `relocated` as its
-  last write (STO-155, M1 P1 plan Task 23).
+  last write (STO-155, M1 P1 plan Task 23). A caller whose last step failed calls again with
+  `previous_path` (the old directory) to make that raise (review R10-N2).
 * `require_version(needed)` refuses with `STO_SCHEMA_TOO_NEW` when `registry.db` is below the
   version a registry repository needs (spec 02 section 14, SR-11). Each registry repository
   declares that version as its module constant `REGISTRY_VERSION_NEEDED` and calls this at
@@ -383,7 +384,12 @@ class SqliteRegistry:
         return record
 
     def set_corpus_path(
-        self, corpus_uid: str, new_path: Path, *, lease: LeaseToken
+        self,
+        corpus_uid: str,
+        new_path: Path,
+        *,
+        lease: LeaseToken,
+        previous_path: Path | None = None,
     ) -> CorpusRecord:
         """Point the corpus's row at `new_path` (STO-155; used by restore and move, OPS-161).
 
@@ -398,7 +404,14 @@ class SqliteRegistry:
         database; the old directory stays; `graph_generation` is unchanged.
 
         If the old database cannot be written at that last step, the registry already names
-        the new path and the error is raised to the caller.
+        the new path and the error is raised to the caller. The caller repairs it by calling
+        again with `previous_path` set to the old directory (review R10-N2): the old database
+        is the one at `previous_path` instead of the registry's path, the registry update
+        writes the same row again, and the `relocated` raise is made there. `previous_path`
+        must hold this corpus's database (else `STO_NOT_OUR_DB`) and the registry must name it
+        or `new_path` (else `ValueError`, as for `previous_path` equal to `new_path`); both are
+        checked before anything is written. A retry without `previous_path` cannot reach the
+        old database: once the row names `new_path`, it would raise `relocated` in the new one.
         """
         self._require_writable()
         record = self._row(corpus_uid)
@@ -409,9 +422,20 @@ class SqliteRegistry:
         meta = self._read_corpus_meta(directory)
         if meta is None or meta["corpus_uid"] != record.corpus_uid:
             raise make_error("STO_NOT_OUR_DB")
+        old_record = record
+        if previous_path is not None:
+            previous = Path(os.path.abspath(previous_path))
+            if _same_path(previous, directory):
+                raise ValueError("previous_path names the new path")
+            if not (_same_path(previous, record.path) or _same_path(directory, record.path)):
+                raise ValueError("the registry names neither previous_path nor new_path")
+            old_meta = self._read_corpus_meta(previous) if previous.is_dir() else None
+            if old_meta is None or old_meta["corpus_uid"] != record.corpus_uid:
+                raise make_error("STO_NOT_OUR_DB")
+            old_record = replace(record, path=previous)
         # Report-only open: nothing is written before the fence check. The holder's acquire
         # (step 6) opened this database for writing, so it is already at the code's version.
-        with SqliteCorpusStore.open(record, "read", self._cfg, migrate=False) as old:
+        with SqliteCorpusStore.open(old_record, "read", self._cfg, migrate=False) as old:
             old.fence_check(lease)
         kind: LocationKind = (
             "home" if _same_path(directory.parent, self.data_home / "corpora") else "external"
@@ -423,7 +447,7 @@ class SqliteRegistry:
             ).rowcount
         if changed == 0:
             raise make_error("COR_CORPUS_NOT_FOUND")
-        with SqliteCorpusStore.open(record, "write", self._cfg) as old:
+        with SqliteCorpusStore.open(old_record, "write", self._cfg) as old:
             with old.write(name="relocated", lease=lease, content=True) as txn:
                 old.bump_epoch(txn, "relocated")
         log.info("corpus path changed: corpus_uid=%s location_kind=%s", record.corpus_uid, kind)

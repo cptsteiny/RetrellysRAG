@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import stat
 import threading
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -673,5 +674,123 @@ def test_a_reading_on_a_store_retired_before_its_check_does_not_record_it__STO_1
             pass
         assert len(changes.calls) == before + 1  # B's raise is seen
         assert changes.calls[-1][2].epoch == _raw_epoch(b).epoch
+    finally:
+        handles.close()
+
+
+# --- STO-155: stores of threads that ended (review R10-N3) ---------------------------------
+
+
+def _read_on_a_thread(handles: CorpusHandles, uid: str) -> list[str]:
+    out: list[list[str]] = []
+
+    def query() -> None:
+        with handles.reading(uid) as txn:
+            out.append(_sources(txn))
+
+    thread = threading.Thread(target=query, name="short-lived-reader")
+    thread.start()
+    thread.join(60)
+    assert not thread.is_alive()
+    return out[0]
+
+
+def _wait_closed(stores: list[SqliteCorpusStore], timeout: float = 30.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while any(s._conn is not None for s in stores):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def test_close_reaches_the_stores_of_threads_that_ended__STO_155(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R10-N3: a store left idle by a thread that has ended is closed: no connection of it
+    outlives `close()`, and a later thread never reuses it (the old `-wal` and `-shm` and, on
+    Windows, the directory are free)."""
+    b = tmp_path / "elsewhere" / "alpha"
+    _copy_with_extra_source(env, b)
+    spy = OpenSpy(monkeypatch)
+    handles = CorpusHandles(env.registry, env.cfg, EpochWatch())
+    try:
+        assert _read_on_a_thread(handles, env.uid) == ["file:one"]
+        assert len(spy.opened) == 1
+        first = spy.opened[0]
+        handles.close()  # on this thread, which never read
+        assert _wait_closed([first]), "the ended thread's store is still open"
+
+        # A store retired by a relocation while its thread is gone is closed too.
+        assert _read_on_a_thread(handles, env.uid) == ["file:one"]
+        second = spy.opened[-1]
+        assert second is not first
+        lease, token = env.lease()
+        env.registry.set_corpus_path(env.uid, b, lease=token)  # type: ignore[arg-type]
+        with handles.reading(env.uid) as txn:  # this thread notices and reopens at B
+            assert _sources(txn) == ["file:one", "file:two"]
+        assert _wait_closed([second]), "the retired store of the ended thread is still open"
+    finally:
+        handles.close()
+    assert _wait_closed(spy.opened)
+
+
+# --- STO-155: a failed last step of set_corpus_path is repairable (review R10-N2) -----------
+
+
+def test_set_corpus_path_retry_raises_relocated_on_the_old_path__STO_155(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R10-N2: when the `relocated` raise on A fails after the registry already names B, the
+    caller's retry with `previous_path=A` raises it on A (and writes nothing else), so a reader
+    that has A open notices and reopens at B."""
+    a = env.record.path
+    b = env.data_home / "corpora" / "alpha.r1"
+    shutil.copytree(a, b)  # no store open
+    b_bytes = (b / "corpus.db").read_bytes()
+    watch = EpochWatch()
+    handles = CorpusHandles(env.registry, env.cfg, watch)
+    real_bump = SqliteCorpusStore.bump_epoch
+    failed: list[str] = []
+
+    def failing_once(self: SqliteCorpusStore, txn: WriteTxn, reason: str) -> int:
+        if reason == "relocated" and not failed:
+            failed.append(reason)
+            raise make_error("STO_DISK_FULL")  # the old database cannot be written now
+        return real_bump(self, txn, reason)
+
+    try:
+        with handles.reading(env.uid) as txn:
+            assert watch.check(env.uid, txn).last_reason == "created"
+        _, token = env.lease()
+        monkeypatch.setattr(SqliteCorpusStore, "bump_epoch", failing_once)
+        with pytest.raises(RagError) as exc_info:
+            env.registry.set_corpus_path(env.uid, b, lease=token)  # type: ignore[arg-type]
+        assert exc_info.value.code == "STO_DISK_FULL"
+        assert env.registry.get_corpus(env.uid).path == Path(os.path.abspath(b))
+        before = _raw_epoch(a)
+        assert before.last_reason != "relocated"
+
+        # Misuse is refused before anything is written.
+        other = env.registry.create_corpus("beta")
+        with pytest.raises(RagError) as wrong:
+            env.registry.set_corpus_path(env.uid, b, lease=token, previous_path=other.path)  # type: ignore[arg-type]
+        assert wrong.value.code == "STO_NOT_OUR_DB"
+        with pytest.raises(ValueError):
+            env.registry.set_corpus_path(env.uid, b, lease=token, previous_path=b)  # type: ignore[arg-type]
+        assert _raw_epoch(a) == before
+
+        out = env.registry.set_corpus_path(env.uid, b, lease=token, previous_path=a)  # type: ignore[arg-type]
+        assert out.path == Path(os.path.abspath(b))
+        after = _raw_epoch(a)
+        assert after.last_reason == "relocated" and after.epoch == before.epoch + 1
+        assert (b / "corpus.db").read_bytes() == b_bytes  # nothing written to B
+        assert env.registry.get_corpus(env.uid).path == out.path
+
+        with handles.reading(env.uid) as txn:  # the reader of A notices and reopens at B
+            assert txn.query("SELECT 1")  # runs at B
+        with handles.reading(env.uid) as txn:
+            state = watch.check(env.uid, txn)
+        assert state == _raw_epoch(b)
     finally:
         handles.close()

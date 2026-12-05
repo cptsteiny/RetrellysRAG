@@ -22,7 +22,13 @@
   another, and a read transaction does not nest. So the stores are kept per thread: a
   reading takes an idle store its own thread opened for the corpus's current path, or opens
   one. A retired store that is idle on another thread is closed by that thread at its next
-  reading (of any corpus) or at its `close()`.
+  reading (of any corpus), at its `close()`, or when the thread ends.
+* When a thread that keeps idle stores ends, they are closed on that thread as it ends (a
+  per-thread finaliser in a `threading.local`, which CPython releases on the ending thread
+  while its thread id is still its own), so no store outlives its thread and a later thread
+  that gets the same id never inherits one (R10-N3). Limit: a living thread's idle stores
+  are closed only by that thread (its next reading, its `close()`, or its end); `close()` on
+  another thread cannot reach them.
 
 Error classes at this boundary (plan Task 23, "Error boundary"):
 
@@ -42,6 +48,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -161,6 +168,7 @@ class CorpusHandles:
         # a store retired before its check never records the old database's epoch after the
         # watch forgot the corpus (that epoch is not comparable with the new database's).
         self._check_lock = threading.RLock()
+        self._local = threading.local()  # each thread's `_ThreadReaper`
         watch.on_relocated(self._relocated)
 
     @contextmanager
@@ -190,18 +198,25 @@ class CorpusHandles:
                 return
 
     def close(self) -> None:
-        """Close the calling thread's stores. A store of another thread cannot be closed here
-        (`sqlite3` refuses); it stays until that thread calls `close()` or its next reading
-        finds it retired. Slots left with no store are dropped, so a later reading re-reads
-        the registry row."""
-        me = threading.get_ident()
+        """Close the calling thread's stores. A store of another living thread cannot be closed
+        here (`sqlite3` refuses); it stays until that thread calls `close()`, its next reading
+        finds it retired, or the thread ends (the stores of an ended thread were closed as it
+        ended). Slots left with no store are dropped, so a later reading re-reads the registry
+        row."""
+        self._close_thread(threading.get_ident(), drop_slots=True)
+
+    def _close_thread(self, me: int, *, drop_slots: bool) -> None:
+        """Close the idle stores of thread `me`, on that thread (`close()`, or its finaliser as
+        it ends). Retired slots left with no store are forgotten; with `drop_slots` (`close()`)
+        so are current ones."""
         with self._lock:
             slots = [*self._slots.values(), *self._retired]
             stores = [s for slot in slots for s in slot.idle.pop(me, [])]
-            for slot in slots:
-                if not slot.idle and slot.readers == 0:
-                    slot.retired = True
-            self._slots = {u: s for u, s in self._slots.items() if not s.retired}
+            if drop_slots:
+                for slot in slots:
+                    if not slot.idle and slot.readers == 0:
+                        slot.retired = True
+                self._slots = {u: s for u, s in self._slots.items() if not s.retired}
             self._retired = [s for s in self._retired if s.idle or s.readers > 0]
         for store in stores:
             store.close()
@@ -239,6 +254,13 @@ class CorpusHandles:
                 slot.idle.setdefault(threading.get_ident(), []).append(store)
         if close:
             store.close()
+        else:
+            self._watch_thread_end()
+
+    def _watch_thread_end(self) -> None:
+        """Make sure this thread's idle stores are closed when it ends (R10-N3)."""
+        if getattr(self._local, "reaper", None) is None:
+            self._local.reaper = _ThreadReaper(weakref.ref(self), threading.get_ident())
 
     def _close_retired_idle(self) -> None:
         """Close this thread's idle stores of retired slots."""
@@ -277,6 +299,26 @@ class CorpusHandles:
         self._watch.forget(corpus_uid)
         log.info("corpus relocated, reopening at the registry's path: corpus_uid=%s", corpus_uid)
         self._close_retired_idle()
+
+
+class _ThreadReaper:
+    """Kept in a `threading.local` of one `CorpusHandles` for each thread that kept an idle
+    store. CPython releases a thread's `threading.local` values on that thread as it ends, so
+    `__del__` runs there, with the thread's own id, and may close its `sqlite3` connections
+    (R10-N3). It holds the handles weakly and never raises."""
+
+    def __init__(self, handles: weakref.ref[CorpusHandles], ident: int) -> None:
+        self._handles = handles
+        self._ident = ident
+
+    def __del__(self) -> None:
+        handles = self._handles()
+        if handles is None or threading.get_ident() != self._ident:
+            return  # gone already, or released elsewhere (never at a thread's end)
+        try:
+            handles._close_thread(self._ident, drop_slots=False)
+        except Exception as exc:  # noqa: BLE001 - a finaliser must not raise
+            log.warning("stores of an ended thread not closed: error=%s", type(exc).__name__)
 
 
 def _same(a: Path, b: Path) -> bool:

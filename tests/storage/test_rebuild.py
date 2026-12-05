@@ -1316,34 +1316,36 @@ def test_collect_orphans_keeps_a_locked_original__STO_282__STO_140(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    # The object is first moved aside (review R10-N4): a sharing error meets that move.
+    from retrellysrag.storage import durable as durable_module
+
     env = make_env()
     seeded = _seed_orphans(env)
     sleeps: list[float] = []
-    monkeypatch.setattr(maintenance_module, "_sleep", sleeps.append)
+    monkeypatch.setattr(durable_module, "_sleep", sleeps.append)
     tries = [0]
     handle = None
+    real = os.replace
     if os.name == "nt":
         handle = open(seeded.unreferenced, "rb")  # noqa: SIM115 - a real sharing error
-        real = maintenance_module._unlink
 
-        def counting(path: Path) -> None:
-            if path == seeded.unreferenced:
+        def counting(src: object, dst: object) -> None:
+            if Path(src) == seeded.unreferenced:  # type: ignore[arg-type]
                 tries[0] += 1
-            real(path)
+            real(src, dst)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(maintenance_module, "_unlink", counting)
+        monkeypatch.setattr(os, "replace", counting)
     else:
-        real = maintenance_module._unlink
 
-        def sharing(path: Path) -> None:
-            if path == seeded.unreferenced:
+        def sharing(src: object, dst: object) -> None:
+            if Path(src) == seeded.unreferenced:  # type: ignore[arg-type]
                 tries[0] += 1
                 exc = PermissionError(errno.EACCES, "used by another process")
                 exc.winerror = 32  # type: ignore[attr-defined]
                 raise exc
-            real(path)
+            real(src, dst)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(maintenance_module, "_unlink", sharing)
+        monkeypatch.setattr(os, "replace", sharing)
     caplog.set_level(logging.WARNING, logger="retrellysrag.storage.maintenance")
     try:
         report = Maintenance(env.registry, env.cfg).collect_orphans(
@@ -1363,9 +1365,143 @@ def test_collect_orphans_keeps_a_locked_original__STO_282__STO_140(
     assert seeded.unreferenced.exists() and not seeded.put_back.exists()
     assert not seeded.below.exists() and not seeded.tmp_old.exists()
     assert int(env.one("SELECT count(*) FROM embeddings")) == 1
-    monkeypatch.setattr(maintenance_module, "_unlink", real)
+    monkeypatch.setattr(os, "replace", real)
     again = Maintenance(env.registry, env.cfg).collect_orphans(env.uid, lease=env.token, apply=True)
     assert again.kept == () and not seeded.unreferenced.exists()
+
+
+class WriteLockProbe:
+    """Records, at each file operation on an originals object of `digests` (its path or a
+    moved copy of it) and at each retry sleep, whether the corpus write lock was held: a
+    second connection tries `BEGIN IMMEDIATE` without waiting (STO-051, review R10-N4)."""
+
+    def __init__(self, env: KEnv, monkeypatch: pytest.MonkeyPatch, digests: set[str]) -> None:
+        self.digests = digests
+        self.events: list[tuple[str, bool]] = []
+        self.failures = {d: 2 for d in digests}  # two sharing errors each, then success
+        self._probe = sqlite3.connect(env.record.path / "corpus.db", timeout=0)
+        self._probe.isolation_level = None
+        from retrellysrag.storage import durable as durable_module
+        from retrellysrag.storage import originals as originals_module
+
+        for name in ("unlink", "remove", "replace", "rename", "link"):
+            monkeypatch.setattr(os, name, self._wrap(name, getattr(os, name)))
+        monkeypatch.setattr(
+            maintenance_module,
+            "_unlink_real",
+            self._wrap("unlink", maintenance_module._unlink_real),
+        )
+        for module in (maintenance_module, originals_module, durable_module):
+            if hasattr(module, "_sleep"):
+                monkeypatch.setattr(module, "_sleep", self._sleep)
+
+    def locked(self) -> bool:
+        try:
+            self._probe.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            return True
+        self._probe.execute("ROLLBACK")
+        return False
+
+    def _mine(self, path: object) -> str | None:
+        name = os.fspath(path) if isinstance(path, (str, os.PathLike)) else ""
+        base = os.path.basename(name)
+        return next((d for d in self.digests if d in base), None)
+
+    def _wrap(self, name: str, real: Callable[..., object]) -> Callable[..., object]:
+        def spy(src: object, *args: object, **kwargs: object) -> object:
+            digest = self._mine(src)
+            if digest is not None:
+                self.events.append((name, self.locked()))
+                if self.failures[digest] > 0:
+                    self.failures[digest] -= 1
+                    exc = PermissionError(errno.EACCES, "used by another process")
+                    exc.winerror = 32  # type: ignore[attr-defined]
+                    raise exc
+            return real(src, *args, **kwargs)
+
+        return spy
+
+    def _sleep(self, seconds: float) -> None:
+        self.events.append(("sleep", self.locked()))
+
+    def close(self) -> None:
+        self._probe.close()
+
+
+def test_collect_orphans_deletes_originals_outside_write_transactions__STO_282__STO_051(
+    make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R10-N4: an unreferenced object's file work (the deletion, any move, and the sleeps of
+    the file retry rule) happens with no write transaction open (STO-051), and the objects
+    still go."""
+    env = make_env()
+    seeded = _seed_orphans(env)
+    digests = {seeded.unreferenced.name, seeded.put_back.name}
+    probe = WriteLockProbe(env, monkeypatch, digests)
+    try:
+        report = Maintenance(env.registry, env.cfg).collect_orphans(
+            env.uid, lease=env.token, apply=True
+        )
+    finally:
+        probe.close()
+    assert report.kept == () and report.counts["originals"] == 2
+    assert not seeded.unreferenced.exists() and not seeded.put_back.exists()
+    assert [k for k, _ in probe.events].count("sleep") >= 4  # two retries per object
+    assert len(probe.events) >= 10
+    held = [event for event in probe.events if event[1]]
+    assert held == [], f"file work inside a write transaction: {probe.events}"
+    assert not list((env.record.path / "tmp").glob("purge-*"))
+
+
+def test_collect_orphans_keeps_an_object_a_row_took_meanwhile__STO_282__STO_061(
+    make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R10-N4, crash safety of the restructure: a row committed for an object after it was
+    found unreferenced (a `put` that saw the object before it was moved aside) keeps the
+    object: the decision re-reads the rows in a fenced transaction and the moved file goes
+    back. A fence raised meanwhile (a successor) puts every moved object back and raises
+    `LeaseLost`. No row is ever left pointing at a missing file."""
+    from retrellysrag.storage.originals import DirOriginalsStore
+
+    env = make_env()
+    seeded = _seed_orphans(env)
+    taken = seeded.unreferenced.name
+    data = seeded.unreferenced.read_bytes()
+
+    def row_meanwhile(self: DirOriginalsStore) -> None:
+        assert not seeded.unreferenced.exists()  # moved aside already
+        with env.store.write(name="test.put") as txn:
+            txn.execute(
+                "INSERT INTO originals (content_sha256, size_bytes, stored_at, storage_ref)"
+                " VALUES (?, ?, ?, ?)",
+                (taken, len(data), to_utc_text(_dt(time.time())), f"originals/{taken[:2]}/{taken}"),
+            )
+
+    monkeypatch.setattr(DirOriginalsStore, "_after_move", row_meanwhile)
+    report = Maintenance(env.registry, env.cfg).collect_orphans(
+        env.uid, lease=env.token, apply=True
+    )
+    assert seeded.unreferenced.read_bytes() == data  # put back at its path, row intact
+    assert int(env.one("SELECT count(*) FROM originals WHERE content_sha256 = ?", (taken,))) == 1
+    assert report.counts["originals"] == 1 and not seeded.put_back.exists()
+    assert report.kept == ()
+    assert not list((env.record.path / "tmp").glob("purge-*"))
+
+    # A successor raises the fence between the move and the decision.
+    back = b"put back with no row"
+    seeded.put_back.parent.mkdir(parents=True, exist_ok=True)
+    seeded.put_back.write_bytes(back)
+
+    def successor(self: DirOriginalsStore) -> None:
+        assert not seeded.put_back.exists()
+        env.set_fence(2)
+
+    monkeypatch.setattr(DirOriginalsStore, "_after_move", successor)
+    with pytest.raises(LeaseLost):
+        Maintenance(env.registry, env.cfg).collect_orphans(env.uid, lease=env.token, apply=True)
+    assert seeded.put_back.read_bytes() == back  # moved back before the error
+    assert not list((env.record.path / "tmp").glob("purge-*"))
 
 
 def test_collect_orphans_job__STO_282(make_env: Callable[..., KEnv]) -> None:

@@ -132,6 +132,7 @@ WRITE_BOUND_S = 0.1  # STO-030 [CAL]
 READ_BOUND_S = 2.0
 RECHECK_AFTER_S = 0.5  # [CAL] the verifier trusts its last look at the row this long
 JOIN_TIMEOUT_S = 5.0
+GIVE_UP_SLICE_S = 0.1  # [CAL] the heartbeat's wait for the mutex to give a lost lease up (R10-N6)
 HolderKind = Literal["server", "worker"]
 _SELECT_ROW = (
     "SELECT holder_id, generation, heartbeat_at, holds_os_lock, yield_requested, released_at"
@@ -205,6 +206,9 @@ class _Held:
     """Taken without waiting while the `on_os_lock` list runs: a second thread, or a hook
     that calls back, does not run the list again meanwhile."""
     stop: threading.Event = field(default_factory=threading.Event)
+    releasing: threading.Event = field(default_factory=threading.Event)
+    """Set by `_release_held` before it joins the heartbeat thread: that thread stops waiting
+    for the mutex to give a lost lease up, since the release does it (R10-N6)."""
     thread: threading.Thread | None = None
     last_confirmed: float = field(default_factory=time.monotonic)
     yield_flag: bool = False
@@ -705,11 +709,15 @@ class WorkerLease:
             # R5-F4: a loss found by another thread while this thread held the mutex (after
             # the `holds_os_lock` write was confirmed, say) could not be given up by that
             # thread. With the mutex free again, this thread gives it up itself, so an idle
-            # holder does not keep `worker.lock`. `_mark_lost` never waits for the mutex: an
-            # acquire or release in progress gives it up instead.
+            # holder does not keep `worker.lock`. R10-N6: while another thread holds the
+            # mutex (an acquire of another corpus of this lease, whose step 6 may wait on a
+            # busy database), this thread keeps trying until the hold is dropped or a release
+            # of it begins, instead of leaving `worker.lock` held until the next call into
+            # the lease.
             if held.lost:
                 try:
                     self._mark_lost(held)
+                    self._give_up_when_free(held)
                 except (RagError, sqlite3.Error, OSError) as exc:
                     code = exc.code if isinstance(exc, RagError) else type(exc).__name__
                     log.warning(
@@ -717,6 +725,23 @@ class WorkerLease:
                         held.token.corpus_uid,
                         code,
                     )
+
+    def _give_up_when_free(self, held: _Held) -> None:
+        """Wait for the mutex in short slices and give the lost `held` up (`_drop`) once it is
+        free (R10-N6, STO-195). Ends when the hold is dropped, by this thread or another, or
+        when a release of it begins: `release` holds the mutex while it joins this thread and
+        does the give-up itself, so it waits at most one slice."""
+        while True:
+            with _holds_lock:
+                dropped = held.dropped
+            if dropped or held.releasing.is_set():
+                return
+            if self._mutex.acquire(timeout=GIVE_UP_SLICE_S):
+                try:
+                    self._drop(held)  # a no-op when the hold was dropped meanwhile
+                finally:
+                    self._mutex.release()
+                return
 
     def _beat_until_stopped(self, held: _Held) -> None:
         delay = self.heartbeat_s
@@ -1038,6 +1063,7 @@ class WorkerLease:
                         type(exc).__name__,
                     )
         held.stop.set()
+        held.releasing.set()  # a heartbeat waiting to give a lost lease up stops (R10-N6)
         thread = held.thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(JOIN_TIMEOUT_S)

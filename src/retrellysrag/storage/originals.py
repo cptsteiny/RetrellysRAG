@@ -418,6 +418,82 @@ class DirOriginalsStore:
             self._recover(lease)
             return self._purge_steps(lease, freeable, versions=named)
 
+    def collect_unreferenced(
+        self, content_hashes: Iterable[str], *, lease: LeaseToken
+    ) -> tuple[dict[str, int], list[str]]:
+        """Delete objects that have no `originals` row (`collect_orphans`, STO-282), with the
+        purge's steps so that no file work runs inside a write transaction (STO-051, review
+        R10-N4). Under the purge mutex: (1) the fence is read (`LeaseLost` before any file is
+        touched); (2) each object is moved aside to `tmp/purge-<sha256>-<uuid7>.tmp` with the
+        file retry rule, outside any transaction; (3) one short fenced write transaction, with
+        no file work in it, re-reads which of the moved objects have a row now; (4) after the
+        commit, those are put back and the others' moved files deleted with the file retry
+        rule. If step 3 fails (`LeaseLost` among them), every moved file goes back first and
+        the error is raised.
+
+        Crash safety is the purge's (STO-143, STO-061): a crash between the move and the end
+        of step 4 leaves a `tmp/purge-*` file, which `recover_moved` puts back when a version
+        holds its content as `stored` and deletes otherwise; a successor's `put` that finds an
+        object moved writes it again; and no row can point at a deleted file, because a file is
+        deleted only after a committed transaction under the current fence found no row for
+        it while the object was already off its path.
+
+        Returns the bytes freed by hash, and the files kept, relative to the corpus directory:
+        an object that could not be moved (still at its path) or a moved file that could not be
+        deleted (left for `recover_moved`). Each kept file is logged once at warning."""
+        wanted = list(dict.fromkeys(_check_hash(h) for h in content_hashes))
+        freed: dict[str, int] = {}
+        kept: list[str] = []
+        if not wanted:
+            return freed, kept
+        with _purge_mutex(self._store.record.corpus_uid):
+            self._store.fence_check(lease)  # (1)
+            moved: dict[str, _Moved] = {}
+            try:
+                for digest in wanted:  # (2)
+                    try:
+                        item = self._try_move(digest)
+                    except OSError as exc:
+                        log.warning(
+                            "an unreferenced original could not be deleted; it is kept: %s"
+                            " errno=%s",
+                            digest,
+                            exc.errno,
+                        )
+                        kept.append(self._ref(digest))
+                        continue
+                    if item is not None:
+                        moved[digest] = item
+                self._after_move()
+                if not moved:
+                    return freed, kept
+                with self._store.write(name="orphans.originals", lease=lease) as txn:  # (3)
+                    held = {
+                        digest
+                        for digest in moved
+                        if txn.query("SELECT 1 FROM originals WHERE content_sha256 = ?", (digest,))
+                    }
+            except BaseException:
+                self._move_back(moved.values())
+                raise
+            self._move_back(m for d, m in moved.items() if d in held)  # (4)
+            for digest, item in moved.items():
+                if digest in held or item.moved is None:
+                    continue
+                try:
+                    _delete_with_retry(item.moved)
+                except OSError as exc:
+                    log.warning(
+                        "an unreferenced original could not be deleted; recover_moved will: %s"
+                        " errno=%s",
+                        digest,
+                        exc.errno,
+                    )
+                    kept.append(f"tmp/{item.moved.name}")
+                    continue
+                freed[digest] = item.size
+        return freed, kept
+
     def _purge_steps(
         self, lease: LeaseToken, digests: list[str], *, versions: list[str] | None
     ) -> PurgeReport:
