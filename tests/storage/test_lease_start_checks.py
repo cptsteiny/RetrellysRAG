@@ -495,17 +495,27 @@ def test_checks_wait_for_the_os_lock__STO_115__STO_116(
             name="worker-runner",
         )
         worker.start()
-        # B takes the lease at step 5, without worker.lock, once A's heartbeat lapses.
+        # B takes the lease at step 5, without worker.lock, once A's heartbeat lapses. The
+        # corpus fence is raised only at step 6, so wait for it too before writing as B: a
+        # real holder gets its token only after step 6 commits (RF14 flake verdict).
+        seen: dict[str, tuple[str | None, int, int]] = {}
+
+        def b_holds_and_fenced() -> bool:
+            row = holder_row(env)
+            seen["row"] = row
+            return (
+                row[0] not in (None, "")
+                and row[2] == 0
+                and row[1] > 1
+                and env.meta("lease_generation") == str(row[1])
+            )
+
         wait_for(
-            lambda: (
-                holder_row(env)[0] not in (None, "")
-                and holder_row(env)[2] == 0
-                and holder_row(env)[1] > 1
-            ),
+            b_holds_and_fenced,
             timeout=WAIT_S,
-            what="B to hold the lease without worker.lock",
+            what="B to hold the lease without worker.lock, with the corpus fence raised",
         )
-        holder, generation, _ = holder_row(env)
+        holder, generation, _ = seen["row"]
         b_token = LeaseToken(env.uid, holder, generation)
         add_rows(env, index, range(21, 26), lease=b_token, dim=32)
         time.sleep(3.0)  # several worker ticks

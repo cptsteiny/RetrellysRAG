@@ -198,3 +198,119 @@ Coordinator, 2026-12-04.
 | 48ba9ef give-up path | No stall found by reading; root cause of the four macOS CI failures stays unproven. The changed test still fails if A never frees the lock and now dumps A's stacks. Re-check on the first CI run after the owner's go-ahead |
 
 R10 closes after a short re-review of FB-14.
+
+## Re-review of FB-14
+
+Reviewer: `code-reviewer`, 2026-12-05. Unit: commit 61aab92 (FB-14) against the specs as
+committed at e4ed4db and the findings above. No source file touched by FB-14 changed after
+61aab92 (only 3275342, a kickoff edit). Probes lived in `tests/_review_r10_fb14/` and were
+deleted; the scratch worktree at 61aab92~1 was removed.
+
+### Red runs at 61aab92~1 (the new tests copied into a scratch worktree)
+
+| Test | At 61aab92~1 | At 61aab92 |
+|---|---|---|
+| `test_worker_relocation.py`, all five (F1 x4, N1) | 5 failed (F1: job at B never runs, fence refusals per poll; N1: `['preempt', 'preempt'] == [None, 'preempt']`) | pass |
+| `test_lease_lost_mutex.py::test_lost_lease_freed_once_the_mutex_is_free__STO_195__STO_111` (N6) | failed (`worker.lock` not freed in 10 s) | pass |
+| `test_lease_lost_mutex.py::test_release_while_the_heartbeat_waits_for_the_mutex__STO_195` | passed (a deadlock guard, as the report says) | pass |
+| `test_notice.py::test_close_reaches_the_stores_of_threads_that_ended__STO_155` (N3) | failed | pass |
+| `test_notice.py::test_set_corpus_path_retry_raises_relocated_on_the_old_path__STO_155` (N2) | failed (`TypeError` on `previous_path`) | pass |
+| `test_rebuild.py::..._deletes_originals_outside_write_transactions__STO_282__STO_051` (N4) | failed (10 file operations inside the transaction) | pass |
+| `test_rebuild.py::..._keeps_an_object_a_row_took_meanwhile__STO_282__STO_061` (N4) | failed (seam missing; says nothing about the old code, as reported) | pass |
+
+So F1, N1, N3, N4 and N6 are fixed and their tests discriminate; N2 is fixed for the case
+the test covers (see RF14-N1).
+
+### RF14-N1: the `previous_path` repair works only under the lease generation that failed
+
+| Field | Content |
+|---|---|
+| ID | RF14-N1 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | STO-155, STO-197; R10-N2 (its scenario names "a crash between the two") |
+| Where | `src/retrellysrag/storage/registry.py:439` (`old.fence_check(lease)` on the database at `previous_path`) and `:451` (the fenced `relocated` write there); `src/retrellysrag/storage/corpus.py:121` (the fence is equality) |
+| Scenario | The `relocated` raise on A fails (disk full, A read-only) or the mover crashes after the registry update. The mover's lease is released or lost. P5 retries later under a new lease: step 6 raises the fence of the registry's path, B, to generation N+1; A's fence stays at N. `set_corpus_path(uid, B, lease=new, previous_path=A)` fails the fence check on A with `LeaseLost`, and `_tell_lost` gives up the new lease as well. The repair route R10-N2 asked for exists only while the same process still holds the same generation, which covers a transient error but not the crash case. |
+| Evidence | Probe: fail the raise once with `STO_DISK_FULL`, release the lease, take a new one, retry with `previous_path=A`: `LeaseLost: the corpus fence holds another generation`, log `fenced write refused: ... write=fence_check generation=2 stored=1` then `lease lost ... generation=2`; A's `last_reason` stays `created`. The FB-14 test retries under the same token, so it does not see this. |
+| Suggested fix | For the `previous_path` path, check the fence at the registry's path (B, the current holder's) and write `relocated` to A with a "stored fence not above this generation" check that also raises A's fence to the lease's generation (A is no longer anyone's live database); or state in the docstring and in P5's plan that a crash-time repair runs before the lease is given up and that otherwise readers of A are fixed only by a restart. Add the new-lease retry as a test. Can be carried to P5 (OPS-161/162) since no P1 caller exists. |
+
+### Flake verdict: `test_checks_wait_for_the_os_lock__STO_115__STO_116`
+
+**A test race, not a product race, and not caused by FB-14. Reproduced with full output.**
+
+- Mechanism. The test waits (`tests/storage/test_lease_start_checks.py:499-507`) for the
+  registry row to show B's step-5 takeover, reads B's generation from the row (`:508`) and
+  writes with it at once (`add_rows`, `:510`). The row is written at step 5, but the corpus
+  fence is raised only at step 6 (`lease.py:467` `_become_holder` -> `requeue_orphaned`,
+  `:567`). The verifier already accepts the token (`_held` is set at `lease.py:452`, before
+  step 6), so the test's write reaches the equality fence while it still holds A's
+  generation: `fenced write refused ... write=test.vectors generation=3 stored=2`,
+  `LeaseLost` from `add_rows`, and `_tell_lost` gives B's lease up. The window is the runner
+  thread's `registry.get_corpus`, the store open and the `requeue_orphaned` transaction:
+  milliseconds normally, much longer when the CPU is saturated.
+- Reproduced naturally: 12 runs with `-p no:randomly` alongside 36 CPU-bound processes (18
+  cores): run 3 failed in 3.5 s with exactly that log and traceback at `:510`; 11 passed.
+  Reproduced deterministically: the same test with `WorkerLease._become_holder` delayed 0.6 s
+  fails every time with the same signature.
+- Not a product race: a production holder gets its token only from `try_acquire`'s return,
+  after step 6 has committed, so its own writes never see the pre-step-6 fence. Only a thread
+  that reads the row and borrows the token, as this test does, can hit the window.
+- FB-14 is not involved. F1's registry re-read runs only in `_acquire` before
+  `try_acquire`, and `_refresh` compares two paths read from the same registry, so neither can
+  misfire here (no relocation, identical path strings, including the `é` data home). N6's
+  slice loop runs only after a loss. The race exists at 61aab92~1 too (the test and the step
+  order are older than FB-14).
+- Other `holder_row` users (`:640`, `:709`) only assert the holder is gone; no other test
+  borrows a token from the row.
+- Proposed fix (test only): wait for step 6 as well, and take the generation from the same
+  look, e.g. a predicate that reads the row and the corpus's `lease_generation` from
+  `corpus_meta` and is true when the holder is set, `holds_os_lock = 0`, the generation is
+  above 1 and the stored fence equals it; build `b_token` from that look. With the fence
+  equal, the remaining step-6 hooks change no fence, so `add_rows` can only meet busy waits.
+
+### Timing margins (2 to 3 core runners)
+
+- `GIVE_UP_SLICE_S = 0.1` and the `releasing` event: a release holding the mutex waits at most
+  one slice before the join returns; `test_release_while...` allows 4 s, against a
+  milliseconds path. Sound.
+- `test_lease_lost_mutex.py`: loss seen within 30 s, the 2.5 s sleeps sit before a positive
+  wait (10 s for the lock to be freed after the mutex is let go, against one 0.1 s slice).
+  Adequate.
+- `test_worker_relocation.py`: positive waits are 30 s `wait_for`; the 5 s sleep in the churn
+  test precedes a negative assertion (generation unchanged), so load can only make it pass
+  more weakly, not fail. Adequate.
+- None of the Windows branches (reaper on thread end, held handle in the locked-original test,
+  `BEGIN IMMEDIATE` probing) have run anywhere; CI is paused.
+
+### Checked and found sound
+
+- F1: `_follow` releases with the corpus out of the table (the release hook writes nothing
+  to A), resets the pending change and flags, closes A, opens B; an open failure at B leaves
+  the table for the next refresh; a halted corpus stays halted. A relocation that lands
+  between `_acquire`'s registry read and `try_acquire` costs one refused claim and one
+  `LeaseLost` on A, then the next `_acquire` follows: bounded, not the old churn.
+- N1: one `_claimable_kinds` filter for the claim and `stop_reason`, re-read at each check.
+- N3: the reaper closes only on the dying thread's own ident and never drops current slots;
+  `close()` from the owner still drops them.
+- N4: the move, decision and delete order matches the purge's; a failed decision puts every
+  moved file back before raising; a failed put-back is left to `recover_moved`, which restores
+  an object a version holds as `stored`; no file work inside the `orphans.originals`
+  transaction.
+- N6: `_give_up_when_free` ends on `dropped` or `releasing`; `_release_held` sets `releasing`
+  before the join, so the join cannot wait on the slice loop for more than one slice.
+- New tests pass at HEAD (`test_worker_relocation.py`, `test_lease_lost_mutex.py`,
+  `test_notice.py`: 22 passed, 29 s, Python 3.13, macOS).
+
+**Verdict:** R10 can close. RF14-N1 is minor and has no P1 caller, so it can go to P5 with
+OPS-161/162. The flake is a test race with a one-predicate fix, independent of FB-14.
+
+## Audit of the FB-14 re-review
+
+Coordinator, 2026-12-05.
+
+| Finding | Outcome |
+|---|---|
+| RF14-N1 `previous_path` repair works only under the generation that failed | Defer to P5 with OPS-161/162: the retried relocation must re-raise A's fence (or write `relocated` unfenced under the registry's own check) and its test retries after a release and a re-take. No P1 caller |
+| Flake in `test_checks_wait_for_the_os_lock__STO_115__STO_116` | Test race, fixed now: the test waits for the corpus fence to equal the row's generation before writing as B, and builds the token from that same read. 6 of 6 passed beside 8 CPU-bound loops; the file passes on 3.12 and 3.13 |
+
+**R10 closed.**
