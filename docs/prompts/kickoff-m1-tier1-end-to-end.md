@@ -230,8 +230,8 @@ working agreement, and anything that needs them.
 | M0 complete and reconciled | done, 2026-11-29 (3eee113; reconciliation commits after it) |
 | Stage A: phase map and P1 plan | done, 2026-11-29: phase map (seven phases, every M1 ID placed once), P1 plan (25 tasks, 90 IDs), two plan reviews fixed; owner approved at stop 1 with D-107 (`numpy`), D-108 (`lxml`), D-109 (`input_fingerprint` bytes) (c5e581b) |
 | Planning remainder (Task 1 re-review; plan aligned with the reviewed specs) | done, 2026-11-30: re-review fixed (RR-1 to RR-19), plan aligned (Task 22 to wave 4, Task 11 to wave 5, review unit R11 added); P1 implementation starts in a new session |
-| **Current phase** | **P1 Storage and records** (`docs/plans/2026-11-29-m1-p1-storage-core.md`) |
-| P2 Ingestion | plan not started |
+| P1 Storage and records | **complete locally, 2026-12-05** (`docs/plans/2026-11-29-m1-p1-storage-core.md`): every task and review closed, completion checks 1 to 6 pass on macOS; check 7 (CI green on Windows, macOS, Linux) waits for the owner's CI go-ahead; nothing pushed since the CI pause |
+| **Current phase** | **P2 Ingestion**: plan not started (planning session next; first settle the CI strategy with the owner) |
 | P3 Corpora, configuration and models | not started |
 | P4 Retrieval and query | not started |
 | P5 Operations and evaluation | not started |
@@ -261,16 +261,16 @@ rule; it is done apart from Task 1's re-review.
 | 8 STO-342 lease after a stalled holder; OS-lock retry | 3 | done, 0ae1020 (report `m1-p1-task-08.md`; Opus extra-high) |
 | 12 STO-032 pending-approval rules | 3 | done, 5c2f7ab (report `m1-p1-task-12.md`) |
 | 17 Embeddings in SQLite | 3 | done, 1accdfa (report `m1-p1-task-17.md`). For Task 18: delete the `PENDING_METHODS` entry in `tests/storage/test_protocols.py` |
-| 10 STO-345 guard; busy requeue; WAL checkpoint | 4 | committed a210bc3; R7 running |
-| 18 Vector files and exact search | 4 | committed f5e3f0e; R8 running |
-| 19 `index_changes` | 4 | committed 516de73; R9 with 20 |
+| 10 STO-345 guard; busy requeue; WAL checkpoint | 4 | committed a210bc3; R7 closed |
+| 18 Vector files and exact search | 4 | committed f5e3f0e; R8 closed |
+| 19 `index_changes` | 4 | committed 516de73; R9 closed |
 | 22 Originals purge, release, `moved_pending` | 4 | committed d8976a7, FB-9 da36a3c; R11 closed (moved from wave 5, 2026-11-30) |
 | 11 STO-346 query-log open without waiting | 5 | committed d5bba20; R7 with 10 (moved from wave 4, 2026-11-30) |
-| 20 Document commit and propagation | 5 | committed 1de0d8e; R9 running |
-| 23 Epoch noticing and relocation | 5 | committed (see git log: "task 23"); R10 with 21, 24 |
-| 24 Disk usage and counts | 5 | committed 1244562; R10 with 21, 23 |
+| 20 Document commit and propagation | 5 | committed 1de0d8e; R9 closed; FB-13a 2494c8b, 74108f1 |
+| 23 Epoch noticing and relocation | 5 | committed 0f5fe75; R10 closed |
+| 24 Disk usage and counts | 5 | committed 1244562; R10 closed |
 | 21 Rebuilds, orphan collection, lease-start checks | 6 | committed 9979eb0 (its worker.py changes landed as a patch after FB-10); R10 closed 055fffe |
-| 25 Phase completion | 7 | not started |
+| 25 Phase completion | 7 | done locally 2026-12-05: checks 1 to 6 pass on macOS (Python 3.13 and 3.12, 1778 passed each); check 7 (CI on three systems) waits for the owner's CI go-ahead |
 
 ### Reviews
 
@@ -290,7 +290,7 @@ rule; it is done apart from Task 1's re-review.
 | R8 Vector files (18) | Opus high | closed 2026-12-04 (FB-11 6612171; RF11-N2 fixed with the macOS CI fix; RF11-N1, N3 deferred to end of P1) |
 | R9 Indexing and propagation (19, 20) | Opus high | closed 2026-12-04 (FB-12 ed49a75; RF12-N1 to N3 to FB-13) |
 | R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | FB-14 committed 61aab92 (F1, N1 to N4, N6; N5 in the spec clarification); re-review done, **closed** 055fffe. RF14-N1 (`previous_path` repair only under the failing generation) to P5 with OPS-161/162; the `test_checks_wait_for_the_os_lock` failure was a test race (B wrote before its corpus fence was raised), test fixed |
-| R11 Originals purge and release (22), before 20 and 21 | Opus high | not started |
+| R11 Originals purge and release (22), before 20 and 21 | Opus high | closed (FB-9 da36a3c) |
 
 ### Deferred findings
 
@@ -298,12 +298,12 @@ rule; it is done apart from Task 1's re-review.
 |---|---|
 | PR-25: spec 16 RDM-102 names "the M0 parts of PLG-912", whose row is not marked `parts` | Deferred to the next spec 16 change; no effect on M1 |
 | CI red since fadc349: the reviewed spec 02 added `STO_KEYWORD_REBUILDING` and reworded the `STO_DB_BUSY` hint, but the catalogue lagged (STO-287 test) | Fixed, 42b8f47 (brings forward Task 16's `codes.py` line) |
-| R1-F5: DAT-165 and the trigger freeze `input_fingerprint` for an artifact regenerated in place (M6) | Deferred to the end of P1; settle before P7 freezes `0002_m1.sql` |
-| R1-F6: a registry in a read-only directory fails at start with a raw error (M0 behaviour; choice 4's directory clause) | Deferred to the end of P1 |
-| R1-F4 (part): harden `derived_artifacts_fixed` and `origin_records_keep` against `INSERT OR REPLACE` | Deferred to the end of P1 (Tasks 13 and 15 told to avoid REPLACE) |
+| R1-F5: DAT-165 and the trigger freeze `input_fingerprint` for an artifact regenerated in place (M6) | Settled in FB-13a: no trigger change (DAT-165 as written keeps it fixed); whether a rewrite refreshes it is spec 04 open point 12 (M5/M6); a later migration can recreate the trigger |
+| R1-F6: a registry in a read-only directory fails at start with a raw error (M0 behaviour; choice 4's directory clause) | Fixed, FB-13b 9bf1e07 (`STO_DB_READONLY` naming the directory) |
+| R1-F4 (part): harden `derived_artifacts_fixed` and `origin_records_keep` against `INSERT OR REPLACE` | Fixed, FB-13a 2494c8b (insert triggers) and 74108f1 (`UPDATE OR REPLACE` onto a kept origin record, FB13a-N2) |
 | R1-F7, R2-F5: spec 02 section 18 (no `KeywordIndex.rebuild`, `compact` is `rebuild(compact=True)`) and STO-164 (open-failure requeue) wording | End-of-P1 spec clarification |
-| FB-13a: spec 02 section 18 should list `KeywordIndex.has_rows` and `VectorIndex.live_ids` | Next spec 02 pass (wording) |
-| FB-13a found: `valid_context_prefix` took the newest prefix; TIR-027 says earliest `generated_at`, then lowest `artifact_id` | Fixed directly by the coordinator (test first) |
+| FB-13a: spec 02 section 18 should list `KeywordIndex.has_rows` and `VectorIndex.live_ids` | Done, b6c79ec |
+| FB-13a found: `valid_context_prefix` took the newest prefix; TIR-027 says earliest `generated_at`, then lowest `artifact_id` | Fixed directly by the coordinator (test first), 74108f1 |
 | R1-F8: batch and size keys accept 0 | Tasks 18 and 21 clamp to at least 1 (tell them at dispatch) |
 | R2-F2: the query-log open's budget 0 on the query path | Task 11 (tell it at dispatch); FB-1 adds the parameter |
 | FB-1 (R1-F1, R1-F2, R2-F1 to R2-F4) | Fixed, 5771dfb; re-review: 1 must-fix (FB1-F1: `readonly_shm=1` can make a concurrent writer's `-shm` read-only), 2 notes; fix batch FB-5 drops `readonly_shm`. Spec 02 section 14 clarification (end of phase): a report-only read may create or change `-shm`, never the database or `-wal` |
@@ -330,7 +330,7 @@ rule; it is done apart from Task 1's re-review.
 | FB6-N1: one try at freeing `worker.lock` on a found loss; a server-side holder would keep it until it touches the corpus again | P6 server holder task (tell it at dispatch) |
 | CI 47041552283: `test_yield_makes_holder_release_and_stay_away__STO_191` (M0) failed on macOS 3.13: the test timed the stay-away from the challenger's stop, the code times it from the yield | Fixed in the test (bound from the last sight of the first holder); a stay-away mutant still fails it |
 | R7 (Tasks 10, 11): F1 partial FTS5 report, F2 busy requeue spin, F3 dead-letter subject, N1, N2 | FB-10 committed 8ea5506; re-review: RF10-F1 (must-fix regression: `_step` never returns with several slow busy jobs), RF10-F2, RF10-N1; second follow-up done (hold = one tick plus the job's run time, accepted; three or more slow busy jobs on one corpus can still wait: known limit); CI 47283858974 red on Windows 3.13 in two FB-10 busy tests, routed to the same agent; then a short re-review closes R7 |
-| R7-F2 (part): should a job that is busy forever ever end (STO-055 retry class has no cap) | End of P1: ask the owner |
+| R7-F2 (part): should a job that is busy forever ever end (STO-055 retry class has no cap) | End of P1: asked the owner 2026-12-05 with RF10c-F1 (answer pending; P2 planning picks it up) |
 | R7-N3: cost of re-preparing statements after the authorizer re-install | P8 performance |
 | FB-9 (da36a3c) re-review: R11 closed. FB9-F1 (no test for "re-read and move in one transaction"; probe saved) | End-of-P1 fix batch with FB-8 |
 | FB9-N1: `collect_orphans` test covers an object put back with no row | Task 21 (tell it at dispatch) |
@@ -345,7 +345,7 @@ rule; it is done apart from Task 1's re-review.
 | Task 23 open point: a read-only `registry.db` open leaves read-only `-wal`/`-shm` files, so later registry writes fail with "readonly database" (M0 code) | End-of-P1 `STO_DB_READONLY` fix |
 | Task 23 open point: P4's result cache drops on `on_relocated` as well as `on_change` (first sight at the new path calls no `on_change`) | P4 planning |
 | Task 23 open point: an idle store on another thread holds the old directory open on Windows after relocation | R10 to judge |
-| CI flakes seen once each (2026-12-04): `test_cpu_heavy_limit_across_corpora__STO_163` (run 47353999293, timing margin 8.1 s against 4 s) and `test_three_process_race__STO_193` (run 47352929143); CI at b735214 green on all six legs | End-of-P1 fix batch: diagnose both and harden the margins or ordering |
+| CI flakes seen once each (2026-12-04): `test_cpu_heavy_limit_across_corpora__STO_163` (run 47353999293, timing margin 8.1 s against 4 s) and `test_three_process_race__STO_193` (run 47352929143); CI at b735214 green on all six legs | Fixed in the tests (FB-13b, 2314499): STO-163 counts from the slot seen free (Windows frees a killed process's lock late); STO-193 races with `lapse_s = 60`. Windows proof waits for CI |
 | End-of-P1 spec clarification (2026-12-04) | Running: spec 02 (Opus), spec 04 (Opus), specs 01 and 12 (Sonnet); change lists in docs/plans/reports/m1-p1-spec-clarification-*.md; then spec-reviewer, the spec 16 rows, and FB-13 |
 | CI paused (owner, 2026-12-04): GitHub Actions minutes ran out; commit locally, no pushes or CI until the owner says go; CI strategy settled after P1 | Local runs on macOS only until then; Windows and Linux branches unproven |
 | Spec clarification 01/12 (2026-12-04): new DAT-104 (`line_count` rule; `ChunkRepo` already refuses a mismatch) | DAT-104 placed in P2 with DAT-100 to DAT-103 (extracted text); FB-13: a test named DAT-104 for the repository check; fix the fixture at `tests/storage/test_schema.py:243` (`count("\n") + 1`); P2 computes `line_count` with `line_count_of` |
@@ -357,7 +357,7 @@ rule; it is done apart from Task 1's re-review.
 | STO_DB_READONLY fix (2026-12-04): coordinator accepts `read_txn` leaving READONLY raw (a write in a read transaction is a caller bug, STO-051), chmod healing of read-only `-wal`/`-shm` in `connect`, and the message wording | Done with the fix (m1-p1-sto-db-readonly.md) |
 | STO_DB_READONLY: callers passing no path (`originals`, `maintenance`, `copy`, `migrate`) name "a database file"; `migrate._script_error` maps read-only to `STO_MIGRATION_FAILED` | FB-13: pass the path; map read-only in migrate to `STO_DB_READONLY` |
 | End-of-P1 spec clarification | Committed e4ed4db with the STO_DB_READONLY fix (reviewed twice) |
-| FB-13 (end-of-P1 fix batch), split | FB-13a committed 2494c8b, re-review running (R9-F1/F2/F7, RF12-N1 to N3, DAT-104 test, open point 13 comments, R1-F4, R1-F5); FB-13b running (FB-8 + FB9-F1, CFG-251 order, RF11-N1, R1-F6, STO_DB_READONLY paths, CI flakes STO-163 and STO-193) |
+| FB-13 (end-of-P1 fix batch), split | FB-13a 2494c8b (R9-F1/F2/F7, RF12-N1 to N3, DAT-104 test, open point 13 comments, R1-F4, R1-F5); re-review: FB13a-N1 (lexical-off keyword row) and N2 (UPDATE OR REPLACE) fixed 74108f1; dense-off header change added to spec 04 open point 13 (P2). FB-13b 9bf1e07 (FB-8 + FB9-F1, CFG-251 order, RF11-N1, R1-F6, STO_DB_READONLY paths, CI flakes STO-163 and STO-193); re-review (`m1-p1-r3-records-corpus-layer.md`): FB13b-F2 (regression: read-only script refusal escaped the read path as `STO_DB_READONLY`), F3 (STO-163 bound too loose) and F1 (`set` vs stored ignored rows) fixed 2314499. All closed |
 | FB-14 notes | P5: a retried relocation passes `previous_path`, and works after a release and re-take (RF14-N1); P6: the server follows a relocation like the worker; STO-282 could say orphan collection creates and removes `tmp/purge-*` files (wording, next spec pass) |
 | FB-12: the history-off job clears only versions superseded at or before its `created_at`; P6 enqueues it when history is turned off (every off switch enqueues a new job), same UTC clock; a commit reads `ctx.now` and `history_searchable` together | P6 planning |
 | CI 47142512846 red on Windows (3.12, 3.13): Task 18's never-run Windows branch of `test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113` (A's `.tmp` removed while A is alive) | R8 diagnoses; fix in the R8 fix batch |
