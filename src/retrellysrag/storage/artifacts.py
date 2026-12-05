@@ -355,13 +355,14 @@ class ArtifactRepo:
 
     def valid_context_prefix(self, chunk_id: str) -> str | None:
         """The text of the `valid` `context_prefix` artifact with a `support` link to the chunk,
-        the newest by `generated_at` if several (MST-064)."""
+        with several, the earliest `generated_at`, then the lowest `artifact_id` (MST-064,
+        TIR-027, TIR-125)."""
         rows = self._txn.query(
             "SELECT a.text FROM derived_artifacts a JOIN derivation_links l"
             " ON l.artifact_id = a.artifact_id"
             " WHERE a.kind = 'context_prefix' AND a.status = 'valid' AND a.text IS NOT NULL"
             " AND l.input_kind = 'chunk' AND l.input_id = ? AND l.role = 'support'"
-            " ORDER BY a.generated_at DESC, a.artifact_seq DESC LIMIT 1",
+            " ORDER BY a.generated_at, a.artifact_id LIMIT 1",
             (chunk_id,),
         )
         return rows[0][0] if rows else None

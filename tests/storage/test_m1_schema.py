@@ -673,6 +673,14 @@ def test_m1_triggers_refuse_replace__DAT_146__DAT_038(data_home: Path) -> None:
             with pytest.raises(sqlite3.IntegrityError, match="origin_records are kept"):
                 conn.execute(statement(verb, "origin_records", replaced), replaced)
         assert conn.execute("SELECT * FROM origin_records ORDER BY origin_id").fetchall() == origins
+        # An UPDATE OR REPLACE that moves another row onto a kept origin_id would delete the
+        # kept row the same unseen way (FB13a-N2).
+        with pytest.raises(sqlite3.IntegrityError, match="origin_records are kept"):
+            conn.execute(
+                "UPDATE OR REPLACE origin_records SET origin_id = 'or_kept'"
+                " WHERE origin_id = 'or_free'"
+            )
+        assert conn.execute("SELECT * FROM origin_records ORDER BY origin_id").fetchall() == origins
 
         # Not over a kept row: a new artifact and a new origin record are inserted as before,
         # and a version with no ledger entry has no such protection (the keep trigger's scope).

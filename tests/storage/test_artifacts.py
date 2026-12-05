@@ -833,7 +833,8 @@ def test_valid_context_prefix_and_grounding_chunk__TIR_029(store: SqliteCorpusSt
         ArtifactRepo(txn).set_status(prefix.artifact_id, "stale", at=LATER, reason="r")
     with store.read() as rtxn:
         assert ArtifactRepo(rtxn).valid_context_prefix(lone) is None
-    # of two valid prefixes the newest by `generated_at` wins; a context link does not count
+    # of several valid prefixes the earliest `generated_at` wins, then the lowest
+    # `artifact_id` (TIR-027, TIR-125); a context link does not count
     older, _, _ = make_one(store, [lone], kind="context_prefix", fingerprint="5" * 64, text="older")
     with store.read() as rtxn:
         digest = chunk_hash(rtxn, lone)
@@ -848,8 +849,21 @@ def test_valid_context_prefix_and_grounding_chunk__TIR_029(store: SqliteCorpusSt
     with writing(store) as txn:
         ArtifactRepo(txn).create(newer, newer_links)
     with store.read() as rtxn:
-        assert ArtifactRepo(rtxn).valid_context_prefix(lone) == "newer"
+        assert ArtifactRepo(rtxn).valid_context_prefix(lone) == "older"
     assert older.status == "valid"
+    tie, tie_links = build(
+        store,
+        [(lone, digest, "support")],
+        kind="context_prefix",
+        fingerprint="7" * 64,
+        text="tie",
+    )
+    tie = replace(tie, generated_at=older.generated_at)
+    with writing(store) as txn:
+        ArtifactRepo(txn).create(tie, tie_links)
+    expected = "older" if older.artifact_id < tie.artifact_id else "tie"
+    with store.read() as rtxn:
+        assert ArtifactRepo(rtxn).valid_context_prefix(lone) == expected
 
     # the grounding chunk of a table summary: lowest ordinal in the current version
     summary, _, _ = make_one(store, [rows3[2], rows3[1], rows3[0]])

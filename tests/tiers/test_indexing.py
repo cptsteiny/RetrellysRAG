@@ -999,7 +999,8 @@ def test_changed_goes_through_remove_then_add__TIR_025(env: Env) -> None:
         assert [c[0] for c in keyword.calls] == ["add", "remove"]
         assert delta.reembed == ()
 
-        # Lexical off: no keyword write, still listed with dense on.
+        # Lexical off: the old row is removed (so no row with the old header outlives the
+        # change, TIR-063, STO-093) and nothing is added; still listed with dense on.
         keyword.calls.clear()
         delta = index_changes(
             txn,
@@ -1010,7 +1011,7 @@ def test_changed_goes_through_remove_then_add__TIR_025(env: Env) -> None:
             [],
             changed=[AddedChunk(doc.chunk_ids[0], "h4")],
         )
-        assert keyword.calls == []
+        assert [c[0] for c in keyword.calls] == ["remove"]
         assert delta.reembed == (doc.seqs[0],) and delta.jobs == ("embed",)
 
         keyword.calls.clear()

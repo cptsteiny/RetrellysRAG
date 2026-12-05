@@ -270,3 +270,114 @@ are minor and can ride with FB-13.
 | P6 note: every history-off switch enqueues a new job; `ctx.now` and `history_searchable` read together | Added to the existing P6 planning note for FB-12 |
 
 R9 is closed.
+
+## Re-review of FB-13a
+
+Reviewer, 2026-12-05. Scope: commit 2494c8b (diff against 2494c8b~1), report
+`docs/plans/reports/m1-p1-fb-13a.md`, against R9-F1, R9-F2, R9-F7, RF12-N1 to N3, R1-F4, R1-F5,
+DAT-104 and spec 04 open point 13. Specs: 04 (TIR-025, TIR-026, TIR-027, TIR-063, TIR-125), 01
+(DAT-104, DAT-165, section 9 steps 1 and 6), 02 (STO-093, STO-096, STO-283). Method: probes under
+`tests/_review_fb13a/` (deleted); scratch worktrees at 2494c8b~1 (new tests copied in) and at
+2494c8b (mutants), run with the main venv's interpreter and `PYTHONPATH` on the worktree (checked:
+`retrellysrag` resolved to the worktree). Both worktrees are removed. macOS, Python 3.13.
+
+### Must-fix
+
+None.
+
+### Minor
+
+#### FB13a-N1: with `index.lexical` off, a changed chunk keeps its live keyword row with the old index text
+
+| Field | Content |
+|---|---|
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | STO-093 ("a keyword row exists if and only if the chunk is `indexed` and `index.lexical` is on"), TIR-063 (found by the new header, not the old), TIR-025; `index_changes`' own rule "removes always run, so no row outlives its entry" (`tiers/indexing.py:152`) |
+| Where | `src/retrellysrag/tiers/indexing.py:207-214` (step 5 runs only `if ctx.lexical`); report deviation 5 |
+| Scenario | A corpus with `index.lexical` on has rows. The switch is turned off (a `corpus_settings` write; nothing deletes the live rows, and TIR-028 enqueues a rebuild only when the switch turns on). A new version keeps a chunk with another header: step 5 is skipped, so the live `chunk_fts` row keeps the old header. When the switch is turned on again, TIR-028 enqueues the rebuild, and STO-283 says queries use the old tables until the swap: keyword search then finds the chunk by its old header and not the new one, the opposite of TIR-063's test. Deviation 5's premise ("a keyword row exists only while `lexical` is on, so there is none to replace") is the same premise that `index_changes` rejects for removed chunks, whose removes run whatever `lexical` says. |
+| Evidence | Probe: v1 `[("row one", "oldhdr"), ("row two")]` committed with lexical on; v2 `[("row one", "newhdr"), ("row three")]` committed with `dataclasses.replace(ctx.indexing, lexical=False)`. Afterwards `search("oldhdr") == [seq]`, `search("newhdr") == []`, `reembed == (seq,)`. The window is bounded (until the next keyword rebuild swaps), and chunks added while the switch is off are already missing in that window, but here the row returns a wrong match, not only a missing one. The new indexing test asserts `keyword.calls == []` for this case, so it pins the gap. |
+| Suggested fix | In step 5, call `ctx.keyword.remove(txn, [seq])` for each changed chunk whatever `lexical` says, and `add` only when it is on (as removed chunks are treated); update the lexical-off case of `test_changed_goes_through_remove_then_add__TIR_025` to expect the remove. |
+
+#### FB13a-N2: `UPDATE OR REPLACE` still deletes a kept origin record
+
+| Field | Content |
+|---|---|
+| Severity | minor (no production path; the R1-F4 hardening is incomplete for one form) |
+| Status | confirmed (probe) |
+| Requirement | DAT-038 (`origin_records_keep`), R1-F4 (REPLACE conflict resolution bypasses the DELETE trigger) |
+| Where | `src/retrellysrag/storage/migrations/corpus/0002_m1.sql:192-205` (the new comment says the two triggers close the REPLACE route) |
+| Scenario | `UPDATE OR REPLACE origin_records SET origin_id = 'or_kept' WHERE origin_id = 'or_other'` resolves the primary-key conflict by deleting the kept row `or_kept`; with `recursive_triggers` off that delete fires no DELETE trigger, and `origin_records` has no UPDATE trigger, so nothing refuses it. `derived_artifacts` is not exposed the same way: its only unique columns (`artifact_id`, `artifact_seq`) are in `derived_artifacts_fixed`. |
+| Evidence | Probe on a migrated corpus database: a plain `DELETE` of `or_kept` (version with a ledger entry) is refused; the `UPDATE OR REPLACE` above succeeds and leaves `[('or_kept', 'sv_no_ledger')]`, the kept row gone. No code in `src/` issues this statement (only plain `INSERT` at `storage/documents.py:472`). |
+| Suggested fix | Add `BEFORE UPDATE OF origin_id ON origin_records` refusing any change of `origin_id` (or a `WHEN` that matches the keep scope), while `0002_m1.sql` is still amendable (STO-251), plus one more case in `test_m1_triggers_refuse_replace__DAT_146__DAT_038`. Alternatively narrow the SQL comment to the INSERT forms. |
+
+### Notes (no finding)
+
+- **Commit-time prefix path untested.** Mutant `_prefix_support_chunks(txn, left_valid)` in `finish`
+  (dropping `artifacts_added`) passes `tests/ingest` and `tests/tiers/test_indexing.py` (59 passed).
+  No P1 producer puts a `context_prefix` in `DocumentCommit.artifacts`, so nothing reaches it today;
+  M4's planner should add a case if commit-time prefixes ever exist.
+- **Dense off, then on (spec point).** TIR-025 lists `reembed` only while `index.dense` is on, and the
+  code follows it. A chunk whose header changes while dense is off keeps a non-orphan vector built from
+  the old index text; when dense turns on, TIR-028 enqueues `embed` for chunks wanting a vector, which
+  excludes it (STO-105), so its stale vector is never replaced. Same class as open point 13; worth a
+  line there when P2 settles it.
+- **Spec 02 section 18** does not yet list `KeywordIndex.has_rows` or `VectorIndex.live_ids` (report
+  deviation 1); the next spec 02 change should add them.
+
+### Checked and found sound
+
+- **`changed` path, spec conformance.** `write_document_rows` detects header changes for kept chunks
+  on both commit and reprocess (`set_index_header` with `IS NOT`, so null to text and text to null
+  count, and no other column changes); `finish` and `regenerate_artifact` pass header-changed and
+  prefix support chunks; `index_changes` skips unindexed, added and removed ids, replaces the row
+  through `remove` then `add` in the caller's transaction, lists `reembed` only with dense on, never
+  orphans, and names `embed` for `reembed` alone (TIR-026). The row is built from the stored header
+  and the prefix that is `valid` after the status change, because `_artifact_closure` and
+  `_put_artifact` run before `index_changes`. Prefix cases checked by reading: staled or tombstoned
+  by propagation, replaced through `replaces` (valid to valid, stale replaced, new one created
+  `stale`), same-id rewrite from `stale` to `valid`, support chunk lost (removed, not listed). A
+  `chunk_id` cannot appear twice in one document (occurrence number, master section 5), so a header
+  cannot flap within one commit.
+- **Other writers of index text.** `upsert_chunk`, `set_status`, `rewrite` and `index_changes` are
+  called only from `ingest/propagate.py` and `ingest/commit.py`; every status change of an artifact
+  goes through `finish` (closure) or `regenerate_artifact`. Removal, expiry, `unsearch_superseded`
+  and the history job change no header or prefix. The keyword rebuild reads the stored header.
+- **STO-283 dual writes.** `remove` deletes from the new tables for any id; `add` writes them only
+  for `dual_write` ids, so a covered id is replaced in both and an uncovered one is left to the
+  units (which read the new header); the test checks both.
+- **Triggers.** Both refuse `INSERT OR REPLACE`, `REPLACE INTO` and the upsert (the test covers them);
+  `derived_artifacts`' unique columns are exactly `artifact_id` and `artifact_seq`, `origin_records`'
+  only key is `origin_id`. The only production inserts are plain `INSERT`s of new rows
+  (`storage/artifacts.py:139` with a freshly allocated seq, `storage/documents.py:472`); `VACUUM INTO`
+  and `backup()` copy pages and fire no triggers. The `OR` in `derived_artifacts_no_replace` is
+  planned as `MULTI-INDEX OR` over the two unique indexes (probe), so an insert is not a table scan.
+- **Protocol methods.** `has_rows` reads `chunk_fts` only (the contentless table, as `_delete` does),
+  batched, read-only, in the caller's transaction; `live_ids` reads non-orphan rows per space through
+  the (`model_fingerprint`, `chunk_seq`) key, and `embeddings.model_fingerprint` references
+  `embedding_spaces`, so no row is missed by iterating spaces. Contract tests cover removed rows,
+  orphans, artifacts and a write transaction. `ingest` now runs no SQL (AST test).
+- **Red on the old code.** On 2494c8b~1 with the new tests copied in, every new `changed`, audit,
+  MST-040 and REPLACE test fails for the stated reason. Mutants at 2494c8b: `regenerate_artifact`
+  passing `changed=[]` fails the prefix test; `reprocess_version` passing no `header_changed` fails
+  the reprocess test; `set_index_header` always reporting a change fails
+  `test_unchanged_header_lists_nothing` and the repository test.
+- **DAT-104.** `line_count_of` follows the rule, and the test's expected counts are written by hand,
+  not computed by the code under test. RF12-N1 to N3 are closed as the report says; R1-F5 needs no
+  change under DAT-165 as written. Open point 13 comments are at the three hand-off points.
+
+**Verdict:** FB-13a closes R9-F1, R9-F2, R9-F7, RF12-N1 to N3 and R1-F4 (insert forms). FB13a-N1
+and FB13a-N2 are minor and can be fixed in a small follow-up before P7 freezes `0002_m1.sql`.
+
+### Audit of the FB-13a re-review (coordinator, 2026-12-05)
+
+| Finding | Outcome |
+|---|---|
+| FB13a-N1 lexical off leaves a changed chunk's old keyword row | Fixed directly: `index_changes` removes changed chunks' rows whatever `lexical` and adds only when on; the lexical-off test now expects the remove (red first: `assert [] == ['remove']`) |
+| FB13a-N2 `UPDATE OR REPLACE ... SET origin_id = <kept>` deletes a kept origin record | Fixed directly: trigger `origin_records_keep_moved_onto` (BEFORE UPDATE OF origin_id) in `0002_m1.sql`, tested in `test_m1_triggers_refuse_replace` (red first: DID NOT RAISE) |
+| Note: no test of a prefix becoming valid during a commit | No P1 writer; TIR-125's M4 tests cover it |
+| Note: header change while dense is off leaves the old vector | Added to spec 04 open point 13 (P2 settles it) |
+| Note: spec 02 section 18 lacks `has_rows`, `live_ids` | Next spec 02 pass (kickoff list) |
+| Found by FB-13a: `valid_context_prefix` took the newest prefix | Fixed directly to TIR-027's rule (earliest `generated_at`, then lowest `artifact_id`), test first |
+
+**R9 stays closed; FB-13a closed.**

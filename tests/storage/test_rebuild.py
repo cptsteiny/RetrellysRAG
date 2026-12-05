@@ -768,7 +768,9 @@ def test_keyword_rebuild_keeps_changes_between_units__STO_283__STO_093(
     # 951 to 1,050, across the first range's end. Document 0 carries a table summary.
     docs = env.seed(26, 100, first_doc_blocks=50, table_docs=1)
     with env.store.write(name="test.prefix") as txn:
-        make_artifact(txn, "context_prefix", [docs[2].chunks[3].chunk_id], "oldprefixword")
+        old_prefix = make_artifact(
+            txn, "context_prefix", [docs[2].chunks[3].chunk_id], "oldprefixword"
+        )
         env.store.bump_epoch(txn, "artifact")
     # Record trigram once (the setup's own rebuild), then rebuild again for the test.
     enqueue_keyword_rebuild(env.store, env.queue)
@@ -819,9 +821,12 @@ def test_keyword_rebuild_keeps_changes_between_units__STO_283__STO_093(
     with env.store.write(name="test.remove", exempt="propagation") as txn:
         remove_source(txn, ctx, docs[10].source.source_id, by_user=True)
     # A covered chunk gets a new valid context prefix: its row changes (live and new tables).
+    # The holder's new prefix tombstones the one it replaces in the same transaction
+    # (DAT-165, TIR-125), so one prefix stays valid.
     changed = docs[2].chunks[3].chunk_id
     with env.store.write(name="test.prefix2") as txn:
         make_artifact(txn, "context_prefix", [changed], "newprefixword", item_key="2")
+        ArtifactRepo(txn).set_status(old_prefix, "tombstoned", at=records.NOW, reason="replaced")
         from retrellysrag.tiers import AddedChunk, index_changes
 
         index_changes(txn, ctx.indexing, [AddedChunk(changed, None)], [], [], [])

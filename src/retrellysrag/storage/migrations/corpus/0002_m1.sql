@@ -1,7 +1,7 @@
 -- additive: true
 -- rebuilds: chunk_fts
 -- The M1 corpus tables of spec 02 section 5 (M1 P1 plan, Task 4). Additive (STO-252): new
--- tables, indexes, four triggers that refuse writes and two new `corpus_meta` rows; nothing
+-- tables, indexes, five triggers that refuse writes and two new `corpus_meta` rows; nothing
 -- that exists changes, so an M0 plugin can still read the database.
 -- The keyword table is created here, empty; on an existing corpus the runner records the
 -- rebuild its header declares (STO-255), and the rebuild job fills it.
@@ -196,6 +196,19 @@ END;
 -- and an upsert too.
 CREATE TRIGGER origin_records_keep_replace BEFORE INSERT ON origin_records
 WHEN EXISTS (
+    SELECT 1 FROM origin_records AS o JOIN ledger_events AS e
+        ON e.source_version_id = o.source_version_id
+    WHERE o.origin_id = NEW.origin_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'origin_records are kept while the version has a ledger entry');
+END;
+
+-- UPDATE OR REPLACE that moves another row onto a kept origin_id deletes the kept row the
+-- same unseen way (review FB13a-N2); a BEFORE UPDATE trigger runs before the conflict check.
+-- (`derived_artifacts_fixed` already refuses any change of an artifact's id or seq.)
+CREATE TRIGGER origin_records_keep_moved_onto BEFORE UPDATE OF origin_id ON origin_records
+WHEN NEW.origin_id IS NOT OLD.origin_id AND EXISTS (
     SELECT 1 FROM origin_records AS o JOIN ledger_events AS e
         ON e.source_version_id = o.source_version_id
     WHERE o.origin_id = NEW.origin_id

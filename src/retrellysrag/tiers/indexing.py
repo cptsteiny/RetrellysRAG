@@ -204,12 +204,15 @@ def index_changes(
         orphaned = ctx.vectors.orphan(txn, removed_ids)
 
     # 5. Changed chunks: the row rebuilt from the new index text, remove then add (TIR-025).
+    # The remove runs whatever `lexical`, like step 4, so no row with the old index text
+    # outlives the change while lexical is off (TIR-063, STO-093).
     keyword_replaced = 0
+    if changed_chunks:
+        ctx.keyword.remove(txn, sorted(_seq(c) for _, c in changed_chunks))
     if ctx.lexical:
         for item, chunk in changed_chunks:
             prefix = artifact_repo.valid_context_prefix(chunk.chunk_id)
             fields = keyword_fields(chunk.heading_path, item.index_header, prefix, chunk.text)
-            ctx.keyword.remove(txn, [_seq(chunk)])
             ctx.keyword.add(txn, _seq(chunk), fields)
             keyword_replaced += 1
     reembed = sorted(_seq(c) for _, c in changed_chunks) if ctx.dense else []
