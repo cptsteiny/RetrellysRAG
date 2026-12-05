@@ -472,6 +472,15 @@ def test_content_writes_need_lease__STO_053(env: Env) -> None:
 @pytest.mark.slow
 @pytest.mark.timeout(110)
 def test_three_process_race__STO_193(env: Env) -> None:
+    """Three processes acquire, hold and release in a loop; two never hold the lease at once.
+
+    The race is about `worker.lock` among live holders, so the lapse is set far beyond the
+    race's 20 s: no holder can be taken over as stalled (acquire step 5) or after an old
+    `released_at` (STO-342). With the fixture's `lapse_s = 3`, a heartbeat that waited over 3 s
+    for the registry write lock (three racers write it in a tight loop on a 2-core runner)
+    let a step-5 takeover in, legitimately (the fence decides every write, STO-197), and the
+    superseded holder then read a row naming its successor (CI run 47352929143, Windows)."""
+    env.cfg.write_user("data.worker.lapse_s", 60, actor="test")  # read by the children at start
     racers = [env.child() for _ in range(3)]
     for seed, racer in enumerate(racers):
         racer.send(f"race 20 {seed}")
@@ -480,7 +489,8 @@ def test_three_process_race__STO_193(env: Env) -> None:
     assert len(events) >= 20
     generations = [e[0] for e in events]
     assert generations == list(range(1, len(events) + 1))  # every acquisition has its own number
-    assert all(e[3] for e in events)  # the registry row named the process inside its interval
+    # The registry row named the process inside its interval.
+    assert [e for e in events if not e[3]] == [], events
     for before, after in zip(events, events[1:], strict=False):
         assert before[2] <= after[1], "two processes held the lease at once"
     for result in results:

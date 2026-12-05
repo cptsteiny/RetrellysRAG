@@ -418,6 +418,19 @@ def test_refused_writes_name_their_codes__CFG_038() -> None:
     )
 
 
+@pytest.mark.parametrize("value_json", ["not json", '"text"', "1"])
+def test_layer_checked_before_the_value__CFG_251(value_json: str) -> None:
+    """CFG-251: the shared check makes the layer part of step 4 (the barred prefix, then the
+    allowed layers) before step 5 (the value). A key whose layers lack `corpus` is
+    `CFG_KEY_NOT_WRITABLE`, reason `layer`, whatever its value, also text that is not JSON."""
+    for key in ("t6.user_only", "budgets.t6.cap"):
+        with pytest.raises(RagError) as err:
+            check_corpus_write(key, value_json, registry=REG)
+        assert err.value.code == "CFG_KEY_NOT_WRITABLE", (key, value_json)
+        assert err.value.detail["reason"] == "layer"
+        assert err.value.detail["layer"] == "corpus"
+
+
 # --- CFG-352 ---------------------------------------------------------------------------------
 
 
@@ -645,6 +658,110 @@ def test_unset_of_an_unchanged_effective_value_is_allowed__CFG_103__CFG_013(env)
     snap = user_snapshot()
     assert _unset(store, "t6.pair.low", effective=_effective(store, snap)) is True
     assert _unset(store, "t6.pair.high", effective=_effective(store, snap)) is True
+    assert _rows(store) == []
+
+
+# --- CFG-103, CFG-120: `set` and `unset` read the corpus layer from the stored rows (FB-8) ---
+
+
+class _ThinView:
+    """An `EffectiveView` that is not a `ConfigSnapshot` (FB7-R3-1 (c))."""
+
+    def __init__(self, snap: ConfigSnapshot) -> None:
+        self._snap = snap
+
+    def get(self, key: str) -> object:
+        return self._snap.get(key)
+
+
+def _set_kw(store, key, value_json, **kw):  # type: ignore[no-untyped-def]
+    with store.write(name="settings") as txn:
+        CorpusSettings(store, registry=REG).set(txn, key, value_json, **kw)
+
+
+@pytest.mark.parametrize(
+    "view",
+    ["none", "user_snapshot", "stale_corpus_layer"],
+)
+def test_set_and_unset_check_the_stored_rows_whatever_view_is_passed__CFG_103__CFG_120(
+    env,  # type: ignore[no-untyped-def]
+    view: str,
+) -> None:
+    """FB7-R3-1 (a), (b) and a stale view: the stored rows `high = 100`, `low = 60` are a valid
+    pair. Removing `high` (default 10) or lowering it to 20 would make every load ignore `low`.
+    Both are refused whether the caller passes no view, a snapshot without the corpus layer,
+    or a snapshot whose corpus layer was read before `low` was stored: `set` and `unset` read
+    the corpus layer from the rows in their own transaction. Nothing is written."""
+    store, _, _ = env
+    _plant(store, "t6.pair.high", "100")
+    stale = _effective(store, user_snapshot())  # holds `high = 100` and no `low`
+    _plant(store, "t6.pair.low", "60")
+    kw = {
+        "none": {},
+        "user_snapshot": {"effective": user_snapshot()},
+        "stale_corpus_layer": {"effective": stale},
+    }[view]
+    before, epoch = _rows(store), store.epoch().epoch
+    with pytest.raises(RagError) as err:
+        _unset(store, "t6.pair.high", **kw)
+    assert err.value.code == "CFG_VALUE_INVALID"
+    with pytest.raises(RagError) as err:
+        _set_kw(store, "t6.pair.high", "20", **kw)
+    assert err.value.code == "CFG_VALUE_INVALID"
+    assert _rows(store) == before and store.epoch().epoch == epoch
+    # The writes the stored pair allows still pass with the same view.
+    _set_kw(store, "t6.pair.high", "80", **kw)
+    assert _unset(store, "t6.pair.low", **kw) is True
+    assert _unset(store, "t6.pair.high", **kw) is True
+    assert _rows(store) == []
+
+
+def test_unset_takes_the_layer_below_from_the_snapshot_without_its_corpus_layer__CFG_103__CFG_013(
+    env,  # type: ignore[no-untyped-def]
+) -> None:
+    """FB7-R3-1 (c): a user layer `high = 3` under corpus rows `high = 200`, `low = 5`.
+    Removing `high` would leave `high = 3` and `low = 5` ignored, so it is refused when the
+    user snapshot is passed (with or without its corpus layer); with a user `high = 100` it is
+    allowed. A view that is not a `ConfigSnapshot` cannot say what the layer below is, and is
+    refused for `set` and `unset` alike (`TypeError`)."""
+    store, _, _ = env
+    _plant(store, "t6.pair.high", "200")
+    _plant(store, "t6.pair.low", "5")
+    narrow = user_snapshot("[t6.pair]\nhigh = 3\n")
+    for given in (narrow, _effective(store, narrow)):
+        with pytest.raises(RagError) as err:
+            _unset(store, "t6.pair.high", effective=given)
+        assert err.value.code == "CFG_VALUE_INVALID"
+    with pytest.raises(TypeError):
+        _unset(store, "t6.pair.high", effective=_ThinView(_effective(store, narrow)))
+    with pytest.raises(TypeError):
+        _set_kw(store, "t6.pair.low", "4", effective=_ThinView(narrow))
+    assert sorted(_rows(store)) == [("t6.pair.high", "200"), ("t6.pair.low", "5")]
+    roomy = user_snapshot("[t6.pair]\nhigh = 100\n")
+    assert _unset(store, "t6.pair.high", effective=roomy) is True
+    assert _rows(store) == [("t6.pair.low", "5")]
+
+
+def test_unset_allowed_while_rows_the_load_already_ignores_stay_ignored__CFG_103__CFG_013(
+    env,  # type: ignore[no-untyped-def]
+) -> None:
+    """FB7-R3-3: the check refuses only a removal that makes the load ignore a row it applies
+    now. A broken pair (`high = 5`, `low = 60`, both ignored) does not block removing an
+    unrelated row, nor either row of the pair; with a user `high = 100`, removing the corpus
+    `high` lets `low = 60` apply (FB7-R3-4: no rule is broken). Setting an unrelated key is
+    not blocked by the broken pair either."""
+    store, _, _ = env
+    _plant(store, "t6.pair.high", "5")
+    _plant(store, "t6.pair.low", "60")
+    _plant(store, "t6.query", "8")
+    assert _unset(store, "t6.query") is True
+    _set_kw(store, "t6.plain", "4")
+    assert _unset(store, "t6.plain") is True
+    roomy = user_snapshot("[t6.pair]\nhigh = 100\n")
+    assert _effective(store, roomy).get("t6.pair.low") == 1  # the pair is ignored now
+    assert _unset(store, "t6.pair.high", effective=roomy) is True
+    assert _effective(store, roomy).get("t6.pair.low") == 60
+    assert _unset(store, "t6.pair.low", effective=roomy) is True
     assert _rows(store) == []
 
 

@@ -260,14 +260,33 @@ def test_cpu_heavy_limit_across_corpora__STO_163(
             time.sleep(0.2)
         assert queues[other].get(heavy[other]).state == "queued"
         assert queues[running[0]].get(heavy[running[0]]).state == "running"
-        # Kill the process that runs the heavy job: the other job starts within election_poll_s.
+        # Kill the process that runs the heavy job: the other job starts within election_poll_s
+        # of the slot being free. The operating system frees a dead process's lock: at once on
+        # POSIX; on Windows "the time it takes ... depends upon available system resources"
+        # (LockFileEx, Remarks), once 8 s on a hosted runner (CI run 47353999293). So the bound
+        # counts from when this process first finds the slot free (`available` takes it and
+        # gives it back at once, and is then not asked again, so it cannot keep the worker
+        # out), or, if the worker takes it first, from the last time the slot was seen held.
         index = 0 if running[0] == "alpha" else 1
+        survivor = procs[1 - index]
         killed.append(procs[index])
         stop(procs[index])
-        started = time.monotonic()
-        states = poll(lambda s: s[other].state == "running", 10)
-        assert states[other].state == "running"
-        assert time.monotonic() - started <= 2.0 + 2.0  # election_poll_s plus a tick
+        last_held = time.monotonic()
+        free_at: float | None = None
+        deadline = last_held + 60
+        while queues[other].get(heavy[other]).state != "running":
+            assert survivor.poll() is None, "a worker process ended early"
+            assert time.monotonic() < deadline, "the waiting job never started"
+            if free_at is None:
+                if slots.available():
+                    free_at = time.monotonic()
+                else:
+                    last_held = time.monotonic()
+            time.sleep(0.05)
+        seen = time.monotonic()
+        # election_poll_s, plus a tick of the worker (election_poll_s / 4), plus a margin for its
+        # claim and this test's read on a slow 2-core runner.
+        assert seen - (last_held if free_at is None else free_at) <= 2.0 + 3.0
     finally:
         for store in stores.values():
             store.close()

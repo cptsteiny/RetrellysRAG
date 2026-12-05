@@ -159,7 +159,7 @@ def make_siblings_writable(path: Path) -> None:
         pass
 
 
-def _connection_path(conn: sqlite3.Connection) -> Path | None:
+def connection_path(conn: sqlite3.Connection) -> Path | None:
     """The file of the main database of `conn`, or None (an in-memory database, an error)."""
     try:
         for _seq, name, file in conn.execute("PRAGMA database_list").fetchall():
@@ -508,7 +508,7 @@ def inspect_database(path: Path, *, budget_s: float | OpenBudget = REOPEN_BUDGET
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             tables = int(conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0])
         except sqlite3.Error as exc:
-            err = _translated(exc)
+            err = _translated(exc, path)
             if err is not None:
                 raise err from exc
             raise
@@ -558,7 +558,7 @@ def probe_through_wal(
             # checkpointed): the caller reads the header, which is then current.
             if _base_code(exc) == _SQLITE_CANTOPEN and not present():
                 return None
-            err = _translated(exc)
+            err = _translated(exc, path)
             if err is not None:
                 raise err from exc
             raise
@@ -595,7 +595,7 @@ def _begin_immediate(conn: sqlite3.Connection, corpus_id: str | None = None) -> 
             return
         except sqlite3.Error as exc:
             if not _is_busy(exc):
-                err = translate(exc, path=_connection_path(conn), corpus_id=corpus_id)
+                err = translate(exc, path=connection_path(conn), corpus_id=corpus_id)
                 if err is not None:
                     raise err from exc
                 raise
@@ -633,7 +633,7 @@ def write_txn(
         _rollback(conn)
         err = None
         if isinstance(exc, sqlite3.Error | OSError):
-            err = translate(exc, path=_connection_path(conn), corpus_id=corpus_id)
+            err = translate(exc, path=connection_path(conn), corpus_id=corpus_id)
         if err is not None:
             raise err from exc
         raise
@@ -698,7 +698,7 @@ def nowait_write(conn: sqlite3.Connection, sql: str, params: Sequence[object] = 
     except sqlite3.Error as exc:
         if _is_busy(exc):
             return False
-        err = translate(exc, path=_connection_path(conn))
+        err = translate(exc, path=connection_path(conn))
         if err is not None:
             raise err from exc
         raise

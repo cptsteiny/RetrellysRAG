@@ -78,6 +78,7 @@ from retrellysrag.storage.sqlite import (
     DbState,
     OpenBudget,
     connect,
+    connection_path,
     inspect_database,
     is_disk_full,
     probe_through_wal,
@@ -581,7 +582,7 @@ class Migrator:
             conn.execute("PRAGMA auto_vacuum = INCREMENTAL").fetchall()
             conn.execute(f"PRAGMA application_id = {APPLICATION_ID[self.kind]}").fetchall()
         except sqlite3.Error as exc:
-            err = translate(exc)
+            err = translate(exc, path=path)
             if err is not None:
                 raise err from exc
             raise
@@ -742,12 +743,24 @@ def _close_after_failure(conn: sqlite3.Connection) -> None:
 
 
 def _script_error(conn: sqlite3.Connection, migration: Migration, exc: sqlite3.Error) -> RagError:
-    """Roll a failed script back: `STO_DISK_FULL` on a full disk, else `STO_MIGRATION_FAILED`."""
+    """Roll a failed script back: `STO_DISK_FULL` on a full disk, `STO_DB_READONLY` naming the
+    file when SQLite refused the write as read-only (STO-288: the script is not at fault),
+    else `STO_MIGRATION_FAILED`."""
     _rollback_quietly(conn)
-    err = translate(exc, busy=False)
-    if err is not None and err.code == "STO_DISK_FULL":
+    err = translate(exc, busy=False, path=connection_path(conn), corpus_id=_corpus_id_of(conn))
+    if err is not None and err.code in ("STO_DISK_FULL", "STO_DB_READONLY"):
         return err
     return _bad_script(migration.path.name, type(exc).__name__)
+
+
+def _corpus_id_of(conn: sqlite3.Connection) -> str | None:
+    """The `corpus_id` of a corpus database, for a message; None for another database or when
+    it cannot be read."""
+    try:
+        row = conn.execute("SELECT value FROM corpus_meta WHERE key = 'corpus_id'").fetchone()
+    except sqlite3.Error:
+        return None
+    return None if row is None else str(row[0])
 
 
 def _rollback_quietly(conn: sqlite3.Connection) -> None:

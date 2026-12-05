@@ -456,6 +456,63 @@ def test_recover_moved_after_crash__STO_343__STO_061(env: Env) -> None:
     assert env.states() == {v1: "stored", v2: "purged"}
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["put_back", "deleted"])
+def test_recover_moved_moves_under_the_write_lock__STO_143(
+    env: Env, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """FB9-F1 (R11-F3 fix 1): `recover_moved` re-reads whether a version holds the content as
+    `stored` and moves (or deletes) the file inside one fenced write transaction, so no purge
+    can commit between the read and the move. While the move (`_place`) or the delete
+    (`_unlink`) is stalled, another connection cannot take the write lock (`BEGIN IMMEDIATE`
+    with no wait fails)."""
+    put, _ = env.stored_version(b"crash left", "file:a")
+    digest = put.content_sha256
+    moved = _crash_after_move(env, digest)
+    if not held:
+        with env.store.write(name="test.purged", lease=A, content=True) as txn:
+            txn.execute("UPDATE source_versions SET original_state = 'purged'")
+            txn.execute("DELETE FROM originals WHERE content_sha256 = ?", (digest,))
+            env.store.bump_epoch(txn, "originals")
+    reached, go = threading.Event(), threading.Event()
+    name = "_place" if held else "_unlink"
+    real = getattr(originals_module, name)
+
+    def stall(*args: object) -> None:
+        reached.set()
+        assert go.wait(WAIT_S)
+        real(*args)
+
+    monkeypatch.setattr(originals_module, name, stall)
+    out: list[object] = []
+
+    def run() -> None:
+        store = SqliteCorpusStore.open(env.record, "write", env.cfg)  # type: ignore[arg-type]
+        try:
+            out.append(DirOriginalsStore(store, env.record.path).recover_moved(A))
+        except BaseException as exc:  # noqa: BLE001 - reported by the assertion below
+            out.append(exc)
+        finally:
+            store.close()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert reached.wait(WAIT_S), out
+        other = sqlite3.connect(env.record.path / "corpus.db", isolation_level=None, timeout=0)
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                other.execute("BEGIN IMMEDIATE")
+        finally:
+            other.close()
+    finally:
+        go.set()
+        thread.join(WAIT_S)
+    assert not thread.is_alive()
+    assert out == [1 if held else 0]
+    assert not moved.exists()
+    assert env.object_path(digest).exists() is held
+
+
 def test_moved_pending_lists_hash_size_and_age__STO_143(env: Env) -> None:
     put, _ = env.stored_version(b"moved aside", "file:a")
     moved = _crash_after_move(env, put.content_sha256)

@@ -230,12 +230,15 @@ def _put_back(moved: Path, final: Path) -> Literal["restored", "dropped", "gone"
     return "gone"  # pragma: no cover
 
 
-def _storage_error(exc: RagError | sqlite3.Error) -> RagError:
+def _storage_error(
+    exc: RagError | sqlite3.Error, *, path: Path | None = None, corpus_id: str | None = None
+) -> RagError:
     """`exc` as a storage error: a `RagError` as it is, a raw `sqlite3` error translated with
-    the storage rules (busy included); one they do not name is raised as it is."""
+    the storage rules (busy included); one they do not name is raised as it is. `path` and
+    `corpus_id` name the database file in `STO_DB_READONLY` (STO-288)."""
     if isinstance(exc, RagError):
         return exc
-    err = translate(exc)
+    err = translate(exc, path=path, corpus_id=corpus_id)
     if err is None:
         raise exc
     return err
@@ -717,7 +720,11 @@ class DirOriginalsStore:
             try:
                 self._store.fence_check(lease)
             except (RagError, sqlite3.Error) as exc:
-                err = _storage_error(exc)  # a raw busy error of the read is not translated
+                err = _storage_error(  # a raw busy error of the read is not translated
+                    exc,
+                    path=self._store.record.path / "corpus.db",
+                    corpus_id=self._store.record.corpus_id,
+                )
                 if err.code == "STO_DB_CORRUPT":
                     if err is exc:
                         raise

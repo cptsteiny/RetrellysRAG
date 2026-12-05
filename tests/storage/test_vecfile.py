@@ -643,6 +643,68 @@ def test_append_after_commit_and_counters_last__STO_111(env: Env) -> None:
     assert delta_rows(env) == 0
 
 
+def test_append_syncs_rows_and_ids_before_its_counters__STO_111__STO_117(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RF11-N1, spec 02 "Torn appends": the rows and ids of an append are durable before its
+    first counter write, so a power cut never leaves published counters over rows that read as
+    zero (scored 0, at or below `high_water`, served by neither the file nor the delta). With
+    the file operations of an append recorded, its sync comes after the row and id writes and
+    before the write at offset 160; a sync that raises leaves the counters as they were, the
+    rows are served from the delta, and the lease-start checks find the file in step."""
+    add_random(env, list(range(1, 21)), seed=131)
+    env.index.rebuild(env.token, FP)
+    path = env.path(1)
+    before = counters_of(path)
+    ids_offset = int(hdr(path)["ids_offset"])  # type: ignore[arg-type]
+    new = add_random(env, list(range(21, 26)), seed=132)
+    ops: list[tuple[str, int]] = []
+
+    def write_at(fh, offset, data):  # type: ignore[no-untyped-def]
+        ops.append(("write", offset))
+        REAL_WRITE_AT(fh, offset, data)
+
+    def sync(fd: int) -> None:
+        ops.append(("sync", -1))
+
+    monkeypatch.setattr(vecfile, "_write_at", write_at)
+    monkeypatch.setattr(vecfile, "fsync_file", sync)
+    env.index.publish(env.token, FP)
+    assert hdr(path)["row_count"] == 25
+    first_counter = ops.index(("write", vecfile.SEQ_OFFSET))
+    rows_write = ops.index(("write", vecfile.HEADER_BYTES + 20 * DIM * 4))
+    ids_write = ops.index(("write", ids_offset + 20 * 8))
+    syncs = [i for i, op in enumerate(ops) if op[0] == "sync"]
+    assert any(max(rows_write, ids_write) < i < first_counter for i in syncs), ops
+
+    # A sync that fails ends the append with no counter written (an EIO, then a full disk).
+    more = add_random(env, list(range(26, 31)), seed=133)
+    before = counters_of(path)
+    for code in (errno.EIO, errno.ENOSPC):
+        ops.clear()
+
+        def failing(fd: int, code: int = code) -> None:
+            raise OSError(code, os.strerror(code))
+
+        monkeypatch.setattr(vecfile, "fsync_file", failing)
+        env.index.publish(env.token, FP)
+        assert counters_of(path) == before
+        assert ("write", vecfile.SEQ_OFFSET) not in ops and (
+            "write",
+            vecfile.COUNTERS_OFFSET,
+        ) not in ops
+    monkeypatch.setattr(vecfile, "_write_at", REAL_WRITE_AT)
+    monkeypatch.setattr(vecfile, "fsync_file", sync)
+    assert delta_rows(env) == 5
+    for q in (more[0], more[4], new[2]):
+        assert_exact(search(env, q, 5), brute(env, q, 5))
+    assert search(env, more[2], 1)[0][0] == 28  # served from the delta
+    vecfile.CACHE.clear()
+    report = vecfile.vector_file_checks(env.store, env.token)
+    assert report.enqueued == () and rebuild_jobs(env) == []
+    assert hdr(path)["row_count"] == 30 and delta_rows(env) == 0  # the checks appended them
+
+
 # --- capacity and rebuild (STO-112, STO-113, STO-114) ----------------------------------------
 
 

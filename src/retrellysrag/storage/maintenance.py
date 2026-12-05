@@ -59,6 +59,7 @@ from retrellysrag.storage.sqlite import (
     APPLICATION_ID,
     DbKind,
     connect,
+    connection_path,
     inspect_database,
     translate,
 )
@@ -915,7 +916,7 @@ def _incremental_vacuum(store: SqliteCorpusStore) -> tuple[int, int]:
         conn.execute("PRAGMA incremental_vacuum").fetchall()
         after = int(conn.execute("PRAGMA freelist_count").fetchone()[0])
     except sqlite3.Error as exc:
-        err = translate(exc)
+        err = translate(exc, path=connection_path(conn), corpus_id=store.record.corpus_id)
         if err is None:
             raise
         raise err from exc

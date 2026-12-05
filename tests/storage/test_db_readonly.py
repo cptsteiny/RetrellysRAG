@@ -285,3 +285,142 @@ def test_a_write_in_a_read_transaction_is_not_a_readonly_file__STO_051__STO_288(
                 txn.execute("DELETE FROM sources")
     finally:
         store.close()
+
+
+# --- a registry in a read-only directory (R1-F6) ----------------------------------------------
+
+
+@pytest.mark.skipif(_ROOT, reason="root ignores file modes")
+def test_registry_in_a_readonly_directory_fails_at_start_with_its_code__STO_288__STO_034(
+    data_home: Path,
+) -> None:
+    """R1-F6: `registry.db` is writable, its `-wal` and `-shm` are absent and the data home
+    cannot be written, so SQLite cannot create them, and even the first read of the open is
+    refused. The process fails at start with `STO_DB_READONLY` naming the directory, never a
+    raw SQLite error. Where a read-only directory does not stop the process (Windows, which
+    `os.access` says), the registry opens and takes a write."""
+    registry, _ = make_registry(data_home)
+    record = registry.create_corpus("alpha")
+    db = data_home / "registry.db"
+    assert [side for side in _siblings(db) if side.exists()] == []  # the last close removed them
+    mode = data_home.stat().st_mode
+    os.chmod(data_home, stat.S_IREAD | stat.S_IEXEC)
+    try:
+        blocks = not os.access(data_home, os.W_OK | os.X_OK)
+        if blocks:
+            with pytest.raises(RagError) as exc_info:
+                make_registry(data_home)
+            err = exc_info.value
+            assert (err.code, err.retryable) == ("STO_DB_READONLY", False)
+            assert _named(err.message) == f"directory {data_home.name}", err.message
+            assert not _PATHLIKE.search(err.message), err.message
+        else:
+            again, _ = make_registry(data_home)
+            again.set_state(record.corpus_uid, "missing")
+    finally:
+        os.chmod(data_home, mode | stat.S_IWRITE)
+    # Writable again: the registry opens and answers.
+    reopened, _ = make_registry(data_home)
+    assert [r.corpus_id for r in reopened.list_corpora()] == ["alpha"]
+
+
+# --- callers of `translate` outside the open and the transactions name their file -------------
+
+
+def _query_only(store: SqliteCorpusStore) -> sqlite3.Connection:
+    conn = store._connection()  # noqa: SLF001
+    conn.execute("PRAGMA query_only = ON").fetchall()  # SQLite now refuses every write
+    return conn
+
+
+def test_maintenance_vacuum_refused_names_its_file__STO_288(data_home: Path) -> None:
+    """`PRAGMA incremental_vacuum` refused by SQLite: `STO_DB_READONLY` naming `corpus.db` of
+    its corpus, not "a database file"."""
+    from retrellysrag.storage import maintenance
+
+    registry, cfg = make_registry(data_home)
+    store = SqliteCorpusStore.open(registry.create_corpus("alpha"), "write", cfg)
+    try:
+        conn = _query_only(store)
+        try:
+            with pytest.raises(RagError) as exc_info:
+                maintenance._incremental_vacuum(store)  # noqa: SLF001
+        finally:
+            conn.execute("PRAGMA query_only = OFF").fetchall()
+        assert exc_info.value.code == "STO_DB_READONLY"
+        assert _named(exc_info.value.message) == "corpus.db of corpus alpha"
+    finally:
+        store.close()
+
+
+def test_copy_refused_names_its_file__STO_288(data_home: Path, tmp_path: Path) -> None:
+    """`VACUUM INTO` refused by SQLite: `STO_DB_READONLY` naming the copy's file."""
+    from retrellysrag.storage.copy import CopyOptions, copy_consistent
+
+    registry, cfg = make_registry(data_home)
+    store = SqliteCorpusStore.open(registry.create_corpus("alpha"), "write", cfg)
+    dest = tmp_path / "copies" / "alpha-copy.db"
+    try:
+        conn = _query_only(store)
+        try:
+            with pytest.raises(RagError) as exc_info:
+                copy_consistent(store, dest, CopyOptions())
+        finally:
+            conn.execute("PRAGMA query_only = OFF").fetchall()
+        assert exc_info.value.code == "STO_DB_READONLY"
+        assert _named(exc_info.value.message) == "alpha-copy.db"
+        assert not dest.exists()
+    finally:
+        store.close()
+
+
+def test_originals_fence_read_refused_logs_its_file__STO_288__STO_289(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`recover_moved` translates a raw error of its fence read with the storage rules; a
+    read-only refusal is logged (STO-289) naming `corpus.db` of its corpus."""
+    from retrellysrag.storage.originals import DirOriginalsStore
+    from tests.support.maint_fixtures import Token
+
+    registry, cfg = make_registry(data_home)
+    record = registry.create_corpus("alpha")
+    store = SqliteCorpusStore.open(record, "write", cfg)
+    try:
+
+        def refused(_lease: object) -> None:
+            raise _readonly_error()
+
+        monkeypatch.setattr(store, "fence_check", refused)
+        caplog.set_level(logging.ERROR, logger="retrellysrag.storage")
+        token = Token(record.corpus_uid, "holder", 1)
+        assert DirOriginalsStore(store, record.path).recover_moved(token) == 0  # type: ignore[arg-type]
+        messages = [r.getMessage() for r in caplog.records if "STO_DB_READONLY" in r.getMessage()]
+        assert len(messages) == 1
+        assert "corpus.db of corpus alpha" in messages[0], messages
+        assert not _PATHLIKE.search(messages[0]), messages
+    finally:
+        store.close()
+
+
+def test_migration_script_refused_raises_db_readonly__STO_288__STO_253(data_home: Path) -> None:
+    """A migration script that SQLite refuses as read-only is `STO_DB_READONLY` naming the
+    file, not `STO_MIGRATION_FAILED` (the script is not at fault); it is rolled back."""
+    from retrellysrag.storage.migrate import Migrator
+
+    registry, cfg = make_registry(data_home)
+    record = registry.create_corpus("alpha")
+    migrator = Migrator("corpus")
+    script = migrator.known()[-1]
+    conn = sqlite3.connect(record.path / "corpus.db", isolation_level=None)
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        conn.execute("PRAGMA query_only = ON").fetchall()
+        with pytest.raises(RagError) as exc_info:
+            migrator._apply_script(conn, script)  # noqa: SLF001
+        err = exc_info.value
+        assert (err.code, err.retryable) == ("STO_DB_READONLY", False)
+        assert _named(err.message) == "corpus.db of corpus alpha"
+        assert not conn.in_transaction
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+    finally:
+        conn.close()

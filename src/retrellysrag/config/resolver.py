@@ -76,7 +76,7 @@ class ConfigSnapshot:
         ``with_corpus`` (its ``ignored`` lists every row not applied); ``None`` without one."""
         return self._corpus
 
-    def with_corpus(self, layer: LoadedLayer) -> ConfigSnapshot:
+    def with_corpus(self, layer: LoadedLayer, *, log: bool = True) -> ConfigSnapshot:
         """This snapshot with ``layer`` as its corpus layer (CFG-003, CFG-006).
 
         The new snapshot shares the registry, the user layer and the kept snapshot; this one
@@ -84,7 +84,8 @@ class ConfigSnapshot:
         over other keys (CFG-103) are checked here, on the corpus layer over this snapshot's
         effective values: a key whose validator fails, and every key of a rule that the
         effective values break, is ignored as ``invalid_value`` and the layer below applies.
-        Facts of ``corpus_meta`` are never dropped (CFG-037).
+        Facts of ``corpus_meta`` are never dropped (CFG-037). ``log=False`` (a write's check,
+        not a load) logs no ignored key.
         """
         base = self._attach(None)
         values = dict(layer.values)
@@ -118,8 +119,8 @@ class ConfigSnapshot:
                 view = trial()
         if not added:
             return base._attach(layer)
-        corpus_id = str(getattr(layer, "corpus_id", "") or "-")
-        log_ignored(added, corpus_id)
+        if log:
+            log_ignored(added, str(getattr(layer, "corpus_id", "") or "-"))
         final = dataclasses.replace(layer, values=values, ignored=tuple(ignored))
         return base._attach(final)
 

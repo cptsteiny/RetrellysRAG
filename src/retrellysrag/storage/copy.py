@@ -77,7 +77,7 @@ def copy_consistent(store: SqliteCorpusStore, dest: Path, options: CopyOptions) 
             # stopped and the copy shows one commit point.
             source.execute("VACUUM INTO ?", (long_path(dest),))
         except sqlite3.Error as exc:
-            err = translate(exc, busy=False)
+            err = translate(exc, busy=False, path=dest)  # the file written
             if err is not None:
                 raise err from exc
             raise

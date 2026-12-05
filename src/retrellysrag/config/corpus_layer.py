@@ -151,6 +151,7 @@ def corpus_layer(
     meta: CorpusMeta | None,
     facts: Mapping[str, str] = MappingProxyType({}),
     registry: KeyRegistry | None = None,
+    log: bool = True,
 ) -> LoadedLayer:
     """Validate the rows of one corpus's `corpus_settings` and its `corpus_meta` facts.
 
@@ -160,6 +161,9 @@ def corpus_layer(
     key's validation, is `invalid_value`. Cross-key rules (CFG-103) need the effective values
     of the lower layers, so ``ConfigSnapshot.with_corpus`` checks them. A fact whose key the
     registry knows becomes a read-only value; one it does not know is skipped.
+
+    ``log=False`` is for a write's check, which reads the layer without loading it: nothing is
+    logged (CFG-354 logs a load).
     """
     reg = registry or default_registry()
     values: dict[str, object] = {}
@@ -208,8 +212,9 @@ def corpus_layer(
             _log.warning("corpus fact unreadable key=%s corpus=%s", _short(key), corpus_id)
 
     layer = CorpusLayer(values, tuple(ignored), unknown, True, corpus_id=corpus_id)
-    _log.info("config layer=corpus corpus=%s keys=%d", corpus_id, len(values))
-    log_ignored(layer.ignored, corpus_id)
+    if log:
+        _log.info("config layer=corpus corpus=%s keys=%d", corpus_id, len(values))
+        log_ignored(layer.ignored, corpus_id)
     return layer
 
 
@@ -258,7 +263,8 @@ def check_corpus_write(
     `CFG_KEY_NOT_WRITABLE` with `detail.owner` `model_assign` for the embedder assignment
     (CFG-037); `CFG_KEY_UNKNOWN`; `CFG_KEY_NOT_WRITABLE` for a key under a barred prefix
     (CFG-036) or without the corpus layer; `CFG_VALUE_INVALID` for text that is not JSON or a
-    value that fails validation.
+    value that fails validation. The checks run in that order (CFG-251): the layer before the
+    value, so a key the corpus layer may not hold is `CFG_KEY_NOT_WRITABLE` whatever its value.
 
     Owners' validators and cross-key rules (CFG-103) are checked on ``effective`` with this
     write applied over it: the corpus's effective values before the write, for example
@@ -275,11 +281,22 @@ def check_corpus_write(
         raise make_error(
             "CFG_KEY_NOT_WRITABLE", key=shown, detail={"reason": "owner", "owner": _META_OWNER}
         )
-    if segments is None or reg.lookup(canonical) is None:
+    spec = None if segments is None else reg.lookup(canonical)
+    if segments is None or spec is None:
         raise make_error("CFG_KEY_UNKNOWN", key=shown, detail={"suggestions": reg.suggestions(key)})
     if _barred(segments):
         raise make_error(
             "CFG_KEY_NOT_WRITABLE", key=shown, detail={"reason": "layer", "layer": "corpus"}
+        )
+    if "corpus" not in spec.layers:  # CFG-251: the allowed layers before the value (step 5)
+        raise make_error(
+            "CFG_KEY_NOT_WRITABLE",
+            key=shown,
+            detail={
+                "reason": "layer",
+                "layer": "corpus",
+                "allowed_layers": sorted(spec.layers - {"default"}),
+            },
         )
     try:
         decoded = json.loads(value_json)

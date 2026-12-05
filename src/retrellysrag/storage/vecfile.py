@@ -24,7 +24,8 @@ the lock.
 
 **Counters (STO-111).** Published last, in three writes: `seq + 1` at 160, the 32 bytes of
 `row_count`, `live_count`, `high_water`, `epoch` at 128, `seq + 2` at 160. `read_counters`
-accepts them only between two equal, even `seq` reads.
+accepts them only between two equal, even `seq` reads. An append syncs its rows and ids before
+the first of those writes (torn appends, RF11-N1); a failed sync is an append's `OSError`.
 
 **Error classes at the boundaries of this module.**
 
@@ -1070,6 +1071,11 @@ def _append(
                 with open(path, "r+b", buffering=0) as fh:
                     _write_at(fh, HEADER_BYTES + c.row_count * space.dim * 4, matrix.tobytes())
                     _write_at(fh, current.header.ids_offset + c.row_count * 8, ids.tobytes())
+                    # RF11-N1 (spec 02, torn appends): the rows and ids are durable before the
+                    # first counter write that publishes them, so a power cut never leaves
+                    # counters over rows that read as zero. A failed sync raises `OSError`
+                    # here: no counter is written and the delta serves the rows.
+                    fsync_file(fh.fileno())
                     # RF11-N2: `epoch` was read before the lock; another thread's step may have
                     # written a later one since. The counters' epoch never moves back.
                     _write_counters(

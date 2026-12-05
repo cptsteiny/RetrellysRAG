@@ -27,11 +27,13 @@ from retrellysrag.config.corpus_layer import (
     META_KEYS,
     affects_queries,
     check_corpus_write,
+    corpus_layer,
 )
 from retrellysrag.config.keys import canonical_key, parse_key
-from retrellysrag.config.registry import EffectiveView, KeyRegistry, default_registry
+from retrellysrag.config.registry import KeyRegistry, default_registry
 from retrellysrag.config.resolver import ConfigSnapshot
 from retrellysrag.config.userfile import EMPTY
+from retrellysrag.model.errors import make_error
 from retrellysrag.model.timefmt import utc_now
 from retrellysrag.storage.corpus import ReadTxn, WriteTxn
 from retrellysrag.storage.protocols import CorpusStore
@@ -104,24 +106,55 @@ class CorpusSettings:
             for sql in _DISCARD_REBUILD:
                 txn.execute(sql)
 
+    def _layered(
+        self,
+        txn: WriteTxn,
+        effective: ConfigSnapshot | None,
+        rows: list[tuple[str, str]],
+    ) -> ConfigSnapshot:
+        """``effective`` (the user layer and the registry defaults below it) with the corpus layer
+        read from ``rows`` in place of any it holds (FB-8): a write is checked against the rows
+        stored in its own transaction, never against a view its caller read earlier."""
+        if effective is None:
+            base = ConfigSnapshot(self._registry, EMPTY)
+        elif isinstance(effective, ConfigSnapshot):
+            base = effective
+        else:
+            raise TypeError(
+                "effective must be a ConfigSnapshot (its user layer is the layer below)"
+            )
+        found = txn.query("SELECT value FROM corpus_meta WHERE key = 'corpus_id'")
+        layer = corpus_layer(
+            rows,
+            corpus_id=str(found[0][0]) if found else "",
+            meta=None,  # `corpus_uid` is not a registry key; no rule reads it
+            facts=self.facts(txn),
+            registry=self._registry,
+            log=False,
+        )
+        return base.with_corpus(layer, log=False)
+
     def set(
         self,
         txn: WriteTxn,
         key: str,
         value_json: str,
         *,
-        effective: EffectiveView | None = None,
+        effective: ConfigSnapshot | None = None,
     ) -> None:
         """Validate (`check_corpus_write`) and write one row. Raises the codes of
         `check_corpus_write`; a refused write writes nothing and raises no epoch.
 
-        ``effective`` is the corpus's effective configuration before the write (CFG-103); it
-        is passed to `check_corpus_write` unchanged, so the write is checked against the
-        same view its caller checked. Without it the registry's defaults stand in."""
+        The write is checked (CFG-103, CFG-120) against the effective configuration before it:
+        the corpus layer read from the rows stored now, in ``txn``, over ``effective``'s user
+        layer. ``effective`` is a `ConfigSnapshot`; a corpus layer it holds is not used. Without
+        it the registry defaults stand in for the user layer. Any other view raises
+        `TypeError`."""
         if not isinstance(txn, WriteTxn):
             raise TypeError("set needs the transaction of a write()")
+        view = self._layered(txn, effective, self.rows(txn))
         canonical, normalized = check_corpus_write(
-            key, value_json, registry=self._registry, effective=effective
+            key, value_json, registry=self._registry, effective=view
         )
         old = self._stored(txn, canonical)
         txn.execute(
@@ -137,42 +170,52 @@ class CorpusSettings:
         txn: WriteTxn,
         key: str,
         *,
-        effective: EffectiveView | None = None,
+        effective: ConfigSnapshot | None = None,
     ) -> bool:
         """Delete the row of ``key`` (CFG-013). True when a row was removed; only then is the
         epoch raised for a flagged key. A fixed or assignment key has no row and is refused as
         a write is (`COR_KEY_FIXED`, `CFG_KEY_NOT_WRITABLE`).
 
-        The key then takes the value of the layer below, so the cross-key rules of ``key``
-        (CFG-103) are checked on ``effective`` with that value in place, as `set` checks a write
-        (CFG-120); a rule it would break raises `CFG_VALUE_INVALID` and nothing is removed.
-        ``effective`` is the corpus's effective configuration before the unset. For a
-        `ConfigSnapshot` the layer below is its user layer or default; for any other view, and
-        without one, it is the registry default. A row whose removal changes no effective
-        value (one the load already ignores, or one equal to the layer below) is not checked.
-        Without ``effective`` the registry defaults stand in for every other key, as in `set`:
-        they hold no corpus row, so the check is then of the default only."""
+        The key then takes the value of the layer below, so the removal is checked as `set`
+        checks a write (CFG-103, CFG-120): the corpus layer is read from the rows stored now, in
+        ``txn``, with and without this row, each over ``effective``'s user layer (a
+        `ConfigSnapshot`; a corpus layer it holds is not used; without it the registry defaults
+        stand in; any other view raises `TypeError`). When the layer without the row ignores a
+        row that the layer with it applies, the removal would break a rule, and it is refused
+        with `CFG_VALUE_INVALID`; nothing is removed. A row the load already ignores never
+        blocks a removal, so a broken pair can be cleaned up."""
         if not isinstance(txn, WriteTxn):
             raise TypeError("unset needs the transaction of a write()")
         canonical = _canonical(key)
         _refuse_fact(canonical, self._registry)
         if self._stored(txn, canonical) is None:
             return False
-        self._check_unset(canonical, effective)
+        self._check_unset(txn, canonical, effective)
         txn.execute("DELETE FROM corpus_settings WHERE key = ?", (canonical,))
         self._after_change(txn, canonical, True)
         return True
 
-    def _check_unset(self, canonical: str, effective: EffectiveView | None) -> None:
-        """Raise `CFG_VALUE_INVALID` when the layer below breaks a rule of the key (CFG-103)."""
+    def _check_unset(self, txn: WriteTxn, canonical: str, effective: ConfigSnapshot | None) -> None:
+        """Raise `CFG_VALUE_INVALID` when removing the row makes the load ignore another row."""
+        rows = self.rows(txn)
+        now = self._layered(txn, effective, rows)
+        after = self._layered(txn, effective, [r for r in rows if _canonical(r[0]) != canonical])
+        newly = _ignored(after) - _ignored(now) - {canonical}
+        if not newly:
+            return
         spec = self._registry.lookup(canonical)
-        if spec is None or "corpus" not in spec.layers or not spec.rules:
-            return  # an unknown or rule-free key: its row can always be removed
-        below = effective if isinstance(effective, ConfigSnapshot) else None
-        lower = (below or ConfigSnapshot(self._registry, EMPTY)).with_corpus(EMPTY).get(canonical)
-        if effective is not None and effective.get(canonical) == lower:
-            return  # the effective state does not change
-        self._registry.validate(canonical, lower, "corpus", view=effective)
+        broken = [
+            rule.expected
+            for rule in (spec.rules if spec is not None else ())
+            if newly & set(rule.keys)
+        ]
+        expected = "; ".join(broken) or f"the corpus rows of {', '.join(sorted(newly))} stay valid"
+        raise make_error("CFG_VALUE_INVALID", key=canonical, detail={"expected": expected})
+
+
+def _ignored(snapshot: ConfigSnapshot) -> set[str]:
+    layer = snapshot.corpus_layer
+    return set() if layer is None else {item.key for item in layer.ignored}
 
 
 def _refuse_fact(canonical: str, registry: KeyRegistry) -> None:
