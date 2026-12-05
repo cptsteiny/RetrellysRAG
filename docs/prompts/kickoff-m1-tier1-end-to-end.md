@@ -289,7 +289,7 @@ rule; it is done apart from Task 1's re-review.
 | R7 Guard and query log (10, 11) | Opus high | closed 2026-12-04 (FB-10 8ea5506, b735214, 8819d22, fourth follow-up); owner question at end of P1: R7-F2 with RF10c-F1 (round-robin claim, schema change); RF10c-N3 to the spec clarification |
 | R8 Vector files (18) | Opus high | closed 2026-12-04 (FB-11 6612171; RF11-N2 fixed with the macOS CI fix; RF11-N1, N3 deferred to end of P1) |
 | R9 Indexing and propagation (19, 20) | Opus high | closed 2026-12-04 (FB-12 ed49a75; RF12-N1 to N3 to FB-13) |
-| R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | running (also covers the macOS CI fix 48ba9ef) |
+| R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | 1 must-fix (F1 worker ignores relocation), 6 minor; FB-14 running (F1, N1 to N4, N6); N5 to the spec fixes; short re-review closes R10 |
 | R11 Originals purge and release (22), before 20 and 21 | Opus high | not started |
 
 ### Deferred findings
@@ -346,8 +346,10 @@ rule; it is done apart from Task 1's re-review.
 | CI flakes seen once each (2026-12-04): `test_cpu_heavy_limit_across_corpora__STO_163` (run 47353999293, timing margin 8.1 s against 4 s) and `test_three_process_race__STO_193` (run 47352929143); CI at b735214 green on all six legs | End-of-P1 fix batch: diagnose both and harden the margins or ordering |
 | End-of-P1 spec clarification (2026-12-04) | Running: spec 02 (Opus), spec 04 (Opus), specs 01 and 12 (Sonnet); change lists in docs/plans/reports/m1-p1-spec-clarification-*.md; then spec-reviewer, the spec 16 rows, and FB-13 |
 | CI paused (owner, 2026-12-04): GitHub Actions minutes ran out; commit locally, no pushes or CI until the owner says go; CI strategy settled after P1 | Local runs on macOS only until then; Windows and Linux branches unproven |
-| Spec clarification 01/12 (2026-12-04): new DAT-104 (`line_count` rule; `ChunkRepo` already refuses a mismatch) | FB-13: a test named DAT-104; fix the fixture at `tests/storage/test_schema.py:243` (`count("\n") + 1`); P2 computes `line_count` with `line_count_of` |
+| Spec clarification 01/12 (2026-12-04): new DAT-104 (`line_count` rule; `ChunkRepo` already refuses a mismatch) | DAT-104 placed in P2 with DAT-100 to DAT-103 (extracted text); FB-13: a test named DAT-104 for the repository check; fix the fixture at `tests/storage/test_schema.py:243` (`count("\n") + 1`); P2 computes `line_count` with `line_count_of` |
 | Spec clarification 12: `check_corpus_write` makes no class or scope checks of CFG-251 step 4 | P6 planning: the `config` tool adds them where they apply |
+| Spec 04 open point 13 (2026-12-04): jobs are enqueued after the commit (ING-251), so a crash between commit and enqueue loses the re-embed list of kept chunks whose index text changed; nothing finds them again | P2 planning (the commit and its enqueue); FB-13 states the gap in code comments only |
+| Spec 04 clarification: TIR-125 (a prefix turning valid or not valid passes its chunk in `changed`), M4 | Already in spec 16's M4 range TIR-110 to 139; M4 planning |
 | FB-12: the history-off job clears only versions superseded at or before its `created_at`; P6 enqueues it when history is turned off (every off switch enqueues a new job), same UTC clock; a commit reads `ctx.now` and `history_searchable` together | P6 planning |
 | CI 47142512846 red on Windows (3.12, 3.13): Task 18's never-run Windows branch of `test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113` (A's `.tmp` removed while A is alive) | R8 diagnoses; fix in the R8 fix batch |
 | FB-5 open part: `SQLITE_READONLY` on a corpus write has no catalogue code | End-of-P1 spec clarification adds `STO_DB_READONLY` (not retryable) to spec 02 section 16, then a small fix maps the family in `translate`; spec 02 section 14 text: a report-only read may change only `-shm` (drop FB-1's `readonly_shm` proposal) |
