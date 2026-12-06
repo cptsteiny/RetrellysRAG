@@ -246,7 +246,7 @@ def _spec_tree(root: Path) -> Path:
 
 
 def _phase_map(rows=_CLEAN_ROWS, totals=None, total="10") -> str:
-    sums: dict[str, int] = {f"P{k}": 0 for k in range(1, 8)}
+    sums: dict[str, int] = {**{f"P{k}": 0 for k in range(1, 8)}, "I1": 0}
     for phase, _p, _a, _b, count in rows:
         if phase in sums:
             sums[phase] += int(count.replace(",", ""))
@@ -358,13 +358,25 @@ def test_phase_map_check_finds_planted_errors__RDM_203(_plant_dir):
         ),
         "phase P8": (
             _planted(rows=[r[0], ("P8", "MST", "006", "008", "3"), *r[2:]]),
-            ["P8 MST 006-008: the phase is not P1 to P7"],
+            ["P8 MST 006-008: the phase is not P1 to P7 or I1"],
         ),
         "totals row": (_planted(totals={"P1": 4}), ["totals P1: 4, the rows sum to 3"]),
         "total": (_planted(total="11"), ["Total: 11, M1 has 10 IDs"]),
     }
     for label, (text, expected) in cases.items():
         assert _problems(text) == expected, label
+
+
+def test_interim_phase_i1_is_a_phase__RDM_203(_plant_dir, tmp_path, capsys):
+    rows = [_CLEAN_ROWS[0], ("I1", "MST", "006", "008", "3"), *_CLEAN_ROWS[2:]]
+    text = _planted(rows=rows)
+    assert _problems(text) == []
+    ids = trace_check.milestone_ids(_spec_tree(_PLANT_DIR[0]), "M1")
+    assert trace_check.phase_ids(text, ids, "I1") == {"MST-006", "MST-007", "MST-008"}
+    assert _problems(_planted(rows=rows, totals={"I1": 2})) == ["totals I1: 2, the rows sum to 3"]
+    args = _phase_args(tmp_path, text, "--phase", "I1", "--report-only")
+    assert trace_check.main(args) == 0
+    assert "MST-006" in capsys.readouterr().out
 
 
 def test_phase_tables_read_commas__RDM_203():

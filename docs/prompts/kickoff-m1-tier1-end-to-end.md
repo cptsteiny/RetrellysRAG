@@ -2,9 +2,9 @@
 
 Use this prompt to start a new session cold. M1 is the first usable release: a person or
 agent adds documents and gets attributed, verified evidence back, with the safety,
-approval and recovery machinery in place (spec 16 section 4). It holds 1,011 requirement
-IDs, given to seven phases by the phase map `docs/plans/2026-11-29-m1-phases.md`. M0 is
-complete.
+approval and recovery machinery in place (spec 16 section 4). It holds 1,017 requirement
+IDs, given to seven phases and the interim phase I1 (test and CI foundation, between P1 and
+P2; D-112) by the phase map `docs/plans/2026-11-29-m1-phases.md`. M0 is complete.
 
 **Session setting.** The owner runs the coordinator on Opus: high effort for a close, for
 planning and for spec work; medium effort for implementation (CLAUDE.md, sub-agents).
@@ -14,7 +14,8 @@ planning and for spec work; medium effort for implementation (CLAUDE.md, sub-age
 Granted without asking again:
 
 - Every task, wave, review and fix of an approved phase plan, sub-agents and local commits
-  included. Pushing waits for the owner's CI go-ahead (CLAUDE.md rule 9).
+  included. Nothing is pushed until I1's Task 4 publishes the repository with the owner;
+  after that, pushes happen at check-ins (CLAUDE.md rule 9; D-111, D-112).
 - Writing the plans of P2 to P7, and approving each once the `plan-reviewer` finds no
   must-fix issue and it stays inside the approved specs and decisions; tell the owner.
 - Low-risk deviations in the spirit of M1 (reorder, split or merge tasks; redesign a test
@@ -28,7 +29,8 @@ Come to the owner only for:
 
 1. **Ask first** (rule 8), stating time and disk: model or dataset downloads, the floor
    embedder included; benchmarks (STO-340, RDM-114); installs outside the uv environment,
-   the plugin into a host included; the public repository (D-047) and release build
+   the plugin into a host included; the steps of I1's Tasks 4 and 5 marked **owner** (the
+   history rewrite, the repositories, the push, the settings; D-111) and the release build
    (SEC-306); manual runs on the owner's or a rented machine (RDM-110, spec 02 open point 10).
 2. **Decisions:** a conflict with a decision-log entry (`change-decision`), a licence outside
    SEC-301's allow-list, a blocker, a finding that risks data loss or safety (rule 11).
@@ -39,14 +41,14 @@ Come to the owner only for:
 ## Start here
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md`, `docs/changes.md`, the whole
-   decision log (D-001 to D-110 and the working agreements; the next entry is D-111), every
+   decision log (D-001 to D-113 and the working agreements; the next entry is D-114), every
    `docs/plans/m*-lessons.md`, and `.claude/rules/`.
 2. Read the phase map (section 1 rules for every phase; sections 5 and 5.1 list clauses a
    phase must test) and the plan of the phase at hand. The P1 plan
    (`docs/plans/2026-11-29-m1-p1-storage-core.md`) is finished and frozen.
 3. Read the skill the next step names: `close-phase`, or `start-milestone` (section 3 for a
    phase plan, section 5 for implementation).
-4. Run `git status`, `git log --oneline -15`, `uv run pytest -q` (about three minutes) and
+4. Run `git status`, `git log --oneline -15`, `uv run pytest -q` (about ten minutes, serial, until I1 makes the suite parallel) and
    `uv run python tools/doc_check.py open-items`. Tell the owner in a few lines what this
    session will do, then do it.
 
@@ -104,7 +106,8 @@ clear-cut at this session's effort goes to a high-effort agent before you decide
 
 | Phase | Status |
 |---|---|
-| P1 Storage and records | Complete locally: 91 requirements (STO-347 added by D-110), reviews R1 to R12 closed, checks 1 to 6 pass on macOS with Python 3.13 and 3.12; check 7 (CI) open. Not yet closed by `close-phase` |
+| P1 Storage and records | Complete locally: 91 requirements (STO-347 added by D-110), reviews R1 to R12 closed, checks 1 to 6 pass on macOS with Python 3.13 and 3.12; check 7 (CI) carried to I1 Task 16 (D-111). Not yet closed by `close-phase` |
+| I1 Test and CI foundation | Plan `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md` (16 tasks, check-ins C1 to C4); content agreed by the owner (D-111 to D-113); starts after P1's close |
 | P2 Ingestion | Plan not written |
 | P3 Corpora, configuration and models | Not started |
 | P4 Retrieval and query | Not started |
@@ -118,15 +121,15 @@ is in `docs/changes.md` (CH-009).
 
 ## What is open
 
-CI is paused by the owner: commit locally, push nothing, start no CI run until the owner
-says go, so P1's check 7 is open (first row below). The owner's CI-strategy question is
-pending, and P1's close waits for its answer.
+CI stays paused until I1's Task 4 publishes the repository (D-111): commit locally, push
+nothing, start no CI run before then. P1 closes "complete locally" and its check 7 moves to
+I1 (first row below).
 
 ### Deferred findings
 
 | Finding | Target | Outcome |
 |---|---|---|
-| P1 check 7: CI green on Windows, macOS and Linux, Python 3.12 and 3.13 | P1 close | Open: waits for the owner's go-ahead. The run also proves the STO-163 and STO-193 flake fixes on Windows and re-checks R10's give-up path (48ba9ef) |
+| P1 check 7: CI green on Windows, macOS and Linux, Python 3.12 and 3.13 | I1 Task 16 (D-111) | Open: runs on the public repository. The run also proves the STO-163 and STO-193 flake fixes on Windows and re-checks R10's give-up path (48ba9ef) |
 | PR-25: RDM-102 names "the M0 parts of PLG-912", whose map row is not marked `parts` | Next spec 16 change | Open: wording, no effect on M1 |
 | R3-F5: a derived change of `index.lexical` (through `tiers.tier`) must also discard a keyword rebuild | P3 planning (tier and switch keys) | Open |
 | FB2-F3: the fallback for a held key with no order can be stricter than both layers | P3 (per-key order) | Open |
@@ -160,14 +163,18 @@ current (CH-011). Each phase plan lists its check-ins (C1, C2, ...), about two w
 the coordinator commits, updates "Resume here" and tells the owner. It also stops at an
 unplanned check-in when a session has run long.
 
-**Resume here:** P1's close, step 1 (completion checks), once the owner answers the CI
-question.
+**Resume here:** P1's close, step 1 (completion checks), in a new session; check 7 is
+carried to I1.
 
 ## The next step
 
-1. Once the owner answers the CI question, close P1 with `close-phase` in a new session
-   (Opus, high). Check 7 runs if CI is back; otherwise the close is "complete locally" and
-   check 7 stays open here. The close gives each row above a requirement ID, a milestone
-   and an exit test where it lacks one, writes P1's lessons and rewrites this prompt.
-2. Then plan P2 in its own session (Opus, high; `start-milestone` section 3; the phase
-   map's section 3). No P2 plan exists yet; it takes the P2 rows above.
+1. Close P1 with `close-phase` in a new session (Opus, high). The close is "complete
+   locally"; check 7 moves to I1 Task 16. The close gives each row above a requirement ID,
+   a milestone and an exit test where it lacks one, writes P1's lessons (including the
+   test-suite and CI findings of `docs/prompts/test-and-ci-audit-2026-12.md`) and rewrites
+   this prompt for I1's implementation.
+2. Then implement I1 in its own session (Opus, medium; the I1 plan; `start-milestone`
+   section 5; check-ins C1 to C4). Tasks 4 and 5 need the owner present.
+3. Then close I1 with `close-phase`, and plan P2 in its own session (Opus, high;
+   `start-milestone` section 3; the phase map's section 3). No P2 plan exists yet; it
+   takes the P2 rows above.

@@ -17,12 +17,12 @@ Not ready yet, but close. The tree and history hold no secrets and no real email
 ## 2. Personal data
 
 File contents:
-- The only real username leak is `docs/plans/reviews/m1-p1-r11-originals-purge.md:29`: a scratchpad path under `/private/tmp/claude-<uid>/-Users-<user>-AIAgents-RetrellysRAG/...`. It was added in one commit (a4125e3). CLAUDE.md rule 10 forbids this.
+- The only real username leak is `docs/plans/reviews/m1-p1-r11-originals-purge.md:29`: a scratchpad path under `<scratch>/...`. It was added in one commit (a4125e3). CLAUDE.md rule 10 forbids this.
 - Other `/Users/...` hits are placeholders (`/Users/<name>`, `/Users/someone`) in `tests/api/test_server.py:171-173`, `tests/api/test_validate.py:305` and `docs/plans/reviews/m0-r2-api-approval-config.md:103-107`. They are fine.
 - `docs/research/benchmarks/fed.txt:95` has `author-address-removed@example.org`. It comes from a copied paper (see section 3).
 - No email addresses, machine names or hostnames of the owner were found. Benchmark logs show timings only.
 
-Commit metadata, from `git log --all --format='%an|%ae|%cn|%ce' | sort -u`: one identity, `<owner>|noreply@users.noreply.github.com`, as author and committer on all 305 commits. The GitHub owner is `cptsteiny`, and the remote is `https://github.com/cptsteiny/RetrellysRAG.git`. Making the repo public exposes the real name and the Gmail address in every commit. Every commit also carries a `Co-Authored-By` trailer (260 for "Claude Opus 5.5", 45 for "Claude Fable 5.2"). That is fine, but it shows AI-assisted development.
+Commit metadata, from `git log --all --format='%an|%ae|%cn|%ce' | sort -u`: one identity, `<owner name>|<owner personal email>`, as author and committer on all 305 commits. The GitHub owner is `cptsteiny`, and the remote is `https://github.com/cptsteiny/RetrellysRAG.git`. Making the repo public exposes the real name and the Gmail address in every commit. Every commit also carries a `Co-Authored-By` trailer (260 for "Claude Opus 5.5", 45 for "Claude Fable 5.2"). That is fine, but it shows AI-assisted development.
 
 Options:
 - Accept the exposure. This is zero effort.

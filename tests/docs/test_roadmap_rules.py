@@ -318,8 +318,8 @@ def _phase_map_path() -> Path:
 
 def _phase_plans() -> list[tuple[str, Path]]:
     plans = []
-    for path in sorted((ROOT / "docs/plans").glob("*-m1-p*-*.md")):
-        if m := re.search(r"-m1-(p\d)-", path.name):
+    for path in sorted((ROOT / "docs/plans").glob("*-m1-*-*.md")):
+        if m := re.search(r"-m1-(p\d|i1)-", path.name):
             plans.append((m[1].upper(), path))
     return plans
 

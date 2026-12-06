@@ -11,9 +11,10 @@ Helper functions, nested functions, module docstrings and comments do not count.
 Run from the repository root:
 `uv run python tools/trace_check.py --milestone M0 [--report-only]`.
 
-With `--phase P<K> --phase-map <path>` the check lists the untested IDs of one phase of a
-milestone, as the phase map's section 4 assigns them (RDM-105). A map with problems is
-refused: each problem is printed and the exit status is 1, even with `--report-only`.
+With `--phase P<K>` (or `I1`) and `--phase-map <path>` the check lists the untested IDs of
+one phase of a milestone, as the phase map's section 4 assigns them (RDM-105). A map with
+problems is refused: each problem is printed and the exit status is 1, even with
+`--report-only`.
 """
 
 import argparse
@@ -184,7 +185,8 @@ def skipped_only_ids(tests_dir: Path) -> set[str]:
 
 # --- the phase map (RDM-105, RDM-203) ----------------------------------------------------------
 
-PHASES = tuple(f"P{k}" for k in range(1, 8))
+# P1 to P7, and the interim phase I1 between P1 and P2 (D-112).
+PHASES = (*(f"P{k}" for k in range(1, 8)), "I1")
 _ROW_HEADER = ["Phase", "Prefix", "From", "To", "IDs"]
 _TOTALS_HEADER = ["Phase", "IDs"]
 
@@ -241,7 +243,7 @@ def phase_rows(map_text: str) -> list[PhaseRow]:
 
 
 def phase_totals(map_text: str) -> dict[str, int]:
-    """Section 4's second table: P1 to P7 and `Total`."""
+    """Section 4's second table: P1 to P7, I1 and `Total`."""
     return {c[0]: _number(c[1]) for c in _table(_section_four(map_text), _TOTALS_HEADER)}
 
 
@@ -274,7 +276,7 @@ def phase_map_problems(map_text: str, ids: set[str]) -> list[str]:
     sums = dict.fromkeys(PHASES, 0)
     for row in rows:
         if row.phase not in PHASES:
-            problems.append(f"{row.label}: the phase is not P1 to P7")
+            problems.append(f"{row.label}: the phase is not P1 to P7 or I1")
         else:
             sums[row.phase] += row.count
         if row.first > row.last:
