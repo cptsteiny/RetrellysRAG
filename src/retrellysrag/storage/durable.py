@@ -1,7 +1,7 @@
 """Durable file writes: full flush on macOS, directory sync and the file retry rule (STO-140).
 
-`os.fsync` does not flush the drive's cache on macOS; `fcntl(F_FULLFSYNC)` does (macOS audit T2,
-spec 02 open point 10 (e)).
+`os.fsync` does not flush the drive's cache on macOS; `fcntl(F_FULLFSYNC)` does (macOS audit T2;
+STO-140, STO-113).
 """
 
 from __future__ import annotations

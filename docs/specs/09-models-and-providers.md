@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-004) |
+| Last changed | 2026-12-06 (CH-008) |
 | Implements decisions | D-004, D-009, D-010, D-022, D-023, D-026, D-028, D-032, D-033, D-034, D-035, D-038, D-039, D-041, D-045, D-046, D-048, D-053, D-056; D-063, D-065; D-092, D-096, D-097; D-099 |
 | Requirement prefix | `MOD` |
 | Depends on | 00 (master), 01 (generator record), 02 (job queue, vector files, `activate_space`), 03 (sizing tokenizer), 04 (what tiers do with a role), 06 (estimates for tier changes), 08 (`nli`, `judge`), 10 (tool schemas, `Estimate`), 12 (configuration), 13 (consent, budgets, jobs), 14 (bake-off tests), 15 (model-file safety, privacy, network policy) |
@@ -233,7 +233,7 @@ Decision D-033. The static embedder is the floor on every profile.
 6. **Order by strength.** Order feasible candidates by (a) the result of the latest bake-off for role `embed` on this machine (spec 14 quality), if any; otherwise (b) the catalog `strength_rank`. Candidates within the bake-off's noise margin tie (EVL-099), and the smaller wins.
 7. **Pick.** The top feasible candidate. If none is feasible, the floor: the static embedder (multilingual variant if more than `models.embed.multilingual_share_pct`, 10 `[CAL]`, of the corpus is non-English). Under a strict-provenance setting with no eligible candidate, see MOD-073.
 8. **Start lazily.** Keyword search is live at once and embeddings backfill with coverage shown (D-022). Record the pick, `T`, and the rejected candidates with reasons in the corpus's model record.
-9. **Offer a backfill.** If an infeasible candidate would finish within `models.embed.backfill_budget_hours` (8 `[CAL]`) and is stronger than the pick, state its time and its cost class (`cpu-heavy`: the user is told beforehand and may defer). Then act on `models.embed.backfill`: `off` does nothing; `ask` (default) builds nothing until the user agrees, then builds and asks again when the new index is ready; `upgrade` is the user's advance approval ("start fast, upgrade in the background"), builds a low-priority index beside the current one (section 10.3) and swaps automatically once the check passes (MOD-158, open point 6).
+9. **Offer a backfill.** If an infeasible candidate would finish within `models.embed.backfill_budget_hours` (8 `[CAL]`) and is stronger than the pick, state its time and its cost class (`cpu-heavy`: the user is told beforehand and may defer). Then act on `models.embed.backfill`: `off` does nothing; `ask` (default) builds nothing until the user agrees, then builds and asks again when the new index is ready; `upgrade` is the user's advance approval ("start fast, upgrade in the background"), builds a low-priority index beside the current one (section 10.3) and swaps automatically once the check passes (MOD-158, D-097).
 
 | ID | Requirement |
 |---|---|

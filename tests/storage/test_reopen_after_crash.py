@@ -819,7 +819,7 @@ def test_open_failure_requeue_applies_pending_control__STO_341__STO_164(jobs: Qu
     )
 
 
-# --- the kill test (spec 02 open point 10 (c)) ---------------------------------------------
+# --- the kill test (STO-341) ---------------------------------------------------------------
 
 
 def test_wait_for_names_what_it_waited_for__STO_341() -> None:

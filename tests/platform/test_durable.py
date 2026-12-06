@@ -1,4 +1,4 @@
-"""Durable write and retry tests (M0 plan Task 7; STO-140, spec 02 open point 10 (c) and (e))."""
+"""Durable write and retry tests (M0 plan Task 7; STO-140, STO-113; spec 02 open point 10 (c))."""
 
 from __future__ import annotations
 

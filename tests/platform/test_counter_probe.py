@@ -1,6 +1,6 @@
 """Platform probe: is a 32-byte counter write seen whole by a mapped reader?
 
-M0 plan Task 7; STO-111 and spec 02 open point 6. The plan asks the test to fail on a torn
+M0 plan Task 7; STO-111. The plan asks the test to fail on a torn
 read; it does not, because torn reads occur (see the Task 7 report). The result is recorded with
 the test report (`record_property`) and printed, so the CI log of each system holds it.
 """

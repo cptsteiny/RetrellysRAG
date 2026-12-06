@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-007) |
+| Last changed | 2026-12-06 (CH-008) |
 | Implements decisions | D-007, D-034, D-036, D-041, D-042, D-043, D-044, D-045, D-046, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-082, D-083; D-093, D-095; D-099; D-110 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -62,7 +62,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 
 | Risk | Reduced by |
 |---|---|
-| File-lock and mapped-file behaviour differs by operating system and is untested (spec 02 open point 6) | The M0 plan starts with the lease and counter-write tests on all three systems before other storage code |
+| File-lock and mapped-file behaviour differs by operating system and is untested (STO-111, STO-193; spec 02 open point 6) | The M0 plan starts with the lease and counter-write tests on all three systems before other storage code |
 
 ## 4. M1 - Tier 1 end to end (first usable release)
 
@@ -87,7 +87,7 @@ milestone) and risks. A milestone is complete only when all its exit criteria pa
 | M1 is the largest milestone, most of all requirements | The plan orders work as pipeline, index, query, tools, plugin, and each step ends with its tests green |
 | The repository must be public, and the marketplace file in place, when M1 ships (D-047) | The M1 plan's last tasks are making the repository public (asked first) and the release build (SEC-306) |
 | First start builds an environment and may exceed the host's server timeout | Measured at M1 (RDM-114); the fallback is the `retrellys setup` prebuild step |
-| Contentless FTS5 and the counter write behave differently on the bundled SQLite (spec 02 open point 6) | Tests named by the M0 and M1 plans run first. `chunk_fts` stays contentless; only `chunk_trgm` is external-content (spec 02 section 6) |
+| Contentless FTS5 and the counter write behave differently on the bundled SQLite (spec 02 section 6; STO-111) | Tests named by the M0 and M1 plans run first. `chunk_fts` stays contentless; only `chunk_trgm` is external-content (spec 02 section 6) |
 | Windows access-list check has no method for every locale (SEC-221) | Method chosen in the M1 plan; `doctor` reports the check as unverified rather than passing |
 
 ## 5. M2 - Precision and conflicts

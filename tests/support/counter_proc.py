@@ -1,4 +1,4 @@
-"""Child process for the counter-write probe (M0 plan Task 7, spec 02 open point 6).
+"""Child process for the counter-write probe (M0 plan Task 7, STO-111).
 
     write <path> <n>   rewrite the 32-byte block at offset 128 n times with ordinary file I/O
     read <path> <n>    map the file read-only and check the four counters stay equal

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-006) |
+| Last changed | 2026-12-06 (CH-008) |
 | Implements decisions | D-018, D-019, D-028 (test side), D-036 (measurements only), D-039 (as applied to evaluation), D-041; observes D-025, D-026; D-074; D-082 to D-086 |
 | Requirement prefix | `EVL` |
 | Depends on | 00 (master), 01 (identifiers, re-anchoring), 02 (storage rules for `logs/queries.db`), 05 (stages, weak-result signals), 06 (consumer of 4.4 and section 7), 07 (corpus deletion), 08 (conflict resolution records), 09 (bake-off orchestration), 12 (configuration), 13 (export, audit, budgets), 15 (cloud permission, secret masking) |
@@ -478,6 +478,7 @@ All five are in the `admin` toolset except `feedback`. Spec 10 gives the schemas
 | EVL-174 | A cloud permission of `allow` never extends to the query log: log rows are never sent to a provider. A mined golden query is sent only as a test item, under EVL-173. |
 | EVL-175 | Evaluation of a `local_only` corpus can run in full with local models. `eval_judge` for that corpus must then be a local model (a host-delegated one counts as cloud, EVL-173); if none is assigned, its judged metrics are `not_measured` and say why, and `EVL_JUDGE_UNAVAILABLE` is raised only as section 12 says. |
 | EVL-176 | **The `eval_judge` work item** (MOD-034, PLG-120). It has the fields of spec 09 section 4.1, with these values. `inputs`: the blinded query, the evidence passages and the candidate output, each under the random per-item label of EVL-141 as its `unit_id` and with the `text_sha256` of the text supplied (a candidate output has no `chunk_id`; spec 09 must allow `unit_id` for this role). `instructions` and `prompt_sha256`: the rubric, the grading scale and the prompt of EVL-143 (`prompt_sha256` equals the `rubric_sha256` of the report). `output_schema`: one grade from the scale and a rationale of at most `limits.max_output_chars`. Items arrive in the randomized order and with the randomized positions of EVL-142. A submitted result is validated as MOD-024 does, by shape and length only: there is no grounding check, because a grade quotes nothing. No model name, fingerprint or provider is in the item (EVL-141). |
+
 ## 14. Configuration keys
 
 Spec 12 compiles these. The root is `evaluation` (master spec section 10).

@@ -58,7 +58,7 @@ Write the inventory: a header (date, scope, sources read), then
 1. Move the answer into the body (requirement or design text) of every living document that
    still treats it as open, and into code comments that do.
 2. Remove the open point. Its number is not reused; a gap in the numbering is normal.
-3. Change living citations of it ("spec 02 open point 20") to the requirement or section that
+3. Change living citations of it ("spec NN open point M") to the requirement or section that
    now holds the answer. Search `docs/`, `.claude/`, `src/` and `tests/` for them.
 4. Add a CH row: the question, and how it was settled. A spec's header "Last changed" reads
    `<date> (CH-NNN)`.

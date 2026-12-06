@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-006) |
+| Last changed | 2026-12-06 (CH-008) |
 | Implements decisions | D-010, D-036 level 2, D-026 (tier builds as jobs with consent), D-019 (use of the quality signals), D-011 and D-012 (escalation side: the recommender speaks in tiers; a rung may be skipped); observes D-022, D-039, D-040, D-041; D-084; D-091, D-092, D-094 |
 | Requirement prefix | `ESC` |
 | Depends on | `00-master-spec.md`, `02-storage.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12, 15 |
@@ -408,7 +408,8 @@ Every threshold of this file. `[LIT]` cites its source; `[CAL]` is a starting va
 | Credible level | 0.90 | `[CAL]` research 05, 3.3 proposes 80 to 90 % | ESC-060 |
 | Promote bar on help rate (lower bound) | 0.10 | `[CAL]` | ESC-055 |
 | Demote bar on help rate (upper bound) | 0.05 | `[CAL]` | ESC-055 |
-| Interleaving: minimum non-tied queries; sign-test level | 30; `evaluation.stats.alpha` (0.05) | `[CAL]` floor (research 05, 3.2 derives about 85 for a 65/35 split at 80 % power); alpha `[LIT]` EVL-090 | ESC-055 || Trial coverage; trial maximum | 0.8; 30 days | `[CAL]` | ESC-082, ESC-083 |
+| Interleaving: minimum non-tied queries; sign-test level | 30; `evaluation.stats.alpha` (0.05) | `[CAL]` floor (research 05, 3.2 derives about 85 for a 65/35 split at 80 % power); alpha `[LIT]` EVL-090 | ESC-055 |
+| Trial coverage; trial maximum | 0.8; 30 days | `[CAL]` | ESC-082, ESC-083 |
 | Pilot: min hits, min sources, max chunks, max share, max USD, max days | 3, 5, 2,000, 0.20, 2.00, 14 | `[CAL]` | Section 8 |
 | Pilot cost of 2,000 chunks (T3, Haiku 5.5, cached) | about $0.55 | `[LIT]` research 03, 7.3 (derived) | Section 8 |
 | Pilot cost of 2,000 chunks (T5, 900 in and 400 out tokens per chunk) | about $0.58 | `[CAL]` token counts of TIR-202 (derived) | Section 8 |

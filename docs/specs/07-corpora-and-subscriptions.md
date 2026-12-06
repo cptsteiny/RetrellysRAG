@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-006) |
-| Implements decisions | D-015, D-016 (per-corpus setting), D-024, D-032, D-038 (project file and profiles), D-039 (per-corpus value), D-040 (corpus cards, access rules), D-041; observes D-036; D-066 to D-069 |
+| Last changed | 2026-12-06 (CH-008) |
+| Implements decisions | D-015, D-016 (per-corpus setting), D-024, D-032, D-038 (project file and profiles), D-039 (per-corpus value), D-040 (corpus cards, access rules), D-041; observes D-036; D-066 to D-069; D-095 (a) |
 | Requirement prefix | `COR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 04, 05, 06, 10, 12, 13, 15 (section 17) |
 
@@ -564,7 +564,7 @@ Spec 12 compiles these. Roots follow master section 10; card and advisor keys si
 | M2 | Corpus cards (stored part: COR-080 to COR-083, COR-085, COR-086), and the rest of COR-084 (the brief card's first topics and `date_range`); `refresh_card` takes effect (in M1 it is accepted and queues nothing); `authority` rules through `corpus_configure` (COR-066); the refusal half of COR-063 | The date range uses spec 08's date selection (CFL-102), delivered in M2. Until then `corpus_list` returns live counts, tier, coverage and the description, with no formats, topics or dates. The first keys that need consent (`conflicts.detection`, `conflicts.adjudication`) arrive with `conflicts.*` in M2, and no consent flow exists yet, so the refusal is unconditional. |
 | M4 | The completion half of COR-063 (a consent key set through elicitation in the same call) | Needs the consent flow of CFL-043 and spec 15. |
 | M5 | Linked groups, `link_suggestions`, the advisor, `link_groups`, `shared_terms`; COR-050 (one group per corpus) and COR-205 | Bridging acts through the entity graph, which arrives with T4 (M5). Before it a group would change nothing, and the helpers have no graph to read; COR-200 holds trivially in M1 to M4. The member index of the registry is created earlier, but the one-group rule is enforced by the code that adds a member, and only `link_groups` `apply` does that. |
-| M6 | Optional card summary (COR-087) | Needs the `summarize` role, which spec 09 and the roadmap place with T5 (M6), and the consent flow of CFL-043 and spec 15 (spec 16 open point 14). |
+| M6 | Optional card summary (COR-087) | Needs the `summarize` role, which spec 09 and the roadmap place with T5 (M6), and the consent flow of CFL-043 and spec 15 (D-095 (a)). |
 
 | Need | From | Met by |
 |---|---|---|

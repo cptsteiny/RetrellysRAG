@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-006) |
-| Implements decisions | D-003, D-015 (retrieval weight), D-032 (fan-out, rank fusion, joint reranking, linked groups at query time), D-036 level 1, D-040 (explain mode, exact-match result cache), D-023 (answer mode); D-041 (milestones); observes D-010, D-013, D-022, D-039, D-042; D-078 to D-081; D-088 |
+| Last changed | 2026-12-06 (CH-008) |
+| Implements decisions | D-003, D-015 (retrieval weight), D-032 (fan-out, rank fusion, joint reranking, linked groups at query time), D-036 level 1, D-040 (explain mode, exact-match result cache), D-023 (answer mode); D-041 (milestones); observes D-010, D-013, D-022, D-039, D-042; D-078 to D-081; D-088; D-095 (c) |
 | Requirement prefix | `QRY` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `04-retrieval-tiers.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 06, 10, 12, 13, 15 (section 16) |
 
@@ -454,8 +454,8 @@ Keys read from other specs: `tiers.*` (04), `conflicts.top_n` and `conflicts.res
 
 | Milestone | Delivers |
 |---|---|
-| M1 | Stages 1 to 7, 11, 13 to 15 for T0 and T1; shape rules; normalization and stop words; spend allowance at zero; QRY-052 fusion and the unreranked relevance bar (no pool or floor without rerank, QRY-055); raw signals logged (`top_dense`, `dense_gap`, `dense_spread`, `top_bm25`, `lex_dense_overlap`, behaviour); packaging, paging, envelope; `search`, `expand`, `related` without the graph; answer mode's caller path; exact-match cache; explain; `run_query` and `retrieve` at T1; degraded modes |; QRY-077 for the keyword and dense fields
-| M2 | Joint rerank, pool and floor (QRY-055), and rerank signals; caller phrasings in stage 6; confidence with cold-start firing; deeper steps `sub_queries` (rule split), `parent_expand`, `date_aware`, `source_diversity`; spec 08 integration: `analyze`, near-duplicate collapse (QRY-123), `choose_document_date` (CFL-102) for `doc_date` and `as_of`, and `resolution = strict` (QRY-128) |; QRY-077 for the rerank fields
+| M1 | Stages 1 to 7, 11, 13 to 15 for T0 and T1; shape rules; normalization and stop words; spend allowance at zero; QRY-052 fusion and the unreranked relevance bar (no pool or floor without rerank, QRY-055); raw signals logged (`top_dense`, `dense_gap`, `dense_spread`, `top_bm25`, `lex_dense_overlap`, behaviour); packaging, paging, envelope; `search`, `expand`, `related` without the graph; answer mode's caller path; exact-match cache; explain; `run_query` and `retrieve` at T1; degraded modes; QRY-077 for the keyword and dense fields |
+| M2 | Joint rerank, pool and floor (QRY-055), and rerank signals; caller phrasings in stage 6; confidence with cold-start firing; deeper steps `sub_queries` (rule split), `parent_expand`, `date_aware`, `source_diversity`; spec 08 integration: `analyze`, near-duplicate collapse (QRY-123), `choose_document_date` (CFL-102) for `doc_date` and `as_of`, and `resolution = strict` (QRY-128); QRY-077 for the rerank fields |
 | M3 | Percentile firing, the validation gate (QRY-075), shadow hand-off, semantic cache option |
 | M4 | Paid steps and the spend allowance; LLM classifier; LLM phrasings and sub-queries; `iterative`; synthesis (11.2) |
 | M5 | `graph_walk`, `community_pass`, linked groups, `search_with_links`, graph lists in `related` |
@@ -463,7 +463,7 @@ Keys read from other specs: `tiers.*` (04), `conflicts.top_n` and `conflicts.res
 
 **M1 stand-ins for spec 08.** Spec 08 delivers `analyze`, collapse and `choose_document_date` in M2 (CFL-006, spec 08 section 17). Until then: the package carries `conflicts: []` and no item has conflict labels; `resolution`, `detection` and `strict` are accepted and change nothing; there is no near-duplicate collapse, so copies of one passage in different sources are separate items; and `doc_date` is the `value` of the date candidate of the cited version with the highest `confidence` (ties: latest `value`), null when the version has none, with no class precedence and no minimum confidence (spec 01 section 3). Ingestion time is never used. M2 replaces this rule by CFL-102.
 
-**M1 and M2 stand-ins for spec 06.** Until M3, `tier_state(corpus)` returns the corpus's `tiers.tier`, its label and `effective_switches` from the tier preset (MST-071), `phase` settled, `pinned` false, the default `mode` and `build_progress` from the coverage counts; `escalation_notices(corpus)` returns an empty list; `signal_trust(corpus, signal)` (M2) reports every signal as trusted. M3 replaces them (spec 16 open point 9).
+**M1 and M2 stand-ins for spec 06.** Until M3, `tier_state(corpus)` returns the corpus's `tiers.tier`, its label and `effective_switches` from the tier preset (MST-071), `phase` settled, `pinned` false, the default `mode` and `build_progress` from the coverage counts; `escalation_notices(corpus)` returns an empty list; `signal_trust(corpus, signal)` (M2) reports every signal as trusted. M3 replaces them (D-095 (c)).
 
 ## 20. Needs from other specs, and how they are met
 
