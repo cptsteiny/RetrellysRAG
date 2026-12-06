@@ -148,6 +148,8 @@ pending, and P1's close waits for its answer.
 | R9-F5: dependents of a replaced or rewritten artifact (spec 04 open point 12) | M5 planning, M6 at the latest | Open |
 | R12-F3b: a `cancel` that wins at a preemption, stop, yield or release requeue writes an empty run report (MST-093) | End of M1 (P7) | Open: pass the worker's report through those requeues, test first |
 | R7-N3: the cost of re-preparing statements after the authorizer is re-installed | None yet: the review named a "P8", which M1 does not have | Open: place it at P1's close |
+| Spec 16 open points 6, 7, 11, 12, 13 and 15 are settled placements; `tests/docs/test_roadmap_rules.py` reads 6 and 7, and RDM-141 (hashed in the RDM-201 snapshot) cites 15 | P1 close (`sweep-open-questions`) | Open: move them into the body with the test and the snapshot updated (CH-010) |
+| Spec 15 section 21: specs 03 and 14 do not yet create files through `private_dir` and `private_file` (SEC-220); spec 09 does not yet put the standing instruction in prompt templates (SEC-017) or run `check_model_files` before each load | P1 close (`sweep-open-questions`) | Open: needs an owner spec change in specs 03, 09 and 14 (CH-008) |
 
 ## The next step
 

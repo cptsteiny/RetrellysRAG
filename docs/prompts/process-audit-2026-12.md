@@ -155,3 +155,14 @@ updating the kickoff and stopping.
 3. R8, R9, R10 and R12: small edits.
 4. R5 and R6: the clean-up pass, then run `close-phase` for the first time on P1 itself,
    after the CI decision (R11).
+
+## 8. Outcome (added 2026-12-06)
+
+The owner approved every recommendation on 2026-12-05, and asked that every existing skill that edits documents carry the in-place rule. All of it was carried out, as `docs/changes.md` CH-001 to CH-010 record:
+- **R4, R7 to R10:** CH-001.
+- **R1, R2, R11:** CH-002.
+- **R3 and R12:** CH-003.
+- **R5, the spec clean-up:** CH-004 to CH-008, reviewed in `docs/specs/reviews/inplace-cleanup-2026-12-06.md`, with fixes in CH-010.
+- **R6, the M1 kickoff:** CH-009.
+
+R12 lives in `tools/doc_check.py`, not `spec_check.py`, because spec 16 section 11.1 fixes that script's text. Running `close-phase` on P1 waits for the owner's CI decision.

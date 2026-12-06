@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-004) |
+| Last changed | 2026-12-06 (CH-010) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-108 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -106,7 +106,7 @@ What each class triggers: `added`, a new source and version through steps 2 to 9
 
 ### 6.1 URLs
 
-The HTTP client is picked from the dependency lock. It is a client the model-provider SDKs already install: `httpx2` (BSD-3-Clause), which uses `truststore` (MIT) (research 09). An unmodified, unvendored MPL-2.0 package on the owner-approved list (`certifi`, `tqdm`) is allowed; the deny list of ING-122 is unchanged (D-045).
+The HTTP client is picked from the dependency lock. It is a client the model-provider SDKs already install: `httpx2` (BSD-3-Clause), which uses `truststore` (MIT) (research 09). Today `httpx2` comes in through `mcp`; the provider SDKs join the lock in M4. An MPL-2.0 package is allowed only when it is unmodified, not vendored, installed from the hashed lock and on the owner-approved list (`certifi`, `tqdm`) (D-045); the deny list of ING-122 is unchanged.
 
 | ID | Requirement |
 |---|---|

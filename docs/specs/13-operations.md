@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-007) |
+| Last changed | 2026-12-06 (CH-010) |
 | Implements decisions | D-003, D-010 (consent side), D-016 (purge, store size), D-021 (rulings that travel, section 9), D-023, D-025, D-026, D-036, D-039 (cloud permission step and request kind, sections 4 and 6), D-040 (snapshots, audit trail, spend budgets, near-duplicate report), D-041; D-054, D-055, D-057, D-058; D-071; D-077; D-085; D-090; D-092; D-098, D-099 |
 | Requirement prefix | `OPS` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 05, 06, 10, 11, 12, 15, 16 |
@@ -67,7 +67,7 @@ Master spec 6.3 defines the cost classes. Every `paid`, `delegated` and `cpu-hea
 
 Procedure:
 
-1. `free`: return `approved` with no record. A `cpu-heavy` request whose estimate is at most `budgets.consent.cpu_heavy_ask_minutes` (30 `[CAL]`; `0` means always) returns `approved_told`: the estimate goes back to the caller and the job starts unless it was started `defer`red or the user cancels (ING-290). A longer one skips steps 2 to 5 and asks at steps 6 and 7, showing time, not money (D-092); a `tier_set` approval that already showed the estimate counts as that answer (ESC-118).
+1. `free`: return `approved` with no record. A `cpu-heavy` request whose estimate is at most `budgets.consent.cpu_heavy_ask_minutes` (30 `[CAL]`), or any estimate when the key is `0` (D-092), returns `approved_told`: the estimate goes back to the caller and the job starts unless it was started `defer`red or the user cancels (ING-290). A longer one skips steps 2 to 5 and asks at steps 6 and 7, showing time, not money (D-092); a `tier_set` approval that already showed the estimate counts as that answer (ESC-118).
 2. For `paid` and `delegated`: ask spec 15 for the corpus's cloud permission (MST-021, D-039). `local_only` refuses with the spec 15 error and no cost question is asked; `unset` triggers the D-039 prompt first.
 3. Run the budget check (section 5) for the **reservation amount**: the expected `cost_usd` of a `paid` request, the item count of a `delegated` one, and 0 for a `tier_change` in `lazy` mode (it enqueues nothing, ESC-118), for which the check only refuses when a cap is already past its hard limit. A hard limit refuses with `OPS_BUDGET_EXCEEDED`.
 4. If a standing budget covers the request (OPS-037), return `approved` with `approval = standing_budget` and reserve the reservation amount.

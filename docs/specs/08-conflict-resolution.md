@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-004) |
+| Last changed | 2026-12-06 (CH-010) |
 | Implements decisions | D-013, D-014, D-015 (trust tier half), D-021, D-032 and D-034 (conflict-related parts); observes D-010, D-017, D-018, D-028, D-039, D-040, D-041; D-081; D-087 to D-090 |
 | Requirement prefix | `CFL` |
 | Depends on | 00 (master), 01 (data model: dates, hashes), 02 (storage), 03 (ingestion: authority and scope hints), 05 (query pipeline), 07 (subscriptions), 09 (models: `nli`, `judge`, catalog), 11 (CLI approval), 13 (audit, budgets, export), 14 (query log), 15 (envelope, privacy) |
@@ -502,6 +502,5 @@ Known limitations, each with its planned handling.
 2. `conflict_list` shows only conflicts that queries have encountered. Planned handling: a corpus-wide conflict audit job, as a later addition.
 3. Cross-corpus rulings are user-scoped and not exported (CFL-136, CFL-137). Sharing them across a team would need a scope in spec 07.
 4. Paraphrased copies are not near-duplicates by text, so they count as independent sources in corroboration. No handling is planned; corroboration is one policy among several and is off for `unresolved` by default.
-5. Manual authority tags are `source` rules in corpus configuration (CFL-111); the tool catalog has no tool that tags one source. Planned handling: `corpus_configure` (spec 07) adds and removes a `source` rule, so no separate tool is needed.
 6. Research 02, section 9 flags a Google patent family on trust-based search ranking. The IP screening covers it (research 07, item 14: low risk, on condition that a label from a trusted party does not raise a result's ranking score). This spec meets the condition: trust tiers and authority classes are set by the user and used only in conflict resolution, never in ranking (CFL-116). The screening is not legal advice (master section 12).
-(Numbers 7 to 9 were used; they are not reused.)
+(Numbers 5 and 7 to 9 were used; they are not reused. Manual tags: COR-066.)

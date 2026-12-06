@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-06 (CH-008) |
+| Last changed | 2026-12-06 (CH-010) |
 | Implements decisions | D-005, D-016 (storage side), D-017 (storage side), D-018 (STO-270), D-022 (keyword fields and partial dense coverage), D-024 (`profiles` table), D-025, D-029, D-031, D-050, D-051, D-052, D-032 (registry tables of linked groups), D-038 (data-home layout), D-040 (audit, caches and snapshot tables), D-041; D-058 (STO-164); D-077; D-100; D-102; D-110 (STO-347) |
 | Requirement prefix | `STO` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 03, 04, 07, 08, 09, 13, 14 (section 21) |
@@ -197,7 +197,7 @@ CREATE VIRTUAL TABLE chunk_trgm USING fts5(
   tokenize = 'trigram', detail = none);
 ```
 
-Spec 04 names the retrieval path that calls `trigram_search`; until it does, `chunk_trgm` is built and kept current and nothing queries it (CH-005).
+No retrieval path calls `trigram_search` yet: `chunk_trgm` is built and kept current and nothing queries it. Which path calls it is open point 22.
 
 **Why the two tables differ.** A probe on the uv-managed SQLite 3.53.1 under Python 3.12 and 3.13 (`docs/plans/2026-11-29-m1-p1-storage-core.md`, choice 1) showed that a contentless `chunk_fts` with `contentless_delete = 1` matched, deleted a row, and was renamed from `chunk_fts_new` to `chunk_fts` in one transaction, as this section and STO-283 need. A contentless trigram table answers no substring query: phrase queries need `detail = full`, and `LIKE` sees null column values. The external-content trigram table answers `LIKE '%SONDecodeErr%'` through its index with `detail = none` and honours deletes. The M1 keyword tests check these behaviours on all three systems (CH-005).
 
@@ -630,7 +630,7 @@ Rule: a requirement arrives no later than the first milestone that uses it. A re
 
 ## Open points
 
-Numbers 1 to 21 were used; a removed number is not reused.
+Numbers 1 to 22 have been used; a removed number is not reused.
 
 6. **Platform behaviour still to measure (STO-111, STO-116).** (a) Whether a mapped reader on each system sees the three publishing writes of STO-111 in order; the STO-111 test checks it. (b) Unlinking a mapped generation on each system (STO-116): that POSIX unlinks, that Windows refuses with a sharing error the collector retries later, and that a reader keeps its pages in both cases; P1 Task 18 of the M1 plan tests it on all three systems.
 8. **Unmeasured figures and builds.** The `dbstat` virtual table (STO-301) depends on the SQLite build. It is present in the uv-managed SQLite 3.53.1 on macOS; P1 Task 24 of the M1 plan tests both branches of STO-301 (present, and absent through a stubbed probe) on all three systems, and the CI log records which branch each system took. Vector file rebuild time, `VACUUM INTO` time and space on a multi-gigabyte corpus, total `corpus.db` size at 1M chunks and keyword query time at 1M chunks stay estimates until the benchmarks of STO-340 (M1 phase P7). The research measured exact search, multi-process SQLite and the keyword experiment on synthetic or code data only, on a shared machine.
@@ -639,3 +639,4 @@ Numbers 1 to 21 were used; a removed number is not reused.
 15. **Leftover temporary files `collect_tmp` does not reach.** `check_data_home` (STO-280) also reports `*.tmp` at the data home's top level, in `logs/` and at a corpus directory's top level, and no primitive removes those. The one known writer is spec 12's `config.toml` write, whose temporary file sits beside `config.toml`. The finding's advice already says which leftovers orphan collection removes (`tmp/`, `vectors/`), that the next migration removes those in `backups/` and `migrations-backup/`, and that others can be deleted by hand while no RetrellysRAG process runs. Spec 13's `doctor` table offers "remove `*.tmp`" as the fix for `check_data_home` findings (spec 13 section 14, row "Data home and registry"), which does not match: that fix must name what removes each place, and it must never remove a `tmp/purge-*` file, which STO-280 reports apart as a moved object awaiting `recover_moved` (STO-143), not as a leftover. To settle in M1: whether `collect_tmp` takes the other places by age, or spec 12 removes its own leftover, and spec 13's row aligned with the result.
 19. **A re-embed request lost between the commit and the enqueue (STO-093).** Held in spec 04, open point 13 (owner: M1 P2 planning).
 21. **bm25 drift after replaced keyword rows (section 6).** The totals of the contentless-delete `chunk_fts` keep counting replaced rows until a rebuild. Ranking was unchanged in the M1 P1 test, but scores move. To settle with the keyword leg of the query path (M1 phase P4): whether drift needs a remedy (for example a keyword rebuild enqueued once replaced rows pass a share of the table), and whether a plain delete drifts the same way, which is not measured.
+22. **Which retrieval path calls `trigram_search` (section 6).** Spec 04 does not yet name one; to settle with the keyword leg of the query path (M1 phase P4).
