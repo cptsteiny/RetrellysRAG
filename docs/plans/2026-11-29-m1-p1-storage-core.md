@@ -4,10 +4,10 @@
 
 | | |
 |---|---|
-| Status | approved by the owner, 2026-11-29 (stop 1); owner points settled by D-107 (`numpy`), D-108 (`lxml`, for P2) and D-109 (`input_fingerprint`), and Task 1's clarifications approved. 2026-11-30: aligned with the reviewed specs (SR-1 to SR-30, RR-1 to RR-19; `docs/plans/reviews/m1-p1-spec-clarifications-review.md`); a deviation agreed under the kickoff's authority. Tasks 1 to 3 done. **Complete locally, 2026-12-05**: all 25 tasks done, reviews R1 to R11 closed, every deferred finding fixed or placed; completion checks 1 to 6 pass on macOS (Python 3.13 and 3.12). Check 7 (CI on Windows, macOS, Linux) waits for the owner's go-ahead after the Actions minutes ran out (2026-12-04) |
+| Status | approved by the owner, 2026-11-29 (stop 1); owner points settled by D-107 (`numpy`), D-108 (`lxml`, for P2) and D-109 (`input_fingerprint`), and Task 1's clarifications approved. 2026-11-30: aligned with the reviewed specs (SR-1 to SR-30, RR-1 to RR-19; `docs/plans/reviews/m1-p1-spec-clarifications-review.md`); a deviation agreed under the kickoff's authority. Tasks 1 to 3 done. **Complete locally, 2026-12-05**: all 25 tasks done, reviews R1 to R12 closed (R12: STO-347, added 2026-12-05 by D-110), every deferred finding fixed or placed; completion checks 1 to 6 pass on macOS (Python 3.13 and 3.12). Check 7 (CI on Windows, macOS, Linux) waits for the owner's go-ahead after the Actions minutes ran out (2026-12-04) |
 | Milestone | M1 - Tier 1 end to end (spec 16 section 4), phase P1 of `docs/plans/2026-11-29-m1-phases.md` |
 | Written | 2026-11-29 |
-| Requirement IDs | 90 (the P1 rows of the phase map, section 4), plus the M1 parts of M0-placed requirements that the phase map's section 5 gives P1 (table "Carry-forward from M0 placed in P1") |
+| Requirement IDs | 91 (90 at approval; STO-347 added by D-110; the P1 rows of the phase map, section 4), plus the M1 parts of M0-placed requirements that the phase map's section 5 gives P1 (table "Carry-forward from M0 placed in P1") |
 | Phase exit | Section "Completion checks" below; the phase map's section 1 rules |
 
 **A user can** (M1, spec 16 section 4): install the plugin or CLI, create a corpus, ingest

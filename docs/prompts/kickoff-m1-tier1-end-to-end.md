@@ -65,8 +65,8 @@ Come to the owner only for these:
 ## Start here
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md`, the whole of
-   `docs/decisions/decision-log.md` (D-001 to D-109 and the working agreements; the next
-   entry is D-110), `docs/plans/m0-lessons.md`, `.claude/rules/testing.md`,
+   `docs/decisions/decision-log.md` (D-001 to D-110 and the working agreements; the next
+   entry is D-111), `docs/plans/m0-lessons.md`, `.claude/rules/testing.md`,
    `.claude/rules/python.md` and the `start-milestone` skill (sections 5 and 6 drive this
    session).
 2. Read the phase map `docs/plans/2026-11-29-m1-phases.md` (section 1 rules for every
@@ -230,7 +230,7 @@ working agreement, and anything that needs them.
 | M0 complete and reconciled | done, 2026-11-29 (3eee113; reconciliation commits after it) |
 | Stage A: phase map and P1 plan | done, 2026-11-29: phase map (seven phases, every M1 ID placed once), P1 plan (25 tasks, 90 IDs), two plan reviews fixed; owner approved at stop 1 with D-107 (`numpy`), D-108 (`lxml`), D-109 (`input_fingerprint` bytes) (c5e581b) |
 | Planning remainder (Task 1 re-review; plan aligned with the reviewed specs) | done, 2026-11-30: re-review fixed (RR-1 to RR-19), plan aligned (Task 22 to wave 4, Task 11 to wave 5, review unit R11 added); P1 implementation starts in a new session |
-| P1 Storage and records | **complete locally, 2026-12-05** (`docs/plans/2026-11-29-m1-p1-storage-core.md`): every task and review closed, completion checks 1 to 6 pass on macOS; check 7 (CI green on Windows, macOS, Linux) waits for the owner's CI go-ahead; nothing pushed since the CI pause |
+| P1 Storage and records | **complete locally, 2026-12-05** (`docs/plans/2026-11-29-m1-p1-storage-core.md`; 91 requirements with STO-347, added by D-110): every task and review closed (R12 last), completion checks 1 to 6 pass on macOS; check 7 (CI green on Windows, macOS, Linux) waits for the owner's CI go-ahead; nothing pushed since the CI pause |
 | **Current phase** | **P2 Ingestion**: plan not started (planning session next; first settle the CI strategy with the owner) |
 | P3 Corpora, configuration and models | not started |
 | P4 Retrieval and query | not started |
@@ -291,6 +291,7 @@ rule; it is done apart from Task 1's re-review.
 | R9 Indexing and propagation (19, 20) | Opus high | closed 2026-12-04 (FB-12 ed49a75; RF12-N1 to N3 to FB-13) |
 | R10 Rebuilds, noticing, usage (21, 23, 24) | Opus high | FB-14 committed 61aab92 (F1, N1 to N4, N6; N5 in the spec clarification); re-review done, **closed** 055fffe. RF14-N1 (`previous_path` repair only under the failing generation) to P5 with OPS-161/162; the `test_checks_wait_for_the_os_lock` failure was a test race (B wrote before its corpus fence was raised), test fixed |
 | R11 Originals purge and release (22), before 20 and 21 | Opus high | closed (FB-9 da36a3c) |
+| R12 Busy cap (STO-347, D-110) | Opus high | 0 must-fix, 1 should-fix, 2 notes; all three fixed test first (R12 fix commit); **closed**. R12-F3b (a cancel at a non-busy requeue writes an empty report, pre-existing) deferred to the end of M1 (`m1-p1-r12-busy-cap.md`, Audit) |
 
 ### Deferred findings
 
@@ -330,7 +331,8 @@ rule; it is done apart from Task 1's re-review.
 | FB6-N1: one try at freeing `worker.lock` on a found loss; a server-side holder would keep it until it touches the corpus again | P6 server holder task (tell it at dispatch) |
 | CI 47041552283: `test_yield_makes_holder_release_and_stay_away__STO_191` (M0) failed on macOS 3.13: the test timed the stay-away from the challenger's stop, the code times it from the yield | Fixed in the test (bound from the last sight of the first holder); a stay-away mutant still fails it |
 | R7 (Tasks 10, 11): F1 partial FTS5 report, F2 busy requeue spin, F3 dead-letter subject, N1, N2 | FB-10 committed 8ea5506; re-review: RF10-F1 (must-fix regression: `_step` never returns with several slow busy jobs), RF10-F2, RF10-N1; second follow-up done (hold = one tick plus the job's run time, accepted; three or more slow busy jobs on one corpus can still wait: known limit); CI 47283858974 red on Windows 3.13 in two FB-10 busy tests, routed to the same agent; then a short re-review closes R7 |
-| R7-F2 (part): should a job that is busy forever ever end (STO-055 retry class has no cap) | End of P1: asked the owner 2026-12-05 with RF10c-F1 (answer pending; P2 planning picks it up) |
+| R7-F2 (part): should a job that is busy forever ever end (STO-055 retry class has no cap) | **Settled** 2026-12-05 by the owner: D-110, STO-347 (busy cap `data.worker.max_busy_s`), committed bffdc5b; RF10c-F1 (round-robin claim) stays a known limit |
+| R12-F3b: a `cancel` that wins at a preemption, stop, yield or release requeue writes an empty run report (MST-093; pre-existing) | End of M1: pass the worker's report through those requeues, test first |
 | R7-N3: cost of re-preparing statements after the authorizer re-install | P8 performance |
 | FB-9 (da36a3c) re-review: R11 closed. FB9-F1 (no test for "re-read and move in one transaction"; probe saved) | End-of-P1 fix batch with FB-8 |
 | FB9-N1: `collect_orphans` test covers an object put back with no row | Task 21 (tell it at dispatch) |
