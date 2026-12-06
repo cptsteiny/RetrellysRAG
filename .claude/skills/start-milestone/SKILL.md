@@ -76,6 +76,13 @@ approval.
    - group the tasks into **review units** (one task, or a set of connected
      tasks that share an interface or a risk), each with the focus its review
      should press hardest (concurrency, safety, platform, spec conformance);
+   - group the waves into **segments**, each ending at a numbered **check-in** (C1,
+     C2, ...): a point where every sub-agent has finished, every unit's review is
+     audited, all work is committed and the kickoff is current, so the context can be
+     compacted or a new session started without losing anything. A segment is what
+     one session does comfortably: about two waves with their reviews and fixes
+     `[CAL]`; a long fix cycle gets its own check-in. List the check-ins in the
+     execution order (CH-011);
    - end with the checks that prove the milestone (or phase) complete.
 5. Dispatch the `plan-reviewer` agent on the plan, fix its must-fix findings in
    the plan text itself, and record the review file.
@@ -92,7 +99,8 @@ current. It must let a fresh session start cold: what the milestone delivers, th
 plan file to follow, the spec files to read, the rules in `CLAUDE.md` that bite
 hardest, how to dispatch tasks (the `implementer` agent, at most four in flight where
 dependencies allow), the review units and the review cycle of section 5, and how to
-report progress. Its state says what is done, what is next and what is open: one row
+report progress, and the plan's check-ins with the next one marked. Its state says what
+is done, what is next and what is open: one row
 per task and per review in their current state, and a "Deferred findings" list. It
 holds no history: past rounds live in `docs/changes.md` and the review files.
 
@@ -134,7 +142,16 @@ ends a phase by updating the kickoff, and the next phase starts in a new session
    in the kickoff's state, updated in place.
 5. Keep the kickoff current: after every sub-agent completes, update its state and
    commit.
-6. When every task of the phase or milestone is done and every deferred finding is
+6. **At each check-in** (section 3; CH-011):
+   - dispatch nothing new; let every agent in flight finish and handle its report;
+   - commit, and update the kickoff's state and its "Resume here" line (the next
+     segment and its first step);
+   - tell the owner in a few lines: "Check-in C<n> reached: <what the segment
+     delivered>; next: <segment>. Safe to compact now (`/compact`), or to start a new
+     session from the kickoff." Then carry on unless the owner says otherwise.
+   - Also stop at an unplanned check-in when the session has run long (several
+     compactions, or a long fix cycle), or before work that needs the owner.
+7. When every task of the phase or milestone is done and every deferred finding is
    fixed or placed in a later milestone, hand the end to the `close-phase` skill.
    It runs the completion checks (and, at a milestone's end, the exit checks),
    writes the lessons into `docs/plans/m<N>-lessons.md`, sweeps the open questions,

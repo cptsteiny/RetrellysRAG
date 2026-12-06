@@ -151,6 +151,18 @@ pending, and P1's close waits for its answer.
 | Spec 16 open points 6, 7, 11, 12, 13 and 15 are settled placements; `tests/docs/test_roadmap_rules.py` reads 6 and 7, and RDM-141 (hashed in the RDM-201 snapshot) cites 15 | P1 close (`sweep-open-questions`) | Open: move them into the body with the test and the snapshot updated (CH-010) |
 | Spec 15 section 21: specs 03 and 14 do not yet create files through `private_dir` and `private_file` (SEC-220); spec 09 does not yet put the standing instruction in prompt templates (SEC-017) or run `check_model_files` before each load | P1 close (`sweep-open-questions`) | Open: needs an owner spec change in specs 03, 09 and 14 (CH-008) |
 
+## Check-ins
+
+A check-in is a safe point to compact the context (`/compact`) or start a new session from
+this prompt: no sub-agent in flight, every review audited, all work committed, this prompt
+current (CH-011). Each phase plan lists its check-ins (C1, C2, ...), about two waves apart
+`[CAL]`. The close has two: after its lessons and after its open-question sweep. At each one
+the coordinator commits, updates "Resume here" and tells the owner. It also stops at an
+unplanned check-in when a session has run long.
+
+**Resume here:** P1's close, step 1 (completion checks), once the owner answers the CI
+question.
+
 ## The next step
 
 1. Once the owner answers the CI question, close P1 with `close-phase` in a new session

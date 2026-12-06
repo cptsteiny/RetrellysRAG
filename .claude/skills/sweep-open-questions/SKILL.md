@@ -95,6 +95,8 @@ in substance goes to `in review` for the owner. Wording-only edits need neither.
 5. **Carry it through** as in step 3.
 6. The owner may stop at any point. Unanswered items stay open, each with an ID (an open
    point or a requirement) and a milestone, and are listed in the kickoff's open items.
+   Each group of owner questions ends at a check-in (CH-011): answers committed and the
+   kickoff current, so the owner may compact the context or stop before the next group.
 
 ## 6. Check
 

@@ -170,3 +170,9 @@ decision changes, add a new entry that supersedes the old one rather than editin
   is committed locally, nothing is pushed and no CI runs until the owner says go. A
   phase or milestone close is then recorded "complete locally", and the CI check stays
   open in the kickoff until it runs.
+- From 2026-12-06 (owner): every phase plan (or single plan) groups its waves into segments
+  ending at numbered check-ins, about two waves apart `[CAL]`, where no sub-agent is in flight,
+  everything is committed and the kickoff is current. The coordinator stops at each check-in and
+  tells the owner it is safe to compact the context or start a new session; it also stops at an
+  unplanned check-in when a session runs long. Procedure: `start-milestone` sections 3 and 5,
+  `close-phase`. The owner's manual is `WORKFLOW.md`.

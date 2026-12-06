@@ -30,7 +30,9 @@ It runs locally as a Python MCP server, wrapped by a Claude Code plugin, with a
 
 ## Status
 
-Specification phase. There is no implementation yet.
+In development. Milestone M0 (foundation) is complete and M1 is in progress; the roadmap
+holds each milestone's status. How the work proceeds, and what comes next:
+[WORKFLOW.md](WORKFLOW.md).
 
 | To find | Look in |
 |---|---|
@@ -39,6 +41,7 @@ Specification phase. There is no implementation yet.
 | Why things are the way they are | [docs/decisions/decision-log.md](docs/decisions/decision-log.md) |
 | The evidence behind the design | [docs/research/](docs/research/) |
 | How the documentation is organized | [docs/README.md](docs/README.md) |
+| The development flow and what is next | [WORKFLOW.md](WORKFLOW.md) |
 
 ## License
 

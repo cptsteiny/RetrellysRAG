@@ -26,6 +26,11 @@ the phase and writes the collated lessons to `docs/plans/reports/m<N>-p<K>-lesso
 Keep the kickoff's state current as each step ends ("closing P<K>: steps 1 to 3 done"), so a
 usage limit does not lose the close. Never `git stash`, `reset`, `checkout` or `clean`.
 
+**Check-ins** (CH-011). The close has two, where the context may be compacted or a new
+session started from the kickoff: after step 2 (lessons applied and committed) and after
+step 3 (the sweep's inventory and answers committed). At each, commit, update the
+kickoff's "Resume here" line, and tell the owner "Check-in reached: safe to compact".
+
 ## 1. Completion checks
 
 1. Run every check in the plan's "Completion checks" section, including both Pythons
@@ -113,9 +118,13 @@ inventory goes to `docs/plans/reviews/m<N>-p<K>-open-questions.md` (or
    - the state: what is done, what is next, what is open;
    - the next step;
    - the open items: the CI check if still open, placed deferrals, open questions with
-     their IDs and milestones, questions waiting for the owner.
+     their IDs and milestones, questions waiting for the owner;
+   - the check-ins of the next phase plan, with a "Resume here" line (none yet for a
+     planning session: the plan sets them).
    History lives in `docs/changes.md` and the review files, not in the kickoff.
-4. State the model and effort the owner runs the coordinator at for that session type
+4. When the current kickoff's file changes (a new milestone), update the kickoff link and
+   the paste line in section 1 of `WORKFLOW.md`, in place (CH-011).
+5. State the model and effort the owner runs the coordinator at for that session type
    (CLAUDE.md): Opus at high effort for planning, Opus at medium effort for implementation.
 
 ## 6. Commit, tell the owner, stop

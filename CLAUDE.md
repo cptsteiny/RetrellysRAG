@@ -10,6 +10,7 @@ License: Apache-2.0.
 
 | Path | What it holds |
 |---|---|
+| `WORKFLOW.md` | The owner's manual: the development flow as a chart, what comes next, what to type. |
 | `docs/README.md` | Map of the documentation and its conventions. Read this first. |
 | `docs/specs/` | The specification. `00-master-spec.md` defines everything shared; `README.md` lists each file and its status. |
 | `docs/decisions/decision-log.md` | Every settled design decision. Binding. |
@@ -36,7 +37,9 @@ Current status: check `docs/specs/README.md` for spec status and
    `docs/prompts/` and stops; implementation starts in a new session from that prompt.
    Steps in an approved plan or kickoff, and low-risk deviations within their spirit,
    need no new approval. Keep the kickoff short and current: update its state after
-   every sub-agent completes, then commit.
+   every sub-agent completes, then commit. Every plan marks **check-ins** about two
+   waves apart, safe points to compact the context or start a new session; the
+   coordinator stops at each one and tells the owner (`start-milestone`, section 5).
 3. **Test first, traced to the spec.** Write the test before the code it covers.
    Every test names the requirement ID it verifies (for example `ING-012`). A
    milestone is complete only when every requirement it covers has a passing test.
