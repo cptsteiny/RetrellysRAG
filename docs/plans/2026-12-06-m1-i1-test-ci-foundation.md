@@ -47,11 +47,12 @@ code push at no cost; and the process documents say how each of these is used.
 | The interim phase | Yes, between P1's close and P2 (2026-12-06) |
 | pytest-xdist | Yes, after the release-history review (D-113; 2026-12-06) |
 | README | A work-in-progress notice and a roadmap outline (2026-12-06; RDM-227) |
-| Author identity on rewritten commits | **Asked at the start of Task 1:** keep the name with the GitHub noreply address (recommended), or the account name only |
-| Repository names | **Asked at the start of Task 1:** recommended: rename the private repository to `RetrellysRAG-private-archive`, create the public one as `RetrellysRAG`, so PLG-160's marketplace name stays plain. `SECURITY.md` (Task 2) needs the final name |
-| Archive location | **Confirmed at the start of Task 1:** a directory beside the repository, `../RetrellysRAG-archive/`, not tracked by git |
-| NOTICE's patent paragraph | **Asked at Task 4 step 1:** the public-readiness audit asks the owner to confirm the paragraph may be published as it stands |
-| `git-filter-repo` | **Asked at Task 4 step 1:** run once through `uvx`, pinned to a stated version, a few MB in uv's cache |
+| Author identity on rewritten commits | The GitHub account name only, with its noreply address, on every rewritten and future commit (2026-12-06) |
+| Repository names | The private repository is renamed `RetrellysRAG-private-archive`; the public one is created as `RetrellysRAG`, so PLG-160's marketplace name stays plain (2026-12-06) |
+| Archive location | A directory beside the repository, `../RetrellysRAG-archive/`, not tracked by git (2026-12-06) |
+| NOTICE's patent paragraph | May be published as it stands (2026-12-06) |
+| `git-filter-repo` | Approved: run once through `uvx`, pinned to a stated version, a few MB in uv's cache (2026-12-06) |
+| Still done with the owner present | Task 4's review of `.claude/settings.json`, the archive push, the repository rename and creation, the push, making the repository public, and the reset of step 13: each is confirmed at its step (D-111) |
 
 ## Choices this plan makes
 
@@ -247,8 +248,7 @@ Task 3 is checked by the coordinator; Task 5 by reading each setting back.
 
 ### Task 1: Clean the tree for publication
 
-Before dispatch, the coordinator settles the owner points marked "start of Task 1" and
-records them in the kickoff.
+The owner points are settled (section "Owner points").
 
 **Files:** `docs/research/benchmarks/` (`fed.txt`, `docdoc.py`, `b_base.py` and scratch
 logs removed; `README.md`); the two records named in "File structure"; `docs/research/*.md`
@@ -351,9 +351,8 @@ Coordinator with the owner. The rewrite runs in a scratch directory outside the 
 tree. **Commit freeze:** from step 1 to step 13 nothing is committed in the working tree;
 answers and evidence go to `<scratch>/evidence.md`, written without any personal string.
 
-- [ ] Step 1 (**owner**): confirm NOTICE's patent paragraph may be published; review
-  `.claude/settings.json` together for anything private; ask to run
-  `uvx git-filter-repo==<version>` (pinned; record the version in the evidence).
+- [ ] Step 1 (**owner**): review `.claude/settings.json` together for anything private;
+  record the pinned `git-filter-repo` version in the evidence (the run is approved).
 - [ ] Step 2 (**owner's go-ahead**): the clone point is the current `main`, the commit after
   U1's audit and the kickoff update; record its hash. Archive it: `git branch private-main
   main`; push `main` to the private repository (its CI is blocked by billing, harmless);
@@ -362,9 +361,9 @@ answers and evidence go to `<scratch>/evidence.md`, written without any personal
   `git remote -v`. From here, nothing is pushed from the working tree until step 13.
 - [ ] Step 4: `git clone --no-local <working tree> <scratch>/rewrite` at the clone point; in
   the clone set local
-  `user.name` and `user.email` to the chosen identity and the noreply address.
+  `user.name` and `user.email` to the account name and its noreply address.
 - [ ] Step 5: write, in the scratch directory only, a mailmap (current author and committer
-  to the chosen identity) and a replace-text file covering the owner's email address, full
+  to the account name and its noreply address) and a replace-text file covering the owner's email address, full
   name and username in every form (`/Users/<u>/`, `-Users-<u>-`, `--Users-<u>-`, bare),
   each read from git configuration and the system at run time. Run
   `uvx git-filter-repo==<version> --invert-paths --path docs/research/benchmarks/fed.txt --path docs/research/benchmarks/docdoc.py --path docs/research/benchmarks/b_base.py --mailmap <file> --replace-text <file>`.
@@ -381,7 +380,7 @@ answers and evidence go to `<scratch>/evidence.md`, written without any personal
   97 tokens or the difference is explained.
 - [ ] Step 7: verify, with each command's output summarised in the evidence:
   - `git log --all -- <each removed path>` prints nothing;
-  - `git log --all --format='%an|%ae|%cn|%ce' | sort -u` shows only the chosen identity;
+  - `git log --all --format='%an|%ae|%cn|%ce' | sort -u` shows only the account name and its noreply address;
   - every blob (`git rev-list --objects --all`, `git cat-file`) and every commit message
     holds none of the owner's strings (read at run time) and passes Task 2's scanner;
   - the tree of the clone's tip before the remap commit equals the working tree's
@@ -412,8 +411,7 @@ answers and evidence go to `<scratch>/evidence.md`, written without any personal
   `git status --porcelain` is empty and `git rev-list --count <clone point>..main` is 0.
   `git remote add public <URL>`; `git fetch public`; `git reset --keep public/main` (refuses
   to drop local changes). Check that the tree of `private-main` equals the tree of the public
-  commit before the remap commit. Set local `user.name` (if the owner chose the account
-  name) and `user.email` to the noreply address. `git branch --set-upstream-to=public/main
+  commit before the remap commit. Set local `user.name` to the account name and `user.email` to its noreply address. `git branch --set-upstream-to=public/main
   main`, so pushes at check-ins go to `public`. Keep `private-main` and the `archive`
   remote.
 - [ ] Step 14: end the freeze. Update the kickoff (CI back; pushes at check-ins; the run
