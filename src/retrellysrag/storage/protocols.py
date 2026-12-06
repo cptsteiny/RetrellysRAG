@@ -240,6 +240,7 @@ class JobQueue(Protocol):
         not_before: str | None = None,
         busy_s: float | None = None,
         max_busy_s: float | None = None,
+        report: dict | None = None,
     ) -> None: ...
 
     def finish(

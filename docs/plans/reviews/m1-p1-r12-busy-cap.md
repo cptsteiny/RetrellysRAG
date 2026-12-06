@@ -19,7 +19,7 @@ control-first order, the reset only on a new unit, and every other writer of `jo
 
 | Field | Content |
 |---|---|
-| ID | R11b-F1 |
+| ID | R12-F1 |
 | Class | should-fix (severity major) |
 | Status | confirmed (mutants) |
 | Requirement | STO-347 "Each busy requeue ... adds the run time of the run that ended busy and the hold it sets"; D-110 "the run time of each run that ended busy plus the hold that followed" |
@@ -32,7 +32,7 @@ control-first order, the reset only on a new unit, and every other writer of `jo
 
 | Field | Content |
 |---|---|
-| ID | R11b-F2 |
+| ID | R12-F2 |
 | Class | note (severity minor) |
 | Status | confirmed (mutant) |
 | Requirement | STO-347 "The cap is read when the worker loop starts, like the busy budget"; spec 02 section 20 and `keys_m1.py` `takes_effect="restart"` |
@@ -45,7 +45,7 @@ control-first order, the reset only on a new unit, and every other writer of `jo
 
 | Field | Content |
 |---|---|
-| ID | R11b-F3 |
+| ID | R12-F3 |
 | Class | note (severity minor) |
 | Status | confirmed (probe) |
 | Requirement | STO-347 "with its run report (STO-168)"; MST-093 "Every job writes a run report: counts per stage, timings, ..." |
@@ -73,6 +73,10 @@ control-first order, the reset only on a new unit, and every other writer of `jo
 
 | Finding | Outcome | Reason |
 |---|---|---|
-| R11b-F1 | Fix now, by sub-agent | Confirmed by the reviewer's mutants (`busy_s=hold_s` and `busy_s=self.tick_s` both pass). The run time is half of the sum STO-347 states, so a worker test must see it: a handler that works about 0.6 s before raising `STO_DB_BUSY`. |
-| R11b-F2 | Fix now, by sub-agent | STO-347 says "the cap is read when the worker loop starts". A worker test that changes the key after the loop starts, and shows the old cap still applies, closes it cheaply. |
-| R11b-F3 | Fix now, by sub-agent | MST-093 asks for timings in every run report, and STO-347 asks for a run report at the cap. The capping write and the older cancel-at-busy-requeue write both store `timings: {}`. Both get `timings.run_s` of the last run from the worker. |
+| R12-F1 | Fix now, by sub-agent | Confirmed by the reviewer's mutants (`busy_s=hold_s` and `busy_s=self.tick_s` both pass). The run time is half of the sum STO-347 states, so a worker test must see it: a handler that works about 0.6 s before raising `STO_DB_BUSY`. |
+| R12-F2 | Fix now, by sub-agent | STO-347 says "the cap is read when the worker loop starts". A worker test that changes the key after the loop starts, and shows the old cap still applies, closes it cheaply. |
+| R12-F3 | Fix now, by sub-agent | MST-093 asks for timings in every run report, and STO-347 asks for a run report at the cap. The capping write and the older cancel-at-busy-requeue write both store `timings: {}`. Both get `timings.run_s` of the last run from the worker. |
+
+**Fix round (2026-12-05).** All three fixed, test first (`docs/plans/reports/m1-p1-sto-347.md`, "Fix round R12"). F1's new test fails against both reviewer mutants (run 2 saw 1.604 and 1.0 s). F2's test fails against a live-config read (the job succeeds at run 3). F3's four tests fail on the old code (`timings == {}`, or a `TypeError`). I checked the diff: `requeue` takes the worker's report and writes it only when that write ends the job. **Closed.**
+
+**Left over (pre-existing, outside STO-347):** a `cancel` that wins at a preemption, stop, yield or release requeue still writes an empty report (MST-093). This is deferred to the end of M1 in the kickoff's "Deferred findings" list as R12-F3b.

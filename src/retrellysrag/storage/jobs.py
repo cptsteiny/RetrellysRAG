@@ -500,6 +500,7 @@ class SqliteJobQueue:
         not_before: str | None = None,
         busy_s: float | None = None,
         max_busy_s: float | None = None,
+        report: dict | None = None,
     ) -> None:
         """Preemption and release (STO-165, spec 02 'Release'): the job leaves `running`
         without a crash, so `crash_resumes` is untouched. A pending control takes effect in the
@@ -515,7 +516,11 @@ class SqliteJobQueue:
         the same write sets the job `failed` instead, with `STO_DB_BUSY`, a message naming the
         busy seconds and its run report; it keeps its checkpoints and records no dead letter.
         A pending control wins first and adds nothing. Without `busy_s` (preemption, release)
-        `busy_s` is left as it is."""
+        `busy_s` is left as it is.
+
+        `report` is the run report of the run that ended (MST-093: `timings.run_s`), written
+        when this write ends the job: failed at the cap, or cancelled by a pending `cancel`.
+        Without it those writes store an empty report."""
         self._check_token(lease)
         if busy_s is not None and not busy_s >= 0:
             raise ValueError("busy_s is a number of seconds, at least 0")
@@ -527,7 +532,7 @@ class SqliteJobQueue:
                 rows = txn.query("SELECT busy_s FROM jobs WHERE job_id = ?", (job_id,))
                 total = float(rows[0][0]) + float(busy_s)
             if control == "cancel":
-                self._cancel(txn, job_id, {})
+                self._cancel(txn, job_id, report or {})
                 outcome = "cancelled"
             elif control == "pause":
                 txn.execute(
@@ -546,7 +551,7 @@ class SqliteJobQueue:
                     " pause_reason = NULL WHERE job_id = ?",
                     (utc_now(), total, _busy_message(total, max_busy_s), job_id),
                 )
-                self._write_report(txn, job_id, {})
+                self._write_report(txn, job_id, report or {})
                 outcome = "failed"
                 failed_after = total
             elif total is not None:

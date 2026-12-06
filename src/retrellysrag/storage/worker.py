@@ -820,6 +820,7 @@ class _Runner:
                     not_before=not_before,
                     busy_s=leave.busy_s,
                     max_busy_s=self.max_busy_s,
+                    report=leave.report,  # written if this write ends the job (MST-093)
                 )
             else:
                 queue.requeue(token, leave.job_id)
@@ -993,7 +994,13 @@ class _Runner:
                 ran_s = time.monotonic() - started
                 hold_s = self.tick_s + min(ran_s, self.busy_budget_s)
                 # The busy time this requeue adds: the run and the hold (STO-347).
-                leave = _Leave(job.job_id, "requeue", hold_s=hold_s, busy_s=ran_s + hold_s)
+                leave = _Leave(
+                    job.job_id,
+                    "requeue",
+                    report={"timings": {"run_s": round(ran_s, 3)}},  # MST-093, R12-F3
+                    hold_s=hold_s,
+                    busy_s=ran_s + hold_s,
+                )
             else:
                 outcome = JobOutcome("failed", None, {}, exc.code)
         except Exception as exc:  # noqa: BLE001 - a handler's failure fails its job only

@@ -392,3 +392,125 @@ def test_max_busy_s_key_at_least_one__STO_347(data_home: Path) -> None:
     with pytest.raises(RagError) as exc:
         registry.validate("data.worker.max_busy_s", 0, "user")
     assert exc.value.code == "CFG_VALUE_INVALID"
+
+
+# --- review R12: the run time counts, the cap is read once, the report has timings ---------
+
+
+def _report(env: Env, job_id: str) -> dict:
+    import json
+
+    rows = env.rows("SELECT report_json FROM run_reports WHERE job_id = ?", (job_id,))
+    assert rows, f"no run report for {job_id}"
+    return json.loads(rows[0][0])
+
+
+WORK_S = 0.6  # how long a handler works before it raises STO_DB_BUSY
+TICK_S = 1.0  # the loop's tick at the default election_poll_s (30 s / 4, capped at 1 s)
+
+
+@pytest.mark.slow
+def test_busy_seconds_add_the_run_and_the_hold__STO_347(data_home: Path) -> None:
+    """R12-F1: a run that works `WORK_S` before `STO_DB_BUSY` adds the run and the hold (one
+    tick plus the run): the next run sees at least `tick + 2 * WORK_S`. Counting only the hold
+    gives about `tick + WORK_S`, only the tick about `tick`."""
+    big = Env(data_home, data__worker__max_busy_s=100)
+    seen: list[float] = []
+
+    def handler(ctx: JobContext) -> JobOutcome:
+        seen.append(ctx.job.busy_s)
+        if len(seen) == 2:
+            return JobOutcome("succeeded", {"ok": True}, {})
+        threading.Event().wait(WORK_S)  # the run's own work, a duration
+        raise storage_error("STO_DB_BUSY")
+
+    try:
+        job = big.queue.enqueue("busy", {}, "free")
+        with worker(big, {"busy": handler}):
+            done = wait_state(big, job.job_id, "succeeded", "failed")
+        assert done.state == "succeeded", (done.error_code, seen)
+        assert seen[0] == 0
+        # Lower bound: tick + run + run (as hold). Upper bound: up to 1 s of overhead per run
+        # on a slow runner, counted twice.
+        assert TICK_S + 2 * WORK_S <= seen[1] < TICK_S + 2 * (WORK_S + 1.0), seen
+    finally:
+        big.close()
+
+
+def test_cap_is_read_when_the_loop_starts__STO_347(env: Env) -> None:
+    """R12-F2: the cap (2) is raised to 100 in the user config during run 1; the loop keeps
+    the cap it read at its start, so run 2's busy requeue still fails the job. With the new
+    cap the job would reach run 3 and succeed."""
+    seen: list[float] = []
+
+    def handler(ctx: JobContext) -> JobOutcome:
+        seen.append(ctx.job.busy_s)
+        if len(seen) == 1:
+            env.cfg.write_user("data.worker.max_busy_s", 100, actor="test")
+            assert env.cfg.snapshot().get("data.worker.max_busy_s") == 100
+        if len(seen) == 3:
+            return JobOutcome("succeeded", {"ok": True}, {})
+        raise storage_error("STO_DB_BUSY")
+
+    job = env.queue.enqueue("busy", {}, "free")
+    with worker(env, {"busy": handler}):
+        done = wait_state(env, job.job_id, "succeeded", "failed")
+    assert done.state == "failed" and done.error_code == "STO_DB_BUSY", (done.state, seen)
+    assert len(seen) == 2, seen
+
+
+SHORT_WORK_S = 0.3
+
+
+def test_capping_requeue_report_has_the_last_run_time__STO_347__MST_093(env: Env) -> None:
+    """R12-F3: the run report written when the cap fails the job carries `timings.run_s` of
+    the last run, as a finished job's report does."""
+    seen: list[float] = []
+
+    def work_in_run_2(ctx: JobContext, run: int) -> None:
+        if run == 2:
+            threading.Event().wait(SHORT_WORK_S)
+
+    job = env.queue.enqueue("busy", {}, "free")
+    with worker(env, {"busy": busy_runs(seen, before=work_in_run_2)}):
+        done = wait_state(env, job.job_id, "failed")
+    assert done.error_code == "STO_DB_BUSY" and len(seen) == 2, seen
+    run_s = _report(env, job.job_id)["timings"].get("run_s")
+    assert run_s is not None, _report(env, job.job_id)
+    assert SHORT_WORK_S <= run_s < SHORT_WORK_S + 10
+
+
+def test_cancel_at_busy_requeue_report_has_the_last_run_time__STO_164__MST_093(
+    env: Env,
+) -> None:
+    """R12-F3: a cancel that wins at a busy requeue writes the run report with
+    `timings.run_s` of the run that ended busy."""
+    seen: list[float] = []
+
+    def cancel_in_run_1(ctx: JobContext, run: int) -> None:
+        ctx.queue.set_control(ctx.job.job_id, "cancel")
+        threading.Event().wait(SHORT_WORK_S)
+
+    job = env.queue.enqueue("busy", {}, "free")
+    with worker(env, {"busy": busy_runs(seen, before=cancel_in_run_1)}):
+        done = wait_state(env, job.job_id, "cancelled", "failed")
+    assert done.state == "cancelled" and len(seen) == 1, (done.state, seen)
+    run_s = _report(env, job.job_id)["timings"].get("run_s")
+    assert run_s is not None, _report(env, job.job_id)
+    assert SHORT_WORK_S <= run_s < SHORT_WORK_S + 10
+
+
+@pytest.mark.parametrize("control", ["none", "cancel"])
+def test_busy_requeue_writes_the_given_report__STO_347__MST_093(
+    env: Env, held: LeaseToken, control: str
+) -> None:
+    """The queue writes the report the worker passes, at the capping write and at a cancel."""
+    job = env.queue.enqueue("k", {}, "free")
+    _claim(env, held, job.job_id)
+    if control == "cancel":
+        env.queue.set_control(job.job_id, "cancel")
+    report = {"timings": {"run_s": 0.75}}
+    env.queue.requeue(held, job.job_id, busy_s=CAP, max_busy_s=CAP, report=report)
+    after = env.job(job.job_id)
+    assert after.state == ("cancelled" if control == "cancel" else "failed")
+    assert _report(env, job.job_id)["timings"] == {"run_s": 0.75}
