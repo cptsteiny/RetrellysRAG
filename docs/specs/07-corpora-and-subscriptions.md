@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-20 |
-| Implements decisions | D-015, D-016 (per-corpus setting), D-024, D-032, D-038 (project file and profiles), D-039 (per-corpus value), D-040 (corpus cards, access rules), D-041; D-066 to D-069 |
+| Last changed | 2026-12-05 (CH-006) |
+| Implements decisions | D-015, D-016 (per-corpus setting), D-024, D-032, D-038 (project file and profiles), D-039 (per-corpus value), D-040 (corpus cards, access rules), D-041; observes D-036; D-066 to D-069 |
 | Requirement prefix | `COR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 04, 05, 06, 10, 12, 13, 15 (section 17) |
 
@@ -45,7 +45,7 @@ This file defines the life of a corpus (create, configure, rename, delete, regis
 
 ### 3.2 Create (`corpus_create`)
 
-1. Validate `corpus_id` against master section 5 (`[a-z0-9][a-z0-9-]{0,47}`), the reserved words (COR-014), any existing `corpus_id`, and every `previous_ids_json` entry of any corpus (COR-031). Else `COR_ID_INVALID` or `COR_ID_EXISTS`.
+1. Validate `corpus_id` against master section 5 (`[a-z0-9][a-z0-9-]{0,47}`), the reserved words (COR-014), any existing `corpus_id`, and every `previous_ids_json` entry of any corpus (COR-031). Else `COR_ID_INVALID` or `COR_ID_EXISTS`. The existing ids include those of corpora hidden by an access rule: the call answers `COR_ID_EXISTS`, which reveals that the id is taken, because access rules guard against mistakes and are not a security boundary (D-068, API-124).
 2. Choose the location: `<data home>/corpora/<corpus_id>/` (`location_kind = home`), or the given `path` (`external`). Apply the path check (STO-013). An external directory must be empty or absent.
 3. Assign a UUIDv7 `corpus_uid`. Fix `sizing_tokenizer` by spec 09's rule (MOD-075: the tokenizer of the profile's default embedder); an explicit `ingest.chunk.tokenizer` argument wins. When the call carries `size_hint_bytes`, ask spec 09 for the embedder assignment now (`pick_embedder`, MOD-070); otherwise the corpus has no embedder yet and the pick runs at its first ingestion, once the discover step has sized it.
 4. Create the directory and database with `corpus_meta` (STO-017), then write `corpus_settings` rows that pin today's values of keys whose user-level default must not drift later: `tiers.tier = "T1"` (master section 6.1), `ingest.originals.store` and `ingest.history.searchable` (copied from the user keys, spec 01 section 14). The sizing tokenizer is not a settings row: it is `sizing_tokenizer` in `corpus_meta` (COR-003, CFG-037).
@@ -110,7 +110,7 @@ Spec 02 section 3 defines the keys. This section defines the rest.
 
 ## 5. Per-corpus settings
 
-The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_at`), confirmed here as spec 02 open point 4 asks. Effective value of a key: the corpus row if present, else the user config, else the built-in default (master section 10). The project file supplies no corpus key except `conflicts.resolution`, and one non-corpus key, `query.depth` (COR-091, COR-092); where `conflicts.resolution` sits in the order of layers is spec 12's (CFG-004). "Affects queries" is true when a write changes what a search returns; such a write raises the index epoch in the same transaction (STO-151, MST-123).
+The corpus layer is the `corpus_settings` table (`key`, `value_json`, `updated_at`) (CFG-035). Effective value of a key: the corpus row if present, else the user config, else the built-in default (master section 10). The project file supplies no corpus key except `conflicts.resolution`, and one non-corpus key, `query.depth` (COR-091, COR-092); where `conflicts.resolution` sits in the order of layers is spec 12's (CFG-004). "Affects queries" is true when a write changes what a search returns; such a write raises the index epoch in the same transaction (STO-151, MST-123).
 
 | Key group | Meaning owned by | Default | Affects queries | Written by | Cost of a change |
 |---|---|---|---|---|---|
@@ -521,7 +521,7 @@ Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_MISSING` (still returns identity and
 
 ## 15. Configuration keys
 
-Spec 12 compiles these. Roots follow master section 10; card and advisor keys sit under `subscriptions` because master section 10 has no corpus root (open point 3). Groups and profiles live in the registry and are shown by `config explain` as read-only entries.
+Spec 12 compiles these. Roots follow master section 10; card and advisor keys sit under `subscriptions` because master section 10 has no corpus root and names `subscriptions` as the root that covers them. The tier and switch keys keep the forms `tiers.tier` and `tiers.switches."<switch>"` in every file (CFG-041). Groups and profiles live in the registry and are shown by `config explain` as read-only entries.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -568,10 +568,10 @@ Spec 12 compiles these. Roots follow master section 10; card and advisor keys si
 
 | Need | From | Met by |
 |---|---|---|
-| Confirm the corpus configuration layer is `corpus_settings`; say which settings affect queries | Spec 02 open point 4, STO-151 | Section 5, COR-060 to COR-062 |
+| Confirm the corpus configuration layer is `corpus_settings`; say which settings affect queries | STO-151, CFG-035 | Section 5, COR-060 to COR-062 |
 | Content of `profiles`, `linked_groups`, `linked_group_members`; lifecycle columns of `corpora` | Spec 02 section 3 | Section 4 |
 | Creation, registration, deletion, rename, missing path | STO-015 to STO-017 | COR-010, COR-030, COR-041, COR-044, section 3.2 |
-| `source` authority rule added and removed by hand; no tagging tool | CFL-111, spec 08 open point 5 | COR-066 |
+| `source` authority rule added and removed by hand; no tagging tool | CFL-111 | COR-066 |
 | Trust tier of a subscription available for every evidence item | Spec 08 section 8.2, CFL-118 | COR-116 |
 | Shared entity names of a linked group count as shared terms | Spec 08 section 4.2 | COR-202 |
 | `corpus_info` reports artifacts made by another model and the retired index size | MOD-151, MOD-152 | Section 14 (`Models`) |
@@ -586,14 +586,6 @@ Interfaces: this file **offers** `resolve_subscriptions`, `trust_of`, `bridge_al
 
 ## Open points
 
-1. **Settings writes by any process.** Settled: STO-053 now lists `corpus_settings` writes among the writes any server process may make, and spec 02's jobs accept `pause_reason = 'access'`.
-2. **New registry table.** Settled: spec 02 section 3 lists `link_suggestions`.
-3. **Configuration root for corpus-level keys.** Settled: cards and the advisor stay under `subscriptions`, and master section 10 now says that root covers them.
-4. **Embedder pick with no size.** Settled: the sizing tokenizer is fixed at creation without waiting for the pick (MOD-075), and the pick runs at creation only when a size hint is given, otherwise at the first ingestion (MOD-070, section 3.2 step 3).
-5. **`history_searchable` turned off.** Settled: spec 01 (DAT-074) says turning it off removes superseded versions from the indexes through a job, and keeps them until they expire.
-6. **Switch key names.** Settled: CFG-041 keeps `tiers.tier` and `tiers.switches."<switch>"` for all files.
-7. **High-trust cap (COR-122).** Settled by D-066: the cap stays (COR-122).
-8. **Session identifier form.** Settled: `session_id` is `ses_` + UUIDv7 (master section 5).
+Numbers 1 to 8, 10 and 11 were used; they are not reused.
+
 9. **Unmeasured behaviour.** That `roots/list` arrives on hosts other than Claude Code, the exact form of the `clientInfo` fields on each host, and `CLAUDE_PROJECT_DIR` on hosts that are not Claude Code come from documentation (research 06, sections 1, 2 and 4), not tests. The fallbacks of section 7 cover the failure cases. Linking thresholds are guesses until real corpora have been scanned.
-10. **Bad weight or tier in a stored layer (COR-120, COR-091).** Settled by D-068 (a): the bad field takes its default; the entry stays.
-11. **A hidden corpus's id through `corpus_create`.** Settled by D-068 (b): accepted (API-124).

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-21 |
+| Last changed | 2026-12-05 (CH-007) |
 | Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057; D-068; D-071, D-072, D-074; D-090 |
 | Requirement prefix | `API` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `05-query-pipeline.md`, `06-escalation-and-diagnostics.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 11, 12, 15, 16 |
@@ -18,8 +18,8 @@ This file is the external contract of the MCP server: the exact parameters, resu
 |---|---|
 | API-001 | The server speaks MCP over stdio, one process per agent host (MST-030), started by `retrellys mcp` (syntax in spec 11). Standard output carries protocol messages only; diagnostics go to standard error and the log files. At start the server checks file modes once (`check_permissions`, SEC-222). |
 | API-002 | The `initialize` result carries `serverInfo.name` = `retrellysrag`, `serverInfo.version` = the plugin version (MST-122), `_meta["retrellysrag/api_version"]` = the API version (section 16), `instructions` = the text of section 14, and the capabilities `tools` (`listChanged` false) and `resources` (`subscribe` false, `listChanged` false). It declares no prompts, completions or logging. |
-| API-003 | The server learns from the client's declared capabilities whether elicitation and roots are available, and uses neither when not declared (COR-102). It sends only the flat-form elicitation request of API-094 (MCP revision 2025-06-18, Elicitation; research 06, section 2 calls this "form mode" and also lists a URL mode, which the server never sends). |
-| API-004 | `agent.name` and `agent.version` come from `clientInfo` in the initialize handshake (EVL-002, COR-100); without it `agent.name` is `unknown` (COR-101). Identity is attribution only and never affects access or approval (COR-103). The one use of it as a view filter is OPS-085: `status` lists an agent only the approval requests that agent made. That filter is a view of the agent's own requests, not an access rule on any corpus or tool (open point 19). |
+| API-003 | The server learns from the client's declared capabilities whether elicitation and roots are available, and uses neither when not declared (COR-102). It sends only the flat-form elicitation request of API-094 (MCP revision 2025-06-18, Elicitation; research 06, section 2 calls this "form mode" and also lists a URL mode, which the server never sends). Revision 2025-06-18 is the one revision this file cites for protocol facts, and elicitation first appears in it. Facts about Claude Code cite research 06, section 2, which names no MCP revision. |
+| API-004 | `agent.name` and `agent.version` come from `clientInfo` in the initialize handshake (EVL-002, COR-100); without it `agent.name` is `unknown` (COR-101). Identity is attribution only and never affects access or approval (COR-103). The one use of it as a view filter is OPS-085: `status` lists an agent only the approval requests that agent made. That filter is a view of the agent's own requests, not an access rule on any corpus or tool (D-057). |
 | API-005 | The server creates `session_id` (`ses_` + UUIDv7, master section 5) when the process starts. No tool accepts a session identifier. Notices once per session (MST-083), session overrides (COR-142) and evidence labels (QRY-140) are scoped to this process. |
 | API-006 | An unexpected exception in a tool handler returns `API_INTERNAL_ERROR` (`retryable` false, hint: run `retrellys doctor`), is logged at error with its stack, and leaves the process serving. |
 
@@ -280,7 +280,7 @@ A **gated action** is a call of a flagged tool that would act (not a dry run, AP
 | API-121 | A corpus the context may not see gives the same response as a `corpus_id` that never existed: same error code, `message`, `hint`, `detail` and notices (COR-300), except as API-124 says. Lists, counts, cards, group views, job lists (OPS-014) and `status` (OPS-222) leave it out. |
 | API-122 | A corpus is resolved and checked once per call; an alias resolves before the check. The context's profile comes from the server arguments (COR section 7); agent identity never enters the check (COR-103). |
 | API-123 | `read_only` blocks `write_content`, `write_settings` and `delete` with `COR_CORPUS_READ_ONLY` (COR-301). A `config` write of an `access.corpora.*` key is not blocked by the rule it changes (COR-303). |
-| API-124 | `corpus_create` has access action `none`, so a `corpus_id` or `as_id` that belongs to a hidden corpus returns `COR_ID_EXISTS`, which tells the caller the id is taken. Access rules guard against mistakes and are not security (COR section 13, Limits), and D-068 (b) accepts this. It is the one exception to API-121. API-187 leaves `corpus_create` out of the identical-response comparison and tests this case on its own (open point 18). |
+| API-124 | `corpus_create` has access action `none`, so a `corpus_id` or `as_id` that belongs to a hidden corpus returns `COR_ID_EXISTS`, which tells the caller the id is taken. Access rules guard against mistakes and are not security (COR section 13, Limits), and D-068 (b) accepts this. It is the one exception to API-121. API-187 leaves `corpus_create` out of the identical-response comparison and tests this case on its own. |
 
 ## 12. Tools
 
@@ -766,7 +766,7 @@ Spec 12 compiles these. The roots are master section 10's.
 
 ## 21. Operations with no tool
 
-These are CLI only (OPS section 1, spec 13 open point 9). No tool is added for them; the catalog would first need a new entry and approval rule.
+These are CLI only (OPS section 1, D-071). No tool is added for them; the catalog would first need a new entry and approval rule.
 
 | Operation | CLI command (syntax in spec 11) | Owner |
 |---|---|---|
@@ -798,29 +798,15 @@ These are CLI only (OPS section 1, spec 13 open point 9). No tool is added for t
 | `check_access` in every handler; hidden equals missing | Spec 07 | API-120 to API-123 |
 | Schemas for `search` parameters and the evidence package, with `answer` and explain | Spec 05 | Section 12.1, section 6 |
 | Agent name and version from `initialize`; `session_id` made by the server | EVL-002 | API-004, API-005 |
-| No tool tags one source's authority; `corpus_configure` adds and removes a `source` rule | Spec 08 open point 5 | `corpus_configure` block |
-| CLI-only operations listed, no tools added | Spec 13 open point 9 | Section 21 |
+| No tool tags one source's authority; `corpus_configure` adds and removes a `source` rule | Spec 08, CFL-111 | `corpus_configure` block |
+| CLI-only operations listed, no tools added | D-071; OPS section 1 | Section 21 |
 
 **Count.** Section 12 specifies 44 tools: 6 query, 6 corpora, 3 subscriptions, 4 ingestion, 4 tiers, 4 conflicts, 7 models and evaluation, 8 administration, 2 delegated work. This equals the 44 rows of master section 11.
 
 ## Open points
 
-1. **Conditional approval and the flag.** Settled by D-055 (MST-131).
-2. **The flag as approval.** Settled: MST-133 now depends on elicitation alone, so a host that honours the flag but lacks elicitation gets pending approvals (API-098, SEC-191).
-3. **Pre-approval.** Settled: D-054 bars every destructive action from pre-approval (MST-134), and a standing budget never covers one (OPS-034); OPS-039 says `data.approvals.preapproved_tools` is written only at a terminal or in the file, and the `config` tool refuses it.
-4. **Deletion without approval.** Settled by D-055: `snapshot` `delete` and `export_corpus` `overwrite` are gated (API-091); `sync` removals and `link_groups` `unlink` are not.
-5. **Loose owner descriptions.** Settled. The owner specs now state: `subscription_list` `verbose`, `corpus_configure` `forget_aliases` and `link_groups` `names` on `apply` (spec 07, section 14); `tier_analyze` `estimate_only` (spec 06); one status per member in `ruling_save` (spec 08); `model_assign` `entry` and `gate` (spec 09); `golden_add` `review` values and `eval_run` `configurations` (spec 14). The rest are parameter details this file owns under API-011: `snapshot` addressed by `name`, `golden_add` `max`, relative paths in `ingest`, no paging in `related`, and the page sizes, which are `[CAL]`.
-6. **One tool, unrelated actions.** Settled by D-056: `model_assign` is gated per action (API-091).
-7. **`original_path`.** Settled: spec 07 section 14 names `open_source` with `want = original_path` as the one path a tool returns from inside a corpus directory, and SEC-100 withholds it for a flagged original.
-8. **Resources serve text only.** Settled: DAT-270 stands, and API-131 points to `open_source` for the file.
-9. **`verification` in two forms.** Settled: master section 8.2 and spec 01 section 10 name the expanded object `verification_detail`.
-10. **Host-delegated work and toolsets.** Settled by D-072: a third toolset `work` holds `work_next` and `work_submit` (API-110).
-11. **Search cursors.** Accepted behaviour, to measure at M1. An embedding batch raises the epoch (STO-151), so during a backfill a `search` cursor usually expires and the caller searches again; explain and time-limited queries are not cached (QRY-182), but they still page, because paging uses the session's own state (QRY-122, QRY-140, API-071); their cursor expires only when that state is gone or an epoch changed.
-12. **Not-found codes.** Settled: specs 08 and 14 now return `COR_CORPUS_NOT_FOUND` for an unknown or hidden corpus, like every other tool.
-13. **Access actions.** Settled: spec 07 section 13 lists the action of every tool. `snapshot` `delete` now needs `write_content`, as `restore` does.
-14. **MCP details.** Settled against the MCP specification, revision 2025-06-18, the one revision this file cites for protocol facts: the tool annotations and their defaults (API-093), code `-32602` for an unknown tool (API-035), code `-32002` for a missing resource (API-132), the elicitation schema limits and the three answers (API-094, API-096), and that elicitation first appears in that revision. Facts about Claude Code cite research 06, section 2 (the Claude Code documentation read on 2026-11-14), which names no MCP revision and says "form and URL modes"; API-003 states that the server uses only the flat form. Still unchecked: which revision Claude Code negotiates (if a later one, recheck API-035, API-093, API-094, API-096 and API-132), and the `clientInfo.name` Claude Code sends, which is used for attribution only (API-004).
-15. **Spec 12 and spec 16.** Settled: spec 12 section 9 gives `config` its behaviour, the block above lists its results and codes, and the tool does not write profiles (spec 07 section 10). Spec 16 exists and confirms M1 for the tools of spec 01 and for `config`; section 19 follows its map. The map rows `API 071-098`, `API 100-101`, `API 180-182` and `API 183-999` hold parts that arrive in later milestones and say `parts`.
-16. **Structured output.** Settled as drafted (API-030).
+11. **Search cursor lifetime.** An embedding batch raises the epoch (STO-151), so during a backfill a `search` cursor usually expires and the caller searches again (API-071). Measure at M1 how often that happens. Explain and time-limited queries are not cached (QRY-182), but they still page from the session's own state (QRY-122, QRY-140).
+14. **MCP revision and client name.** Which MCP revision does Claude Code negotiate? If it is later than 2025-06-18, recheck API-035, API-093, API-094, API-096 and API-132. Which `clientInfo.name` does Claude Code send? It is used for attribution only (API-004).
 17. **Unmeasured limits.** Description lengths, the definition budget, the 2 s return target, the result caps and the elicitation timeout (90 s) are starting values to measure at M1.
-18. **A hidden id through `corpus_create`.** API-124 follows the recommendation of spec 07 open point 11 (accept that `COR_ID_EXISTS` reveals a hidden corpus's id). The owner has not confirmed it. The alternative is a different refusal that does not name the cause, which would also need a code in spec 07.
-19. **Approval requests shown per agent.** Settled by D-057: OPS-085 is a view filter, as API-004 reads it.
+
+Numbers 1 to 10, 12, 13, 15, 16, 18 and 19 were used and are settled; they are not reused.

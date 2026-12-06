@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-04 |
-| Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-037 (provenance parts); D-075, D-077; D-109 |
+| Last changed | 2026-12-05 (CH-004) |
+| Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-030, D-037 (provenance parts); D-075, D-077; D-101, D-109 |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
 
@@ -492,7 +492,7 @@ this order.
 |---|---|
 | DAT-220 | A `missing` item lists every option that applies and none that does not. |
 | DAT-221 | The plugin fetches, clones or restores nothing to perform recovery. It reports what exists. |
-| DAT-222 | Restoring a stored original to its old path happens only when the caller asks, through an administrative action outside this spec. |
+| DAT-222 | Restoring a stored original to its old path happens only when the caller asks, through an administrative action outside this spec (spec 13, OPS-190 to OPS-196). |
 
 ## 12. Guarantees
 
@@ -578,5 +578,6 @@ synced, the tool says so and does not parse it.
 
 ## Open points
 
-1. **OS download metadata.** The research reports do not cover the three operating-system mechanisms in section 4. The attribute names come from general platform knowledge and were not checked against a primary source while drafting.
-2. **Interfaces needed from other specs.** Settled: spec 13 implements the `originals_purge` selection options and the restore action of DAT-222 (OPS-190 to OPS-196). The other interfaces this spec asked for are also met: spec 02 stores the index epoch (STO-150 to STO-153), removes chunks from all indexes inside the propagation transaction (STO-060) and compacts the vector file (STO-114); spec 08 chooses the document date used for `as_of` (CFL-102); spec 03 builds `table_summary` support from row-group chunks (ING-144) and honors DAT-126 (ING-111).
+1. **OS download metadata.** The research reports do not cover the three operating-system mechanisms in section 4. The attribute names come from general platform knowledge and are not checked against a primary source.
+
+(Number 2 was used; it is not reused.)

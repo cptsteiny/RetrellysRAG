@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-20 |
-| Implements decisions | D-018, D-019, D-028 (test side), D-036 (measurements only), D-039 (as applied to evaluation), D-041; D-074; D-082 to D-086 |
+| Last changed | 2026-12-05 (CH-006) |
+| Implements decisions | D-018, D-019, D-028 (test side), D-036 (measurements only), D-039 (as applied to evaluation), D-041; observes D-025, D-026; D-074; D-082 to D-086 |
 | Requirement prefix | `EVL` |
 | Depends on | 00 (master), 01 (identifiers, re-anchoring), 02 (storage rules for `logs/queries.db`), 05 (stages, weak-result signals), 06 (consumer of 4.4 and section 7), 07 (corpus deletion), 08 (conflict resolution records), 09 (bake-off orchestration), 12 (configuration), 13 (export, audit, budgets), 15 (cloud permission, secret masking) |
 
@@ -146,7 +146,7 @@ Research 05 (3.2) finds team-draft interleaving the most sample-efficient online
 
 | ID | Requirement |
 |---|---|
-| EVL-050 | Interleaving is off. `evaluation.shadow.interleave` (false) turns it on for a corpus, and `evaluation.shadow.interleave_rate` (0.05 `[CAL]`) sets the share of queries. |
+| EVL-050 | Interleaving is off. `evaluation.shadow.interleave` (false) turns it on for a corpus, and `evaluation.shadow.interleave_rate` (0.05 `[CAL]`) sets the share of queries. It is the one opt-in exception to MST-012's rule that evaluation never changes a result (D-083). |
 | EVL-051 | For an interleaved query: each round a fair coin (the low bit of a draw of EVL-100, purpose `interleave`, key `query_id`) decides which of the tier's list and the comparator's list picks first; each picks its highest-ranked item not yet in the result; every item is tagged with its team; rounds continue to the result size. The log keeps the tags. An engaged or used item credits its team. A query is a tie when no item was engaged or when engaged items were picked by both teams equally often. |
 | EVL-052 | While on, every interleaved package carries the notice `EVL_INTERLEAVE_ACTIVE` (once per session), because that package is not the tier's own result. The outcome is `team_win_tier`, `team_win_comparator` or `tie`, tested by the two-sided exact sign test on non-tied queries (EVL-102) at `evaluation.stats.alpha`. |
 | EVL-054 | **Hook for spec 05.** This spec offers `interleave_plan(query_id, corpus)`, which returns true when the query is sampled (a draw of EVL-100, purpose `interleave_sample`, key `query_id`, below `evaluation.shadow.interleave_rate`; never for `eval`, `shadow` or cache-hit queries), and `interleave_merge(query_id, tier_list, comparator_list, size)`, which returns the merged list as (item id, team) pairs by EVL-051. Spec 05 calls them only when the comparator list is in `ranked_by_tier` (QRY-094), so interleaving costs no extra retrieval, and it uses the merged list as the corpus's ranked list before packaging. |
@@ -533,15 +533,10 @@ Each part goes in the earliest milestone that needs it.
 
 ## Open points
 
-1. **Interleaving versus "never changes the result".** Settled by D-083: kept, off by default; the opt-in exception to MST-012.
+Numbers 1, 5, 6 and 9 to 12 were used; they are not reused.
+
 2. **MuSiQue.** Its own licence is CC BY 4.0, but whether its Wikipedia passages are share-alike was not verified (research 05, 4.4). It is listed as not bundled until checked.
 3. **Spread of per-query differences.** `sd_d` of 0.2 to 0.4 is assumed, not measured (research 05, 3.2). The tables and the reduced bake-off's MDE will be revised from the first real runs.
 4. **Sparse feedback.** Whether agents will call `feedback` often enough to make the `help_rate` of shadow runs informative is unknown. If `feedback_rate` stays low, shadow outcomes rest on engagement events, which are weaker. The first release should report the observed rate.
-5. **Noise margin.** Settled by D-082: 0.05 `[CAL]` for every role until calibrated.
-6. **Drafter role.** Settled: there is no separate role. Drafting uses the model assigned to `synthesize`, and master spec section 7 now says so.
 7. **Unanswerable queries and added content.** The check in 5.4 flags an unanswerable query only when an `eval_run` finds new content in its top 10. A query can become answerable in a way the retriever does not surface.
 8. **Fixtures.** The `fx-` sets are specified by size and content, not yet written. They are authored in the milestone that first uses each.
-9. **Identifiers.** Settled: `golden_id`, `run_id`, `bakeoff_id` and `session_id` are now in the master spec's identifier table (section 5).
-10. **Fetching a listed dataset.** Settled by D-074: the CLI command `retrellys eval fetch` (PLG-273) and `security/datasets.toml`.
-11. **Overrun of an evaluation run.** Settled by D-085: an evaluation run pauses and asks again (EVL-171).
-12. **Judge determinism on the host.** Settled by D-086: the self-reported name keys `judge_validation`, flagged `self_reported`.

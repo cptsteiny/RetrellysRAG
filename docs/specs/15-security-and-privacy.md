@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-11-29 |
-| Implements decisions | D-039; the security posture of D-038; the guardrails of D-028; the privacy side of D-018 and D-023; observes D-009, D-010, D-045, D-054, D-025, D-034, D-035, D-040; D-059 to D-061, D-064, D-065; D-068, D-090; implements D-107 and D-108 (SEC-301) |
+| Last changed | 2026-12-05 (CH-004) |
+| Implements decisions | D-039; the security posture of D-038; the guardrails of D-028; the privacy side of D-018 and D-023; observes D-009, D-010, D-045, D-054, D-025, D-034, D-035, D-040; D-041, D-059 to D-061, D-064, D-065; D-068, D-074, D-090; implements D-107 and D-108 (SEC-301) |
 | Requirement prefix | `SEC` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12 (section 21) |
 
@@ -287,7 +287,7 @@ Corpus id and description; the operation in words ("write a short context line f
 | SEC-175 | `allow` can be set only by the flow of 9.2 (an elicitation `accept` or `retrellys approve`) or by the CLI `retrellys privacy set <corpus> allow` at a terminal (spec 11). `corpus_configure` may set only `local_only` or `unset` (spec 07, section 5); no tool, project file or import can set `allow`. A test tries each and expects refusal. |
 | SEC-176 | The permission applies to every agent, host and process on the machine. A change takes effect at the next unit of work: a job re-reads the value before each batch of calls, and a change from `allow` to `local_only` or `unset` pauses the job at its next checkpoint. An open provider batch is cancelled (MOD-194). Artifacts already written stay valid (MST-121). A change of the permission is reported, by the CLI, `corpus_configure` and `corpus_info`, with this sentence word for word: "The change takes effect at the next unit of work; text already sent to a cloud model cannot be recalled, and artifacts already written stay valid." |
 | SEC-177 | The permission is not part of an export, a snapshot restore or an import (COR-064, OPS-105, OPS-134). An import that creates a corpus starts at `unset` and asks again on first need; a snapshot restore and an import that replaces a corpus keep the stored value (D-068 (c), COR-064). |
-| SEC-178 | `privacy.cloud_policy = never` (default `ask`) makes every corpus behave as `local_only` without changing stored values, and is the single switch to keep all corpus content local. It is set by a person only (SEC-002). While the value cannot be read it is held as `never`, and `check_cloud` refuses with reason `unreadable` (CFG-116, CFG-117). |
+| SEC-178 | `privacy.cloud_policy = never` (default `ask`) makes every corpus behave as `local_only` without changing stored values, and is the single switch to keep all corpus content local (D-060). It is set by a person only (SEC-002). While the value cannot be read it is held as `never`, and `check_cloud` refuses with reason `unreadable` (CFG-116, CFG-117). |
 | SEC-179 | The cloud check precedes the cost consent (spec 13, section 4, step 2). A refusal asks no cost question. An approved permission grants no spend (D-039 is separate from D-010). |
 | SEC-180 | Document-bearing LLM calls carry no tool definitions, no web-search tool, no code-execution tool and no file tool. A test inspects each adapter's request builder. This limits what an injected instruction can do to the text of the reply. |
 | SEC-181 | Evidence returned by `search`, `expand`, `related`, `open_source` and `kb://` resources goes to the calling agent, and a cloud-hosted agent sends it to its own provider. This leaves the machine by the user's choice of agent. The cloud permission does not govern it and does not change what a tool returns. The `usage` skill (PLG-082) and the `corpus_info` result carry this sentence word for word: "Evidence that `search` and the other read tools return goes to the calling agent, and a cloud-hosted agent sends it on to its own provider. The cloud permission of a corpus does not govern this." |
@@ -407,7 +407,7 @@ Spec 13 builds the bundle (OPS-101); this section adds checks before one is writ
 
 | ID | Requirement |
 |---|---|
-| SEC-320 | The plugin makes no claim to detect poisoning. Published attacks reach about 90% success with 5 malicious texts per target question in a corpus of millions, and several defences were insufficient `[LIT]` (research 05, 5.5). |
+| SEC-320 | The plugin makes no claim to detect poisoning. Published attacks reach about 90% success with 5 malicious texts per target question in a corpus of millions, and several defences were insufficient `[LIT]` (research 05, 5.5). No requirement flags a new document as a possible poisoning attempt; this is revisited once the query log of M3 can show high-traffic queries (D-064). |
 | SEC-321 | The `usage` and `administration` skills carry this sentence word for word (PLG-084): "Keep sources you do not trust in their own corpora, subscribe them at trust `low`, use `resolution = show_all` for high-stakes questions, and treat any source the user did not write as unverified." |
 | SEC-322 | `document_remove` selected by `uri_prefix`, `path_glob`, `tag` or source identifiers is the quarantine action, with approval (master section 11). A dry run lists the sources and their `ingested_at` (spec 03, section 18). |
 
@@ -509,16 +509,9 @@ Error and notice codes (MST-100, MST-201): `SEC_NETWORK_DENIED`, `SEC_CLOUD_NOT_
 
 ## Open points
 
-1. **Meaning of "text" in D-039.** Settled by D-059: all corpus content, figure images included; query-only calls refused for `local_only`, not asked for `unset`.
-2. **Two additions beyond D-039.** Settled by D-060: `--deny` records `local_only`; `privacy.cloud_policy = never` stays.
-4. **Fields the master spec lacked.** Settled: MST-203 adds `content_notice` to the evidence package, and spec 10 carries it and the `x-untrusted` marks (API-062, API-063).
-5. **Storage of findings and scan facts.** Settled: spec 01 defines the per-version findings, scan mode and rule-set version (DAT-060) and spec 02 stores them (`secret_findings`); MST-126 now puts the secret rule set, allow-list, rule overrides and injection rule set into the processing fingerprint; DAT-061 says a stored URL may differ between a corpus and its export.
-6. **Release signing key custody and release signing.** Settled by D-065: trusted publishing with attestations (SEC-307); the catalog key is offline, held by the maintainer (MOD-108).
-7. **Windows and erase.** Part settled: spec 02 section 4 sets SQLite's `secure_delete`, and SEC-225 says what that does not cover. Still open: SEC-221 needs a method that works on every Windows locale (the security API or parsing `icacls`); to verify when M1 is planned.
+Numbers 1 to 6, 8, 10, 11, 13 and 14 were used; they are not reused.
+
+7. **Windows and erase.** SEC-221 needs a method that works on every Windows locale (the security API or parsing `icacls`); to verify when M1 is planned.
 9. **Entropy and scan-rate values.** Entropy minimums, the 10 MB/s target and the injection thresholds are starting values with no measurement in `docs/research/`. Fixtures in spec 14 must calibrate them.
-10. **Poisoning heuristic not specified.** Settled by D-064: no poisoning flag for now; revisited once M3's query log exists.
-11. **Pending-approval kind and `status`.** Settled: spec 13 defines the kind `cloud_permission` (OPS-088). `status` stays read-only and lists the requests; step 8 of 9.2 now says the question is asked again when the call is repeated or the job resumed, or answered at a terminal. Spec 11's hook shows the requests.
 12. **Endpoint lists.** In `security/endpoints.toml`, the default hub hosts, content-delivery patterns, the project repository host for the catalog and the hosts of the datasets in spec 14's manifest (the `dataset` purpose) are not fixed in any spec; they must be set when M1, M3 and the first dataset fetch are planned.
-13. **Licences of transitive dependencies.** Settled by D-045: SEC-301's allow-list takes MIT-0, MIT-CMU, 0BSD and Zlib, reads SPDX expressions, and passes MPL-2.0 packages on the owner-approved list (`certifi`, `tqdm`). Research 09, section 2 lists the base install's transitive licences as of 2026-11-20; the lock is checked again in the M1 plan.
-14. **CLI envelope at a pseudo-terminal.** Settled by D-061: `privacy.cli.envelope` and documented agent variables (SEC-023).
-15. **spaCy packages and the pickle test.** Open, for the M5 plan. SEC-116 applies SEC-110 to an installed `spacy-package`. Whether the files of the real built-in packages contain any file the extension and magic-byte test calls pickle is not checked; the M5 plan checks it before the entry is enabled, and a package that fails stays unusable.
+15. **spaCy packages and the pickle test.** For the M5 plan. SEC-116 applies SEC-110 to an installed `spacy-package`. Whether the files of the real built-in packages contain any file the extension and magic-byte test calls pickle is not checked; the M5 plan checks it before the entry is enabled, and a package that fails stays unusable.

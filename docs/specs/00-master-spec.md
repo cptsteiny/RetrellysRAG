@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-04 |
+| Last changed | 2026-12-05 (CH-004) |
 | Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101, D-103, D-104, D-106; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
@@ -612,9 +612,4 @@ requirement in exactly one of them.
 
 ## Open points
 
-Each is a question for the project owner; the number is the question's in
-`docs/prompts/kickoff-owner-questions.md`.
-
-1. **An eighth conflict type.** Settled by D-089: `intra_document` is kept.
-2. **T4 escalates automatically.** Settled by D-092: the T4 trial starts with a notice when its estimate is under `budgets.consent.cpu_heavy_ask_minutes`, and asks first above it.
-3. **Contributing tier per item.** Settled by D-080: per corpus in the compact form, per item in the expanded form.
+None. (Numbers 1 to 3 were used; they are not reused.)

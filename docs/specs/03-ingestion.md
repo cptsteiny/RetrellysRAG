@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-04 |
-| Implements decisions | D-006, D-030, D-037, D-045; ingestion parts of D-016, D-017, D-020, D-032; D-075 to D-077; D-108 |
+| Last changed | 2026-12-05 (CH-004) |
+| Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-108 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
 
@@ -18,7 +18,7 @@ Nine steps (D-037) run per document as background jobs (MST-035): 1 discover (se
 
 | ID | Requirement |
 |---|---|
-| ING-001 | The scan needs text, so it runs after parsing: in every document's telemetry events `parse` ends before `scan` starts, and nothing is stored or indexed before `scan` ends. The step numbers keep D-037's order (open point 3). The two steps keep separate timings and events. |
+| ING-001 | The scan needs text, so it runs after parsing: in every document's telemetry events `parse` ends before `scan` starts, and nothing is stored or indexed before `scan` ends. The step numbers keep D-037's order (D-076). The two steps keep separate timings and events. |
 | ING-002 | Each document has a recorded state: `discovered`, `acquired` (step 2 done), `indexed` (steps 3 to 7 and the keyword rows of step 8 committed in the one transaction of ING-003), `recorded` (step 9 done) or `failed`. After a crash the job resumes each document at the first state it has not reached (MST-092). |
 | ING-003 | Steps 3 to 7 commit in one transaction per document together with the keyword rows of step 8 (DAT-160). A reader never sees chunks without keyword rows, or a `current` version without chunks. |
 | ING-004 | Outputs that cost model calls (figure descriptions, OCR text) are cached keyed by input hash and processing fingerprint, so a resumed or repeated document does not pay twice. |
@@ -105,6 +105,8 @@ What each class triggers: `added`, a new source and version through steps 2 to 9
 ## 6. URL and git sources
 
 ### 6.1 URLs
+
+The HTTP client is picked from the dependency lock. It is a client the model-provider SDKs already install: `httpx2` (BSD-3-Clause), which uses `truststore` (MIT) (research 09). An unmodified, unvendored MPL-2.0 package on the owner-approved list (`certifi`, `tqdm`) is allowed; the deny list of ING-122 is unchanged (D-045).
 
 | ID | Requirement |
 |---|---|
@@ -208,7 +210,7 @@ Bundled, permissively licensed, no model downloads (research 04, sections 2.2, 1
 | Plain text, logs | stdlib | Paragraphs split at blank lines; offsets and lines exact. |
 | Source code | `tree-sitter` (MIT) + grammar wheels | Syntax-tree units (section 12). |
 
-`lxml`'s wheels statically link libiconv (LGPL-2.1); the owner accepted it with a third-party
+`lxml`'s wheels statically link libiconv (LGPL-2.1); it is accepted with a third-party
 notice (D-108). Its exit, if ever needed, moves the formats that need it into an optional
 extra, with HTML parsed by `beautifulsoup4` and the standard-library parser and XML by the
 standard library with `defusedxml`.
@@ -532,6 +534,7 @@ What this spec needs from other specs. These are agreed requirements on those sp
 
 To be verified when M1 is implemented:
 
-1. The HTTP client for URL fetching. Settled by D-045: an unmodified, unvendored MPL-2.0 package on the owner-approved list (`certifi`, `tqdm`) is allowed; ING-122's deny list is unchanged. Checked on the package index on 2026-11-20 (research 09): the Anthropic and OpenAI SDKs now depend on `httpx2` (BSD-3-Clause), which uses `truststore` (MIT) rather than `certifi`; `certifi` enters through `fastembed`'s `requests`. The M1 plan picks the URL client from the lock, preferring `httpx2`, which the SDKs already install. Still to verify at M1: wheels for the Ruby, PHP and Kotlin grammar packages (research verified only Python, TypeScript, Rust, Go, Java, C++, C#, SQL and Bash).
+1. Wheels for the Ruby, PHP and Kotlin grammar packages (section 12). Research verified only Python, TypeScript, Rust, Go, Java, C++, C#, SQL and Bash.
 2. How completely `python-docx`, `python-pptx` and `openpyxl` expose footnotes, text boxes and comments (ING-333).
-3. **Readings of D-037** Settled by D-076: all three readings confirmed.
+
+(Number 3 was used; it is not reused.)

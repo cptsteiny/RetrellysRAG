@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 |
+| Last changed | 2026-12-05 (CH-007) |
 | Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070, D-105; D-072 (CFG-057); D-081; D-082; D-092 |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
@@ -153,7 +153,7 @@ resolution`, `[setup.<corpus_id>]`). This file adds only the mapping to keys.
 | ID | Requirement |
 |---|---|
 | CFG-045 | A write takes an exclusive lock on `config.toml.lock` in the data home (waiting up to 5 s `[CAL]`), re-reads the file, applies the one change, writes a temporary file in the same directory, flushes it, and replaces `config.toml` by an atomic rename. A failure at any step leaves the old file in place. |
-| CFG-046 | A write preserves comments, key order, unknown keys and the formatting of every part it does not touch. A permissive-licence TOML writer does this. The candidate is `tomlkit` (MIT, pure Python, supports Python 3.12 and 3.13; checked on its package index entry on 2026-11-16); the M0 plan confirms it under MST-022. |
+| CFG-046 | A write preserves comments, key order, unknown keys and the formatting of every part it does not touch. A permissive-licence TOML writer does this. The writer is `tomlkit` (MIT, pure Python, supports Python 3.12 and 3.13; MST-022). |
 | CFG-047 | A write that would leave the file unparseable is refused and nothing is written. |
 
 ## 4. Environment variables and server arguments
@@ -173,7 +173,7 @@ The agent's MCP server configuration is where a host sets these. A project file 
 
 | ID | Requirement |
 |---|---|
-| CFG-050 | The set of variables above is closed. There is no general `RETRELLYSRAG_<KEY>` override of an arbitrary key, so nothing that can set a process variable can change an approval, a budget or a security key (open point 6). The only other variables the server reads are credentials, not configuration: (1) those a `credential_ref` of the form `env:<VARIABLE>` names; (2) `RETRELLYSRAG_ANTHROPIC_KEY`, the key collected by the plugin's setup prompt (MOD-041, PLG-052); (3) the credential variables the provider SDKs read themselves (MOD-041, MOD-046): `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and those MOD-046 lists. The SDKs' base-URL and custom-header variables have no effect, because the adapters pass the endpoint and headers explicitly (D-063). None of the three sets a key of section 5. `RETRELLYSRAG_EXTRAS` is read by the plugin launcher only, never by the server (PLG-163). The `hook` command and the launcher also read the host variables `CLAUDE_PLUGIN_OPTION_DATA_HOME`, `CLAUDE_PLUGIN_OPTION_PROFILE`, `CLAUDE_PROJECT_DIR` and `CLAUDE_PLUGIN_DATA` (PLG-033, PLG-141), and never `CLAUDE_PLUGIN_OPTION_API_KEY`. |
+| CFG-050 | The set of variables above is closed. There is no general `RETRELLYSRAG_<KEY>` override of an arbitrary key, so nothing that can set a process variable can change an approval, a budget or a security key. The only other variables the server reads are credentials, not configuration: (1) those a `credential_ref` of the form `env:<VARIABLE>` names; (2) `RETRELLYSRAG_ANTHROPIC_KEY`, the key collected by the plugin's setup prompt (MOD-041, PLG-052); (3) the credential variables the provider SDKs read themselves (MOD-041, MOD-046): `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and those MOD-046 lists. The SDKs' base-URL and custom-header variables have no effect, because the adapters pass the endpoint and headers explicitly (D-063). None of the three sets a key of section 5. `RETRELLYSRAG_EXTRAS` is read by the plugin launcher only, never by the server (PLG-163). The `hook` command and the launcher also read the host variables `CLAUDE_PLUGIN_OPTION_DATA_HOME`, `CLAUDE_PLUGIN_OPTION_PROFILE`, `CLAUDE_PROJECT_DIR` and `CLAUDE_PLUGIN_DATA` (PLG-033, PLG-141), and never `CLAUDE_PLUGIN_OPTION_API_KEY`. |
 | CFG-051 | Precedence for each setting: argument, then variable, then the file key, then the default. Two settings have a longer chain, which their owner states: the project directory is the argument, `RETRELLYSRAG_PROJECT_DIR`, `CLAUDE_PROJECT_DIR`, the host's roots, then the working directory (spec 07 section 7); the profile is the argument, `RETRELLYSRAG_PROFILE`, `subscriptions.profile`, then none. Arguments and variables are fixed for the process, so `tools/list` does not change (API-111). An empty environment variable is treated as unset, for every variable of this section (PLG-031); CFG-052 applies the same to `RETRELLYSRAG_OFFLINE`. |
 | CFG-052 | Offline is the exception to ordered precedence: it is on when any of the argument, the variable or the file key is true (SEC-146). `RETRELLYSRAG_OFFLINE` set to `1`, `true` or `yes` (any case) is true; unset, empty, `0`, `false` or `no` has no effect; any other value is treated as true and raises notice `CFG_ENV_INVALID`. A variable can therefore tighten the policy and never loosen it. |
 | CFG-053 | `data.home` is read only from the `config.toml` at the default location (STO-011). A `data.home` found in a `config.toml` inside a redirected data home is ignored with notice `CFG_KEY_IGNORED`, reason `wrong_layer`, so redirects never chain. A relative `data.home` is ignored with reason `invalid_value` (STO-344, M1). |
@@ -187,7 +187,7 @@ The agent's MCP server configuration is where a host sets these. A project file 
 Every key of every owner spec, grouped as the owners group them. The owner's meaning
 is not repeated. A default shown without a mark is `[CAL]`; a mark `[LIT]` is the owner's, and the owner's source stands next to it in the row.
 
-**Layers** (besides `default`, which every key has): `U` user, `C` corpus, `P` project, `Q` per call (section 2.2). **Class** (section 8): `A` user key; `B` user and corpus key written by `corpus_configure`; `S` security key; `T` owning tool; `F` fixed at creation; `L` CLI or file only; `P` plugin-written; `V` held in the registry, read-only to `config`. **Restrictive keys** are those of the table in section 6.1 (CFG-116); every `S` key is one. When a key takes effect is the table of CFG-007. **Aq**: `y` when a change alters what a search returns (spec 07 section 5 for corpus keys; this file's classification for the others, open point 7).
+**Layers** (besides `default`, which every key has): `U` user, `C` corpus, `P` project, `Q` per call (section 2.2). **Class** (section 8): `A` user key; `B` user and corpus key written by `corpus_configure`; `S` security key; `T` owning tool; `F` fixed at creation; `L` CLI or file only; `P` plugin-written; `V` held in the registry, read-only to `config`. **Restrictive keys** are those of the table in section 6.1 (CFG-116); every `S` key is one. When a key takes effect is the table of CFG-007. **Aq**: `y` when a change alters what a search returns (spec 07 section 5 for corpus keys; this file's classification for the others, with the rule of CFG-015 that a key in doubt is `y`).
 
 ### 5.1 `data` (spec 02 section 20, spec 13, spec 10, spec 11, spec 15)
 
@@ -256,6 +256,8 @@ SQLite settings with no key are not configurable: `journal_mode` (`WAL`), `forei
 | `models.calls.batch_queue_requests` | int | 200000 `[LIT]` (research 03, 7.1) | U | A | n |
 | `models.estimate.low_pct`, `.stale_widen_pct` | int | 20, 25 | U | A | n |
 | `models.estimate.default_tokens_in`, `.default_tokens_out` | int | 800 `[LIT]`, 100 `[LIT]` (research 03, 7.1) | U | A | n |
+
+Thread keys: `hardware.search_threads` governs vector search (spec 02); `hardware.threads` and `hardware.background_threads` govern model inference (MOD-054).
 
 ### 5.3 `ingest` (specs 01, 03, 15)
 
@@ -723,7 +725,7 @@ The `CFG` rows of the requirement map in spec 16 section 11 must agree with the 
 |---|---|---|
 | Final spelling of switch keys | Specs 04, 07 | CFG-041 |
 | `RETRELLYSRAG_HOME` and the data-home order | Spec 02, STO-011 | Section 4, CFG-051, CFG-053 |
-| The corpus layer is `corpus_settings`; which keys raise the epoch | Spec 02 open point 4; spec 07 section 5; STO-151 | CFG-035 to CFG-038, `Aq` column, CFG-254 |
+| The corpus layer is `corpus_settings`; which keys raise the epoch | Spec 07 section 5; STO-151 | CFG-035 to CFG-038, `Aq` column, CFG-254 |
 | Keys no project file, per-call parameter or tool may set | MST-134; OPS-039; COR-091, COR-092 | CFG-201 to CFG-204, section 8 |
 | Profiles and linked groups shown read-only; `config` does not write profiles | Spec 07 sections 10, 15 | CFG-155 |
 | `config` writes need approval on every call | OPS-039 | CFG-253, CFG-204, CFG-205 |
@@ -746,20 +748,6 @@ The `CFG` rows of the requirement map in spec 16 section 11 must agree with the 
 
 ## Open points
 
-1. **Switch `conflicts.detection` is held outside `tiers.switches`.** Settled: spec 04 section 14 now says so, and CFG-041 and CFG-014 state the key and its tier-derived default.
-2. **`models.embed.*` writer.** Settled: spec 07 section 5 now gives `model_assign` only the `models.assign.<role>` overrides. The `models.embed.*` tuning keys are user-level keys written by `config` and the CLI.
-3. **`tiers.t1.convex_alpha` and the corpus layer.** Settled: spec 07 section 5 lists the key, written by spec 04's calibration, and says it raises the epoch.
-4. **Thread keys.** Settled: `hardware.search_threads` governs vector search (spec 02) and `hardware.threads` and `hardware.background_threads` govern model inference (MOD-054).
-5. **TOML writer dependency.** Part settled: `tomlkit` is MIT-licensed and pure Python (CFG-046). The M0 plan confirms the choice before the dependency is added.
-6. **No generic environment override.** Settled as drafted: CFG-050 closes the variable list, so no process variable can set an approval, a budget or a security key. A general `RETRELLYSRAG_<KEY>` override would need a decision.
-7. **`Aq` for keys outside spec 07's inventory.** Settled: the classification of section 5 stands, with the rule of CFG-015 that a key in doubt is `y`. The reviewer pass checks each owner's rows.
-8. **Tier tuning keys at the corpus layer.** Settled: spec 04 section 14 and spec 07 section 5 let `corpus_configure` set the `tiers` tuning keys for one corpus, and section 5.4 lists them with layers `U C`. The keys of spec 01 that spec 07 does not list (`ingest.origin.*`, `ingest.locator.*`, `ingest.originals.warn_bytes`) stay user-level.
-9. **No per-key ranges.** Owner specs rarely state a minimum and maximum. CFG-102 sets default ranges by kind of value, and each milestone's plan fills a key's bounds from the owner's requirement text. A value an owner needs outside the default range is a defect to report to that owner.
-10. **`query.budget.*` against `budgets.query.*`.** Settled: spec 05 no longer has `query.budget.max_usd` or `query.budget.max_llm_calls`. The ceilings are spec 13's `budgets.query.max_usd` and `budgets.query.max_llm_calls` (QRY-040, OPS-061).
-11. **`data.home` as CLI-only.** Settled: STO-011 says no tool call writes it, and the setup skill uses `retrellys setup --data-home` (PLG-051).
-12. **Pre-approval and `config`.** Settled: MST-134 and OPS-087 now state that a pre-approval never covers a `config` write.
-13. **Ordinary `config` writes at the CLI.** Settled: PLG-313 lists `config set` and `config unset` among the commands that confirm at a terminal.
-14. **Master spec gaps.** Settled: master section 10 names the five layers and the process settings, and MST-123 names the settings fingerprint in the result-cache key (QRY section 12).
-15. **Variables the Anthropic SDK reads.** Settled by D-063: the adapters pass the endpoint explicitly (MOD-046).
-16. **Search while access rules cannot be read.** Settled by D-062: as drafted (CFG-119); a copy in `registry.db` is revisited if broken files prove common.
-17. **A project file can loosen a corpus's `strict`.** Settled by D-069: the project value applies only when the corpus layer holds none (CFG-004).
+9. **Per-key ranges.** Owner specs rarely state a minimum and maximum. CFG-102 sets default ranges by kind of value, and each milestone's plan fills a key's bounds from the owner's requirement text. A value an owner needs outside the default range is a defect to report to that owner.
+
+Numbers 1 to 8 and 10 to 17 were used and are settled; they are not reused.
