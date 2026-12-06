@@ -84,6 +84,7 @@ M1_KEYS = frozenset(
         "data.vectors.sqlite_scan_rows",
         "hardware.search_threads",
         "hardware.max_open_vector_files",
+        "data.worker.max_busy_s",  # STO-347 (D-110), read by the P1 worker loop
     }
 )
 ALLOWED_KEYS = M0_KEYS | M1_KEYS

@@ -128,6 +128,8 @@ class JobRecord:
     started_at: str | None
     finished_at: str | None
     error_code: str | None
+    busy_s: float = 0.0
+    """Busy time since the last committed unit (STO-347): what busy requeues added."""
     notices: tuple[Notice, ...] = ()
     """Set by `SqliteJobQueue.get` only: `STO_CPU_HEAVY_WAIT` on a queued `cpu-heavy` job while
     no machine-wide slot is free (STO-163)."""
@@ -144,7 +146,7 @@ _COLUMNS = (
     " j.estimate_json, j.result_json,"
     " (SELECT count(*) FROM dead_letters d WHERE d.job_id = j.job_id), j.priority, j.not_before,"
     " j.control, j.pause_reason, j.lease_holder, j.lease_generation, j.attempts,"
-    " j.crash_resumes, j.created_at, j.started_at, j.finished_at, j.error_code"
+    " j.crash_resumes, j.created_at, j.started_at, j.finished_at, j.error_code, j.busy_s"
 )
 
 
@@ -237,6 +239,7 @@ class SqliteJobQueue:
             started_at=r[18],
             finished_at=r[19],
             error_code=r[20],
+            busy_s=float(r[21]),
         )
 
     @staticmethod
@@ -413,9 +416,10 @@ class SqliteJobQueue:
                     txn, "UPDATE jobs SET progress_json = progress_json", (), lease, job_id
                 )
                 return
+            # A committed unit ends the job's busy time (STO-347).
             self._fenced(
                 txn,
-                "UPDATE jobs SET progress_json = ?",
+                "UPDATE jobs SET progress_json = ?, busy_s = 0",
                 (canonical_json(progress),),
                 lease,
                 job_id,
@@ -488,7 +492,15 @@ class SqliteJobQueue:
         )
         self._write_report(txn, job_id, report)
 
-    def requeue(self, lease: LeaseToken, job_id: str, *, not_before: str | None = None) -> None:
+    def requeue(
+        self,
+        lease: LeaseToken,
+        job_id: str,
+        *,
+        not_before: str | None = None,
+        busy_s: float | None = None,
+        max_busy_s: float | None = None,
+    ) -> None:
         """Preemption and release (STO-165, spec 02 'Release'): the job leaves `running`
         without a crash, so `crash_resumes` is untouched. A pending control takes effect in the
         same transaction: `cancel` cancels the job, `pause` pauses it with the reason the
@@ -496,10 +508,24 @@ class SqliteJobQueue:
 
         `not_before` (a UTC timestamp) keeps a `queued` job out of the claim until then, in
         the same write (STO-161's `not_before` filter): the worker's requeue for `STO_DB_BUSY`,
-        claimed at the next tick (STO-055). A later `not_before` already set is kept."""
+        claimed at the next tick (STO-055). A later `not_before` already set is kept.
+
+        `busy_s` marks the busy requeue of STO-347: the seconds it adds to `jobs.busy_s` (the
+        run that ended busy plus the hold it sets). When the new total reaches `max_busy_s`
+        the same write sets the job `failed` instead, with `STO_DB_BUSY`, a message naming the
+        busy seconds and its run report; it keeps its checkpoints and records no dead letter.
+        A pending control wins first and adds nothing. Without `busy_s` (preemption, release)
+        `busy_s` is left as it is."""
         self._check_token(lease)
+        if busy_s is not None and not busy_s >= 0:
+            raise ValueError("busy_s is a number of seconds, at least 0")
+        failed_after: float | None = None
         with self._store.write(name="job.requeue", lease=lease) as txn:
             control = self._running_control(txn, lease, job_id)
+            total: float | None = None
+            if control == "none" and busy_s is not None:
+                rows = txn.query("SELECT busy_s FROM jobs WHERE job_id = ?", (job_id,))
+                total = float(rows[0][0]) + float(busy_s)
             if control == "cancel":
                 self._cancel(txn, job_id, {})
                 outcome = "cancelled"
@@ -511,6 +537,27 @@ class SqliteJobQueue:
                     (USER_PAUSE_REASON, job_id),
                 )
                 outcome = "paused"
+            elif total is not None and max_busy_s is not None and total >= max_busy_s:
+                # STO-347: the job stayed busy too long. A final state; the lease columns keep
+                # the last holder, and the checkpoints stay (STO-162).
+                txn.execute(
+                    "UPDATE jobs SET state = 'failed', finished_at = ?, busy_s = ?,"
+                    " error_code = 'STO_DB_BUSY', error_message = ?, control = 'none',"
+                    " pause_reason = NULL WHERE job_id = ?",
+                    (utc_now(), total, _busy_message(total, max_busy_s), job_id),
+                )
+                self._write_report(txn, job_id, {})
+                outcome = "failed"
+                failed_after = total
+            elif total is not None:
+                txn.execute(
+                    "UPDATE jobs SET state = 'queued', lease_holder = NULL,"
+                    " lease_generation = NULL, busy_s = ?, not_before = CASE WHEN ? IS NOT NULL"
+                    " AND (not_before IS NULL OR not_before < ?) THEN ? ELSE not_before END"
+                    " WHERE job_id = ?",
+                    (total, not_before, not_before, not_before, job_id),
+                )
+                outcome = "queued"
             else:
                 txn.execute(
                     "UPDATE jobs SET state = 'queued', lease_holder = NULL,"
@@ -520,6 +567,14 @@ class SqliteJobQueue:
                     (not_before, not_before, not_before, job_id),
                 )
                 outcome = "queued"
+        if failed_after is not None:
+            log.warning(
+                "job failed, the corpus stayed busy: corpus_uid=%s job_id=%s busy_s=%d"
+                " code=STO_DB_BUSY",
+                self._uid,
+                job_id,
+                int(failed_after),
+            )
         log.info("job requeued: corpus_uid=%s job_id=%s state=%s", self._uid, job_id, outcome)
 
     def finish(
@@ -892,6 +947,15 @@ class SqliteJobQueue:
                     txn.execute(f"DELETE FROM {table} WHERE job_id = ?", (job_id,))
         log.info("finished jobs purged: corpus_uid=%s count=%d", self._uid, len(rows))
         return len(rows)
+
+
+def _busy_message(total: float, cap: float) -> str:
+    """The message of a job failed by STO-347: how long the corpus stayed busy for it."""
+    return (
+        f"The corpus stayed busy for {int(total)} s of this job's runs since its last committed"
+        f" unit (data.worker.max_busy_s = {int(cap)}); find the process holding the corpus's"
+        " write lock, then run the work again."
+    )[:MAX_MESSAGE_CHARS]
 
 
 def _error_message(code: str | None) -> str | None:

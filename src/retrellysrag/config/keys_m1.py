@@ -2,9 +2,10 @@
 
 A key enters the registry in the milestone of the subsystem that reads it (spec 12 section 13).
 These are the keys P1's storage and record tasks read that M0 does not register: the keyword and
-vector keys of spec 02 section 20, its two `hardware` keys, and the history keys of spec 01
-section 14. Defaults are `[CAL]` as their owner rows mark them; ranges follow CFG-102 (counts
-and sizes at least 0, `_pct` from 0 to 100), since no owner states a narrower one.
+vector keys of spec 02 section 20, its two `hardware` keys, `data.worker.max_busy_s` (STO-347),
+and the history keys of spec 01 section 14. Defaults are `[CAL]` as their owner rows mark them;
+ranges follow CFG-102 (counts and sizes at least 0, `_pct` from 0 to 100), except where the
+owner states a narrower one (`data.worker.max_busy_s`, at least 1).
 """
 
 from __future__ import annotations
@@ -114,4 +115,14 @@ M1_SPECS: tuple[KeySpec, ...] = (
         owner=_SPEC_02_HARDWARE,
     ),
     _count("hardware.max_open_vector_files", 16, takes_effect="restart", owner=_SPEC_02_HARDWARE),
+    # spec 02 section 20: the busy cap of a job (STO-347, D-110); the owner's range is at least
+    # 1, narrower than CFG-102's. Read when the worker loop starts.
+    _key(
+        "data.worker.max_busy_s",
+        "int",
+        3600,
+        takes_effect="restart",
+        owner=_SPEC_02,
+        minimum=1,
+    ),
 )

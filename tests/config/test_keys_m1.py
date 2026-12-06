@@ -43,8 +43,12 @@ P1_KEYS = frozenset(
         "data.vectors.sqlite_scan_rows",
         "hardware.search_threads",
         "hardware.max_open_vector_files",
+        "data.worker.max_busy_s",  # STO-347, added 2026-12-05 (D-110)
     }
 )
+
+# Keys whose owner row states a floor above CFG-102's 0 (spec 02 section 20: "at least 1").
+OWNER_MINIMUM = {"data.worker.max_busy_s": 1}
 
 # --- reading spec 12 --------------------------------------------------------------------------
 
@@ -270,7 +274,8 @@ def test_m1_key_ranges__CFG_102() -> None:
         with pytest.raises(RagError) as exc:
             registry.validate(spec.key, -1, "user")
         assert exc.value.code == "CFG_VALUE_INVALID", spec.key
-        assert spec.minimum == 0, spec.key
+        # CFG-102's floor, or the narrower one its owner states (spec 02 section 20).
+        assert spec.minimum == OWNER_MINIMUM.get(spec.key, 0), spec.key
         if spec.key.endswith("_pct"):
             assert spec.maximum == 100, spec.key
             with pytest.raises(RagError):

@@ -71,7 +71,9 @@ CODES: tuple[ErrorDef, ...] = (
         "error",
         True,
         "Retry; another process holds the write lock, or the database could not yet be "
-        "opened after a crash (STO-341). If it persists, run `doctor`",
+        "opened after a crash (STO-341). A job that stayed busy longer than "
+        "`data.worker.max_busy_s` fails with it (STO-347): find the process holding the "
+        "corpus's write lock. If it persists, run `doctor`",
         "The database is busy: another process holds the write lock.",
     ),
     ErrorDef(

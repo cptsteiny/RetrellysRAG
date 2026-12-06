@@ -502,6 +502,7 @@ JOBS_COLUMNS = {
     "crash_resumes",
     "error_code",
     "error_message",
+    "busy_s",  # added by the M1 corpus script (STO-347)
 }
 
 

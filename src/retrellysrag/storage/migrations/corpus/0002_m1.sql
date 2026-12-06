@@ -1,8 +1,8 @@
 -- additive: true
 -- rebuilds: chunk_fts
 -- The M1 corpus tables of spec 02 section 5 (M1 P1 plan, Task 4). Additive (STO-252): new
--- tables, indexes, five triggers that refuse writes and two new `corpus_meta` rows; nothing
--- that exists changes, so an M0 plugin can still read the database.
+-- tables, indexes, one new column (`jobs.busy_s`), five triggers that refuse writes and two new
+-- `corpus_meta` rows; nothing that exists changes, so an M0 plugin can still read the database.
 -- The keyword table is created here, empty; on an existing corpus the runner records the
 -- rebuild its header declares (STO-255), and the rebuild job fills it.
 -- The optional trigram table is not created here: its rebuild creates it (STO-094, STO-097).
@@ -163,6 +163,10 @@ CREATE TABLE eval_records (
     body_json  TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(body_json))
 );
 CREATE INDEX eval_records_kind_subject ON eval_records (kind, subject, created_at);
+
+-- A job's busy time since its last committed unit (STO-347, D-110): busy requeues add to it,
+-- a committed unit sets it to 0, and reaching `data.worker.max_busy_s` fails the job.
+ALTER TABLE jobs ADD COLUMN busy_s REAL NOT NULL DEFAULT 0;
 
 -- The options the keyword tables are built with (STO-097): the defaults of
 -- `data.keyword.split_identifiers` and `data.keyword.trigram`, which the tables above match.

@@ -4643,6 +4643,7 @@ drop); the phase map's section 5 lists each such clause with its phase.
 | STO-344 | 9 | config/test_relative_data_home.py::test_relative_argument_resolved_once_at_start__STO_344 |
 | STO-345 | 10 | storage/test_epoch_guard_m1.py::test_trigger_write_to_visible_table_needs_epoch__STO_345 |
 | STO-346 | 11 | storage/test_querylog_no_wait.py::test_query_log_open_never_waits_on_another_process_lock__STO_346 |
+| STO-347 | 25 | storage/test_busy_cap.py::test_job_busy_every_run_fails_at_the_first_requeue_reaching_the_cap__STO_347 |
 | TIR-025 | 19 | tiers/test_indexing.py::test_index_changes_no_model_file_or_transaction__TIR_025 |
 | TIR-026 | 19 | tiers/test_indexing.py::test_delta_jobs_embed_and_eager_only__TIR_026 |
 | TIR-027 | 19 | tiers/test_indexing.py::test_index_text_lines_and_hash__TIR_027 |

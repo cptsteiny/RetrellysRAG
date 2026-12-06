@@ -307,7 +307,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 301 | 319 | M1 | disk usage; counts |
 | STO | 320 | 320 | M0 | Protocols (parts) |
 | STO | 321 | 340 | M1 | benchmarks |
-| STO | 341 | 349 | M1 | follow-ups from the M0 review and reconciliation: reopen after a crash on Windows; lease after a takeover from a stalled holder; file writes of a superseded holder; relative data-home paths; trigger and cascade changes in the epoch guard; query-log open during a migration |
+| STO | 341 | 349 | M1 | follow-ups from the M0 review and reconciliation: reopen after a crash on Windows; lease after a takeover from a stalled holder; file writes of a superseded holder; relative data-home paths; trigger and cascade changes in the epoch guard; query-log open during a migration; a job that stays busy ends (STO-347, D-110) |
 | STO | 350 | 999 | M1 | benchmarks |
 | ING | 001 | 003 | M1 | pipeline |
 | ING | 004 | 004 | M7 | cache of model-made outputs |

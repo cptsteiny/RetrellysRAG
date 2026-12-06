@@ -49,8 +49,12 @@ One tick, for every corpus the loop may serve:
   of at least a tick: never; runs of 3.0, 1.1 and 1.1 s: they do, and the loop goes idle). The
   busy budget is computed once, when the loop starts, from `data.sqlite.busy_timeout_ms`; a
   later change of that key reaches the next connections but not the budget until a restart.
-  A requeue that fails stays pending like any other job change, and nothing more is claimed
-  meanwhile. An `STO_DB_BUSY` whose `detail.reason` is `open_failed`
+  Each busy requeue adds its run and its hold to the job's busy time (`jobs.busy_s`, STO-347,
+  D-110), which a committed unit sets back to 0; the requeue that brings it to
+  `data.worker.max_busy_s` (read when the loop starts) fails the job with `STO_DB_BUSY`
+  instead, in the same write, unless a pending cancel or pause wins. That bounds the known
+  limit above. A requeue that fails stays pending like any other job change, and nothing more
+  is claimed meanwhile. An `STO_DB_BUSY` whose `detail.reason` is `open_failed`
   (STO-341) is a failed attempt instead: the job stays `running`, the runner
   claims nothing more on that corpus, and at its next successful open of the corpus store it
   calls `requeue_after_open_failure` (`crash_resumes` + 1, requeued, or `failed` at
@@ -337,6 +341,9 @@ class _Leave:
     (RF10-F1); while a corpus stays busy, two or more jobs whose runs exceed one tick plus the
     budget can alternate and keep it waiting until the busy ends (RF10c-F1, an accepted
     limit)."""
+    busy_s: float | None = None
+    """A requeue for `STO_DB_BUSY`: the seconds it adds to the job's busy time (STO-347), the
+    run that ended busy plus `hold_s`; reaching `data.worker.max_busy_s` fails the job."""
 
 
 def _same_dir(a: Path, b: Path) -> bool:
@@ -427,6 +434,9 @@ class _Runner:
         timeout on the first try and on each retry, plus the retry delays. Read once here; a
         later change of `data.sqlite.busy_timeout_ms` (which takes effect at the next
         connection) does not reach it until the loop restarts (RF10c-N2)."""
+        self.max_busy_s = int(snapshot.get("data.worker.max_busy_s"))  # type: ignore[arg-type]
+        """The busy time at which a busy requeue fails its job (STO-347); read once here, like
+        the busy budget."""
         self.corpora: dict[str, _Corpus] = {}
         self.next_refresh = 0.0
         self.jobs_run = 0
@@ -803,7 +813,14 @@ class _Runner:
             if leave.hold_s is not None:
                 # Claimed at a later tick, not again in this pass (STO-055, R7-F2): one write.
                 not_before = to_utc_text(datetime.now(UTC) + timedelta(seconds=leave.hold_s))
-                queue.requeue(token, leave.job_id, not_before=not_before)
+                # The same write adds the busy time and fails the job at the cap (STO-347).
+                queue.requeue(
+                    token,
+                    leave.job_id,
+                    not_before=not_before,
+                    busy_s=leave.busy_s,
+                    max_busy_s=self.max_busy_s,
+                )
             else:
                 queue.requeue(token, leave.job_id)
             return
@@ -973,8 +990,10 @@ class _Runner:
                 log.warning("job requeued, database busy: job_id=%s code=%s", job.job_id, exc.code)
                 # Held one tick after a time as long as the busy wait could have been: the run,
                 # at most the busy budget (RF10-F1, RF10b-F1).
-                run_s = min(time.monotonic() - started, self.busy_budget_s)
-                leave = _Leave(job.job_id, "requeue", hold_s=self.tick_s + run_s)
+                ran_s = time.monotonic() - started
+                hold_s = self.tick_s + min(ran_s, self.busy_budget_s)
+                # The busy time this requeue adds: the run and the hold (STO-347).
+                leave = _Leave(job.job_id, "requeue", hold_s=hold_s, busy_s=ran_s + hold_s)
             else:
                 outcome = JobOutcome("failed", None, {}, exc.code)
         except Exception as exc:  # noqa: BLE001 - a handler's failure fails its job only

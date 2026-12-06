@@ -232,7 +232,15 @@ class JobQueue(Protocol):
         kinds: Iterable[str] | None = None,
     ) -> bool: ...
 
-    def requeue(self, lease: LeaseToken, job_id: str, *, not_before: str | None = None) -> None: ...
+    def requeue(
+        self,
+        lease: LeaseToken,
+        job_id: str,
+        *,
+        not_before: str | None = None,
+        busy_s: float | None = None,
+        max_busy_s: float | None = None,
+    ) -> None: ...
 
     def finish(
         self,

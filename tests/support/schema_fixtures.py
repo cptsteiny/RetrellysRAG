@@ -486,7 +486,8 @@ def _assert_sound(conn: sqlite3.Connection) -> None:
 @migration_test("corpus", 2)
 def check_corpus_0002(data_home: Path) -> None:
     """A version-1 corpus with one row per M0 table (an indexed chunk, `artifact_seq` 7)
-    migrates to version 2 with every row kept, the M1 tables empty and the M1 meta rows."""
+    migrates to version 2 with every row kept, the M1 tables empty, the M1 meta rows and the
+    new `jobs.busy_s` at 0 (STO-347)."""
     path = _upgrade_path(data_home, "corpus")
     scripts_dir = m0_scripts("corpus", data_home.parent / "m0 scripts é")
     conn = open_db("corpus", data_home, scripts_dir=scripts_dir, path=path)
@@ -496,6 +497,7 @@ def check_corpus_0002(data_home: Path) -> None:
         conn.execute("UPDATE derived_artifacts SET artifact_seq = 7")
         m0_tables = user_tables(conn)
         before = {t: _dump(conn, t) for t in m0_tables}
+        m0_jobs_columns = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(jobs)"))
     finally:
         conn.close()
     conn = open_db("corpus", data_home, path=path)
@@ -504,7 +506,8 @@ def check_corpus_0002(data_home: Path) -> None:
         _assert_sound(conn)
         assert user_tables(conn) == m0_tables | M1_CORPUS_TABLES
         for table, rows in before.items():
-            after = _dump(conn, table)
+            # `jobs` gains `busy_s` (STO-347): its M0 columns are kept, the new one is 0.
+            after = _dump(conn, table, m0_jobs_columns if table == "jobs" else "*")
             if table == "corpus_meta":
                 keep = [r for r in rows if r[0] not in _MIGRATION_META_KEYS]
                 assert [r for r in after if r[0] not in _MIGRATION_META_KEYS] == keep
@@ -512,6 +515,7 @@ def check_corpus_0002(data_home: Path) -> None:
                 assert after[: len(rows)] == rows and len(after) == len(rows) + 1
             else:
                 assert after == rows, table
+        assert conn.execute("SELECT busy_s FROM jobs").fetchall() == [(0,)]
         meta = dict(conn.execute("SELECT key, value FROM corpus_meta").fetchall())
         assert meta["artifact_seq_high"] == "7"
         assert meta["min_compatible_version"] == "1"
