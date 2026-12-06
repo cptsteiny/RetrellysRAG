@@ -112,7 +112,9 @@ ends a phase by updating the kickoff, and the next phase starts in a new session
 
 1. Work through the plan task by task. Dispatch the `implementer` agent for each
    task, or implement directly for small ones. Choose each agent's model and
-   effort to fit the task.
+   effort to fit the task. A fix batch in flight owns its files like a wave task: a
+   task that needs one of them waits for the batch's commit, or takes the batch's
+   work into its own dispatch.
 2. After each task (or each wave of parallel tasks): run the full test suite and lint
    yourself, then commit each task's files locally with its own message.
 3. **Review each unit before the next connected unit starts.** When every task of
@@ -137,6 +139,11 @@ ends a phase by updating the kickoff, and the next phase starts in a new session
    | Defer to the end of the milestone | Real, does not block connected work | Add to the kickoff's "Deferred findings" list; fix before the completion checks |
    | Defer to a later milestone | Belongs with later work | Give it a requirement ID, a milestone and an exit test (spec change with the user's agreement), so it cannot be forgotten |
    | Stop and ask the user | Blocker, data loss, safety, or anything that touches a decision or needs a spec change | Stop the connected work and bring the finding, options and a recommendation |
+
+   **Two rounds, then stop.** When the re-review of a second fix round on one
+   mechanism finds a new must-fix, dispatch no third patch. Write down the invariant
+   the mechanism must keep and every case it must hold, including each case an
+   earlier round broke; fix against that list, or bring the trade-off to the owner.
 
    Record each outcome in the review file's "Audit" section (added at its end) and
    in the kickoff's state, updated in place.

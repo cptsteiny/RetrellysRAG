@@ -1,7 +1,7 @@
-# Tests: what M0 taught
+# Tests: what the milestones taught
 
 Read with `python.md`, and with every `docs/plans/m*-lessons.md`. Every point below
-cost a fix round in M0; the lessons files hold that history and what later
+cost a fix round in M0 or M1; the lessons files hold that history and what later
 milestones add.
 
 ## Test first, and prove it
@@ -12,6 +12,10 @@ milestones add.
 - A test of existing code must fail on the code before the change. Check it in a
   scratch worktree (`git worktree add --detach <dir> HEAD`), never with `git stash`.
 - Assert the behaviour the spec states, not the shape of the implementation.
+- Every guard or branch the code adds for a named race or failure has a test that
+  fails when that guard alone is removed. A red run that fails only with `TypeError`
+  or `AttributeError` on a new signature shows the API is new, not that the
+  behaviour was missing; show the behaviour red too.
 
 ## Three systems
 
@@ -36,6 +40,16 @@ not evidence for the others.
   cores. Mark slow tests `slow`.
 - Every test that starts a process stops it in a `finally` or fixture, tree and all.
 - Give pytest runs that could hang a time limit; a hung run hides its failure.
+- Measure a bound from the event the spec names (the slot is free, the fence is
+  raised), not from a step whose length the platform controls (process exit, a lock
+  release on Windows). A bound widened to cure a flake must still fail on a mutant
+  that breaks the spec's bound, for example twice the stated interval; record that
+  mutant. Assume which of two contenders wins only when the protocol orders them, and
+  never read a token or other protocol state before the step that makes it valid.
+- A failure seen only in CI is reproduced before it is called fixed: under load
+  (CPU-bound processes beside the test) or with a delay injected at the suspected
+  step. If it cannot be reproduced, the test gains diagnostics (the holder's stacks,
+  the events it saw) and the kickoff keeps the item open until CI passes.
 
 ## Guard scans are heuristics
 

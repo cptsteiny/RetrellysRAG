@@ -31,6 +31,7 @@ it, so look for what would make implementation go wrong, not for style.
 | Order and parallel waves | A task depends on one that comes later; two tasks in one wave touch the same files; a wave has more than four tasks |
 | Review units | A unit has no review focus; a concurrency, crash-safety, security or public-interface unit is not marked for Opus at high effort |
 | Check-ins | The waves are not grouped into segments with numbered check-ins, or a segment holds more than about two waves with their reviews and fixes without a reason (the `start-milestone` skill, section 3) |
+| Derived data | A stored value derived from another (an index row, a vector, a fingerprint, a flag) has no named task that refreshes or invalidates it on every change of its input, changes in place included; or an audit of it reads the stored value instead of recomputing it from the source |
 | Error boundaries | A task adds a boundary that catches errors without saying which error means retry, pause, fail or halt |
 | Dependencies | A new dependency lacks its licence, its register entry, or the release-history review SEC-302 requires; a licence outside SEC-301 is not sent to the owner |
 | Machine and owner | A download, benchmark, install outside uv, public repository change or release step is not marked "ask the owner first" |

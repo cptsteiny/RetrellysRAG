@@ -163,8 +163,10 @@ current (CH-011). Each phase plan lists its check-ins (C1, C2, ...), about two w
 the coordinator commits, updates "Resume here" and tells the owner. It also stops at an
 unplanned check-in when a session has run long.
 
-**Resume here:** P1's close, step 1 (completion checks), in a new session; check 7 is
-carried to I1.
+**Resume here:** P1's close, step 3 (open-question sweep). Steps 1 (checks 1 to 6 pass
+locally, the 3.12 run to confirm; check 7 carried to I1) and 2 (lessons in `docs/plans/m1-lessons.md`,
+applied, CH-014) are done; the sweep's inventory draft is
+`docs/plans/reviews/m1-p1-open-questions.md`.
 
 ## The next step
 

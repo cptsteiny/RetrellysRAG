@@ -55,7 +55,8 @@ probe test. Put probe tests only under `tests/_review_<your unit>/`, run only th
 path, and delete the directory before you finish. Never edit project code, tests,
 specs or the plan. Do not commit. Never run `git stash`, `git checkout -- <path>`,
 `git reset` or `git clean`: other agents may have uncommitted work in the tree. To see
-older code, use `git show <rev>:<path>`.
+older code, use `git show <rev>:<path>`. Write paths relative to the repository; never
+paste the absolute path of a scratch worktree or a home directory (CLAUDE.md rule 10).
 
 To prove a new test is meaningful, run it against the code before the change in a
 scratch worktree (`git worktree add --detach <scratch dir> <rev>`, copy the test in,

@@ -60,7 +60,10 @@ code push at no cost; and the process documents say how each of these is used.
    directory to its suite. Inside `tests/storage` the `process` marker splits
    `storage-process` from `storage-core`. A collection hook assigns each item its suite, so
    `--suite` is a filter and a new directory fails collection until the table names it
-   (RDM-222).
+   (RDM-222). A reviewer's probe directories `tests/_review_*` are outside the table: a
+   plain run never collects them, and the reviewer runs its probes by naming that path. The
+   mechanism is chosen after checking that pytest still runs a path named on the command
+   line when an ignore rule matches it (CH-014).
 2. **The serial pass is a selection.** `serial` cuts across suites. `uv run pytest` leaves
    `serial` tests out; `uv run pytest --serial` selects only them. `--serial` forces an
    in-process run: a `tryfirst` `pytest_cmdline_main` hook in `tests/conftest.py` sets
@@ -467,6 +470,9 @@ existing tests across `tests/`.
   - `test_suite_option_selects_exactly_its_tests__RDM_222`: planted files per directory;
     each `--suite` and a repeated `--suite` select exactly their tests.
   - `test_unknown_directory_fails_collection__RDM_222`.
+  - `test_review_probe_directory_is_not_collected__RDM_222`: a planted
+    `tests/_review_x/test_p.py` is not collected by a plain run and runs when its path is
+    named (CH-014).
   - `test_parallel_and_serial_runs_cover_every_test_once__RDM_223`: IDs of a `-n 2` run plus
     IDs of `--serial` equal a plain collection, no duplicates, `--suite` applying to both.
   - `test_serial_runs_in_process__RDM_223`: under `--serial` each test sees

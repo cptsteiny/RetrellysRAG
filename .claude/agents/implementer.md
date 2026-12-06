@@ -44,7 +44,9 @@ report that. Do not guess and do not redesign.
 5. Where the task adds a boundary that catches errors (a worker step, a tool, a
    job handler, a hook), write down which error means retry, pause, fail or halt,
    and test each class. M0's worst defects were errors mapped to the wrong class.
-6. Stay inside the task. Do not refactor unrelated code or add features the task
+6. For a review fix, list every other caller or path of the code you change and the
+   test that covers each, and say whether the fix moves the failure to another case.
+7. Stay inside the task. Do not refactor unrelated code or add features the task
    does not ask for.
 
 ## Constraints
@@ -61,6 +63,8 @@ report that. Do not guess and do not redesign.
   what is true now: no dated updates, addenda or inline histories; end a sentence
   with `(CH-NNN)` or `(D-NNN)` where a reader needs the reason. Do not edit
   `docs/changes.md`; propose its row in your report.
+- Write paths relative to the repository; never paste the absolute path of a scratch
+  worktree or a home directory (CLAUDE.md rule 10).
 - Other agents may have uncommitted work in the same tree. Never run `git stash`,
   `git checkout -- <path>`, `git reset` or `git clean`. To compare with the committed
   code, read it with `git show HEAD:<path>` or copy it into a scratch directory.
@@ -69,8 +73,11 @@ report that. Do not guess and do not redesign.
 
 Write the report to `docs/plans/reports/<milestone>-task-<NN>.md` (or the name the
 dispatching prompt gives), and reply with a short summary of it. The report holds:
-the task identifier; files created or changed; requirement IDs now covered by
-passing tests; the red run of step 1; the exact test and lint commands you ran and
+the task identifier; each item the dispatch hands over from earlier reviews, with how
+it was met and the test that shows it; files created or changed; requirement IDs now covered by
+passing tests; the red run of step 1;
+a table of each guard or branch the task adds for a named race or failure, the test
+that covers it, and the mutant that test fails on; the exact test and lint commands you ran and
 their results; deviations and assumptions, each with the spec text it reads; the
 CH rows you propose for any plan, spec or kickoff text you changed (files, change,
 why); anything you could not complete and why. State failures plainly. Do not
