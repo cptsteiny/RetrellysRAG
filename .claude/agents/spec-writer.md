@@ -21,3 +21,11 @@ Rules that matter most:
 - Documents only: no installing, downloading, benchmarking or running code.
 - Anything you cannot settle goes in the file's "Open points" section and in your
   final message. You never leave a placeholder in the body.
+- **Edit in place.** The file says what is true now: no dated updates, addenda,
+  "as amended" notes, "Settled ... the question as it stood" paragraphs or inline
+  histories. Where a reader needs the reason, end the sentence with `(CH-NNN)` or
+  `(D-NNN)`. The header's "Last changed" reads `<date> (CH-NNN)`.
+- **Open points.** A settled point's answer goes into the body and the point is
+  removed. The others keep their numbers; a removed number is never reused.
+- You do not edit `docs/changes.md`. Your final message proposes the CH row (files,
+  change, why) and lists any other file that cites an open point you removed.

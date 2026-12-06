@@ -5,9 +5,10 @@ Use this brief whenever the `spec-reviewer` sub-agent reviews one file in
 the decisions that matter most for that file, and adds any check particular to it.
 Run it on Sonnet at high effort.
 
-The reviewer cannot write files. The session that dispatched it copies the report
-into `docs/prompts/review-pass-findings.md` as soon as it arrives, before fixing
-anything.
+The reviewer writes its own report, at the path the dispatching prompt gives, by
+default `docs/specs/reviews/<spec stem>-<date>.md`. It writes no other file and edits
+nothing. The report is a record: it is not edited afterwards, and the coordinator's
+audit goes at its end.
 
 ## Read first
 
@@ -20,7 +21,7 @@ anything.
 6. The questions in `docs/prompts/kickoff-owner-questions.md`, so known
    questions are not reported again.
 
-Do not edit anything. Report only.
+Write only your report file. Edit nothing.
 
 ## What to check, in this order
 
@@ -48,13 +49,20 @@ Do not edit anything. Report only.
    permissive (D-009, D-034); copyleft or restricted tools are optional extras
    only. Check against the traps in `docs/research/03-models.md` and
    `docs/research/04-ingestion-and-storage.md`.
+8. **In place** (`docs/README.md`, conventions). The file says what is true now.
+   Must fix: dated history in the body (an "update", an addendum, "as amended", a
+   requirement carrying its review history); a settled open point kept as history
+   instead of its answer moving into the body and the point being removed; a
+   removed open-point number reused; a header whose "Last changed" does not read
+   `<date> (CH-NNN)`.
 
 Do not report: points the file already lists under "Open points"; style
 preferences; questions already in the owner list.
 
 ## Report format
 
-At most 700 words.
+Write the report to your report file, in at most 700 words. Reply with a summary of
+at most 10 lines: the report path, the counts, and each must-fix finding in one line.
 
 - **Must fix** (wrong, contradictory or against a decision): one line each with
   the requirement ID or line number, what is wrong, and the source it conflicts

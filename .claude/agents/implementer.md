@@ -13,7 +13,7 @@ deviation and every assumption in your report.
 ## Before you start
 
 1. Read `CLAUDE.md`, the rules that apply to the files you will touch (for tests,
-   `.claude/rules/testing.md`), and `docs/plans/m0-lessons.md`.
+   `.claude/rules/testing.md`), and every `docs/plans/m*-lessons.md`.
 2. Read the plan file and find your task. Read the requirement IDs it cites and
    look each one up in `docs/specs/`.
 3. Read the master spec sections the task depends on (identifiers, protocols,
@@ -57,6 +57,10 @@ report that. Do not guess and do not redesign.
 - Do not install anything outside the project's uv environment, download models
   or datasets, or run long benchmarks.
 - Do not commit unless the dispatching prompt tells you to. Never push.
+- If the task has you change a plan, spec or kickoff, edit it in place so it says
+  what is true now: no dated updates, addenda or inline histories; end a sentence
+  with `(CH-NNN)` or `(D-NNN)` where a reader needs the reason. Do not edit
+  `docs/changes.md`; propose its row in your report.
 - Other agents may have uncommitted work in the same tree. Never run `git stash`,
   `git checkout -- <path>`, `git reset` or `git clean`. To compare with the committed
   code, read it with `git show HEAD:<path>` or copy it into a scratch directory.
@@ -67,5 +71,7 @@ Write the report to `docs/plans/reports/<milestone>-task-<NN>.md` (or the name t
 dispatching prompt gives), and reply with a short summary of it. The report holds:
 the task identifier; files created or changed; requirement IDs now covered by
 passing tests; the red run of step 1; the exact test and lint commands you ran and
-their results; deviations and assumptions, each with the spec text it reads; anything you could not complete and why. State failures plainly. Do not
+their results; deviations and assumptions, each with the spec text it reads; the
+CH rows you propose for any plan, spec or kickoff text you changed (files, change,
+why); anything you could not complete and why. State failures plainly. Do not
 describe work as done unless the tests pass.

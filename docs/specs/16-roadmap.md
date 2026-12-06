@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-04 |
+| Last changed | 2026-12-05 (CH-003) |
 | Implements decisions | D-007, D-036, D-041, D-043, D-044, D-045, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-083; D-093, D-095; D-099 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -712,6 +712,8 @@ open point 10). Each needs a decision and a requirement before it can be placed.
 | RDM-202 | Splitting a milestone, merging two, or adding one needs a new decision-log entry that supersedes D-041. |
 | RDM-203 | A plan in `docs/plans/` cites the rows of the map for its milestone and implements no requirement placed in another milestone. A requirement the plan finds it cannot test without a later capability is reported under RDM-101. |
 | RDM-210 | **Order of work.** For every milestone the order is the one in `docs/README.md` (D-043): specs approved; plan written and approved; kickoff prompt written; then implementation, test first, each test naming the requirement ID it verifies. The plan starts from the map rows, the "A user can" sentence and the exit criteria of its section. |
+| RDM-220 | **Open items.** `uv run python tools/doc_check.py open-items [--root <dir>]` lists every open item, one line each, as `path:line: <kind>: <first 100 characters of the line>`. Kind `open-point`: a numbered item or a table row under a level-2 "Open points" heading (the heading may carry a section number) of a file in `docs/specs/` or `docs/plans/`, unless its text is "None."; a numbered item or row outside that section is not listed. Kind `deferred`: a row of the "Deferred findings" table of a kickoff `docs/prompts/kickoff-*.md` whose outcome column does not start with "Fixed", "Settled", "Closed" or "Done" (bold allowed). The command exits 0: it is a report. |
+| RDM-221 | **Decision references.** A spec's header row "Implements decisions" names only entries of `docs/decisions/decision-log.md` ("D-a to D-b" names every number from a to b), and every decision a spec cites in its body is named in that header row. A citation in the header, in the "Open points" section, in a block quote or in a code block is not a body citation. `uv run python tools/doc_check.py decisions [--root <dir>]` prints one line per problem, `path:line: <problem>`, and exits 1 when there is a problem, else 0. |
 
 ## 14. Checks made
 

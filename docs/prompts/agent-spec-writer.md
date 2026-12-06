@@ -24,14 +24,33 @@ file, do not create extra files.
 ### Required structure
 
 1. A title line `# NN - <subsystem name>`.
-2. A header table with: Status (`draft`), Last changed (today's date), Implements
-   decisions (the decision IDs this file implements), Requirement prefix, Depends
-   on (other spec files).
+2. A header table with: Status (`draft` for a new file; leave an existing file's
+   status alone unless the dispatching prompt says otherwise), Last changed
+   (`<today's date> (CH-NNN)`, with the CH number the dispatching prompt gives, or
+   else the number after the last row of `docs/changes.md`), Implements decisions
+   (the decision IDs this file implements), Requirement prefix, Depends on (other
+   spec files).
 3. A short purpose section: what this subsystem does, in a few sentences.
 4. The body: design and requirements for the subsystem.
 5. A closing section "Open points" listing anything you could not settle from the
-   inputs. Leave it saying "None." if there are none. Never hide an open point in
-   the body.
+   inputs, numbered. Leave it saying "None." if there are none. Never hide an open
+   point in the body.
+
+### Revising a file in place
+
+A spec is a living document: it says what is true now. History goes to
+`docs/changes.md`, which you do not edit.
+
+- Rewrite the text to the current truth. Never add a dated "update", an addendum,
+  an "as amended" note, a "Settled ... the question as it stood" paragraph, or a
+  history inside a requirement ("accepted at review R7 on ...").
+- Where a reader needs to know why, end the sentence or row with `(CH-NNN)`, or
+  `(D-NNN)` when a decision is the reason. No dates, reviewer names or narrative.
+- **Open points.** When one is settled, put its answer in the body (requirements or
+  design) and remove the point. The others keep their numbers; a removed number is
+  never reused, and a gap is normal. If this file cites the removed point, cite the
+  requirement or section that now holds the answer instead.
+- A requirement that moves to the section of its topic keeps its ID.
 
 ### Requirements
 
@@ -108,3 +127,7 @@ Reply with at most 250 words:
 - Any disagreement you found between inputs.
 - Every item in "Open points".
 - Any definition you needed that the master spec lacks, so it can be added there.
+- The CH row you propose for `docs/changes.md`: files, what changed (for a settled
+  open point, the question and its answer), and why.
+- Every other file you found that cites an open point you removed, so the
+  coordinator can update it.

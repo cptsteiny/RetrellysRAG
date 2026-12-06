@@ -1,7 +1,8 @@
 # Tests: what M0 taught
 
-Read with `python.md`. Every point below cost a fix round in M0
-(`docs/plans/m0-lessons.md` has the history).
+Read with `python.md`, and with every `docs/plans/m*-lessons.md`. Every point below
+cost a fix round in M0; the lessons files hold that history and what later
+milestones add.
 
 ## Test first, and prove it
 

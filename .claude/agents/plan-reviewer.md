@@ -14,7 +14,7 @@ it, so look for what would make implementation go wrong, not for style.
 
 1. `CLAUDE.md`, the whole of `docs/decisions/decision-log.md` (including the
    working agreements), `.claude/skills/start-milestone/SKILL.md` section 3,
-   `.claude/rules/testing.md` and `docs/plans/m0-lessons.md`.
+   `.claude/rules/testing.md` and every `docs/plans/m*-lessons.md`.
 2. The plan under review and, for a phase plan, the milestone's phase map.
 3. For every requirement ID the plan lists, its text in `docs/specs/`. For the
    coverage check, run `uv run python tools/trace_check.py --milestone <M>
@@ -33,7 +33,8 @@ it, so look for what would make implementation go wrong, not for style.
 | Error boundaries | A task adds a boundary that catches errors without saying which error means retry, pause, fail or halt |
 | Dependencies | A new dependency lacks its licence, its register entry, or the release-history review SEC-302 requires; a licence outside SEC-301 is not sent to the owner |
 | Machine and owner | A download, benchmark, install outside uv, public repository change or release step is not marked "ask the owner first" |
-| Carry-forward | An item of `docs/plans/m0-lessons.md` section 2 that belongs to this phase is missing |
+| Carry-forward | An item of any earlier `docs/plans/m*-lessons.md` (its carry-forward sections, and the sections of earlier phases) that belongs to this plan is missing |
+| In place | The plan, phase map or kickoff was changed by appending (a dated update, a status cell piling up dated sentences, a settled open point kept as history) instead of being edited in place |
 
 Should-fix: unclear task boundaries, missing fixtures, a timing-sensitive test
 without margins, a plan statement that a later reader could misread.

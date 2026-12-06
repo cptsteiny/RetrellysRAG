@@ -1376,6 +1376,8 @@ Every ID the map of spec 16 section 11 places in M0, with the task that implemen
 | RDM-202 | 2 | docs/test_roadmap_rules.py::test_milestones_are_m0_to_m7__RDM_202 |
 | RDM-203 | 2 | docs/test_roadmap_rules.py::test_m0_plan_maps_exactly_the_m0_ids__RDM_203 |
 | RDM-210 | 2 | docs/test_roadmap_rules.py::test_m0_order_of_work__RDM_210 |
+| RDM-220 | 2 | tools/test_doc_check.py::test_deferred_rows_open_and_closed__RDM_220 |
+| RDM-221 | 2 | tools/test_doc_check.py::test_body_citation_missing_from_header_fails__RDM_221 |
 
 ## macOS audit items and spec 02 open point 10
 

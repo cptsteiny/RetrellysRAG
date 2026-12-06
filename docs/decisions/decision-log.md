@@ -153,3 +153,20 @@ decision changes, add a new entry that supersedes the old one rather than editin
   GPU) is the reference CPU of the `[LIT]` figures and is retired. CPU-only must remain
   a supported baseline; public-repository hosted CI runners of that class stand for it
   from the first release, and a rented machine before each release (D-049).
+- From 2026-12-05 (owner): living documents (specs, plans, phase maps, lessons files,
+  kickoffs, standing briefs, `CLAUDE.md`, the files under `.claude/`, and this list) are
+  edited in place to say what is true now. Their history goes to `docs/changes.md`, one
+  `CH-NNN` row per change, and a reader who needs the reason is pointed there by
+  `(CH-NNN)`. The decision entries above, `docs/changes.md`, review files, agent
+  reports and research are records, added to at the end. Conventions: `docs/README.md`
+  (CH-001).
+- From 2026-12-05 (owner): a spec change made during implementation stays `approved`
+  when it carries a decision the owner agreed to, or clarifies something inside an
+  approved decision, after a `spec-reviewer` pass with no must-fix finding left; the
+  owner is told. Any other change in substance sets the spec to `in review` until the
+  owner approves it. Wording-only edits need neither. Procedure: the `change-decision`
+  skill, step 5.3.
+- From 2026-12-05 (owner): while hosted CI is unavailable or paused by the owner, work
+  is committed locally, nothing is pushed and no CI runs until the owner says go. A
+  phase or milestone close is then recorded "complete locally", and the CI check stays
+  open in the kickoff until it runs.

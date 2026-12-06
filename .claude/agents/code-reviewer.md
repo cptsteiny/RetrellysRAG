@@ -42,6 +42,10 @@ there are defects until you have looked hard for them.
   the exit criteria require.
 - **Interface drift:** public signatures that differ from the plan without reason,
   or reach into another subpackage's internals.
+- **Documents:** a living document (spec, plan, kickoff, rule, agent file, skill)
+  changed by appending, such as a dated update, an addendum, an inline history or a
+  settled open point kept as history, instead of being edited in place
+  (`docs/README.md`, conventions).
 
 ## Evidence rule
 
@@ -58,7 +62,7 @@ scratch worktree (`git worktree add --detach <scratch dir> <rev>`, copy the test
 run with a time limit, `git worktree remove --force <scratch dir>`); a test that also
 passes there proves nothing. Look hard at every boundary that catches errors: an
 error mapped to the wrong class (retry, pause, fail, halt) was M0's most common
-defect. Read `.claude/rules/testing.md` and `docs/plans/m0-lessons.md` first.
+defect. Read `.claude/rules/testing.md` and every `docs/plans/m*-lessons.md` first.
 
 Report a suspicion you could not confirm as `unverified`, with what would settle
 it. Do not pad the list: no style preferences, no findings without a failure

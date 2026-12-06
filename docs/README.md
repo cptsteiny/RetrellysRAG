@@ -8,6 +8,7 @@ This file says what goes where and the conventions each kind of document follows
 ```
 docs/
 ├── README.md                  this file
+├── changes.md                 the changes log: history of every living document
 ├── specs/                     what to build (the specification)
 │   ├── README.md              index of spec files with a status for each
 │   ├── 00-master-spec.md      purpose, scope, principles, architecture,
@@ -27,7 +28,8 @@ docs/
 │   ├── 13-operations.md
 │   ├── 14-evaluation-and-telemetry.md
 │   ├── 15-security-and-privacy.md
-│   └── 16-roadmap.md
+│   ├── 16-roadmap.md
+│   └── reviews/               spec review reports, one per review
 ├── plans/                     how to build it (a plan per milestone, or a phase map and phase plans)
 ├── prompts/                   kickoff prompts for sessions and sub-agents
 ├── research/                  research reports (inputs to the specs)
@@ -45,6 +47,7 @@ docs/
 | `prompts/` | Kickoff prompts that start a development session or brief a sub-agent, so work can resume cold. | Alongside each plan, and whenever a repeatable task needs a standing brief. |
 | `research/` | Sourced research reports. Specs cite these for evidence. | Before or during design. Not edited afterwards except to correct errors. |
 | `decisions/` | The decision log. | Each time a design decision is settled. |
+| `changes.md` | The changes log: one `CH-NNN` row per change to a living document. | With every such change. |
 | `reference/` | Outside material such as earlier designs. Informative only, never binding. | When supplied. |
 
 ## Conventions
@@ -59,11 +62,51 @@ number, for example `ING-012`. The prefixes are listed in `specs/README.md`.
 Implementation plans and tests cite these IDs. An ID is never reused; a withdrawn
 requirement keeps its ID and is marked withdrawn.
 
-**Each spec file starts with a header** giving its status (`draft` or `approved`),
-the date it was last changed, and the decision-log entries it implements.
+**Each spec file starts with a header** giving its status (`draft`, `in review` or
+`approved`), Last changed `<date> (CH-NNN)`, and the decision-log entries it
+implements.
 
 **The decision log is append-only.** A changed decision gets a new entry that names
-the entry it supersedes. Specs must agree with the log.
+the entry it supersedes. Specs must agree with the log. Its "Working agreements" list
+is the exception: it is living and edited in place.
+
+**Living documents and records.**
+
+| Kind | Files | How they change |
+|---|---|---|
+| Living | Specs and `specs/README.md`; plans and phase maps; lessons files (`plans/m*-lessons.md`); kickoffs; standing briefs `prompts/agent-*.md`; `CLAUDE.md`; this file; `.claude/rules/`, `.claude/agents/`, `.claude/skills/`; the decision log's "Working agreements" | Edited in place to say what is true now |
+| Record | Decision-log entries; `changes.md`; review files (`plans/reviews/`, `specs/reviews/`); agent reports (`plans/reports/`); research; finished one-off records in `prompts/` (owner questions, review-pass findings, audits, finished kickoffs) | Added to at the end only (a review's audit goes after its findings); edited only to correct an error |
+
+**In-place revision.** A living document never gains a dated "update", an addendum,
+an "as amended" note, a "Settled ... the question as it stood" paragraph, or a status
+cell that piles up dated sentences. Its text is rewritten to the current truth, and
+the history goes to `changes.md`.
+
+**The changes log.** `changes.md` is a table `| CH | Date | Files | Change | Why |`.
+Rows are numbered `CH-NNN` in order, added at the end and never edited. "Why" names
+the cause: a `D-NNN`, a review finding ID with its review file, or "owner, <date>". A
+decision still gets its own `D-NNN` entry, and its CH row cites it.
+
+**Annotations.** Where a reader of a living document needs to know why something is
+as it is, the sentence or row ends with `(CH-NNN)`, or `(D-NNN)` when a decision is
+the reason. No dates, reviewer names or narrative inside the text.
+
+**Open points.**
+
+| Rule | Detail |
+|---|---|
+| Settling | The answer goes into the body (requirements or design) and the point is removed from "Open points". The CH row records the question and how it was settled |
+| Numbering | Open points keep their numbers. A removed number is never reused; a gap is normal |
+| Citations | A living document or code comment that cites a removed point is changed to cite the requirement or section that now holds the answer. Records keep their old citations; the CH row resolves them |
+
+**Requirement IDs never change**, even when a requirement moves to the section of its
+topic.
+
+**A spec change during implementation** stays `approved` when it carries a decision
+the owner agreed to, or clarifies something inside an approved decision, after a
+`spec-reviewer` pass with no must-fix finding left; the owner is told. Any other
+change in substance sets the spec to `in review` until the owner approves it.
+Wording-only edits need neither.
 
 **File names.**
 
@@ -73,7 +116,8 @@ the entry it supersedes. Specs must agree with the log.
 | Plan | `YYYY-MM-DD-m<N>-<slug>.md` | `2026-12-01-m1-hybrid-foundation.md` |
 | Phase map of a large milestone | `YYYY-MM-DD-m<N>-phases.md` | `2026-12-01-m1-phases.md` |
 | Phase plan | `YYYY-MM-DD-m<N>-p<K>-<slug>.md` | `2026-12-01-m1-p1-storage-core.md` |
-| Milestone lessons and carry-forward | `m<N>-lessons.md` (in `plans/`) | `m0-lessons.md` |
+| Milestone lessons and carry-forward (one per milestone, a section per phase; cite them as every `plans/m*-lessons.md`) | `m<N>-lessons.md` (in `plans/`) | `m0-lessons.md` |
+| Spec review report | `<spec stem>-<date>.md` (in `specs/reviews/`) | `02-storage-2026-12-05.md` |
 | Kickoff prompt | `kickoff-m<N>-<slug>.md` | `kickoff-m1-hybrid-foundation.md` |
 | Standing sub-agent prompt | `agent-<purpose>.md` | `agent-spec-reviewer.md` |
 | Research report | `NN-topic.md` | `01-rag-algorithms.md` |

@@ -41,16 +41,33 @@ Never edit or delete the older entry.
 
 ## 5. Carry it through
 
-1. Update every spec file the decision affects. Update "Last changed" and the
-   "Implements decisions" list in each header.
+Every document below is a living document: edit it in place so it says what is true
+now. No dated updates, addenda or "as amended" notes (CLAUDE.md, "Writing documents").
+
+1. Update every spec file the decision affects, in place. Where a reader needs the
+   reason, end the sentence or requirement with `(D-NNN)`. Set the header's "Last
+   changed" to `<date> (CH-NNN)` and update its "Implements decisions" list.
 2. If a requirement is withdrawn, mark it withdrawn and keep its ID. Never reuse
    an ID.
-3. If an approved spec changed in substance, set its status back to `in review`
-   in `docs/specs/README.md` and tell the user.
-4. If a plan in `docs/plans/` is affected, list the tasks that change.
-5. Commit the log entry and the spec changes together.
+3. **Approval.** An approved spec changed to carry the decision stays `approved`
+   once a `spec-reviewer` pass finds no must-fix issue left; tell the user. Any
+   other change in substance made along the way (beyond the decision, or beyond a
+   clarification inside it) sets the spec to `in review` in `docs/specs/README.md`
+   until the user approves it. Wording-only edits need neither (decision log,
+   working agreements).
+4. If the decision settles an open point, move the answer into the body and remove
+   the point. The other points keep their numbers; a removed number is never reused.
+   Change any living document or code comment that cites the removed point to cite
+   the requirement or section that now holds the answer.
+5. If a plan or kickoff is affected, edit the tasks or state that change in place
+   and list them for the user.
+6. Add one row to `docs/changes.md`: the next `CH-NNN`, today's date, the files
+   changed, what changed (and, for a settled open point, the question and its
+   answer), and "D-NNN" as the reason.
+7. Commit the log entry, the `docs/changes.md` row and the document changes
+   together.
 
 ## 6. Report
 
-Tell the user: the new entry number, the files changed, and anything that now
-needs their review.
+Tell the user: the new entry number, the CH row, the files changed, and anything
+that now needs their review.

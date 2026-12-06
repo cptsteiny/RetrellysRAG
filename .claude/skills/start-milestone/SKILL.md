@@ -17,6 +17,14 @@ phase: when a phase plan is approved, the kickoff is updated for that phase and 
 implementation starts in a new session. Planning finishes first, including the spec
 clarifications the plan names and their review, so the new session starts with code.
 
+**Documents are edited in place.** Specs, the roadmap, plans, phase maps, lessons
+files and the kickoff are living documents: every step below that changes one
+rewrites it to say what is true now, adds a row to `docs/changes.md`, and ends a
+sentence with `(CH-NNN)` or `(D-NNN)` where a reader needs the reason. No dated
+updates or status cells that pile up (CLAUDE.md, "Writing documents"). Steps in an
+approved plan or kickoff, and low-risk deviations within their spirit, need no new
+approval.
+
 ## 1. Confirm the milestone and its scope
 
 1. Read `docs/specs/16-roadmap.md` and find the milestone. Note the requirement
@@ -30,8 +38,8 @@ clarifications the plan names and their review, so the new session starts with c
    milestone must have status `approved`.
 2. If any is still `draft` or `in review`, list them and ask the user whether to
    review them now. To review, dispatch the `spec-reviewer` agent on each file
-   (at most four at a time), fix the must-fix findings, and ask the user to
-   approve.
+   (at most four at a time; each writes its report under `docs/specs/reviews/`),
+   fix the must-fix findings in place with a CH row, and ask the user to approve.
 3. Do not continue until the user has approved the specs.
 
 ## 3. Write the implementation plan
@@ -64,13 +72,13 @@ clarifications the plan names and their review, so the new session starts with c
      release-history review comes before the dependency is added, SEC-302);
    - mark every download, benchmark, install outside uv, public-repository change
      and release step "ask the owner first";
-   - carry the items of the previous milestone's lessons file that belong to it;
+   - carry the items of every earlier `docs/plans/m*-lessons.md` that belong to it;
    - group the tasks into **review units** (one task, or a set of connected
      tasks that share an interface or a risk), each with the focus its review
      should press hardest (concurrency, safety, platform, spec conformance);
    - end with the checks that prove the milestone (or phase) complete.
-5. Dispatch the `plan-reviewer` agent on the plan, fix its must-fix findings, and
-   record the review file.
+5. Dispatch the `plan-reviewer` agent on the plan, fix its must-fix findings in
+   the plan text itself, and record the review file.
 6. Approval: the owner approves a single plan, and the phase map with the first
    phase plan. A later phase plan is approved by the coordinator once its plan
    review has no must-fix finding left and it stays inside the approved specs and
@@ -79,12 +87,14 @@ clarifications the plan names and their review, so the new session starts with c
 ## 4. Write the kickoff prompt
 
 Save `docs/prompts/kickoff-m<N>-<slug>.md` (for a phased milestone, one kickoff for
-the milestone that is updated as phases complete). It must let a fresh session start
-cold: what the milestone delivers, the plan file to follow, the spec files to
-read, the rules in `CLAUDE.md` that bite hardest, how to dispatch tasks (the
-`implementer` agent, at most four in flight where dependencies allow), the review
-units and the review cycle of section 5, and how to report progress. Its state
-table has one row per task, one per review, and a "Deferred findings" list.
+the milestone that is updated in place as phases complete). A kickoff is short and
+current. It must let a fresh session start cold: what the milestone delivers, the
+plan file to follow, the spec files to read, the rules in `CLAUDE.md` that bite
+hardest, how to dispatch tasks (the `implementer` agent, at most four in flight where
+dependencies allow), the review units and the review cycle of section 5, and how to
+report progress. Its state says what is done, what is next and what is open: one row
+per task and per review in their current state, and a "Deferred findings" list. It
+holds no history: past rounds live in `docs/changes.md` and the review files.
 
 Then stop the session and tell the user the kickoff prompt is ready for a new session.
 The kickoff's own instructions say the same: a session started from it implements; it
@@ -117,13 +127,16 @@ ends a phase by updating the kickoff, and the next phase starts in a new session
    | Fix now, directly | Small, clear fix | Test that fails first, then the fix; commit as `<milestone> review <unit>: <finding>` |
    | Fix now, by sub-agent | Larger fix | Dispatch the `implementer` with the finding; review its fix again (a short review is enough for a small fix) |
    | Defer to the end of the milestone | Real, does not block connected work | Add to the kickoff's "Deferred findings" list; fix before the completion checks |
-   | Defer to a later milestone | Belongs with later work | Give it a requirement and a milestone (spec change with the user's agreement), so it cannot be forgotten |
+   | Defer to a later milestone | Belongs with later work | Give it a requirement ID, a milestone and an exit test (spec change with the user's agreement), so it cannot be forgotten |
    | Stop and ask the user | Blocker, data loss, safety, or anything that touches a decision or needs a spec change | Stop the connected work and bring the finding, options and a recommendation |
 
-   Record each outcome in the review file's "Audit" section and in the kickoff's
-   state table.
-5. When every task is done and every deferred finding is fixed or placed in a
-   later milestone, run the plan's completion checks. Report to the user which
-   requirement IDs have passing tests and which do not, and the review outcomes.
-   A milestone is complete only when all of them pass.
-6. Record the milestone as complete in `docs/specs/16-roadmap.md`.
+   Record each outcome in the review file's "Audit" section (added at its end) and
+   in the kickoff's state, updated in place.
+5. Keep the kickoff current: after every sub-agent completes, update its state and
+   commit.
+6. When every task of the phase or milestone is done and every deferred finding is
+   fixed or placed in a later milestone, hand the end to the `close-phase` skill.
+   It runs the completion checks (and, at a milestone's end, the exit checks),
+   writes the lessons into `docs/plans/m<N>-lessons.md`, sweeps the open questions,
+   records the status in place (a milestone complete in `docs/specs/16-roadmap.md`),
+   writes the next kickoff, commits and stops.
