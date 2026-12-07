@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-06 (CH-010) |
+| Last changed | 2026-12-06 (CH-015) |
 | Implements decisions | D-018, D-019, D-028 (test side), D-036 (measurements only), D-039 (as applied to evaluation), D-041; observes D-025, D-026; D-074; D-082 to D-086 |
 | Requirement prefix | `EVL` |
 | Depends on | 00 (master), 01 (identifiers, re-anchoring), 02 (storage rules for `logs/queries.db`), 05 (stages, weak-result signals), 06 (consumer of 4.4 and section 7), 07 (corpus deletion), 08 (conflict resolution records), 09 (bake-off orchestration), 12 (configuration), 13 (export, audit, budgets), 15 (cloud permission, secret masking) |
@@ -427,7 +427,7 @@ Any metric graded by a model (`correct`, key-fact coverage, hallucination, `cite
 | EVL-152 | Per configuration: every metric of 6.2 and 6.3 that applies, with intervals, overall and per shape; the baselines `bm25_only` and `dense_only`; latency p50 and p95, CPU time, tokens and cost. |
 | EVL-153 | Per comparison: primary metric, `Dbar`, `[L, U]`, `n`, `delta`, the label, `mde`, the sign test, and the number of queries needed to resolve `delta` at the observed `sd_d` (section 11). |
 | EVL-154 | Warnings, each with a code of the form `EVL_*`: `EVL_UNDERPOWERED`, `EVL_CIRCULAR`, `EVL_LEXICAL_BIAS`, `EVL_JUDGE_UNVALIDATED`, `EVL_UNREVIEWED_SHARE_HIGH` (more than `evaluation.golden.unreviewed_warn_share`, 0.5 `[CAL]`, of the queries unreviewed), `EVL_UNANSWERABLE_SHARE_LOW`, and `EVL_GOLDEN_STALE` (the notice of 5.4, shown in the report as well). |
-| EVL-155 | A run is stored as JSON (authoritative) with a Markdown summary at `<corpus dir>/evals/<run_id>.json` and `.md`. A bake-off report is stored by spec 09 under `<data home>/models/bakeoffs/` (MOD-144); its quality block is the content of EVL-126. |
+| EVL-155 | A run is stored as JSON (authoritative) with a Markdown summary at `<corpus dir>/evals/<run_id>.json` and `.md`. The `evals/` directory and both files are created through `private_dir` and `private_file` (SEC-220). A bake-off report is stored by spec 09 under `<data home>/models/bakeoffs/` (MOD-144); its quality block is the content of EVL-126. |
 | EVL-156 | A report is never overwritten; re-running creates a new `run_id`. Reports are kept until the user deletes them, hold golden query text and no log rows, and are not exported by default (EVL-015). `eval_report` can regenerate a summary from the stored per-query values without running any query or model. |
 
 ## 11. Sample-size guidance

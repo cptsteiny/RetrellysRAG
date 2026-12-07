@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-06 (CH-008) |
+| Last changed | 2026-12-06 (CH-015) |
 | Implements decisions | D-003, D-015 (retrieval weight), D-032 (fan-out, rank fusion, joint reranking, linked groups at query time), D-036 level 1, D-040 (explain mode, exact-match result cache), D-023 (answer mode); D-041 (milestones); observes D-010, D-013, D-022, D-039, D-042; D-078 to D-081; D-088; D-095 (c) |
 | Requirement prefix | `QRY` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `04-retrieval-tiers.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 06, 10, 12, 13, 15 (section 16) |
@@ -495,6 +495,6 @@ Keys read from other specs: `tiers.*` (04), `conflicts.top_n` and `conflicts.res
 
 Numbers 1 to 7, 10 and 12 were used; they are not reused.
 
-8. **Stop-word list.** The Snowball licence page says everything given out on the Snowball site is under the 3-clause BSD licence except where explicitly noted, and it does not name the stop-word lists. Before bundling, read the list file itself for a note of its own, and count its words. There is no list for other languages.
+8. **Stop-word list.** The Snowball licence page says everything given out on the Snowball site is under the 3-clause BSD licence except where explicitly noted, and it does not name the stop-word lists. Before bundling, read the list file itself for a note of its own, and count its words. There is no list for other languages. To settle in M1 P4 planning, before the stop-word task: the licence check (SEC-301) and a register entry; a licence outside the allow-list goes to the owner.
 9. **Unmeasured values.** Every shape-rule weight, the relevance bar, the clamp range, the floor, the percentile and cold-start thresholds, the semantic-cache thresholds and the latency targets are starting values with no published figure for this setting (research 05, section 6.3: no end-to-end validation exists). Search-result blocks passing through MCP hosts are not used by this file; synthesis calls the provider directly, where the citations feature is documented.
 11. **Bar for report artifacts.** `global_search` (T5, M6) returns community reports as `artifact` candidates (TIR-240). QRY-064 has no bar for them. Options: (a) keep a report when it is within the top `query.relevance.walk_top` of the step's list; (b) keep a report only when a surviving `global_point` is grounded in it; (c) keep every report the step returns. Decide in the M6 plan.

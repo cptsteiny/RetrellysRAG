@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-06 (CH-010) |
+| Last changed | 2026-12-06 (CH-015) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-108 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -98,7 +98,7 @@ What each class triggers: `added`, a new source and version through steps 2 to 9
 
 | ID | Requirement |
 |---|---|
-| ING-060 | Acquisition reads the file once, computing SHA-256 while writing a temporary copy in the corpus directory (when `store_originals`). On success the copy is renamed to its content-addressed name before the version becomes `current` (DAT-050); identical bytes already stored are not copied again (DAT-051). A failed copy sets `original_state = not_stored`, warns in the run report and continues (DAT-054). |
+| ING-060 | Acquisition reads the file once, computing SHA-256 while writing a temporary copy in the corpus directory (when `store_originals`). On success the copy is renamed to its content-addressed name before the version becomes `current` (DAT-050); identical bytes already stored are not copied again (DAT-051). A failed copy sets `original_state = not_stored`, warns in the run report and continues (DAT-054). The temporary copy and the stored original are created through `private_dir` and `private_file` (SEC-220). |
 | ING-061 | An origin record is written for every acquired version, whether or not the original is stored (DAT-030). Fields by kind: `file` and `folder`, filesystem path, path relative to the root, birth time, and this platform's download metadata (DAT-032, DAT-033); `url`, the fetch fields (ING-072); `git`, the version-control fields (ING-082). A field that cannot be read stays null, is counted in the run report and never fails the document (DAT-031). |
 | ING-063 | The recorded `source_mtime_ns` is the value read before hashing. If size or mtime changed while the file was read, the document is re-queued once, then failed with `ING_FILE_UNSTABLE`. |
 

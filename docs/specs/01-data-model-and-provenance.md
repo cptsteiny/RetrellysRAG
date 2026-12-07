@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-004) |
+| Last changed | 2026-12-06 (CH-015) |
 | Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-030, D-037 (provenance parts); D-075, D-077; D-101, D-109 |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
@@ -578,6 +578,6 @@ synced, the tool says so and does not parse it.
 
 ## Open points
 
-1. **OS download metadata.** The research reports do not cover the three operating-system mechanisms in section 4. The attribute names come from general platform knowledge and are not checked against a primary source.
+1. **OS download metadata.** The research reports do not cover the three operating-system mechanisms in section 4. The attribute names come from general platform knowledge and are not checked against a primary source. To settle in M1 P2: a web-only research check of the three mechanisms before the origin-record task.
 
 (Number 2 was used; it is not reused.)

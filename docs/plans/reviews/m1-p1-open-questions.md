@@ -249,3 +249,13 @@ STO-348 (Q-22). Kickoff rows proposed for removal: Q-5 (closed), Q-18 (after the
 edit), Q-23 (after the spec 16 change), Q-30 (after the carry); target changes: Q-17 (P6 to
 P3), Q-21 (P7 to P5). Phase map 5.1 gains rows for STO-283, STO-104, DAT-077, STO-155 (two
 clauses), CFG-103, STO-195, MST-093, STO-014, STO-348 and extends STO-153 and DAT-074.
+
+## Answers (owner, 2026-12-06)
+
+| Question | Answer | Carried as |
+|---|---|---|
+| D-1 (Q-32) | A: the SDKs are added at M4 | MOD-252 reads "(added at M4)" for the SDKs; map row `MOD 252` marked `parts` and listed in spec 16 section 11.2; phase map open point 2 removed |
+| D-2 (Q-2, Q-29) | A: reword RDM-141 and RDM-102, refresh the RDM-201 snapshot | Spec 16 change of the carry details, items 5, 6 and 9 |
+| STO-348 (Q-22), asked as a change in substance | Added; spec 02 stays `approved` after a `spec-reviewer` pass | Spec 02 section 15 beside STO-345; phase map count 1,018 |
+
+Every other Outcome above is carried as proposed by the coordinator (classes b and c); the CH row of the carry names this file.

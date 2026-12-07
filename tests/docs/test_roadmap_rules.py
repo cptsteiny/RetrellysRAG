@@ -82,10 +82,9 @@ def snapshot_of(text: str) -> dict:
     return out
 
 
-def test_parts_rows_listed_in_open_points__RDM_003():
+def test_parts_rows_listed_in_section_11_2__RDM_003():
     text = _roadmap()
-    open_points = text[text.index("\n## Open points") :]
-    item6 = re.search(r"^6\. (.*?)(?=^7\. )", open_points, re.S | re.M).group(1)
+    item6 = _section(text, "### 11.2", "## 12.")
     single = {(m[1], int(m[2])) for m in re.finditer(r"\b([A-Z]{3})-(\d{3})\b", item6)}
     spans = [
         (m[1], int(m[2]), int(m[4]))

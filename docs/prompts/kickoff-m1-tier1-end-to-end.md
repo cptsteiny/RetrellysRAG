@@ -163,10 +163,9 @@ current (CH-011). Each phase plan lists its check-ins (C1, C2, ...), about two w
 the coordinator commits, updates "Resume here" and tells the owner. It also stops at an
 unplanned check-in when a session has run long.
 
-**Resume here:** P1's close, step 3 (open-question sweep). Steps 1 (checks 1 to 6 pass
-locally on Python 3.13 and 3.12; check 7 carried to I1) and 2 (lessons in `docs/plans/m1-lessons.md`,
-applied, CH-014) are done; the sweep's inventory draft is
-`docs/plans/reviews/m1-p1-open-questions.md`.
+**Resume here:** P1's close, step 4 (status lines). Steps 1 to 3 are done: checks 1 to 6 pass
+locally on Python 3.13 and 3.12, check 7 carried to I1; lessons applied (CH-014); the sweep carried
+(`docs/plans/reviews/m1-p1-open-questions.md`, CH-015). Step 5 rewrites this kickoff for I1.
 
 ## The next step
 

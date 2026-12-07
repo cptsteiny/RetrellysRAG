@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-06 (CH-008) |
+| Last changed | 2026-12-06 (CH-015) |
 | Implements decisions | D-015, D-016 (per-corpus setting), D-024, D-032, D-038 (project file and profiles), D-039 (per-corpus value), D-040 (corpus cards, access rules), D-041; observes D-036; D-066 to D-069; D-095 (a) |
 | Requirement prefix | `COR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 04, 05, 06, 10, 12, 13, 15 (section 17) |
@@ -588,4 +588,4 @@ Interfaces: this file **offers** `resolve_subscriptions`, `trust_of`, `bridge_al
 
 Numbers 1 to 8, 10 and 11 were used; they are not reused.
 
-9. **Unmeasured behaviour.** That `roots/list` arrives on hosts other than Claude Code, the exact form of the `clientInfo` fields on each host, and `CLAUDE_PROJECT_DIR` on hosts that are not Claude Code come from documentation (research 06, sections 1, 2 and 4), not tests. The fallbacks of section 7 cover the failure cases. Linking thresholds are guesses until real corpora have been scanned.
+9. **Unmeasured behaviour.** That `roots/list` arrives on hosts other than Claude Code, the exact form of the `clientInfo` fields on each host, and `CLAUDE_PROJECT_DIR` on hosts that are not Claude Code come from documentation (research 06, sections 1, 2 and 4), not tests. The fallbacks of section 7 cover the failure cases. Linking thresholds are guesses until real corpora have been scanned. The host parts are settled by the start-up tests of M1 P6 on each host the owner makes available; the linking thresholds in M5.

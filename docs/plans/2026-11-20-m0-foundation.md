@@ -1361,7 +1361,7 @@ Every ID the map of spec 16 section 11 places in M0, with the task that implemen
 | SEC-305 | 3 | tools/test_supply_chain.py::test_runtime_never_installs_or_execs_fetched_code__SEC_305 |
 | RDM-001 | 2 | tools/test_spec_check.py::test_spec_check_passes_on_repository__RDM_001 |
 | RDM-002 | 2 | tools/test_spec_check.py::test_every_prefix_partitions_001_to_999__RDM_002 |
-| RDM-003 | 2 | docs/test_roadmap_rules.py::test_parts_rows_listed_in_open_points__RDM_003 |
+| RDM-003 | 2 | docs/test_roadmap_rules.py::test_parts_rows_listed_in_section_11_2__RDM_003 |
 | RDM-004 | 2 | docs/test_roadmap_rules.py::test_roadmap_has_no_dates_or_effort__RDM_004 |
 | RDM-005 | 2 | docs/test_roadmap_rules.py::test_m0_plan_head_repeats_user_can__RDM_005 |
 | RDM-006 | 2 | tools/test_spec_check.py::test_spec_check_reports_each_problem_kind__RDM_006 |
