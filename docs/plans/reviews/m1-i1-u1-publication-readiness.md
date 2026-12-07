@@ -239,3 +239,53 @@ committed) and use only the module's invented name.
   and gives no address; "official e-mail address" is restored. README: "What it is designed
   to do" opens with the planned-capabilities sentence and uses "will"; the notice and table
   are unchanged.
+
+## Re-review of FB-U1b
+
+Commit 19ca424 (CH-020), report `docs/plans/reports/m1-i1-fb-u1b.md`. Counts: 0 must-fix,
+1 should-fix, 3 nits. Probes ran under `tests/_review_u1c/` (deleted before this section was
+committed) and use only the module's invented name; nothing found was printed.
+
+### FB-U1b-R1 (should-fix): a dashed folder name after another segment is not reported
+
+| Field | Content |
+|---|---|
+| Requirement | RDM-226 (1); invariant cases a and c of the FB-U1b dispatch |
+| Where | `tests/docs/test_publishable.py:129`, `:130` (`_DASHED_USERS`, `_DASHED_HOME` lookbehinds) |
+| Scenario | Claude Code names a project folder after the full working directory, so case a's "any preceding segment" also appears in dashed form. `scan_blob` returns `[]` for: `-mnt-c-Users-<n>-proj` (a project under WSL's `/mnt/c/Users/<n>`), `-System-Volumes-Data-Users-<n>-proj` (the firmlink path), `-var-home-<n>-proj` (Silverblue), `--wsl--Ubuntu-home-<n>-proj` (a WSL distro opened from Windows). The lookbehinds reject a letter before `-Users-` and a letter or `-` before `-home-`, which is what keeps `bar-Users-guide` and `--home-dir` out, but it drops these too. The slash forms of the same paths are planted and pass (`wsl`, `firmlink`, `silverblue`). |
+| Evidence | Probe `test_probe[wsl_dashed, firmlink_dashed, silverblue_dashed, wsl_unc_dashed]`: each `assert []` failed. Not must-fix: the owner works on macOS, so the tree and its history hold the plain `-Users-<n>` form, which is covered; the miss matters for a contributor on WSL or Silverblue and for the scanner's reuse. |
+| Suggested fix | Add the known prefixes as explicit alternatives before the lookbehind check (for example `-mnt-[a-z]-Users-`, `-System-Volumes-Data-Users-`, `-var-home-`, `-Ubuntu[^-]*-home-` or any `--wsl[^-]*--[^-]+-home-`), each with a plant; or state the limit in the module docstring. |
+
+### Nits
+
+| ID | Where | Point |
+|---|---|---|
+| FB-U1b-R2 | `tests/docs/test_publishable.py:135` | The session rule needs a separator after the uid, so `/private/tmp/claude-<uid>` at the end of a line or before a space or backtick is not reported (probe `harness_no_trailing`, `harness_end`). The uid is low-sensitivity; `{_SEP}` could become `(?![0-9])` after the digits. The exact-text test's `/tmp/claude-<uid>/` entry also lets the mutant `claude-\d{2,}` survive (uid 0 to 9 only, harmless). |
+| FB-U1b-R3 | `tests/docs/test_publishable.py:117`, `:138` | Forms still outside the invariant, none plausible in this tree: percent-encoded `%2FUsers%2F<n>`, eight backslashes per separator (JSON escaped three times), `~<n>/`, and an address written `<n>%40<domain>`. Record as known limits in the docstring if Task 4 reuses the scanner unchanged. |
+| FB-U1b-R4 | `tests/docs/test_publishable.py:130`, `:144` | Surviving mutants: dropping `re.I` from `_DASHED_HOME` alone (every `-home-` plant is lower case; the upper-case line in the allowed-text test is a placeholder), and making placeholder names case-sensitive (safe direction: stricter). Neither form is real (Claude Code keeps the path's case), so a plant of `-HOME-<n>` is optional. |
+
+### Re-review: checked and found sound
+
+- The module passes on Python 3.13 and 3.12 (129 passed each, about 5 s).
+- Invariant cases a to g: each listed plant was confirmed by reading the rule; extra probes
+  passed for `/USERS/<n>`, `C:\Users\<n> Smith\`, `_` before `-Users-<n>`.
+- Allow entries: containment is exact (a match must lie inside one occurrence); a covered match
+  cannot shadow a following path, because `finditer` resumes at the separator after the name;
+  placeholder names stop at the next separator, so `%USERNAME%;C:\Users\<n>` and
+  `$HOME:/Users/<n>` still report the real path. Entries never apply to emails.
+- Mutants (10, each on a copy of the module with the real-tree and listed-text tests
+  deselected): killed are escaped slash removed from `_SEP`, `_SEP` limited to three
+  backslashes, the email lookbehind removed, the removed-path check dropped, the session rule
+  ignoring entries; surviving are the four in R2 and R4 plus a NUL window of 16 bytes
+  (FB-U1-R4, out of scope by the dispatch) and `\w` for `[^\W_]` in the `-Users-` lookbehind
+  (equivalent in practice).
+- `scan_blob` for history: run over every blob reachable from all refs (`git rev-list
+  --objects --all` piped through `git cat-file --batch`), 1,644 blobs in about 4 s, with no
+  error; it reports the old forms Task 4 is to rewrite (counts only, not printed).
+- The five reworded records: each change replaces a quoted name or directory with `<user>`,
+  `<dir>` or `<uid>` and keeps the meaning (where the name matters, the prose says it is
+  `user`); line counts are unchanged, so cited line numbers still hold. The plan review's
+  `<uid>` is the only change there. `CODE_OF_CONDUCT.md` names both changes to the template.
+- Privacy: the owner's full name, each name part as a word, email, its local part and login,
+  read at run time and never printed: 0 tracked files in each check, and 0 hits in each file
+  of 19ca424; the login is not a placeholder name or prefix.
