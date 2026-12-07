@@ -1,0 +1,173 @@
+# M1 I1 review U1: Publication readiness (Tasks 1 and 2)
+
+Plan: `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md`, Tasks 1 and 2. Commits 37539e0
+(Task 1's removals only), fe1e8aa, e3fc2d8, a415d2c. Requirements: RDM-226, RDM-227
+(`docs/specs/16-roadmap.md`); decision D-111. Reports: `docs/plans/reports/m1-i1-task-01.md`,
+`m1-i1-task-02.md`.
+
+Counts: 0 blocker, 2 major, 7 minor, plus 4 nits at the end.
+
+Probe tests ran under `tests/_review_u1/` (deleted before this file was committed). Each probe
+uses the invented name the module already uses (`pat` + `ricia`), never a real one.
+
+## U1-F1: user paths after another path segment are not reported
+
+| Field | Content |
+|---|---|
+| ID | U1-F1 |
+| Severity | major |
+| Status | confirmed |
+| Requirement | RDM-226 (1); CLAUDE.md rule 10 |
+| Where | `tests/docs/test_publishable.py:95` |
+| Scenario | A tracked file holds `/mnt/c/Users/<name>/proj` (WSL), `/c/Users/<name>/proj` (Git Bash and MSYS, the shell Claude Code uses on Windows), `/System/Volumes/Data/Users/<name>/proj` (macOS firmlink form), `/var/home/<name>/proj` (Fedora Silverblue) or `file://localhost/Users/<name>/x`. Each holds `/Users/<name>/` or `/home/<name>/`, so RDM-226 says the test fails; the scan reports nothing. |
+| Evidence | Probe `test_probe_prefixed_posix_paths`, 5 cases: each `assert [] == [('a.txt', 'user-path')]` failed. Cause: the lookbehind `(?<![\w.\-])` rejects a match whose `/` follows a word character, so any path segment before `/Users` or `/home` hides it. The lookbehind exists to skip one URL (`khoury.northeastern.edu/home/vip/...` in `docs/research/02-conflict-resolution-and-attribution.md`) and the planted `docs/home/x`. |
+| Suggested fix | Match `/Users/` and `/home/` after any character, and skip a match only when it sits inside a URL (a `scheme://host` run with no whitespace before it), or list that one URL host. Add the five forms above to the planted cases. |
+
+## U1-F2: a third party's email address is kept in a project record and allow-listed
+
+| Field | Content |
+|---|---|
+| ID | U1-F2 |
+| Severity | major |
+| Status | confirmed |
+| Requirement | RDM-226 (2); CLAUDE.md rule 10; Task 1 step 4 ("records are corrected as errors") |
+| Where | `docs/plans/reports/public-readiness-audit.md:22`; `tests/docs/test_publishable.py:83` |
+| Scenario | The public repository will publish the personal work address of the cited paper's author, in our own audit report, and the test module rebuilds the same address by string joining. |
+| Evidence | RDM-226 (2) allows "an address on the test's list, where each entry names the third-party file that holds it". The audit report is not a third-party file; it is the project's own record quoting an address found in `fed.txt`, which D-111 removes precisely because it is third-party content. CLAUDE.md rule 10 says no email addresses in committed files. The address serves no purpose now that `fed.txt` is gone: the finding it supported is settled. The test module rebuilds the address from string pieces, which evades the scanner but still publishes it. |
+| Suggested fix | Correct the audit record to "an author's address from the copied paper" (an error correction of a record, as Task 1 step 4 allows), and empty `THIRD_PARTY_EMAILS`, keeping the mechanism and its test. Older commits keep the address unless Task 4's replace-text file lists it too; add it there (read from the record, not written into the plan). |
+
+## U1-F3: dashed path forms beyond `-Users-<name>-` are not scanned
+
+| Field | Content |
+|---|---|
+| ID | U1-F3 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | Task 2 step 1 (dashed forms); RDM-226 (1) |
+| Where | `tests/docs/test_publishable.py:97` |
+| Scenario | (a) A Claude Code project folder for a home directory itself, `~/.claude/projects/-Users-<name>/memory`, has no dash after the name; the pattern requires one. (b) On Linux the same folder is `-home-<name>-proj`; no pattern covers it. |
+| Evidence | Probe `test_probe_other_forms`: both cases returned `[]`. On the question asked: RDM-226's text lists only the three slash forms, and the plan adds the two `-Users-` dashed forms, so (b) is beyond the spec. The owner works on macOS and Windows harnesses have written the `c--Users-` form; a Linux agent or CI step writing a memory or tool-result path into a report would leak the `-home-` form. Task 4's replace-text covers the owner's username in any form for the history, so the gap is only for future commits. The implementer's reason for leaving `-home-` out (`--home-dir-` flags) is met by anchoring. |
+| Suggested fix | Make the trailing dash optional when the name is followed by `/` or the end of a token, and add `-home-<name>` anchored after `/`, whitespace, a quote or the start of a line (not after `-`, so `--home-dir` is not matched). Add RDM-226 wording for the dashed forms only if the owner wants them in the spec; the plan already asks for them. |
+
+## U1-F4: symlinks and UTF-16 text files escape the content scan
+
+| Field | Content |
+|---|---|
+| ID | U1-F4 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | RDM-226 (1), (2) |
+| Where | `tests/docs/test_publishable.py:137`, `:142` |
+| Scenario | (a) A tracked symlink `data -> /Users/<name>/datasets`: git publishes the link text (the path) as the blob, but the scan follows the link; with the target missing, `is_file()` is false and the entry is skipped, and with it present the target's content is scanned instead. (b) A log written by Windows PowerShell 5 redirection is UTF-16LE; it has NUL bytes, so it is treated as binary and its `C:\Users\<name>\` is never scanned. |
+| Evidence | Probes `test_probe_symlink_to_private_path` and `test_probe_utf16_file` returned `[]`. No tracked file is a symlink or holds a NUL today (checked with `git ls-files -s` and a NUL scan of all 540 tracked files), so this is a future gap only. |
+| Suggested fix | Read the blob git would publish (`git cat-file --batch` over `git ls-files -s`, or `os.readlink` for mode 120000), and decode a file that starts with a UTF-16 BOM before calling it binary. |
+
+## U1-F5: a removed file comes back unnoticed under another path
+
+| Field | Content |
+|---|---|
+| ID | U1-F5 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | RDM-226 (4); D-111 |
+| Where | `tests/docs/test_publishable.py:134` |
+| Scenario | Someone restores the monograph from the archive to `docs/research/fed.txt` or `docs/research/benchmarks/samples/fed.txt` to re-run a benchmark (the benchmarks README tells the reader where the archive is). The copyrighted text is published again. |
+| Evidence | Probe `test_probe_removed_file_moved` returned `[]`. The check compares exact paths only. D-111 removes the files for their content (copyright, third-party code), not their location. |
+| Suggested fix | Also report a tracked file whose SHA-256 equals one of the three archived copies' hashes (recorded in `docs/plans/reports/m1-i1-task-01.md`; they hold nothing private), and optionally any tracked file with one of the three basenames. |
+
+## U1-F6: surviving scanner mutants: the allow rules' exactness is untested
+
+| Field | Content |
+|---|---|
+| ID | U1-F6 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | RDM-226; `.claude/rules/testing.md` ("every guard or branch ... has a test that fails when that guard alone is removed") |
+| Where | `tests/docs/test_publishable.py:104` to `:123`, `:96` |
+| Scenario | Each mutant below weakens the guard in a way that hides real data, and the whole module (38 tests) still passes. |
+| Evidence | Mutants run one at a time on a copy of the module (full module, exit 0 each): A, `_is_placeholder` by `startswith(tuple(PLACEHOLDER_NAMES))`, which would hide a real account whose name merely starts with a placeholder (`xavier`, `mel`, `username2` under `/Users/`); B, allowed domains by `endswith`, which would allow any address at `notexample.com`; K, every `@github.com` address allowed instead of the one sender; D, `re.I` dropped from the Windows pattern, which misses `c:\users\<name>\`. The implementation itself is exact (a probe confirmed that `/Users/` followed by `xavier`, `mel`, `username2`, `runner1` or `users` is reported), so the focus question "is `x` broad enough to hide `xavier`" is answered no; but nothing pins it. One more mutant, dropping the `--` alternative of the dashed pattern, also survives; it is equivalent (the single-dash alternative already matches `c--Users-`), so the alternative is dead code rather than a test gap. |
+| Suggested fix | Add planted cases that must be reported: `/Users/` followed by `xavier` and by `username2`, an address at `notexample.com`, a personal address at `github.com`, and `c:\users\<name>\`, each joined at run time like the module's other plants. |
+
+## U1-F7: the placeholder allow-list is wider than the tree needs, and re-admits the cleaned harness path
+
+| Field | Content |
+|---|---|
+| ID | U1-F7 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | RDM-226 (1) ("the placeholder names the test lists"); Task 2 step 1 (each entry with a comment saying why) |
+| Where | `tests/docs/test_publishable.py:44` to `:63` |
+| Scenario | A research agent on the Windows harness pastes `C:\Users\<user>\AppData\Local\Temp\claude\<id>\<session>\scratchpad\...` or `c--Users-<user>-AIAgents-RetrellysRAG` into a report again. Task 1 removed exactly these strings from six files; the scan now passes them, because `user` is a placeholder (the module's own `test_publishable_scan_allows_placeholders_and_safe_addresses` plants `c--Users-<user>-AIAgents` and requires it to pass). |
+| Evidence | The comment for `user` says "the redacted form used in the research notes"; after Task 1 no tracked file uses it (`git grep` for `/Users/<user>`, `\Users\<user>`, `-Users-<user>-` finds nothing). `me`, `you`, `name`, `username`, `example` and `runneradmin`, and the prefixes `{`, `$`, `*`, `[`, `~`, match no tracked file other than this module's planted text. Only `someone` (tests/api fixtures), `x` and the leading `.` (Task 1's report and the audit) are used. The harness account `user` is generic, so this is not a privacy breach, but it lets back the session-path class Task 1 treated as a finding. |
+| Suggested fix | Keep only entries a tracked file needs (`someone`, `x`, `runner`, and the template prefixes `<` and `.`, plus `%` and `$` if kept for the planted test), fix the stale comment, and drop `user`. |
+
+## U1-F8: the Code of Conduct's reporting route does not reach the maintainer
+
+| Field | Content |
+|---|---|
+| ID | U1-F8 |
+| Severity | minor |
+| Status | confirmed (GitHub's documentation); the repository being account-owned is inferred from the `SECURITY.md` link and the noreply form in the audit |
+| Requirement | RDM-227; Task 2 step 3 ("reports through GitHub's reporting tools"); U1 focus "community text accurate" |
+| Where | `CODE_OF_CONDUCT.md:61` to `:66` |
+| Scenario | A participant reports harassment in an issue with "Report content" or "Report abuse", as the file says, expecting the community leaders to act. The report goes to GitHub's staff, who enforce GitHub's terms, not this code; the owner never sees it. |
+| Evidence | The file says reports go "to the community leaders responsible for enforcement through GitHub's reporting tools". GitHub's page on reported content says: "You can enable or disable reported content for public repositories owned by an organization." The public repository is created under a personal account (Task 4 step 9; the advisory link in `SECURITY.md`), so reports to maintainers cannot be turned on, and "Report abuse" always goes to GitHub. |
+| Suggested fix | Owner choice: say plainly that GitHub's tools reach GitHub's staff and give a route to the maintainer (a project-only address that is not personal, or a pinned discussion that asks to be contacted for a private channel); or move the repository under an organisation and enable reported content. The plan's "not a personal address" constraint is kept either way. |
+
+## U1-F9: the README describes unbuilt features in the present tense
+
+| Field | Content |
+|---|---|
+| ID | U1-F9 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | D-111 (a README that opens with a work-in-progress notice); Task 2 step 4; U1 focus "accurate about the project's state" |
+| Where | `README.md:16` to `:37` |
+| Scenario | A reader arriving from a search result or a link to the "What it does" anchor reads "Six retrieval tiers", "Built-in ingestion for common document formats", "Model evaluation ... adopt new ones without waiting for a release" and "It runs locally as a Python MCP server" as present capabilities. The roadmap table, two screens later, says nothing searches yet and M1 to M7 are not done. |
+| Evidence | Spec 16 section 3: M0 is complete and "Nothing searches yet"; no tier, ingestion or evaluation requirement beyond M0 has a passing test. The notice is accurate; the section under it contradicts it. |
+| Suggested fix | Head the section "What it is designed to do" or open it with one sentence saying these are the planned capabilities and the roadmap shows which exist. |
+
+## Nits
+
+| ID | Where | Point |
+|---|---|---|
+| U1-N1 | `CODE_OF_CONDUCT.md:55` | A word diff against upstream Contributor Covenant 2.1 (`EthicalSource/contributor_covenant`, `content/version/2/1/code_of_conduct.md`, release branch) shows one change besides the planned enforcement contact and the attribution: "official e-mail address" became "official email address". Restore the upstream spelling, or name the change in the attribution with the other one. |
+| U1-N2 | `docs/research/benchmarks/run_all.sh:2`, `llama_*.json` (6 lines) | Harness session paths (`~/AppData/Local/Temp/claude/<id>/<session>/scratchpad`) remain; Task 1 replaced the same path with `<scratchpad>` in five other files. No user name, so not RDM-226; inconsistent with Task 1's own treatment. |
+| U1-N3 | Commit 37539e0 | Task 1's `git rm` of four files is in the commit titled Task 3. The history rewrite drops three of the files from every commit, so after Task 4 only `bench_us1m.log`'s removal remains there; CH-017 names it. No action beyond knowing it. |
+| U1-N4 | `tests/docs/test_publishable.py:245` | The `SECURITY.md` check accepts any account in `github.com/<account>/RetrellysRAG/security/advisories/new`, so a mistyped account passes. Comparing with the `public` remote's owner after Task 4 would pin it; the current link is correct for the account named in the owner points. |
+
+## Checked and found sound
+
+- Privacy scan of all 540 tracked files (text and binary, case-insensitive) for the owner's
+  full name, each name part as a word, the email address and its local part, and the login
+  name, each read at run time from `git config` and `id -un` and never printed: 0 hits in
+  every check. Global and repository git identity agree. No tracked secrets, `.env` or
+  `settings.local.json`; ignored files are caches and the venv only, and are not published.
+- No tracked file over 1 MB (largest 393 KB); no tracked binaries or symlinks.
+- The three D-111 files and `bench_us1m.log` are gone from the tree; the benchmarks README
+  gives each source correctly and says the copies are kept outside; no script or log in the
+  directory reads them. Task 1's path replacements in `03-models.md` and five logs remove
+  the harness account path and keep the measurements.
+- The four tests named in the plan exist; 38 pass on Python 3.13 and 3.12 (exit 0 each).
+  Planted kinds: each path form in the plan, the 2 MB file, the 1,000,000-byte boundary,
+  each removed path, the listed large file, the third-party address tied to its file, and
+  findings that carry no matched text.
+- Regexes are linear: nine adversarial 1 MB inputs (name runs with no `@`, `a@` repeated,
+  long dotted and dashed domains, long runs of `-Users-`, `/Users/` and `C:\Users\`) each
+  scan in well under 5 s; the email lookbehind does its job.
+- RDM-227: `_expected_milestones` reads spec 16 sections 3 to 10, the status rule matches
+  the spec's three-way rule, and the 15 planted README and community faults each fail with
+  the expected problem; the notice check sits behind `README_NOTICE_REQUIRED`. Line endings
+  are safe on Windows (`splitlines`, `\s*$` before `\r`; `.gitattributes` forces LF).
+- README roadmap: IDs, names and order match spec 16's headings; statuses (M0 complete, M1
+  in progress, the rest planned) match the status lines; each summary is a fair shortening
+  of the "A user can" sentence; the M1 phase sentence matches the kickoff. The install
+  section matches D-047.
+- `SECURITY.md`: the advisory link has the form GitHub uses
+  (`/<owner>/<repo>/security/advisories/new`); Task 5 turns on private vulnerability
+  reporting, which personal-account public repositories support. `CONTRIBUTING.md` covers
+  every point of Task 2 step 3, and Apache-2.0 section 5 is the inbound-equals-outbound
+  clause it cites.
+- `CODE_OF_CONDUCT.md` is otherwise word for word Contributor Covenant 2.1, with its
+  attribution and the CC BY 4.0 licence named.
+- CH-017 and CH-018 rows and the kickoff edit are in place, not appended history.
