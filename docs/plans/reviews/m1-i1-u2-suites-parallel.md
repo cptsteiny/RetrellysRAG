@@ -220,3 +220,106 @@ The coordinator reproduced U2-F1 (`uv run pytest --suite docs` exits 4 at the ro
 | U2-F9 | Fix now (FB-U2) | The harness test moves to `interfaces` (RDM-222) |
 | U2-F10 | Fix now (FB-U2) | `-n logical` and `PYTEST_XDIST_AUTO_NUM_WORKERS=0` honoured |
 | U2-F11 | Fix now (FB-U2) | Marked `serial` |
+
+## Re-review of FB-U2
+
+Commit 7bfffe6 (CH-026), against the findings above, the fix report
+`docs/plans/reports/m1-i1-fb-u2.md` and the plan's choices 2, 3 and 7. Probes ran under
+`tests/_review_u2b/` (deleted). Mutants ran in a scratch worktree at HEAD (`git worktree add
+--detach`, removed afterwards) with the project's Python and `PYTHONPATH` pointing at the
+worktree's `src`, one change at a time, each restored before the next.
+
+### Findings
+
+| Finding | Verdict | Evidence |
+|---|---|---|
+| U2-F1 | fixed | Real tree: `uv run pytest --suite docs --collect-only -q` exit 0, 482 collected; `--suite config --suite docs` 713; from `tests/` as working directory (which holds a `docs/` directory too) 482. The planted project now has `docs/`, and the test passes `--suite docs` with a space. |
+| U2-F2 | fixed (see U2B-F1 for what the rule now hides) | Mutant "`OK` assignment removed": `test_a_pass_with_nothing_selected_passes__RDM_223` fails (`assert 5 == 0`). |
+| U2-F3 | fixed | Mutant "thread renamed in `lease.py`" alone: the planted test passes (the target check catches it). Mutant "thread renamed and target check removed": it fails, `test_real_lease_unmarked` passes inside. |
+| U2-F4 | fixed | Mutant "`BaseProcess.start` patch removed": fails; `test_mp_unmarked[spawn]`, `[forkserver]` and `test_pool_unmarked` pass inside. `_winapi.CreateProcess` is not exercised on macOS (C2 CI). |
+| U2-F5 | fixed | Mutant "recorder not registered" fails. A closer mutant, the old module-level `pytest_runtest_logreport` and `pytest_collectreport` hooks restored in place of the plugin object, fails at the new conftest-skip part for `-n 0` (`assert 0 == 1`), so the test pins the fix itself. |
+| U2-F6 | fixed, pending C2 | Mutant `logical=False` fails (`assert 1 == 2`). The runner's counts still come from the C2 log. |
+| U2-F7 | fixed | Mutant "`fs_type` returns None" fails with the new message. |
+| U2-F8 | fixed (see U2B-F3) | Mutant "table filter removed" fails (`MST-005`, `MST-006` extra). Real tree: 89 files, as before. |
+| U2-F9 | fixed (see U2B-F4) | `--suite interfaces -n 0 --collect-only` lists `tests/support/test_harness_platforms.py::...RDM_102`. The M0 map row edit is allowed: the M0 plan's status line says its requirement map "was kept current", and CH-026 lists it. |
+| U2-F10 | fixed | Read and covered by the worker-count test; the implementer's mutants 8 and 9 match the code. |
+| U2-F11 | fixed | `uv run pytest --suite config --serial --collect-only` collects `test_warm_resolution_one_stat__CFG_353` only. No test pins the marker, as for every other `serial` choice. |
+
+### New findings
+
+#### U2B-F1 (should-fix): `-n 0` with a named test that the selection removes exits 0 with nothing run
+
+| Field | Content |
+|---|---|
+| Severity | minor |
+| Status | confirmed |
+| Requirement | RDM-223; D-112 (7) (a check that passes with nothing run does not count); plan choice 2 (`-n 0` is the debugging route) |
+| Where | `tests/conftest.py:174-177`, `tests/conftest.py:233-238` |
+| Scenario | The rule turns exit 5 into 0 whenever the suite or serial selection removed every collected test, also when the person named the test. Real tree: `uv run pytest -n 0 tests/config/test_resolver.py::test_warm_resolution_one_stat__CFG_353` (now `serial`) prints `1 deselected` and exits 0; the test never ran. `uv run pytest -n 0 --suite docs tests/config/test_resolver.py` exits 0 with `27 deselected`. The same commands without `-n 0` exit 5, so the two routes disagree, and the in-process one reads as a pass to a script or agent that checks only the exit status. Before FB-U2 both exited 5. |
+| Evidence | The real-tree runs above. Planted probe: `-n 0 tests/cli/test_s.py::test_serial` gives 0, `-n 2` gives 5, `-n 0 --suite docs tests/config/test_c.py` gives 0, each with nothing passed. Collection errors are not masked: a syntax error or an unlisted directory with `--serial` or `--suite docs -n 0` exits 2 (1 with `--continue-on-collection-errors`), and a harness skip still exits 1. |
+| Suggested fix | Apply the 5-to-0 rule only when the arguments came from `testpaths` (`config.args_source == pytest.Config.ArgsSource.TESTPATHS`), so a whole-tree pass for a suite passes and a named path or node ID that runs nothing still exits 5; add that case to `test_a_pass_with_nothing_selected_passes__RDM_223`. |
+
+#### U2B-F2 (nit): the heartbeat check turns a second `start()` into `AttributeError`
+
+| Field | Content |
+|---|---|
+| Severity | minor |
+| Status | confirmed |
+| Requirement | RDM-222 (process guard) |
+| Where | `tests/conftest.py:311` |
+| Scenario | `Thread.run` deletes `_target` when it ends. An unmarked storage test that starts a finished thread again and expects `RuntimeError` ("threads can only be started once") gets `AttributeError` from `guarded_start`. No such test exists today. |
+| Evidence | Planted unmarked `tests/storage` test with `pytest.raises(RuntimeError)` around a second `start()`: failed with `AttributeError` at `guarded_start`. |
+| Suggested fix | Read `getattr(thread, "_target", None)` once the thread has started (`thread._started.is_set()`), or keep the direct read and pass a started thread straight to the real `start`. |
+
+#### U2B-F3 (nit): the trace check ignores an annotated suite table
+
+| Field | Content |
+|---|---|
+| Severity | minor |
+| Status | confirmed |
+| Requirement | RDM-100, RDM-222 |
+| Where | `tools/trace_check.py:162-166` |
+| Scenario | `suite_directories` reads only `ast.Assign`. If the table is written `SUITE_TABLE: dict[str, str] = {...}`, it returns None and `pytest_files` keeps files in unlisted directories, without a message. pytest fails those files at collection, so the effect is small. |
+| Evidence | Probe: a conftest with an annotated table and `newdir/test_u.py` naming `MST-005`; `named_ids` returned `{'MST-005'}`. |
+| Suggested fix | Accept `ast.AnnAssign` as well, or fail when `tests/conftest.py` exists without a readable `SUITE_TABLE`. |
+
+#### U2B-F4 (nit): the I1 plan's file table still describes the old layout
+
+| Field | Content |
+|---|---|
+| Severity | minor |
+| Status | confirmed |
+| Requirement | Living documents say what is true now (`docs/README.md`, conventions) |
+| Where | `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md:150-152` |
+| Scenario | The plan-wide file table says `tests/conftest.py` holds `--suite` and `--serial`, names `tests/test_harness_platforms.py`, and has no row for `tests/suite_options.py`. Choices 2 and 7 were edited and say the new truth. The report counts the table as Task 7's task text; it is the plan's file map, which a reader of a plan still in progress uses. |
+| Evidence | The lines cited. |
+| Suggested fix | Edit the three cells in place under CH-026 or a new CH row; leave Task 7's own **Files** line as it is. |
+
+### The three points left for a decision
+
+| Point | View |
+|---|---|
+| The parallel pass exits 5 when its selection is empty | Acceptable. On the real tree only `tests/test_completion.py` holds nothing but `serial` tests, and `-m` removes it anyway; every suite has tests for the parallel pass. With U2B-F1's fix, a named path that runs nothing exits 5 in both modes, which removes the disagreement for the case that matters. If the coordinator wants the parallel pass to match, workers can put a flag in `config.workeroutput` that the controller reads in `pytest_testnodedown`. |
+| `-n logical` is not capped | Acceptable. RDM-223's cap governs `uv run pytest`; `-n logical` is an explicit request like `-n 12`, and nothing in CI or the documents uses it. |
+| `Thread._target` is a private name | Acceptable on Python 3.12 and 3.13, the only targets. A rename fails loudly (`AttributeError` in every unmarked storage test that starts a thread), not silently. U2B-F2 is the one side effect. |
+
+### Regression checks found sound
+
+- `pythonpath = ["."]` and `-p tests.suite_options`: no `tests`, `docs`, `tools` or `plugin`
+  package in the environment's `site-packages`; `docs/`, `tools/` and `plugin/` at the root have
+  no `__init__.py`, so they are namespace portions and cannot shadow a regular package;
+  `retrellysrag` still imports from `src` through the editable install. The rootdir was already
+  first on `sys.path` once the rootdir-based conftest loaded.
+- Commands: `uv run pytest tests/config/test_resolver.py::test_config_problem_never_fails_a_call__CFG_350`
+  exit 0, 1 passed; `--suite config tests/config -n 0` exit 0, 231 passed; `-m probe -s -q -n 0`
+  exit 0, 4 passed.
+- The guard's patches (`Thread.start`, `BaseProcess.start`, `_Runner.run`) go through the
+  test's `monkeypatch`, which the guard fixture requests, so they are undone after the guard's
+  own teardown; other threads pass through to the real `start`; the full parallel run passes on
+  workers.
+- The skip guard still wins over the empty-selection rule; collection errors still fail.
+- Full runs at HEAD, Python 3.13: `uv run pytest` exit 0, 1,944 passed (109 s);
+  `uv run pytest --serial` exit 0, 11 passed.
+
+Counts: U2-F1 to U2-F11 fixed (U2-F6 pending the C2 log); new: 0 must-fix, 1 should-fix
+(U2B-F1), 3 nits (U2B-F2 to U2B-F4).
