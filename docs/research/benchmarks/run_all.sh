@@ -1,5 +1,5 @@
 #!/bin/bash
-S="~/AppData/Local/Temp/claude/<id>/b10670c3-58fc-4e7c-ba09-f125f51742b9/scratchpad"
+S="<scratchpad>"
 PY="$S/venv_dir/v314/Scripts/python.exe"
 export HF_HOME="$S/hf_home"
 export HF_HUB_DISABLE_TELEMETRY=1

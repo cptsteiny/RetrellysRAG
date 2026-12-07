@@ -52,18 +52,27 @@ decisions when appropriate.
 
 This Code of Conduct applies within all community spaces, and also applies when
 an individual is officially representing the community in public spaces.
-Examples of representing our community include using an official email address,
+Examples of representing our community include using an official e-mail address,
 posting via an official social media account, or acting as an appointed
 representative at an online or offline event.
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement through GitHub's
-reporting tools: use "Report content" on the comment, issue or pull request
-concerned, or GitHub's "Report abuse" form for a user or the repository (see
-[GitHub's documentation on reporting abuse or spam][reporting]). All complaints
-will be reviewed and investigated promptly and fairly.
+The community leaders responsible for enforcement are the maintainers of this
+repository.
+
+GitHub's "Report content" and "Report abuse" tools (see [GitHub's documentation
+on reporting abuse or spam][reporting]) reach GitHub Support, which applies
+GitHub's own terms. They do not reach the maintainers of this project, because
+the repository belongs to a personal account, not an organization. Use them for
+anything that breaks GitHub's terms, and expect GitHub, not this project, to act
+on the report.
+
+To bring behavior that breaks this Code of Conduct to the maintainers, open an
+issue that says only that you have a conduct concern and asks for a private
+channel. Do not put the details in the issue. A maintainer will answer in the
+issue with a way to send them. All complaints will be reviewed and investigated
+promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.
@@ -121,8 +130,8 @@ version 2.1, available at
 [https://www.contributor-covenant.org/version/2/1/code_of_conduct.html][v2.1].
 The Contributor Covenant is licensed under
 [Creative Commons Attribution 4.0 International (CC BY 4.0)][cc-by-4]. The
-enforcement section above replaces the template's contact address with GitHub's
-reporting tools.
+enforcement section above replaces the template's contact address with an issue
+that asks the maintainers for a private channel.
 
 Community Impact Guidelines were inspired by
 [Mozilla's code of conduct enforcement ladder][Mozilla CoC].

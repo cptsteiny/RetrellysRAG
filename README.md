@@ -5,33 +5,35 @@ is not yet usable, and its interfaces and data formats may change. The [roadmap]
 below shows what is built and what comes next; [WORKFLOW.md](WORKFLOW.md) explains how the
 work proceeds.
 
-A retrieval plugin for AI agents that scales its own complexity to the job.
+A retrieval plugin for AI agents that is designed to scale its own complexity to the job.
 
 A small project gets fast keyword-plus-embedding search and may never need more. A
 large, highly interconnected body of documents with hard questions can climb, tier
-by tier, to knowledge-graph retrieval. RetrellysRAG measures the corpus and the
-queries made against it, and moves up only when the evidence says a higher tier
-would help and, for costly tiers, only when you agree.
+by tier, to knowledge-graph retrieval. RetrellysRAG is designed to measure the
+corpus and the queries made against it, and to move up only when the evidence says a
+higher tier would help and, for costly tiers, only when you agree.
 
-## What it does
+## What it is designed to do
+
+These are the planned capabilities. The roadmap below shows which are built.
 
 - **Six retrieval tiers**, from no index at all up to an LLM-built knowledge
-  graph. New corpora start at Tier 1. Lazy variants defer expensive work until
-  queries show it is needed.
-- **Subscribable corpora.** Keep many separate corpora on one machine. Each agent
-  queries only the ones it subscribes to, with a retrieval weight and a trust
-  level for each.
-- **Full attribution.** Every result traces to its source: file, version hash,
+  graph. New corpora will start at Tier 1. Lazy variants will defer expensive work
+  until queries show it is needed.
+- **Subscribable corpora.** Many separate corpora on one machine. Each agent will
+  query only the ones it subscribes to, with a retrieval weight and a trust level
+  for each.
+- **Full attribution.** Every result will trace to its source: file, version hash,
   page, lines, heading path, and where the format allows, the region on the page.
-- **Conflict handling.** Disagreements between sources are detected, typed, and
+- **Conflict handling.** Disagreements between sources will be detected, typed, and
   resolved by explainable policy, with the losing claims kept visible.
 - **Built-in ingestion** for common document formats and source code, with
   tables, figures and scanned pages as optional toggles.
 - **Model evaluation.** Compare candidate models for every role on your own
   hardware and documents, and adopt new ones without waiting for a release.
 
-It runs locally as a Python MCP server, wrapped by a Claude Code plugin, with a
-`retrellys` command-line tool.
+It is designed to run locally as a Python MCP server, wrapped by a Claude Code
+plugin, with a `retrellys` command-line tool.
 
 ## Roadmap
 

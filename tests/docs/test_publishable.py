@@ -11,6 +11,8 @@ print what it found. This file never writes a real name or address: the planted 
 generic and are joined at run time so the scan of this file stays clean.
 """
 
+import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -39,26 +41,57 @@ REMOVED_PATHS = frozenset(
     }
 )
 
+# SHA-256 of the three files D-111 removes, from `docs/plans/reports/m1-i1-task-01.md`. A
+# tracked file with one of these contents is reported wherever it lives.
+REMOVED_HASHES = frozenset(
+    {
+        "22f605c509f93d8ad93ab420e9302421301b8dc1fa0dc2dab74f64df41539314",  # fed.txt
+        "62d755d33afe74ffa632086d0bdd43083227a70f7124e063d1b829d0f9e3fc1f",  # docdoc.py
+        "b0481e0ccd905201250ced5185ac9ddcbc07fa7b4fb2254e443e90877f6bf82f",  # b_base.py
+    }
+)
+
+_VIP = "/home" + "/vip/"
+_HARNESS_WIN = "\\Users\\" + "user"
+_HARNESS_POSIX = "/Users/" + "user"
+_HARNESS_DASH = "-Users-" + "user"
+
+# Text that a file may hold although it looks like a user path: file -> strings. Each entry
+# is tied to the one file that holds it, and only the listed string is ignored.
+ALLOWED_PATH_TEXT: dict[str, tuple[str, ...]] = {
+    # The address of a cited survey, on a university web server, in a research note.
+    "docs/research/02-conflict-resolution-and-attribution.md": (
+        "khoury.northeastern.edu/home" + "/vip/",
+    ),
+    # Records that quote the same address, the harness form of a user path and the patterns
+    # this test looks for, as the findings they report. They name no account.
+    "docs/plans/reports/m1-i1-task-01.md": (_VIP, _HARNESS_WIN, _HARNESS_DASH),
+    "docs/plans/reports/m1-i1-task-02.md": (_VIP,),
+    # A review that quotes the macOS session folder as the finding it reports.
+    "docs/plans/reviews/m1-i1-plan-review.md": ("/private/tmp/claude-" + "501/",),
+    "docs/plans/reviews/m1-i1-u1-publication-readiness.md": (
+        _VIP,
+        _HARNESS_WIN,
+        _HARNESS_POSIX,
+        _HARNESS_DASH,
+    ),
+}
+
 # Names that stand for "some user" in a path. A path such as `/Users/someone/x` names no real
-# account. Each entry says where the form comes from.
+# account. A name is matched whole, so `someone2` or `xavier` is reported. Each entry says where
+# the form comes from.
 PLACEHOLDER_NAMES = frozenset(
     {
-        "someone",  # fixture paths in tests/api: an invented user
-        "user",  # the redacted form used in the research notes
-        "username",  # generic spelling
-        "name",  # the literal `<name>` written without brackets
-        "you",  # "/home/<you>/" in instructions
-        "me",  # first-person form in instructions
+        "someone",  # fixture paths in tests/api and two M0 reviews: an invented user
         "x",  # a one-letter stand-in, as in "`/Users/x/`" in the pattern lists of reports
-        "example",  # documentation examples
         "runner",  # the user of GitHub's hosted Linux and macOS runners
         "runneradmin",  # the user of GitHub's hosted Windows runners
     }
 )
 
-# A name that begins with one of these is a template or a variable (`<name>`, `{user}`,
-# `$USER`, `%USERNAME%`, `*`, `~`) or an ellipsis (`/Users/...`), not an account.
-PLACEHOLDER_PREFIXES = "<{$%*[~."
+# A name that begins with one of these is a template or a variable (`<name>`, `$USER`,
+# `%USERNAME%`) or an ellipsis (`/Users/...`), not an account.
+PLACEHOLDER_PREFIXES = "<$%."
 
 # Email domains that identify no person (RDM-226 (2)).
 ALLOWED_EMAIL_DOMAINS = frozenset(
@@ -79,12 +112,9 @@ NOT_ADDRESS_DOMAIN_PREFIXES = ("pytest.mark.",)
 ALLOWED_EMAIL_ADDRESSES = frozenset({"noreply@github.com"})
 
 # Named third-party addresses, each tied to the one file that holds it: path -> addresses.
-# Each entry needs a comment saying whose address it is and why the file keeps it.
-THIRD_PARTY_EMAILS: dict[str, frozenset[str]] = {
-    # An author of a cited paper, quoted in the audit as the evidence for removing `fed.txt`.
-    # Joined here so that this file does not hold the address itself.
-    "docs/plans/reports/public-readiness-audit.md": frozenset({"milads" + "@" + "microsoft.com"}),
-}
+# Empty on purpose: CLAUDE.md rule 10 keeps every person's address out of the tree. An entry
+# needs a comment saying whose address it is and why the file keeps it.
+THIRD_PARTY_EMAILS: dict[str, frozenset[str]] = {}
 
 # Tracked files over MAX_FILE_BYTES that stay: path -> why. Empty on purpose.
 LARGE_FILES: dict[str, str] = {}
@@ -92,9 +122,20 @@ LARGE_FILES: dict[str, str] = {}
 # --- the scanner --------------------------------------------------------------------------------
 
 _TEMPLATE_NAME = r"[^\s/\\\"'`]+"
-_POSIX_PATH = re.compile(rf"(?<![\w.\-])/(?:Users|home)/({_TEMPLATE_NAME})")
+# `/Users/<name>` and `/home/<name>` after anything: `/mnt/c/Users/`, `/c/Users/`,
+# `/System/Volumes/Data/Users/`, `/var/home/`, `file://localhost/Users/` (U1-F1).
+_POSIX_PATH = re.compile(rf"/(?:Users|home)/({_TEMPLATE_NAME})")
 _WINDOWS_PATH = re.compile(rf"[A-Za-z]:\\{{1,2}}Users\\{{1,2}}({_TEMPLATE_NAME})", re.I)
-_DASHED_PATH = re.compile(r"(?:(?<![A-Za-z0-9])-|--)Users-([A-Za-z0-9_.<>{}$%]+)-")
+# A Claude Code project folder name: `-Users-<name>` (a macOS home or `c--Users-<name>`) and
+# `-home-<name>` (Linux). The name ends at a dash, a separator, white space, a quote or the
+# end. A dash or a letter before `-home-` rules out `--home-dir` and `my-home-page`; the
+# same before `-Users-` rules out `bar-Users-guide`, and `c--Users-` still matches.
+_DASH_NAME = r"([A-Za-z0-9_.<>$%]+)(?=[-/\\\s\"'`)\]}>,;:]|$)"
+_DASHED_PATH = re.compile(rf"(?<![A-Za-z0-9])-Users-{_DASH_NAME}", re.M)
+_DASHED_HOME = re.compile(rf"(?<![A-Za-z0-9\-])-home-{_DASH_NAME}", re.M)
+# A Claude Code session folder: `/tmp/claude-<uid>/` (macOS and Linux) and
+# `Temp/claude/<hex id>/` (Windows). It holds the account's numeric id or a session id (U1-N2).
+_HARNESS_PATH = re.compile(r"/tmp/claude-\d+/|Temp[/\\]claude[/\\][0-9a-f]{8,}")
 # The lookbehind keeps the scan linear on a long run of name characters with no "@".
 _EMAIL = re.compile(
     r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}"
@@ -123,28 +164,47 @@ def _email_allowed(address: str, rel: str) -> bool:
     )
 
 
+def _decode(data: bytes) -> str | None:
+    """The text of a file, or None for a binary. A UTF-16 file with a BOM is text (U1-F4)."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    if b"\0" in data[:8192]:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
 def scan_tracked_files(root: Path) -> list[tuple[str, str]]:
     """Return `(path, kind)` for each problem in the files git tracks under `root`.
 
     Kinds: `removed-file`, `oversize`, `user-path`, `email`. The matched text is never
-    returned.
+    returned. A tracked symlink is scanned by its target text, which git stores, and is not
+    followed.
     """
     findings: set[tuple[str, str]] = set()
     for rel in _tracked_files(root):
         if rel in REMOVED_PATHS:
             findings.add((rel, "removed-file"))
         path = root / rel
-        if not path.is_file():
+        if path.is_symlink():
+            data = os.fsencode(os.readlink(path))
+        elif path.is_file():
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() in REMOVED_HASHES:
+                findings.add((rel, "removed-file"))
+        else:
             continue
-        data = path.read_bytes()
         if len(data) > MAX_FILE_BYTES and rel not in LARGE_FILES:
             findings.add((rel, "oversize"))
-        if b"\0" in data[:8192]:
+        text = _decode(data)
+        if text is None:
             continue  # binary: size is checked, text patterns are not
-        text = data.decode("utf-8", errors="replace")
-        for pattern in (_POSIX_PATH, _WINDOWS_PATH, _DASHED_PATH):
+        for allowed in ALLOWED_PATH_TEXT.get(rel, ()):
+            text = text.replace(allowed, "")
+        for pattern in (_POSIX_PATH, _WINDOWS_PATH, _DASHED_PATH, _DASHED_HOME):
             if any(not _is_placeholder(m.group(1)) for m in pattern.finditer(text)):
                 findings.add((rel, "user-path"))
+        if _HARNESS_PATH.search(text):
+            findings.add((rel, "user-path"))
         if any(not _email_allowed(m.group(0), rel) for m in _EMAIL.finditer(text)):
             findings.add((rel, "email"))
     return sorted(findings)
@@ -186,6 +246,32 @@ _PLANTED = {
     "dashed_single.txt": ("dir -Users-" + _WHO + "-proj", "user-path"),
     "dashed_double.txt": ("c--Users-" + _WHO + "-proj", "user-path"),
     "email.txt": ("contact " + _MAIL, "email"),
+    # U1-F1: a path segment before `/Users/` or `/home/` hides nothing.
+    "wsl.txt": ("/mnt/c/Users/" + _WHO + "/proj", "user-path"),
+    "gitbash.txt": ("/c/Users/" + _WHO + "/proj", "user-path"),
+    "firmlink.txt": ("/System/Volumes/Data/Users/" + _WHO + "/proj", "user-path"),
+    "silverblue.txt": ("/var/home/" + _WHO + "/proj", "user-path"),
+    "file_url.txt": ("file://localhost/Users/" + _WHO + "/x", "user-path"),
+    "https_url.txt": ("https://host.test/home/" + _WHO + "/page", "user-path"),
+    # U1-F3: dashed folder names that end the segment, and the Linux form.
+    "dashed_end.txt": ("~/.claude/projects/-Users-" + _WHO, "user-path"),
+    "dashed_slash.txt": ("projects/-Users-" + _WHO + "/memory", "user-path"),
+    "dashed_home.txt": ("projects/-home-" + _WHO + "-proj", "user-path"),
+    "dashed_home_end.txt": ("projects/-home-" + _WHO, "user-path"),
+    # U1-N2: a Claude Code session folder holds a user id and a session id.
+    "harness_posix.txt": ("/private/tmp/claude-" + "501/s/abc/scratchpad/x", "user-path"),
+    "harness_windows.txt": ("~/AppData/Local/Temp/claude/" + "0123456789abcdef/s/scratchpad", "user-path"),
+    # U1-F6: the allow rules are exact. A name that merely starts with a placeholder, an
+    # address at a domain that merely ends with an allowed one, any other GitHub address, and
+    # a Windows path in lower case are all reported.
+    "prefix_x.txt": ("/Users/" + "xavier" + "/x", "user-path"),
+    "prefix_someone.txt": ("/home/" + "someone" + "2/x", "user-path"),
+    "prefix_runner.txt": ("/home/" + "runner" + "1/x", "user-path"),
+    "prefix_char_inside.txt": ("/Users/" + _WHO + "$x/", "user-path"),
+    "windows_lower.txt": ("c:\\users\\" + _WHO + "\\x", "user-path"),
+    "email_suffix.txt": (_WHO + "@" + "evil" + "example.com", "email"),
+    "email_noreply_suffix.txt": (_WHO + "@users.noreply.github.com." + "evil.test", "email"),
+    "email_github.txt": (_WHO + "@" + "github.com", "email"),
 }
 
 
@@ -229,8 +315,11 @@ def test_publishable_scan_allows_placeholders_and_safe_addresses__RDM_226(tmp_pa
             "/Users/<name>/Documents and /home/<user>/x",
             "/Users/someone/Private/notes and C:\\Users\\someone\\notes.txt",
             "C:\\\\Users\\\\%USERNAME%\\\\x and /home/$USER/y and /home/runner/work",
-            "dir c--Users-<user>-AIAgents and -Users-<name>-",
-            "https://example.com/home/<dir>/teach and docs/home/x/y",
+            "C:\\Users\\runneradmin\\AppData and /Users/runner/work",
+            "dir c--Users-someone-AIAgents and -Users-<name>- and -Users-<name>",
+            "/mnt/c/Users/someone/x and /var/home/someone/x and file://localhost/Users/x/y",
+            "the shapes /tmp/claude-<n>/ and Temp/claude/<id>/<session>/scratchpad are templates",
+            "the flag --home-dir and the words my-home-page and bar-Users-guide",
             "1234+someone@users.noreply.github.com and noreply@github.com",
             "me@example.com me@example.org me@example.net",
             "other /Users/... hits and a source string import pytest\\n@pytest.mark.skip",
@@ -239,6 +328,89 @@ def test_publishable_scan_allows_placeholders_and_safe_addresses__RDM_226(tmp_pa
     )
     repo = _git_repo(tmp_path / "r", {"ok.md": text})
     assert scan_tracked_files(repo) == []
+
+
+def test_a_listed_url_text_is_allowed_only_in_its_own_file__RDM_226(tmp_path, monkeypatch):
+    url = "see https://survey.test/home" + "/vip/paper.pdf"
+    monkeypatch.setitem(ALLOWED_PATH_TEXT, "docs/note.md", ("survey.test/home" + "/vip/",))
+    files = {"docs/note.md": url, "docs/other.md": url}
+    repo = _git_repo(tmp_path / "r", files)
+    assert scan_tracked_files(repo) == [("docs/other.md", "user-path")]
+
+
+def test_a_listed_url_text_hides_nothing_else_in_its_file__RDM_226(tmp_path, monkeypatch):
+    text = "https://survey.test/home" + "/vip/paper.pdf and /home/" + _WHO + "/x"
+    monkeypatch.setitem(ALLOWED_PATH_TEXT, "docs/note.md", ("survey.test/home" + "/vip/",))
+    repo = _git_repo(tmp_path / "r", {"docs/note.md": text})
+    assert scan_tracked_files(repo) == [("docs/note.md", "user-path")]
+
+
+def test_listed_url_texts_are_in_their_files__RDM_226():
+    for rel, texts in ALLOWED_PATH_TEXT.items():
+        content = (ROOT / rel).read_text(encoding="utf-8")
+        for text in texts:
+            assert text in content, f"{rel} no longer holds a listed text; remove the entry"
+
+
+def test_placeholder_names_are_a_small_documented_set__RDM_226():
+    assert "user" not in PLACEHOLDER_NAMES  # the harness account form is not a placeholder
+    assert PLACEHOLDER_NAMES == {"someone", "x", "runner", "runneradmin"}
+    assert set(PLACEHOLDER_PREFIXES) == set("<$%.")
+
+
+def test_a_tracked_symlink_is_scanned_by_its_target_text__RDM_226(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=60)
+    try:
+        # A dangling link: the scan must read the link text and not follow it.
+        os.symlink("/Users/" + _WHO + "/datasets", repo / "data")
+    except (OSError, NotImplementedError) as exc:  # Windows without the symlink privilege
+        pytest.skip(f"cannot create a symlink here: {exc}")
+    (repo / "ok.txt").write_text("fine\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, timeout=60)
+    assert scan_tracked_files(repo) == [("data", "user-path")]
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le-bom", "utf-16-be-bom"])
+def test_a_utf16_file_is_decoded_and_scanned__RDM_226(tmp_path, encoding):
+    text = "log C:\\Users\\" + _WHO + "\\AppData and " + _MAIL
+    if encoding == "utf-16":
+        blob = text.encode("utf-16")
+    elif encoding == "utf-16-le-bom":
+        blob = b"\xff\xfe" + text.encode("utf-16-le")
+    else:
+        blob = b"\xfe\xff" + text.encode("utf-16-be")
+    repo = _git_repo(tmp_path / "r", {"log.txt": blob})
+    assert scan_tracked_files(repo) == [("log.txt", "email"), ("log.txt", "user-path")]
+
+
+def test_a_utf16_file_with_nothing_private_passes__RDM_226(tmp_path):
+    repo = _git_repo(tmp_path / "r", {"log.txt": "all fine here\n".encode("utf-16")})
+    assert scan_tracked_files(repo) == []
+
+
+def test_a_removed_file_is_found_under_another_name__RDM_226(tmp_path, monkeypatch):
+    content = b"stand-in for a removed file\n"
+    monkeypatch.setattr(
+        __import__(__name__, fromlist=["x"]),
+        "REMOVED_HASHES",
+        frozenset({hashlib.sha256(content).hexdigest()}),
+    )
+    files = {"docs/elsewhere/renamed.txt": content, "docs/ok.txt": content + b"more\n"}
+    repo = _git_repo(tmp_path / "r", files)
+    assert scan_tracked_files(repo) == [("docs/elsewhere/renamed.txt", "removed-file")]
+
+
+def test_removed_hashes_are_the_ones_the_task_1_report_records__RDM_226():
+    report = (ROOT / "docs/plans/reports/m1-i1-task-01.md").read_text(encoding="utf-8")
+    recorded = set(re.findall(r"\|\s*`(?:fed\.txt|docdoc\.py|b_base\.py)`\s*\|[^|]*\|\s*`([0-9a-f]{64})`", report))
+    assert len(recorded) == 3
+    assert recorded == set(REMOVED_HASHES)
+
+
+def test_no_third_party_address_is_listed__RDM_226():
+    assert THIRD_PARTY_EMAILS == {}  # rule 10: a person's address is not kept in any file
 
 
 def test_publishable_scan_ignores_binary_content_but_not_its_size__RDM_226(tmp_path):
