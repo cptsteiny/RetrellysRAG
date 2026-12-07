@@ -100,7 +100,7 @@ before its notification arrives. Update the state below after every sub-agent, a
 | Phase | Status |
 |---|---|
 | P1 Storage and records | Closed, complete locally (CH-016): 91 requirements, reviews R1 to R12 closed, checks 1 to 6 pass on macOS with Python 3.13 and 3.12; lessons in `docs/plans/m1-lessons.md` (CH-014); open questions swept (`docs/plans/reviews/m1-p1-open-questions.md`, CH-015); check 7 (CI) carried to I1 Task 16 |
-| I1 Test and CI foundation | In progress. Plan `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md` (16 tasks, check-ins C1 to C4; D-111 to D-113). Wave 1 done: Task 1 (tree cleaned, CH-017), Task 2 (RDM-226, RDM-227, CH-018), Task 3 (xdist 3.8.0 and execnet 2.1.2 reviewed); reports `docs/plans/reports/m1-i1-task-0*.md`. U1 review: in progress |
+| I1 Test and CI foundation | In progress. Plan `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md` (16 tasks, check-ins C1 to C4; D-111 to D-113). Wave 1 done: Task 1 (tree cleaned, CH-017), Task 2 (RDM-226, RDM-227, CH-018), Task 3 (xdist 3.8.0 and execnet 2.1.2 reviewed); reports `docs/plans/reports/m1-i1-task-0*.md`. U1 reviewed (`docs/plans/reviews/m1-i1-u1-publication-readiness.md`: 0 must-fix, 9 should-fix, 4 nits); fix batch FB-U1 (F1 to F9, N1, N2) in progress; N3 noted, N4 accepted |
 | P2 to P7 | Not started; no plan written |
 
 Each P1 task's report is in `docs/plans/reports/m1-p1-*.md`; each review's findings and
