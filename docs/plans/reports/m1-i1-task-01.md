@@ -47,8 +47,8 @@ the first-name and surname parts, `/Users/x/`, `/home/x/`, `C:\Users\x\`, `-User
 | Check | Hits before | Action | Hits after |
 |---|---|---|---|
 | Owner name, address, username (whole and in parts) | 0 | none | 0 |
-| `/Users/` or `/home/` paths with a real user | 0 (`/Users/someone/` in two M0 reviews and a `khoury...edu/home/<dir>/` URL are placeholders and a third-party link) | none | 0 |
-| `C:\Users\<user>\` and `c--Users-<user>-` (a literal generic account name, not the owner's) in `docs/research/03-models.md` (5 lines) and 5 benchmark logs (`run.log` 30 lines, `pip1.err`, `bench_docling.log`, `bench_vec_100k.log`, `bench_vec_1m.log`) | 6 files | Replaced the harness scratchpad path by `<scratchpad>`, `C:\Users\<user>\` by `%USERPROFILE%\`, the dashed project folder by `<project-dir>` | 0 (two remaining matches are the pattern descriptions in the plan and spec 16) |
+| `/Users/` or `/home/` paths with a real user | 0 (`/Users/someone/` in two M0 reviews and a university survey URL with a `/home/<dir>/` path are placeholders and a third-party link) | none | 0 |
+| `C:\Users\<user>\` and `c--Users-<user>-` (`<user>` is the literal generic account name `user`, not the owner's) in `docs/research/03-models.md` (5 lines) and 5 benchmark logs (`run.log` 30 lines, `pip1.err`, `bench_docling.log`, `bench_vec_100k.log`, `bench_vec_1m.log`) | 6 files | Replaced the harness scratchpad path by `<scratchpad>`, `C:\Users\<user>\` by `%USERPROFILE%\`, the dashed project folder by `<project-dir>` | 0 (two remaining matches are the pattern descriptions in the plan and spec 16) |
 | Email addresses | 3 | One noreply address in the audit report (allowed, a noreply form); one third-party address of a paper author in the audit report, quoted as the finding about the removed `fed.txt` (a cited source, allowed; the Task 2 allow-list names `docs/plans/reports/public-readiness-audit.md` for it); `n@pytest.mark.skip` in `tests/tools/test_trace_check.py` (a false positive) | 0 personal |
 
 Records re-checked: `docs/plans/reviews/m1-p1-r11-originals-purge.md` and

@@ -130,8 +130,10 @@ version 2.1, available at
 [https://www.contributor-covenant.org/version/2/1/code_of_conduct.html][v2.1].
 The Contributor Covenant is licensed under
 [Creative Commons Attribution 4.0 International (CC BY 4.0)][cc-by-4]. The
-enforcement section above replaces the template's contact address with an issue
-that asks the maintainers for a private channel.
+enforcement section above makes two changes to the template: it adds the
+paragraph on GitHub's "Report content" and "Report abuse" tools, and it replaces
+the template's contact address with an issue that asks the maintainers for a
+private channel.
 
 Community Impact Guidelines were inspired by
 [Mozilla's code of conduct enforcement ladder][Mozilla CoC].

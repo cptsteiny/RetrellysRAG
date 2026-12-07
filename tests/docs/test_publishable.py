@@ -7,8 +7,12 @@ removes. RDM-227: `SECURITY.md`, `CONTRIBUTING.md` and `CODE_OF_CONDUCT.md` exis
 work-in-progress notice and a roadmap table that matches spec 16.
 
 The scanner reports a path and a kind, never the matched text, so a failure message does not
-print what it found. This file never writes a real name or address: the planted names are
-generic and are joined at run time so the scan of this file stays clean.
+print what it found. `scan_blob` scans one path and its bytes, so a scan of history (I1 Task 4)
+can pass each blob's own bytes; `scan_tracked_files` runs it over `git ls-files`. A binary (a
+NUL in the first 8 KB, which includes UTF-16 without a BOM) is checked for size and hash only.
+
+This file never writes a real name or address: the planted names are generic and are joined
+at run time so the scan of this file stays clean.
 """
 
 import hashlib
@@ -16,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -51,29 +56,15 @@ REMOVED_HASHES = frozenset(
     }
 )
 
-_VIP = "/home" + "/vip/"
-_HARNESS_WIN = "\\Users\\" + "user"
-_HARNESS_POSIX = "/Users/" + "user"
-_HARNESS_DASH = "-Users-" + "user"
-
-# Text that a file may hold although it looks like a user path: file -> strings. Each entry
-# is tied to the one file that holds it, and only the listed string is ignored.
+# Text that a file may hold although it looks like a user path: file -> strings. Each entry is
+# tied to the one file that holds it and ends with its closing character. A match is allowed
+# only when it lies inside one occurrence of an entry, so an entry never hides a longer name
+# that begins the same way (FB-U1-R2). Records quote path forms with `<name>` and need no entry
+# (FB-U1-R1).
 ALLOWED_PATH_TEXT: dict[str, tuple[str, ...]] = {
     # The address of a cited survey, on a university web server, in a research note.
     "docs/research/02-conflict-resolution-and-attribution.md": (
         "khoury.northeastern.edu/home" + "/vip/",
-    ),
-    # Records that quote the same address, the harness form of a user path and the patterns
-    # this test looks for, as the findings they report. They name no account.
-    "docs/plans/reports/m1-i1-task-01.md": (_VIP, _HARNESS_WIN, _HARNESS_DASH),
-    "docs/plans/reports/m1-i1-task-02.md": (_VIP,),
-    # A review that quotes the macOS session folder as the finding it reports.
-    "docs/plans/reviews/m1-i1-plan-review.md": ("/private/tmp/claude-" + "501/",),
-    "docs/plans/reviews/m1-i1-u1-publication-readiness.md": (
-        _VIP,
-        _HARNESS_WIN,
-        _HARNESS_POSIX,
-        _HARNESS_DASH,
     ),
 }
 
@@ -121,21 +112,28 @@ LARGE_FILES: dict[str, str] = {}
 
 # --- the scanner --------------------------------------------------------------------------------
 
-_TEMPLATE_NAME = r"[^\s/\\\"'`]+"
-# `/Users/<name>` and `/home/<name>` after anything: `/mnt/c/Users/`, `/c/Users/`,
-# `/System/Volumes/Data/Users/`, `/var/home/`, `file://localhost/Users/` (U1-F1).
-_POSIX_PATH = re.compile(rf"/(?:Users|home)/({_TEMPLATE_NAME})")
-_WINDOWS_PATH = re.compile(rf"[A-Za-z]:\\{{1,2}}Users\\{{1,2}}({_TEMPLATE_NAME})", re.I)
-# A Claude Code project folder name: `-Users-<name>` (a macOS home or `c--Users-<name>`) and
-# `-home-<name>` (Linux). The name ends at a dash, a separator, white space, a quote or the
-# end. A dash or a letter before `-home-` rules out `--home-dir` and `my-home-page`; the
-# same before `-Users-` rules out `bar-Users-guide`, and `c--Users-` still matches.
-_DASH_NAME = r"([A-Za-z0-9_.<>$%]+)(?=[-/\\\s\"'`)\]}>,;:]|$)"
-_DASHED_PATH = re.compile(rf"(?<![A-Za-z0-9])-Users-{_DASH_NAME}", re.M)
-_DASHED_HOME = re.compile(rf"(?<![A-Za-z0-9\-])-home-{_DASH_NAME}", re.M)
+# A path separator: one to four backslashes (a Windows path, written plain, escaped once in
+# JSON or escaped twice), or a slash, which JSON may escape (FB-U1-R3).
+_SEP = r"(?:\\{1,4}|\\{0,3}/)"
+# A name in a slash or backslash path runs to the next separator, white space or quote.
+_PATH_NAME = r"[^\s/\\\"'`]+"
+# `/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, `\Users\<name>` and `C:/Users/<name>`,
+# after any text (`/mnt/c/Users/`, `/System/Volumes/Data/Users/`, `/var/home/`,
+# `file://localhost/Users/`, `\\host\c$\Users\`) and in any case (U1-F1, FB-U1-R3).
+_HOME_PATH = re.compile(rf"{_SEP}(?:Users|home){_SEP}({_PATH_NAME})", re.I)
+# A Claude Code project folder name: `-Users-<name>` (a macOS home, and `c--Users-<name>` on
+# Windows) and `-home-<name>` (Linux). The name ends at the first character that cannot be in
+# a name. A letter or digit before `-Users-` rules out `bar-Users-guide`; a letter, digit or
+# dash before `-home-` rules out `my-home-page` and `--home-dir` (U1-F3, FB-U1-R3).
+_DASH_NAME = r"([\w.<>$%]+)"
+_DASHED_USERS = re.compile(rf"(?<![^\W_])-Users-{_DASH_NAME}", re.I)
+_DASHED_HOME = re.compile(rf"(?<![^\W_]|-)-home-{_DASH_NAME}", re.I)
 # A Claude Code session folder: `/tmp/claude-<uid>/` (macOS and Linux) and
-# `Temp/claude/<hex id>/` (Windows). It holds the account's numeric id or a session id (U1-N2).
-_HARNESS_PATH = re.compile(r"/tmp/claude-\d+/|Temp[/\\]claude[/\\][0-9a-f]{8,}")
+# `Temp/claude/<hex id>` (Windows), with any separator and in any case. It holds the account's
+# numeric id or a session id (U1-N2, FB-U1-R3).
+_HARNESS_PATH = re.compile(
+    rf"{_SEP}tmp{_SEP}claude-\d+{_SEP}|Temp{_SEP}claude{_SEP}[0-9a-f]{{8,}}", re.I
+)
 # The lookbehind keeps the scan linear on a long run of name characters with no "@".
 _EMAIL = re.compile(
     r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}"
@@ -165,7 +163,12 @@ def _email_allowed(address: str, rel: str) -> bool:
 
 
 def _decode(data: bytes) -> str | None:
-    """The text of a file, or None for a binary. A UTF-16 file with a BOM is text (U1-F4)."""
+    """The text of a file, or None for a binary. A UTF-16 file with a BOM is text (U1-F4).
+
+    A file with a NUL in its first 8 KB and no BOM, UTF-16 without a BOM among them, is a
+    binary: its size is checked and its text is not (FB-U1-R4; no tracked file or history blob
+    has one).
+    """
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return data.decode("utf-16", errors="replace")
     if b"\0" in data[:8192]:
@@ -173,40 +176,74 @@ def _decode(data: bytes) -> str | None:
     return data.decode("utf-8", errors="replace")
 
 
+def _allowed_spans(text: str, rel: str) -> list[tuple[int, int]]:
+    """Where the allow entries of `rel` occur in `text`, each occurrence as `(start, end)`."""
+    spans = []
+    for allowed in ALLOWED_PATH_TEXT.get(rel, ()):
+        at = text.find(allowed)
+        while at != -1:
+            spans.append((at, at + len(allowed)))
+            at = text.find(allowed, at + 1)
+    return spans
+
+
+def _path_found(text: str, rel: str) -> bool:
+    """True when `text` holds a user path that no allow entry of `rel` covers whole.
+
+    A match is allowed only when it lies inside one occurrence of an entry, so an entry hides
+    exactly its own text and never a longer name that starts the same way (FB-U1-R2).
+    """
+    spans = _allowed_spans(text, rel)
+
+    def covered(m: re.Match[str]) -> bool:
+        return any(s <= m.start() and m.end() <= e for s, e in spans)
+
+    for pattern in (_HOME_PATH, _DASHED_USERS, _DASHED_HOME):
+        for m in pattern.finditer(text):
+            if not _is_placeholder(m.group(1)) and not covered(m):
+                return True
+    return any(not covered(m) for m in _HARNESS_PATH.finditer(text))
+
+
+def scan_blob(rel: str, data: bytes) -> list[tuple[str, str]]:
+    """Return `(rel, kind)` for each problem in one blob: its path and its own bytes.
+
+    Kinds: `removed-file`, `oversize`, `user-path`, `email`. The hash is taken from `data`, so
+    a scan of history passes each blob's bytes (`git cat-file`) and not the working tree's
+    (FB-U1-R5). The matched text is never returned.
+    """
+    findings: set[tuple[str, str]] = set()
+    if rel in REMOVED_PATHS or hashlib.sha256(data).hexdigest() in REMOVED_HASHES:
+        findings.add((rel, "removed-file"))
+    if len(data) > MAX_FILE_BYTES and rel not in LARGE_FILES:
+        findings.add((rel, "oversize"))
+    text = _decode(data)
+    if text is not None:
+        if _path_found(text, rel):
+            findings.add((rel, "user-path"))
+        if any(not _email_allowed(m.group(0), rel) for m in _EMAIL.finditer(text)):
+            findings.add((rel, "email"))
+    return sorted(findings)
+
+
 def scan_tracked_files(root: Path) -> list[tuple[str, str]]:
     """Return `(path, kind)` for each problem in the files git tracks under `root`.
 
-    Kinds: `removed-file`, `oversize`, `user-path`, `email`. The matched text is never
-    returned. A tracked symlink is scanned by its target text, which git stores, and is not
-    followed.
+    Each file is passed to `scan_blob`. A tracked symlink is scanned by its target text, which
+    git stores as the blob, and is not followed. A tracked path missing from disk is skipped.
     """
-    findings: set[tuple[str, str]] = set()
+    findings: list[tuple[str, str]] = []
     for rel in _tracked_files(root):
-        if rel in REMOVED_PATHS:
-            findings.add((rel, "removed-file"))
         path = root / rel
         if path.is_symlink():
             data = os.fsencode(os.readlink(path))
         elif path.is_file():
             data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() in REMOVED_HASHES:
-                findings.add((rel, "removed-file"))
         else:
+            if rel in REMOVED_PATHS:
+                findings.append((rel, "removed-file"))
             continue
-        if len(data) > MAX_FILE_BYTES and rel not in LARGE_FILES:
-            findings.add((rel, "oversize"))
-        text = _decode(data)
-        if text is None:
-            continue  # binary: size is checked, text patterns are not
-        for allowed in ALLOWED_PATH_TEXT.get(rel, ()):
-            text = text.replace(allowed, "")
-        for pattern in (_POSIX_PATH, _WINDOWS_PATH, _DASHED_PATH, _DASHED_HOME):
-            if any(not _is_placeholder(m.group(1)) for m in pattern.finditer(text)):
-                findings.add((rel, "user-path"))
-        if _HARNESS_PATH.search(text):
-            findings.add((rel, "user-path"))
-        if any(not _email_allowed(m.group(0), rel) for m in _EMAIL.finditer(text)):
-            findings.add((rel, "email"))
+        findings.extend(scan_blob(rel, data))
     return sorted(findings)
 
 
@@ -260,7 +297,10 @@ _PLANTED = {
     "dashed_home_end.txt": ("projects/-home-" + _WHO, "user-path"),
     # U1-N2: a Claude Code session folder holds a user id and a session id.
     "harness_posix.txt": ("/private/tmp/claude-" + "501/s/abc/scratchpad/x", "user-path"),
-    "harness_windows.txt": ("~/AppData/Local/Temp/claude/" + "0123456789abcdef/s/scratchpad", "user-path"),
+    "harness_windows.txt": (
+        "~/AppData/Local/Temp/claude/" + "0123456789abcdef/s/scratchpad",
+        "user-path",
+    ),
     # U1-F6: the allow rules are exact. A name that merely starts with a placeholder, an
     # address at a domain that merely ends with an allowed one, any other GitHub address, and
     # a Windows path in lower case are all reported.
@@ -272,6 +312,31 @@ _PLANTED = {
     "email_suffix.txt": (_WHO + "@" + "evil" + "example.com", "email"),
     "email_noreply_suffix.txt": (_WHO + "@users.noreply.github.com." + "evil.test", "email"),
     "email_github.txt": (_WHO + "@" + "github.com", "email"),
+    # FB-U1-R3 (a): any case of the home root; a forward-slash Windows path.
+    "posix_lower.txt": ("/users/" + _WHO + "/x", "user-path"),
+    "posix_upper_home.txt": ("/HOME/" + _WHO + "/x", "user-path"),
+    "windows_forward.txt": ("C:/Users/" + _WHO + "/x", "user-path"),
+    # FB-U1-R3 (b), (c): no drive letter, and one to four backslashes per separator.
+    "windows_no_drive.txt": ("\\\\host\\c$\\Users\\" + _WHO + "\\x", "user-path"),
+    "windows_no_drive_lower.txt": ("\\users\\" + _WHO + "\\x", "user-path"),
+    "windows_three.txt": ("C:\\\\\\Users\\\\\\" + _WHO + "\\\\\\x", "user-path"),
+    "windows_json4.json": ('"C:\\\\\\\\Users\\\\\\\\' + _WHO + '\\\\\\\\x"', "user-path"),
+    # FB-U1-R3 (e): a dashed name ends at any character that is not part of a name.
+    "dashed_eq.txt": ("-Users-" + _WHO + "=x", "user-path"),
+    "dashed_hash.txt": ("-Users-" + _WHO + "#x", "user-path"),
+    "dashed_pipe.txt": ("| -Users-" + _WHO + "| x", "user-path"),
+    "dashed_bang.txt": ("-Users-" + _WHO + "!", "user-path"),
+    "dashed_star.txt": ("--Users-" + _WHO + "*", "user-path"),
+    "dashed_nonascii_dash.txt": ("-Users-" + _WHO + "\u2011proj", "user-path"),
+    "dashed_nonascii_name.txt": ("-Users-" + "\u00e9" + _WHO + "-proj", "user-path"),
+    "dashed_home_eq.txt": ("-home-" + _WHO + "=x", "user-path"),
+    "dashed_lower.txt": ("c--users-" + _WHO + "-proj", "user-path"),
+    "dashed_prefix_x.txt": ("-Users-" + "x" + "avier-proj", "user-path"),
+    # FB-U1-R3 (d): the session folder escaped once or twice, and in lower case.
+    "harness_json2.json": ('"Temp\\\\claude\\\\' + "0123456789abcdef" + '\\\\s"', "user-path"),
+    "harness_json4.json": ('"Temp\\\\\\\\claude\\\\\\\\' + "0123456789abcdef" + '"', "user-path"),
+    "harness_json_slash.json": ('"\\/tmp\\/claude-' + "501" + '\\/s"', "user-path"),
+    "harness_lower.txt": ("appdata/local/temp/claude/" + "0123456789abcdef/s", "user-path"),
 }
 
 
@@ -324,6 +389,9 @@ def test_publishable_scan_allows_placeholders_and_safe_addresses__RDM_226(tmp_pa
             "me@example.com me@example.org me@example.net",
             "other /Users/... hits and a source string import pytest\\n@pytest.mark.skip",
             "a path /Users/x/ and `C:\\Users\\x\\`",
+            "any case or encoding: /users/someone/x, \\Users\\<name>\\x, C:/Users/<name>/x",
+            "C:\\\\\\\\Users\\\\\\\\%USERNAME%\\\\x and c--users-<name>-proj and -HOME-$USER",
+            "the words --Home-dir, power-users-group, Bar-USERS-guide and set-home-dir",
         ]
     )
     repo = _git_repo(tmp_path / "r", {"ok.md": text})
@@ -343,6 +411,134 @@ def test_a_listed_url_text_hides_nothing_else_in_its_file__RDM_226(tmp_path, mon
     monkeypatch.setitem(ALLOWED_PATH_TEXT, "docs/note.md", ("survey.test/home" + "/vip/",))
     repo = _git_repo(tmp_path / "r", {"docs/note.md": text})
     assert scan_tracked_files(repo) == [("docs/note.md", "user-path")]
+
+
+# FB-U1-R2: the six probe cases. An allow entry written without its closing character (the
+# form FB-U1 used) must still not hide an account whose name only begins with the entry's name.
+_LEGACY_ENTRIES = ("/Users/" + "user", "\\Users\\" + "user", "-Users-" + "user")
+_R2_CASES = {
+    "posix": "/Users/" + "user" + _WHO + "/x",
+    "windows": "C:\\Users\\" + "user" + _WHO + "\\x",
+    "dashed_double": "c--Users-" + "user" + _WHO + "-proj",
+    "dashed_single": "-Users-" + "user" + _WHO + "-proj",
+    "posix_username": "/Users/" + "user" + "name/x",
+    "windows_username": "C:\\Users\\" + "user" + "name\\x",
+}
+
+
+@pytest.mark.parametrize(
+    "rel",
+    ["docs/plans/reports/m1-i1-task-01.md", "docs/plans/reviews/m1-i1-u1-publication-readiness.md"],
+)
+@pytest.mark.parametrize("case", sorted(_R2_CASES))
+def test_an_allow_entry_does_not_hide_a_longer_name__RDM_226(tmp_path, monkeypatch, rel, case):
+    monkeypatch.setitem(ALLOWED_PATH_TEXT, rel, _LEGACY_ENTRIES)
+    repo = _git_repo(tmp_path / "r", {rel: "quoted " + _R2_CASES[case] + "\n"})
+    assert scan_tracked_files(repo) == [(rel, "user-path")]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("see /Users/" + "user" + "/x", []),  # the exact entry, closing slash included
+        ("see /Users/" + "user" + "name/x", [("docs/note.md", "user-path")]),
+        ("see /Users/" + "user" + "\n", [("docs/note.md", "user-path")]),  # no closing slash
+        ("see /Users/" + "user" + "/x and /home/" + _WHO, [("docs/note.md", "user-path")]),
+        ("/Users/" + "user" + "/a and again /Users/" + "user" + "/b", []),  # each occurrence
+        ("the folder /tmp/claude-" + "0/ is quoted", []),  # an entry covers a session folder
+        ("the folder /tmp/claude-" + "01/ is not", [("docs/note.md", "user-path")]),
+    ],
+)
+def test_an_allow_entry_hides_only_its_exact_text__RDM_226(tmp_path, monkeypatch, text, expected):
+    entries = ("/Users/" + "user" + "/", "/tmp/claude-" + "0/")
+    monkeypatch.setitem(ALLOWED_PATH_TEXT, "docs/note.md", entries)
+    repo = _git_repo(tmp_path / "r", {"docs/note.md": text})
+    assert scan_tracked_files(repo) == expected
+
+
+def test_every_allow_entry_ends_with_its_closing_character__RDM_226():
+    for rel, texts in ALLOWED_PATH_TEXT.items():
+        for text in texts:
+            assert not re.fullmatch(r"[\w.<>$%]", text[-1]), f"an entry for {rel} ends in a name"
+
+
+def test_records_quote_path_forms_as_placeholders__RDM_226():
+    # FB-U1-R1: the records quote the forms with `<name>`, so only the research note keeps an
+    # entry (a cited survey's address, which is a third-party URL and not a record).
+    assert set(ALLOWED_PATH_TEXT) == {"docs/research/02-conflict-resolution-and-attribution.md"}
+
+
+# --- FB-U1-R5: one blob's bytes ------------------------------------------------------------------
+
+
+def test_scan_blob_reports_each_kind_from_the_given_bytes__RDM_226(monkeypatch):
+    removed = b"stand-in for a removed file\n"
+    monkeypatch.setattr(
+        __import__(__name__, fromlist=["x"]),
+        "REMOVED_HASHES",
+        frozenset({hashlib.sha256(removed).hexdigest()}),
+    )
+    assert scan_blob("a/renamed.txt", removed) == [("a/renamed.txt", "removed-file")]
+    assert scan_blob("a.txt", ("/Users/" + _WHO + "/x").encode()) == [("a.txt", "user-path")]
+    assert scan_blob("a.txt", _MAIL.encode()) == [("a.txt", "email")]
+    assert scan_blob("big.dat", b"x" * (MAX_FILE_BYTES + 1)) == [("big.dat", "oversize")]
+    path = sorted(REMOVED_PATHS)[0]
+    assert scan_blob(path, b"stub\n") == [(path, "removed-file")]
+    assert scan_blob("a.txt", b"nothing here\n") == []
+
+
+def test_scan_blob_applies_the_allow_entries_of_its_path__RDM_226(monkeypatch):
+    text = ("see https://survey.test/home" + "/vip/paper.pdf").encode()
+    monkeypatch.setitem(ALLOWED_PATH_TEXT, "docs/note.md", ("survey.test/home" + "/vip/",))
+    assert scan_blob("docs/note.md", text) == []
+    assert scan_blob("docs/other.md", text) == [("docs/other.md", "user-path")]
+
+
+def test_scan_blob_hashes_a_history_blob_not_the_working_tree__RDM_226(tmp_path, monkeypatch):
+    removed = b"stand-in for a removed file\n"
+    monkeypatch.setattr(
+        __import__(__name__, fromlist=["x"]),
+        "REMOVED_HASHES",
+        frozenset({hashlib.sha256(removed).hexdigest()}),
+    )
+    repo = _git_repo(tmp_path / "r", {"docs/kept.txt": removed})
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "commit", "-q", "-m", "c"], check=True, timeout=60)
+    (repo / "docs/kept.txt").write_bytes(b"changed since\n")  # the working tree moved on
+    assert scan_tracked_files(repo) == []
+    blob = subprocess.run(
+        [*git, "cat-file", "blob", "HEAD:docs/kept.txt"],
+        capture_output=True,
+        check=True,
+        timeout=60,
+    ).stdout
+    assert scan_blob("docs/kept.txt", blob) == [("docs/kept.txt", "removed-file")]
+
+
+# 1 MB inputs built to make a regular expression backtrack; each scans in under 5 s [CAL].
+_ADVERSARIAL = {
+    "name run": "a" * 1_000_000,
+    "dashed run, bad end": "-Users-" + "a" * 1_000_000 + "\u2011",
+    "dashed repeats": "-Users-" * 140_000,
+    "double dashed repeats": "--Users-" * 125_000,
+    "posix repeats": "/Users/" * 140_000,
+    "lower posix repeats": "/users/" * 140_000,
+    "backslash run": "\\" * 1_000_000,
+    "windows repeats": "\\\\Users\\\\" * 90_000,
+    "harness tail": "Temp/claude/" + "0" * 1_000_000,
+    "harness repeats": "Temp\\\\claude\\\\" * 70_000,
+    "uid digits": "/tmp/claude-" + "1" * 1_000_000,
+    "home repeats": "-home-" * 160_000,
+    "at signs": "a@" * 500_000,
+}
+
+
+@pytest.mark.parametrize("case", sorted(_ADVERSARIAL))
+def test_scan_blob_is_fast_on_adversarial_input__RDM_226(case):
+    data = _ADVERSARIAL[case].encode("utf-8")
+    start = time.perf_counter()
+    scan_blob("big.txt", data)
+    assert time.perf_counter() - start < 5.0
 
 
 def test_listed_url_texts_are_in_their_files__RDM_226():
@@ -404,7 +600,11 @@ def test_a_removed_file_is_found_under_another_name__RDM_226(tmp_path, monkeypat
 
 def test_removed_hashes_are_the_ones_the_task_1_report_records__RDM_226():
     report = (ROOT / "docs/plans/reports/m1-i1-task-01.md").read_text(encoding="utf-8")
-    recorded = set(re.findall(r"\|\s*`(?:fed\.txt|docdoc\.py|b_base\.py)`\s*\|[^|]*\|\s*`([0-9a-f]{64})`", report))
+    recorded = set(
+        re.findall(
+            r"\|\s*`(?:fed\.txt|docdoc\.py|b_base\.py)`\s*\|[^|]*\|\s*`([0-9a-f]{64})`", report
+        )
+    )
     assert len(recorded) == 3
     assert recorded == set(REMOVED_HASHES)
 
@@ -438,6 +638,13 @@ def test_scan_skips_a_tracked_file_missing_from_disk__RDM_226(tmp_path):
     repo = _git_repo(tmp_path / "r", {"gone.txt": "x", "kept.txt": "y"})
     (repo / "gone.txt").unlink()
     assert scan_tracked_files(repo) == []
+
+
+def test_scan_reports_a_removed_path_missing_from_disk__RDM_226(tmp_path):
+    rel = sorted(REMOVED_PATHS)[0]
+    repo = _git_repo(tmp_path / "r", {rel: "stub\n"})
+    (repo / rel).unlink()  # still in the index, so still published
+    assert scan_tracked_files(repo) == [(rel, "removed-file")]
 
 
 # --- RDM-227 -----------------------------------------------------------------------------------
