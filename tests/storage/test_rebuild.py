@@ -1726,11 +1726,12 @@ def test_rebuild_derived_gives_same_results__STO_284__MST_019(
     with env.store.read() as txn:
         assert index.coverage(txn, FP).file_rows > 0
 
-    # Lose both derived stores.
+    # Lose both derived stores. The cache's memory maps are released first: Windows refuses
+    # to delete a mapped file (WinError 32), POSIX does not.
+    vecfile.CACHE.clear()
     vectors_dir = env.record.path / "vectors"
     for path in vectors_dir.iterdir():
         path.unlink()
-    vecfile.CACHE.clear()
     with env.store.write(name="test.empty") as txn:
         txn.execute("DELETE FROM chunk_fts")
         env.store.bump_epoch(txn, "index")

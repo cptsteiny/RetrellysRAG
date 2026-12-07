@@ -407,6 +407,10 @@ def _report(env: Env, job_id: str) -> dict:
 
 WORK_S = 0.6  # how long a handler works before it raises STO_DB_BUSY
 TICK_S = 1.0  # the loop's tick at the default election_poll_s (30 s / 4, capped at 1 s)
+# A timed wait on Windows can end up to one timer tick (about 15.6 ms) before its duration, so
+# each lower bound gives 50 ms [CAL]. The mutants still fail: counting only the hold gives
+# about TICK_S + WORK_S, a missing run time gives 0 or None.
+TIMER_SLACK_S = 0.05
 
 
 @pytest.mark.slow
@@ -432,7 +436,7 @@ def test_busy_seconds_add_the_run_and_the_hold__STO_347(data_home: Path) -> None
         assert seen[0] == 0
         # Lower bound: tick + run + run (as hold). Upper bound: up to 1 s of overhead per run
         # on a slow runner, counted twice.
-        assert TICK_S + 2 * WORK_S <= seen[1] < TICK_S + 2 * (WORK_S + 1.0), seen
+        assert TICK_S + 2 * WORK_S - TIMER_SLACK_S <= seen[1] < TICK_S + 2 * (WORK_S + 1.0), seen
     finally:
         big.close()
 
@@ -477,7 +481,7 @@ def test_capping_requeue_report_has_the_last_run_time__STO_347__MST_093(env: Env
     assert done.error_code == "STO_DB_BUSY" and len(seen) == 2, seen
     run_s = _report(env, job.job_id)["timings"].get("run_s")
     assert run_s is not None, _report(env, job.job_id)
-    assert SHORT_WORK_S <= run_s < SHORT_WORK_S + 10
+    assert SHORT_WORK_S - TIMER_SLACK_S <= run_s < SHORT_WORK_S + 10
 
 
 def test_cancel_at_busy_requeue_report_has_the_last_run_time__STO_164__MST_093(
@@ -497,7 +501,7 @@ def test_cancel_at_busy_requeue_report_has_the_last_run_time__STO_164__MST_093(
     assert done.state == "cancelled" and len(seen) == 1, (done.state, seen)
     run_s = _report(env, job.job_id)["timings"].get("run_s")
     assert run_s is not None, _report(env, job.job_id)
-    assert SHORT_WORK_S <= run_s < SHORT_WORK_S + 10
+    assert SHORT_WORK_S - TIMER_SLACK_S <= run_s < SHORT_WORK_S + 10
 
 
 @pytest.mark.parametrize("control", ["none", "cancel"])
