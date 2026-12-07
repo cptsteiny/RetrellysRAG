@@ -100,7 +100,7 @@ before its notification arrives. Update the state below after every sub-agent, a
 | Phase | Status |
 |---|---|
 | P1 Storage and records | Closed, complete locally (CH-016): 91 requirements, reviews R1 to R12 closed, checks 1 to 6 pass on macOS with Python 3.13 and 3.12; lessons in `docs/plans/m1-lessons.md` (CH-014); open questions swept (`docs/plans/reviews/m1-p1-open-questions.md`, CH-015); check 7 (CI) carried to I1 Task 16 |
-| I1 Test and CI foundation | In progress. Plan `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md` (16 tasks, check-ins C1 to C4; D-111 to D-113). Wave 1 done: Task 1 (tree cleaned, CH-017), Task 2 (RDM-226, RDM-227, CH-018), Task 3 (xdist 3.8.0 and execnet 2.1.2 reviewed); reports `docs/plans/reports/m1-i1-task-0*.md`. U1 reviewed (`docs/plans/reviews/m1-i1-u1-publication-readiness.md`: 0 must-fix, 9 should-fix, 4 nits); FB-U1 (F1 to F9, N1, N2; CH-019) re-reviewed: one must-fix (FB-U1-R1, the tree fails RDM-226) and R2, R3, R5, R6; second round FB-U1b in progress against a written invariant; N3 noted, N4 accepted |
+| I1 Test and CI foundation | In progress. Plan `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md` (16 tasks, check-ins C1 to C4; D-111 to D-113). Wave 1 done: Task 1 (tree cleaned, CH-017), Task 2 (RDM-226, RDM-227, CH-018), Task 3 (xdist 3.8.0 and execnet 2.1.2 reviewed); reports `docs/plans/reports/m1-i1-task-0*.md`. U1 closed (`docs/plans/reviews/m1-i1-u1-publication-readiness.md`, audit at its end): two fix rounds (FB-U1, CH-019; FB-U1b, CH-020), no must-fix left; FB-U1b-R1 to R4 deferred to the end of I1. Next: Task 4 with the owner |
 | P2 to P7 | Not started; no plan written |
 
 Each P1 task's report is in `docs/plans/reports/m1-p1-*.md`; each review's findings and
@@ -114,6 +114,7 @@ nothing, start no CI run before then.
 
 | Item | ID | Placed in | Exit test |
 |---|---|---|---|
+| FB-U1b-R1 to R4: the publishable scan misses dashed project folders behind another prefix (`-mnt-c-Users-`, `-System-Volumes-Data-Users-`, `-var-home-`, `--wsl--<distro>-home-`), a session folder at line end, the `-home-` rule's case, and a few unlikely encodings | RDM-226 | End of I1, before the completion checks | A planted file of each form is reported by `tests/docs/test_publishable.py` |
 | P1 check 7: CI green on Windows, macOS and Linux, Python 3.12 and 3.13; proves the STO-163 and STO-193 flake fixes on Windows and R10's give-up path | RDM-225 | I1 Task 16 | The full matrix passes on the public repository |
 
 Placed deferrals from P1. Each is a clause of an existing requirement; phase map section 5.1
@@ -154,7 +155,7 @@ prompt: no sub-agent in flight, every review audited, all committed (and pushed,
 wave 2 (repository public, first CI run recorded); C2 after wave 4 and U2 (parallel suite);
 C3 after wave 6, U3b and U4b; C4 after wave 8 (completion checks; points to I1's close).
 
-**Resume here:** I1, review U1 (Tasks 1 and 2), then Tasks 4 and 5 with the owner present; C1 follows them.
+**Resume here:** I1, Task 4 step 1 (with the owner), then Task 5's settings inside Task 4's order; C1 follows them.
 
 ## The next step
 

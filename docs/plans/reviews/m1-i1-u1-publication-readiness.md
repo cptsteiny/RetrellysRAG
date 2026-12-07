@@ -289,3 +289,16 @@ committed) and use only the module's invented name; nothing found was printed.
 - Privacy: the owner's full name, each name part as a word, email, its local part and login,
   read at run time and never printed: 0 tracked files in each check, and 0 hits in each file
   of 19ca424; the login is not a placeholder name or prefix.
+
+## Audit
+
+| Finding | Outcome |
+|---|---|
+| U1-F1 to U1-F7, U1-F9, U1-N1, U1-N2 | Fixed in FB-U1 (aced9ad, CH-019); re-reviewed |
+| U1-F8 | Fixed in FB-U1: the Code of Conduct says GitHub's reporting tools reach GitHub Support on a personal-account repository, and names the issue route to ask for a private channel. Whether to add a project contact address is put to the owner |
+| U1-N3 | Noted: Task 1's removals landed in the Task 3 commit (shared index); the coordinator commits by path from here on |
+| U1-N4 | Accepted: the link must name an account; its form is checked |
+| FB-U1-R1 (must-fix), R2, R3, R5, R6 | Fixed in FB-U1b (19ca424, CH-020) against the written invariant (second round); re-reviewed with no must-fix |
+| FB-U1-R4 | Accepted out of scope: binary and BOM-less UTF-16 files are not text-scanned (stated in the module docstring); the history holds none |
+| FB-U1b-R1 | Deferred to the end of I1, fixed before the completion checks: dashed project-folder forms behind another prefix (`-mnt-c-Users-`, `-System-Volumes-Data-Users-`, `-var-home-`, `--wsl--<distro>-home-`). Not a blocker for Task 4: the development machine produces only the plain `-Users-` form, which is caught, and Task 4's history check also searches for the owner's own strings read at run time |
+| FB-U1b-R2 to R4 | Deferred with FB-U1b-R1 to the end of I1 |
