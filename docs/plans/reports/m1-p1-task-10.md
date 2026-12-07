@@ -24,7 +24,7 @@ No other file was changed. No existing test had to change.
 
 ## Red run (step 1)
 
-The final test file run on `HEAD` (65d1afe, which has Tasks 4, 7, 16) in a scratch worktree
+The final test file run on `HEAD` (4f22205, which has Tasks 4, 7, 16) in a scratch worktree
 (`git worktree add --detach`, removed afterwards):
 
 ```
@@ -63,7 +63,7 @@ M0").
 | `timeout 600 uv run pytest tests/storage/test_epoch_guard_m1.py -q` | 13 passed, exit 0 |
 | `timeout 1200 uv run pytest tests/storage tests/tiers -q` (3.13, shared tree) | 690 passed, 1 deselected, exit 0 |
 | `uv run --isolated --python 3.12 pytest tests/storage tests/tiers -q` (shared tree) | exit 2: collection error in `tests/storage/test_vecfile.py` (Task 18, in progress; not my file) |
-| The same 3.12 run in a scratch worktree at HEAD 65d1afe with only my three files copied in | 681 passed, 1 deselected, exit 0 (the difference from 690 is other agents' uncommitted tests) |
+| The same 3.12 run in a scratch worktree at HEAD 4f22205 with only my three files copied in | 681 passed, 1 deselected, exit 0 (the difference from 690 is other agents' uncommitted tests) |
 | `uv run ruff check` (my three files, shared tree and scratch worktree) | All checks passed, exit 0 |
 | `uv run ruff check` (whole tree) | exit 1: 12 E501 errors, all in `tests/storage/test_vecfile.py` and `tests/support/vec_writer.py` (Task 18's files) |
 | `uv run ruff format` / `--check` (my three files) | 1 file reformatted, then `--check`: 3 files already formatted, exit 0 |

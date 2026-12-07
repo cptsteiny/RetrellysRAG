@@ -1,6 +1,6 @@
 # Review: one-time in-place clean-up of the specs (CH-004 to CH-008)
 
-Reviewer: `spec-reviewer`. Date: 2026-12-06. Range: commits 265520c to 789ec7a, `docs/specs/`.
+Reviewer: `spec-reviewer`. Date: 2026-12-06. Range: commits 8a0bb14 to 772c678, `docs/specs/`.
 Inputs: the decision log, the master spec, `docs/specs/README.md`, the five reports
 `docs/plans/reports/process-r5-a.md`, `process-r5-b-spec02.md`, `process-r5-c.md`,
 `process-r5-d.md` and `process-r5-citations.md`, `docs/changes.md` rows CH-004 to CH-009, and the
@@ -8,7 +8,7 @@ current text of every spec.
 
 ## Scope and method
 
-This session had no shell, so I could not run `git diff 265520c 789ec7a -- docs/specs`. I worked
+This session had no shell, so I could not run `git diff 8a0bb14 772c678 -- docs/specs`. I worked
 from the current text and the five reports. For each carry the reports list, I read the current
 text against the decision it cites and against the other specs. For each removed open point, I
 checked that the requirement or section the reports name holds the answer: every one in spec 02,
@@ -23,7 +23,7 @@ row appears once in spec 02, and section 19.1 is gone. Every header reads Last c
 **Limit of this review.** Check 2 ("removed text that held a rule rather than history") could
 only be done indirectly: I found no requirement that now lacks a rule the reports say it kept.
 Before relying on this review, the coordinator should list the removed lines with
-`git diff 265520c 789ec7a -- docs/specs | grep '^-' | grep -Ei 'must|never|always|only|refus|reject|fail'`
+`git diff 8a0bb14 772c678 -- docs/specs | grep '^-' | grep -Ei 'must|never|always|only|refus|reject|fail'`
 and confirm that each one is history or reappears in the body.
 
 ## Findings, most serious first

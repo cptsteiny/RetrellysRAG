@@ -29,7 +29,7 @@ STO-109, STO-151 (the `space` reason), STO-320 (contract suite, both dtypes), MS
 
 ## Red run
 
-Run against HEAD (`b155fdb`'s code; HEAD had moved to `073931c`, a docs-only commit) in a scratch
+Run against HEAD (`25cf47c`'s code; HEAD had moved to `444a103`, a docs-only commit) in a scratch
 worktree (`git worktree add --detach <scratchpad>/fb3-head HEAD`), with the three new test files
 copied in:
 

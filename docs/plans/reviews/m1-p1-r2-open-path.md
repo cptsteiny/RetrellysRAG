@@ -1,7 +1,7 @@
 # M1 P1 review unit R2: open and path follow-ups (Tasks 7 and 9)
 
-Reviewer: `code-reviewer`, adversarial. Commits under review: `52abf5e` (Task 7, STO-341 and
-the STO-166 part) and `6d4bbd8` (Task 9, STO-344 and the CFG-053 relative-redirect clause).
+Reviewer: `code-reviewer`, adversarial. Commits under review: `fbade10` (Task 7, STO-341 and
+the STO-166 part) and `919c6d1` (Task 9, STO-344 and the CFG-053 relative-redirect clause).
 Standard: spec 02 (STO-011, STO-164, STO-166 to STO-168, STO-271, STO-289, STO-341, STO-344,
 STO-346), spec 12 (CFG-053, CFG-056), the decision log, the plan's Task 7 and Task 9 and its
 "Error boundaries" table.
@@ -161,11 +161,11 @@ change is in `storage/migrate.py` and `storage/querylog.py` (Tasks 4 and 11).
 | R2-F5 | Agreed. STO-164's list of requeue paths names the open-failure requeue in the end-of-phase spec clarification |
 | R2-F6 | No action; the hook arrives in P6 |
 
-## Re-review of FB-1 (commit 5771dfb, `code-reviewer`, 2026-12-01)
+## Re-review of FB-1 (commit 45fbd32, `code-reviewer`, 2026-12-01)
 
 Scope: R1-F1, R1-F2 (`docs/plans/reviews/m1-p1-r1-schema-interfaces.md`), R2-F1 to R2-F4,
 and the four deviations of `docs/plans/reports/m1-p1-fb-1.md`. Not a re-review of the whole
-unit. Probes ran in a scratch worktree at `b1245a9` (FB-1's files unchanged since 5771dfb),
+unit. Probes ran in a scratch worktree at `528a22f` (FB-1's files unchanged since 45fbd32),
 on macOS, SQLite 3.53.1, Python 3.13; the worktree and probes were removed. The three FB-1
 test files pass on 3.13 and 3.12 (68 passed, slow included).
 
@@ -250,13 +250,13 @@ test files pass on 3.13 and 3.12 (68 passed, slow included).
 | FB1-F2 | Agreed. FB-5 sets the kill test's limit from the budgets an ordinary read can spend (two) |
 | FB1-F3 | Agreed. FB-5 adds tests that fail without the read-side shared budget and without the header re-read |
 
-## Re-review of FB-5 (commit f975009, 2026-12-02)
+## Re-review of FB-5 (commit f9cc49a, 2026-12-02)
 
 Reviewer: `code-reviewer`. Scope: FB1-F1 to FB1-F3 and the deviations of
 `docs/plans/reports/m1-p1-fb-5.md`. The audit's decisions (a report-only read may create or
 change `-shm`; `SQLITE_READONLY` gets `STO_DB_READONLY` at the end of the phase) are taken as
-settled. Red runs: scratch worktree at `fc0d3bd` (f975009's parent) with only the two test files
-of f975009 copied in. Probes: scratch worktrees at `fc0d3bd` and `92edc67`, under
+settled. Red runs: scratch worktree at `3a56230` (f9cc49a's parent) with only the two test files
+of f9cc49a copied in. Probes: scratch worktrees at `3a56230` and `b82827a`, under
 `tests/_review_fb5/`. macOS, SQLite 3.53.1, Python 3.13. All worktrees and probes removed.
 
 **Verdict: no must-fix. R2 can close.** One note for the end-of-phase spec clarification.
@@ -265,7 +265,7 @@ of f975009 copied in. Probes: scratch worktrees at `fc0d3bd` and `92edc67`, unde
 
 | Finding | Outcome |
 |---|---|
-| FB1-F1 | Resolved. `probe_through_wal` opens `?mode=ro` only (`sqlite.py:452`). On `fc0d3bd` with the new tests copied in, `test_probe_never_makes_another_open_read_only__STO_253__STO_341` fails at `first.write(...)` (`test_reopen_after_crash.py:649`) with `sqlite3.OperationalError: attempt to write a readonly database` from `BEGIN IMMEDIATE`, which is the reviewer's original failure, so the test reproduces FB1-F1. It passes on f975009. The test's fake applies only to the first `uri=True` `mode=ro` open, and the probe is held in `close`, after its reads, so its `-shm` mapping is open while the writer and the reader open |
+| FB1-F1 | Resolved. `probe_through_wal` opens `?mode=ro` only (`sqlite.py:452`). On `3a56230` with the new tests copied in, `test_probe_never_makes_another_open_read_only__STO_253__STO_341` fails at `first.write(...)` (`test_reopen_after_crash.py:649`) with `sqlite3.OperationalError: attempt to write a readonly database` from `BEGIN IMMEDIATE`, which is the reviewer's original failure, so the test reproduces FB1-F1. It passes on f9cc49a. The test's fake applies only to the first `uri=True` `mode=ro` open, and the probe is held in `close`, after its reads, so its `-shm` mapping is open while the writer and the reader open |
 | FB1-F2 | Resolved. The limit is `budgets * REOPEN_BUDGET_S + 5.0`, two budgets for the ordinary read, as audited |
 | FB1-F3 | Resolved. `open_for_read` passes one `OpenBudget` to the probe, `inspect_database` and `connect` (`migrate.py:341-349`). The report's mutation table (each budget argument dropped alone, and the header re-read replaced by `pass`) is consistent with the tests as written. The header re-read test removes the `-wal` before the real probe runs, so it pins the "before the open" branch |
 
@@ -279,7 +279,7 @@ of f975009 copied in. Probes: scratch worktrees at `fc0d3bd` and `92edc67`, unde
 | Requirement | Spec 02 section 14 report-only read, as clarified at the FB1-F1 audit ("the database file and `-wal` stay unchanged and nothing else is created") |
 | Where | `src/retrellysrag/storage/sqlite.py:455-470` (`present()`, then `sqlite3.connect(uri)`); the comment at `:467-468` and the docstring at `:446-448` |
 | Scenario | A report-only read sees a non-empty `-wal`, and `present()` is true. Before its connection opens, the last writer closes cleanly, which checkpoints and deletes `-wal` and `-shm`. A `mode=ro` connection in a writable directory then creates both files: an empty `-wal` and a `-shm`. It reads the header's values, which are correct, and leaves both files behind. The `SQLITE_CANTOPEN and not present()` branch is not reached in this race. The docstring says the probe returns `None` when the files go away "during the open", and the comment says the caller then reads the header, but neither happens here |
-| Evidence | Probe `test_probe_race_with_clean_close`: the patched `sqlite3.connect` closes the in-process writer just before the probe's open. On `92edc67` it returned `(app_id, 2)` and left `corpus.db-wal` (0 bytes) and `corpus.db-shm`. On `fc0d3bd` (`readonly_shm=1`) it also left a 0-byte `-wal`, but no `-shm`, so this predates FB-5. A plain script confirmed it: `mode=ro` on a cleanly closed WAL database creates `-wal` (0 bytes) and `-shm` and keeps them after `close`. The values reported are always right, and an empty `-wal` holds no data. The next writer uses both files and removes them on its last close |
+| Evidence | Probe `test_probe_race_with_clean_close`: the patched `sqlite3.connect` closes the in-process writer just before the probe's open. On `b82827a` it returned `(app_id, 2)` and left `corpus.db-wal` (0 bytes) and `corpus.db-shm`. On `3a56230` (`readonly_shm=1`) it also left a 0-byte `-wal`, but no `-shm`, so this predates FB-5. A plain script confirmed it: `mode=ro` on a cleanly closed WAL database creates `-wal` (0 bytes) and `-shm` and keeps them after `close`. The values reported are always right, and an empty `-wal` holds no data. The next writer uses both files and removes them on its last close |
 | Suggested fix | No code change needed. Have the end-of-phase clarification of section 14 say that a report-only read that races a clean close may leave an empty `-wal` and a `-shm`, and correct the docstring and comment to match (the `CANTOPEN` branch covers a directory where the files cannot be created) |
 
 ### Checked and found sound
@@ -307,7 +307,7 @@ of f975009 copied in. Probes: scratch worktrees at `fc0d3bd` and `92edc67`, unde
   affect a writer's. The new tests have no platform skip, so the Windows leg checks it.
 - **Test hygiene.** The child writer runs with `timeout=60`. The held probe is released in a
   `finally`, and the thread is joined with a timeout. Every store and the reader are closed.
-  The 24 fix-batch tests of FB-5 and FB-6 pass on `92edc67` (3.13).
+  The 24 fix-batch tests of FB-5 and FB-6 pass on `b82827a` (3.13).
 
 ### Audit of the re-review (coordinator)
 

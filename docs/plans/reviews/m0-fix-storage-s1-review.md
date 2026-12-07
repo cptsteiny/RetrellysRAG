@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Unit | Commit `5cbd1b4` against `5cbd1b4^`: fixes for R1-F1, F3 to F8, F10 to F12 and R3-F1, F3, F11, F15 (M0 plan Tasks 13 to 19) |
+| Unit | Commit `732c71f` against `732c71f^`: fixes for R1-F1, F3 to F8, F10 to F12 and R3-F1, F3, F11, F15 (M0 plan Tasks 13 to 19) |
 | Standard | Decision log (D-029, D-050, D-058); spec 02 STO-051, STO-053, STO-143, STO-161 to STO-168, STO-190 to STO-199, STO-288, STO-289, acquire steps 3, 5 and 6, Heartbeat, Release; master MST-020 |
 | Inputs | `docs/plans/reports/m0-review-fix-storage-s1.md`; `docs/plans/reviews/m0-r1-storage-concurrency.md`; `docs/plans/reviews/m0-r3-test-quality.md` |
 | Method | Read `storage/{lease,corpus,jobs,worker,originals,slots,oslock,sqlite,protocols}.py`, the changed tests and `tests/support/lease_holder.py` in full. Ran `uv run pytest tests/storage` (341 passed, 1 deselected, 161 s, macOS, Python 3.13) and `tools/trace_check.py --milestone M0` (untested: 0). Probe tests in `tests/_review_s1/`, run alone, then deleted. Nothing was run on Windows or Linux. |

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Unit | Commit `7179c9d` against `7179c9d^`: fixes for S1-F1 to S1-F4 of `m0-fix-storage-s1-review.md` |
+| Unit | Commit `92bdb8a` against `92bdb8a^`: fixes for S1-F1 to S1-F4 of `m0-fix-storage-s1-review.md` |
 | Standard | Spec 02 STO-053, STO-162, STO-164, STO-166, STO-167, STO-191, STO-195, STO-197, STO-198, STO-288, STO-289; master MST-020 |
 | Inputs | `docs/plans/reports/m0-review-fix-storage-s1-r2.md` (deviations 1 to 5) |
 | Method | Read the diff of `storage/{jobs,lease,protocols,worker}.py` and the changed tests in full, with the surrounding lease, corpus-write and worker code. Probe tests in `tests/_review_s1r2/`, run alone, then deleted. Ran the new tests (`-k "STO_288 or STO_198 or MST_020"`, the lease renewal test, `test_jobs.py`, `test_protocols.py`): all pass on macOS, Python 3.13. Nothing was run on Windows or Linux. |

@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Unit | STO-347 (D-110), uncommitted in the working tree on top of c355237: `storage/jobs.py`, `storage/worker.py`, `storage/protocols.py`, `storage/codes.py`, `config/keys_m1.py`, `migrations/corpus/0002_m1.sql`, `tests/storage/test_busy_cap.py` and the test-support edits |
+| Unit | STO-347 (D-110), uncommitted in the working tree on top of 28c12ff: `storage/jobs.py`, `storage/worker.py`, `storage/protocols.py`, `storage/codes.py`, `config/keys_m1.py`, `migrations/corpus/0002_m1.sql`, `tests/storage/test_busy_cap.py` and the test-support edits |
 | Reviewer | `code-reviewer`, 2026-12-05 |
 | Standard | Spec 02 STO-347, section 12 "Job tables" and "Busy jobs", STO-055, STO-162, STO-164, STO-168, STO-197, STO-252, section 20 `data.worker.max_busy_s`; spec 12 section 5.1; D-110; MST-093; the implementer's report `docs/plans/reports/m1-p1-sto-347.md` |
-| Probes | Scratch worktree at c355237 with the working-tree diff applied; four single-line mutants of the code run against `tests/storage/test_busy_cap.py`, plus two print probes (observed `busy_s` on Python 3.13 and 3.12, the capped job's run report). Worktree removed; no probe file left in the repo |
+| Probes | Scratch worktree at 28c12ff with the working-tree diff applied; four single-line mutants of the code run against `tests/storage/test_busy_cap.py`, plus two print probes (observed `busy_s` on Python 3.13 and 3.12, the capped job's run report). Worktree removed; no probe file left in the repo |
 | Result | 0 must-fix, 1 should-fix, 2 notes |
 
 Classes: **must-fix** = wrong behaviour, data loss, safety or a broken decision; **should-fix** =

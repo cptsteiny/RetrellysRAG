@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Plan | `docs/plans/2026-11-29-m1-p1-storage-core.md`, Tasks 13 (a3269c2), 14 (366823f), 15 (db9c92c), 6 (31eccb1) |
+| Plan | `docs/plans/2026-11-29-m1-p1-storage-core.md`, Tasks 13 (e418bbf), 14 (401089a), 15 (0b5f053), 6 (ac22b36) |
 | Reviewer | `code-reviewer`, 2026-12-01 |
-| Method | Read the specs (01 sections 2 to 4, 8, 9; 02 STO-053, STO-108, STO-151, STO-283; 12 sections 2, 4, 11), D-062, D-070, D-101, D-103, D-105, D-109, the plan tasks, the four reports, the R1 audit, and all of the code and tests. Probes and 29 single-fault changes ran in a scratch worktree at 31eccb1 (removed afterwards); nothing in the shared tree was changed |
+| Method | Read the specs (01 sections 2 to 4, 8, 9; 02 STO-053, STO-108, STO-151, STO-283; 12 sections 2, 4, 11), D-062, D-070, D-101, D-103, D-105, D-109, the plan tasks, the four reports, the R1 audit, and all of the code and tests. Probes and 29 single-fault changes ran in a scratch worktree at ac22b36 (removed afterwards); nothing in the shared tree was changed |
 | Result | 0 must-fix, 3 should-fix, 4 notes |
 
 Classes: **must-fix** (wrong behaviour now, data loss, safety, a broken decision),
@@ -143,9 +143,9 @@ spec or plan point for the coordinator).
 | R3-F6 | Agreed. CFG-122 and CFG-251 wording in the end-of-phase spec clarification |
 | R3-F7 | Confirmed against DAT-071 ("For a file touched without a content change: `source_mtime_ns`"). Fix now in FB-2 |
 
-## Re-review of FB-2 (commit fffed32, 2026-12-02)
+## Re-review of FB-2 (commit 819d278, 2026-12-02)
 
-Reviewer: `code-reviewer`. Method: the fix diff and report `docs/plans/reports/m1-p1-fb-2.md` read against DAT-071, DAT-164, DAT-165, CFG-103, CFG-116, CFG-118, CFG-120 and D-105. Red run repeated: the three test files of fffed32 copied into a scratch worktree at `fffed32^` and run with that worktree's `src`: `4 failed, 55 passed`, exactly the four new or changed tests. Mutations of the fixed code in a second scratch worktree, each caught by the new tests: `check_corpus_write` passing `view=None`; `CorpusSettings.set` dropping `effective`; `_stricter` returning the kept value, or the corpus value, where it now returns the held value; a second tombstone overwriting the first. Probes ran under `tests/_review_fb/` (deleted). Worktrees removed.
+Reviewer: `code-reviewer`. Method: the fix diff and report `docs/plans/reports/m1-p1-fb-2.md` read against DAT-071, DAT-164, DAT-165, CFG-103, CFG-116, CFG-118, CFG-120 and D-105. Red run repeated: the three test files of 819d278 copied into a scratch worktree at `819d278^` and run with that worktree's `src`: `4 failed, 55 passed`, exactly the four new or changed tests. Mutations of the fixed code in a second scratch worktree, each caught by the new tests: `check_corpus_write` passing `view=None`; `CorpusSettings.set` dropping `effective`; `_stricter` returning the kept value, or the corpus value, where it now returns the held value; a second tombstone overwriting the first. Probes ran under `tests/_review_fb/` (deleted). Worktrees removed.
 
 | Finding | Verdict |
 |---|---|
@@ -201,9 +201,9 @@ Sound: `set_status`'s refusal is a `ValueError` naming `rewrite`, an input error
 | FB2-F2 an empty `Mapping` reads as no view | Accepted as is: callers pass a snapshot, never an empty mapping |
 | FB2-F3 fallback for a held key with no order | Placed in P3: the per-key order replaces the fallback; it fails closed today (D-105) |
 
-## Re-review of FB-7 (commit 84d888d, 2026-12-02)
+## Re-review of FB-7 (commit 38c40f1, 2026-12-02)
 
-Reviewer: `code-reviewer`. Scope: the FB2-F1 half of FB-7 (`CorpusSettings.unset`, `src/retrellysrag/storage/settings.py:135-175`; the three tests in `tests/config/test_corpus_layer.py`). Method: the fix diff and report `docs/plans/reports/m1-p1-fb-7.md` read against CFG-013, CFG-103, CFG-120. The test files of 84d888d copied into a scratch worktree at `84d888d~1`: all three unset tests fail there (with `TypeError: unexpected keyword argument 'effective'`, so the red run shows the API gap, as the report says, not the behaviour). Mutations of the fixed code in a second scratch worktree at 84d888d (below). Probes ran under `tests/_review_fb7/` (deleted). Both worktrees removed; `wt-b3` belongs to another agent and was left alone.
+Reviewer: `code-reviewer`. Scope: the FB2-F1 half of FB-7 (`CorpusSettings.unset`, `src/retrellysrag/storage/settings.py:135-175`; the three tests in `tests/config/test_corpus_layer.py`). Method: the fix diff and report `docs/plans/reports/m1-p1-fb-7.md` read against CFG-013, CFG-103, CFG-120. The test files of 38c40f1 copied into a scratch worktree at `38c40f1~1`: all three unset tests fail there (with `TypeError: unexpected keyword argument 'effective'`, so the red run shows the API gap, as the report says, not the behaviour). Mutations of the fixed code in a second scratch worktree at 38c40f1 (below). Probes ran under `tests/_review_fb7/` (deleted). Both worktrees removed; `wt-b3` belongs to another agent and was left alone.
 
 | Finding | Verdict |
 |---|---|
@@ -276,9 +276,9 @@ Mutations of the fixed code, run against the three unset tests: the check body r
 | FB7-R3-3 | FB-8: remove the skip or give it a test |
 | FB7-R3-4 | Accepted: no broken pair results |
 
-## Re-review of FB-13b (commit 9bf1e07, 2026-12-05)
+## Re-review of FB-13b (commit cc466f0, 2026-12-05)
 
-Reviewer: `code-reviewer`. Scope: the whole of FB-13b (report `docs/plans/reports/m1-p1-fb-13b.md`): FB-8 (FB7-R3-1, FB7-R3-3), FB9-F1, the CFG-251 order, RF11-N1, R1-F6, the `STO_DB_READONLY` follow-up and the two CI flakes. Method: the diff read against STO-111, STO-113, STO-117, STO-163, STO-193, STO-253, STO-288, spec 02 section 14 (read path of an older corpus), CFG-013, CFG-103, CFG-120, CFG-251, CFG-354. Red runs repeated: the four changed test files copied into a scratch worktree at `9bf1e07~1`, the new tests run there: `11 failed, 5 passed`, the same split the report gives (the five that pass are two CFG-251 values that already passed, the already-ignored unset test, and the two FB9-F1 cases, which guard against a mutant). Mutant of the slot test in a second scratch worktree. Probes ran under `tests/_review_fb13b/` (deleted). Both worktrees removed. At HEAD, `tests/config/test_corpus_layer.py`, `tests/storage/test_vecfile.py`, `tests/storage/test_db_readonly.py`, the STO-193 race and the STO-163 test: `110 passed` (macOS, 3.13).
+Reviewer: `code-reviewer`. Scope: the whole of FB-13b (report `docs/plans/reports/m1-p1-fb-13b.md`): FB-8 (FB7-R3-1, FB7-R3-3), FB9-F1, the CFG-251 order, RF11-N1, R1-F6, the `STO_DB_READONLY` follow-up and the two CI flakes. Method: the diff read against STO-111, STO-113, STO-117, STO-163, STO-193, STO-253, STO-288, spec 02 section 14 (read path of an older corpus), CFG-013, CFG-103, CFG-120, CFG-251, CFG-354. Red runs repeated: the four changed test files copied into a scratch worktree at `cc466f0~1`, the new tests run there: `11 failed, 5 passed`, the same split the report gives (the five that pass are two CFG-251 values that already passed, the already-ignored unset test, and the two FB9-F1 cases, which guard against a mutant). Mutant of the slot test in a second scratch worktree. Probes ran under `tests/_review_fb13b/` (deleted). Both worktrees removed. At HEAD, `tests/config/test_corpus_layer.py`, `tests/storage/test_vecfile.py`, `tests/storage/test_db_readonly.py`, the STO-193 race and the STO-163 test: `110 passed` (macOS, 3.13).
 
 | Finding | Verdict |
 |---|---|
@@ -313,7 +313,7 @@ Reviewer: `code-reviewer`. Scope: the whole of FB-13b (report `docs/plans/report
 | Requirement | Spec 02 section 14, `corpus.db` read path: "A file or directory that is not writable, or a read-only file system, gives `STO_SCHEMA_TOO_NEW` for every read of that corpus ... so does a migration that fails creating its backup copy or the database's journal for lack of permission while the source is unchanged (a read-only directory on Windows, which the writability test does not see)"; STO-253; STO-288 |
 | Where | `src/retrellysrag/storage/migrate.py:751` (`_script_error` now returns `STO_DB_READONLY`); `src/retrellysrag/storage/corpus.py:273` (`_read_only_cause` treats a `RagError` as a permission cause only when its code is `STO_MIGRATION_FAILED`) |
 | Scenario | An older corpus (version 1) whose `corpus.db` SQLite can open only read-only while `os.access` says it is writable: on Windows, a file or directory whose ACL denies writing (`os.access` there checks the read-only attribute only). The read open migrates; the backup copy succeeds; the script's first write fails with `SQLITE_READONLY`. Before FB-13b, `_script_error` gave `STO_MIGRATION_FAILED` chained to that error, `_read_only_cause` found it, and the read got `STO_SCHEMA_TOO_NEW` with one warning. Now `_script_error` gives `STO_DB_READONLY`, `_read_only_cause` returns `None` for any other code, and the read gets `STO_DB_READONLY` (logged at error) |
-| Evidence | Probe on POSIX simulating the ACL case: `corpus.os.access` patched to return `True`, `corpus.db` made read-only with `read_only_file`, `SqliteCorpusStore.open(record, "read", cfg)`. At HEAD: `STO_DB_READONLY: The write to corpus.db of corpus older was refused as read-only and rolled back.` At `9bf1e07~1`: `STO_SCHEMA_TOO_NEW`. The file and `user_version` are unchanged in both. A second probe that injects the read-only error into `_run_script` gives the same split. No existing test covers it: `test_older_corpus_read_refused_when_migration_impossible__STO_253` is caught by `os.access` before any script runs |
+| Evidence | Probe on POSIX simulating the ACL case: `corpus.os.access` patched to return `True`, `corpus.db` made read-only with `read_only_file`, `SqliteCorpusStore.open(record, "read", cfg)`. At HEAD: `STO_DB_READONLY: The write to corpus.db of corpus older was refused as read-only and rolled back.` At `cc466f0~1`: `STO_SCHEMA_TOO_NEW`. The file and `user_version` are unchanged in both. A second probe that injects the read-only error into `_run_script` gives the same split. No existing test covers it: `test_older_corpus_read_refused_when_migration_impossible__STO_253` is caught by `os.access` before any script runs |
 | Suggested fix | In `_read_only_cause`, accept a `RagError` with code `STO_DB_READONLY` as a permission cause (the version check that follows still guards it). Add the probe as a test under `tests/storage/test_m1_schema.py` |
 
 ### FB13b-F3 The STO-163 bound now passes a worker that breaks "starts within `election_poll_s`"
@@ -324,7 +324,7 @@ Reviewer: `code-reviewer`. Scope: the whole of FB-13b (report `docs/plans/report
 | Status | confirmed (mutant) |
 | Requirement | STO-163 ("kills the running process and checks the other job starts within `election_poll_s`"); testing rule "a test must fail with its requirement broken" |
 | Where | `tests/storage/test_slots.py:289` (`<= 2.0 + 3.0`), `:274-284` (`last_held`) |
-| Scenario | Mutant: the worker's tick set to `2 * election_poll_s` (4 s), so a freed slot is tried only every 4 s, twice the spec's bound. The new test passed 3 of 3 runs (`1 passed in 8.8s` each). The old test (`9bf1e07~1`) failed 4 of 4 runs on the same mutant (`assert (987718.56 - 987714.45) <= (2.0 + 2.0)`, about 4.1 s). Counting from `free_at` removes the Windows release delay, so the extra second of margin is no longer needed for it; with it, the bound is 2.5 times the spec's 2 s. A second, smaller gap: when the worker takes the slot before this process first sees it free, every later `available()` call sees the slot held by the new holder and moves `last_held` forward, so the measured interval shrinks to one 50 ms poll whatever the delay between the worker's slot take and its `running` write |
+| Scenario | Mutant: the worker's tick set to `2 * election_poll_s` (4 s), so a freed slot is tried only every 4 s, twice the spec's bound. The new test passed 3 of 3 runs (`1 passed in 8.8s` each). The old test (`cc466f0~1`) failed 4 of 4 runs on the same mutant (`assert (987718.56 - 987714.45) <= (2.0 + 2.0)`, about 4.1 s). Counting from `free_at` removes the Windows release delay, so the extra second of margin is no longer needed for it; with it, the bound is 2.5 times the spec's 2 s. A second, smaller gap: when the worker takes the slot before this process first sees it free, every later `available()` call sees the slot held by the new holder and moves `last_held` forward, so the measured interval shrinks to one 50 ms poll whatever the delay between the worker's slot take and its `running` write |
 | Evidence | Mutant runs above, in a scratch worktree at HEAD (removed) |
 | Suggested fix | Tighten the bound counted from `free_at` to about `election_poll_s + 1.0` (the spec's 2 s plus a margin for the claim and the read; the expected delay is one 0.5 s tick), which the 4 s mutant fails; check it against a few POSIX runs before committing. The worker-first branch (the worker must win inside one 50 ms poll of the release) can stay as it is if its weakness is stated in the comment; counting it from `stop()` instead would bring back the Windows release delay |
 

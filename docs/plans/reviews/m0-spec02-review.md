@@ -1,4 +1,4 @@
-# Review of the spec 02 revision (commit aedde06)
+# Review of the spec 02 revision (commit e3e8421)
 
 Reviewer: `spec-reviewer` (Opus, high), 2026-11-21. Saved by the coordinator; the
 reviewer has no write tool. Verdict: **not ready, 6 must-fix**. The corpus fence

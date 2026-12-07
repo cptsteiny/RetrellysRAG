@@ -51,7 +51,7 @@ from another cause still leaves `write_txn` raw (see "Not done").
 
 ## Red run (step 1)
 
-The two changed test files were copied into a scratch worktree at HEAD (`2c5dec7`;
+The two changed test files were copied into a scratch worktree at HEAD (`751a932`;
 `git worktree add --detach <scratchpad>/fb5-red HEAD`), run there, and the worktree removed
 (`git worktree remove --force`). Command:
 `timeout 600 uv run pytest -q -p no:cacheprovider tests/storage/test_reopen_after_crash.py tests/storage/test_m1_schema.py -m "slow or not slow" -k "probe or budget or report_only or killing"`.

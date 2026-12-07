@@ -31,7 +31,7 @@ primitives they use.
 
 ## Red run (step 1)
 
-Both new files were copied into a scratch worktree at `HEAD` (commit `31eccb1`, which has
+Both new files were copied into a scratch worktree at `HEAD` (commit `ac22b36`, which has
 Task 4's registry migration with `worker_leases.released_at`):
 `git worktree add --detach <scratchpad>/t8red HEAD`, then
 `timeout 1500 uv run pytest -p no:cacheprovider tests/storage/test_lease_released_at.py tests/storage/test_lease_os_lock_retry.py -q --timeout 200 -rf`.
@@ -184,7 +184,7 @@ call `registry.require_version(REGISTRY_VERSION_NEEDED)` first.
 | `timeout 400 uv run pytest -p no:cacheprovider tests/storage/test_lease_os_lock_retry.py -k "flag_write_failure or corrupt_database_is_raised" -q --timeout 120` (3.13; the two tests added after the run above) | 4 passed, exit 0 |
 | `timeout 2400 uv run --isolated --python 3.12 pytest -p no:cacheprovider` with the same file list, `-q --timeout 300 -rf` (3.12, the two added tests included) | 295 passed in 323.05 s, exit 0 |
 | `uv run ruff check src/retrellysrag/storage/lease.py tests/storage/test_lease_released_at.py tests/storage/test_lease_os_lock_retry.py`; the same with `uv run ruff format --check` | All checks passed (exit 0); 3 files already formatted (exit 0) |
-| After HEAD moved to `b155fdb` (FB-1 and Task 17 committed; `lease.py` untouched by them): `timeout 1200 uv run pytest -p no:cacheprovider tests/storage/test_lease.py tests/storage/test_lease_released_at.py tests/storage/test_lease_os_lock_retry.py -q --timeout 300 -rf` (3.13) | 44 passed in 215.42 s, exit 0 |
+| After HEAD moved to `25cf47c` (FB-1 and Task 17 committed; `lease.py` untouched by them): `timeout 1200 uv run pytest -p no:cacheprovider tests/storage/test_lease.py tests/storage/test_lease_released_at.py tests/storage/test_lease_os_lock_retry.py -q --timeout 300 -rf` (3.13) | 44 passed in 215.42 s, exit 0 |
 
 Other agents were working in the tree (Tasks 6, 16 and a fix batch on `migrate.py`,
 `corpus.py`, `sqlite.py`, `config/process.py`), so the whole suite was not run; the coordinator

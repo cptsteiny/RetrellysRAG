@@ -49,7 +49,7 @@ RDM-101 apply to every milestone) and risks. A milestone is complete only when a
 
 **Depends on:** nothing.
 
-**Status.** Complete (commit 3eee113). Every exit criterion passes: the trace check for M0 lists no untested ID (222 IDs), and CI passes on Windows, macOS and Linux with Python 3.12 and 3.13.
+**Status.** Complete (commit 21814c3). Every exit criterion passes: the trace check for M0 lists no untested ID (222 IDs), and CI passes on Windows, macOS and Linux with Python 3.12 and 3.13.
 
 | ID | Requirement |
 |---|---|

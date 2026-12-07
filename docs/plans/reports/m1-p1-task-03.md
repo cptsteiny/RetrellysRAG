@@ -9,7 +9,7 @@
 
 | File | Change |
 |---|---|
-| `docs/decisions/decision-log.md` | D-107, D-108, D-109 (committed with the specs they touch, c5e581b) |
+| `docs/decisions/decision-log.md` | D-107, D-108, D-109 (committed with the specs they touch, 5468a4e) |
 | `supply-chain/register.toml` | `[numpy]` entry from `docs/research/supply-chain/2026-11-numpy-register.md` (release history read 2026-11-29), added before the dependency |
 | `pyproject.toml` | `numpy>=2.5,<3` in the runtime dependencies; `exclude-newer` moved to `2026-11-22T00:00:00Z` |
 | `plugin/runtime/pyproject.toml` | `exclude-newer` moved to the same date |

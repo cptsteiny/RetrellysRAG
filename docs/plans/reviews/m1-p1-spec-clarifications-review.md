@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Files | `docs/specs/02-storage.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `15-security-and-privacy.md` (working tree against 7c54e30) |
+| Files | `docs/specs/02-storage.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `15-security-and-privacy.md` (working tree against 1683289) |
 | Reviewer | `spec-reviewer` (Opus, high), 2026-11-29; recorded by the coordinator, since the reviewer writes no file |
 | Checked against | the decision log (D-101 to D-109 in detail), the master spec, P1 plan Task 1 and choices 1 to 4, specs 11, 13, 14, 16 |
 | Result | 10 must-fix, 16 should-fix, 4 notes. Every Task 1 row, the three consistency edits and the `artifact_seq_high` row are present; headers right; no ID renumbered or reused; every new number labelled |
@@ -47,7 +47,7 @@ the listed rows changed in substance; the coordinator checked the diff (below).
 
 ## Audit (coordinator, 2026-11-29)
 
-All findings hold. The diff against 7c54e30 changes only the Task 1 rows, the D-107 to D-109
+All findings hold. The diff against 1683289 changes only the Task 1 rows, the D-107 to D-109
 text, the three named consistency edits and `artifact_seq_high`. Every finding is accepted as
 proposed, with two choices made: SR-5's short substring is refused by `trigram_search` (a
 programming error its caller avoids by using the keyword search), and SR-20's skip clause of
@@ -65,7 +65,7 @@ Then a short re-review of the changed text.
 
 | | |
 |---|---|
-| Files | specs 01, 02, 03, 04, 11, 13, 15, 16, change since 7c54e30 (the diff was given to the reviewer as a file) |
+| Files | specs 01, 02, 03, 04, 11, 13, 15, 16, change since 1683289 (the diff was given to the reviewer as a file) |
 | Reviewer | `spec-reviewer` (Opus, high); recorded by the coordinator |
 | Result | SR-1 to SR-30: 28 resolved, 2 partly resolved (SR-6, SR-25; closed by RR-1, RR-2 and RR-9). New: 1 must-fix, 11 should-fix, 7 notes |
 

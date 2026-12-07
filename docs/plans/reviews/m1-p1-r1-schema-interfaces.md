@@ -1,8 +1,8 @@
-# M1 P1 review R1: schema and interfaces (Tasks 4 and 5, and commit 42b8f47)
+# M1 P1 review R1: schema and interfaces (Tasks 4 and 5, and commit 05abb93)
 
 | | |
 |---|---|
-| Unit | R1 of `docs/plans/2026-11-29-m1-p1-storage-core.md`: Task 4 (c6c32a1), Task 5 (1a73a9e), the storage code table (42b8f47) |
+| Unit | R1 of `docs/plans/2026-11-29-m1-p1-storage-core.md`: Task 4 (805f0ae), Task 5 (9ad5e2d), the storage code table (05abb93) |
 | Reviewer | `code-reviewer`, 2026-11-30 |
 | Standard | Spec 02 (sections 3, 5, 6, 11, 14, 18, 20), spec 01 (sections 2 to 4, 8.1), spec 15 SEC-220, decision log D-001 to D-109, the plan's Global Constraints, Interfaces, choice 4 and error boundaries |
 | Probes | `tests/_review_r1/test_probes.py` (7 probes, macOS, Python 3.13), run and deleted; a scratchpad script for the `readonly_shm` check, deleted |
@@ -22,7 +22,7 @@ for a later task or a spec edit.
 | Requirement | Spec 02 section 14 read path (choice 4: "No feature then runs against a schema that lacks its tables"); STO-341 ("The first open of a database after a process holding it was killed retries an open that fails with a disk I/O or sharing error ... After that budget the error is `STO_DB_BUSY`"); MST-100 error contract; plan "Error boundaries" (choice 4 rows) |
 | Where | `src/retrellysrag/storage/corpus.py:203-206` (`except RagError: return`); `src/retrellysrag/storage/migrate.py:178-199` (`_probe_through_wal` uses a bare `sqlite3.connect`, no `_open_with_retry`, `translate` returns None for IOERR) |
 | Scenario | (a) A Windows host kills the server mid-write (normal on host exit), leaving a non-empty `-wal`. The plugin is upgraded; the first query does an ordinary read open of the now-older corpus. `probe_version` takes the WAL branch, its read-only connection hits the post-crash `disk I/O error` that STO-341 exists for, and `translate` maps nothing, so a raw `sqlite3.OperationalError` leaves `SqliteCorpusStore.open` with no catalogue code and no retry. The same happens on the report-only read (`status`, the session-start hook). (b) If the probe instead raises a `RagError` other than `STO_NOT_OUR_DB` (for example `STO_DB_BUSY` from `translate` after the probe connection's 5 s default busy wait), `_migrate_before_read` returns as if the file were missing or foreign. `open_for_read(migrate=True)` then opens the version-1 database as it is, and the first read of an M1 table fails with a raw `no such table`. That is exactly what choice 4 is meant to prevent |
-| Evidence | Probe 1: with `corpus.probe_version` raising `STO_DB_BUSY`, `SqliteCorpusStore.open(older, "read")` returned a store, the file stayed at version 1, and `SELECT count(*) FROM corpus_settings` raised `sqlite3.OperationalError: no such table`. Probe 2: with a non-empty `-wal` and the first `uri=True` connect raising `OperationalError("disk I/O error")`, both the ordinary and the `migrate=False` open raised the raw `sqlite3.OperationalError` (not a `RagError`) after exactly one attempt. `inspect_database` and `connect` retry the same error (`sqlite.py:253`). Task 7 (52abf5e) added the retry to those two but not to the probe, so the gap falls between R1 and R2 |
+| Evidence | Probe 1: with `corpus.probe_version` raising `STO_DB_BUSY`, `SqliteCorpusStore.open(older, "read")` returned a store, the file stayed at version 1, and `SELECT count(*) FROM corpus_settings` raised `sqlite3.OperationalError: no such table`. Probe 2: with a non-empty `-wal` and the first `uri=True` connect raising `OperationalError("disk I/O error")`, both the ordinary and the `migrate=False` open raised the raw `sqlite3.OperationalError` (not a `RagError`) after exactly one attempt. `inspect_database` and `connect` retry the same error (`sqlite.py:253`). Task 7 (fbade10) added the retry to those two but not to the probe, so the gap falls between R1 and R2 |
 | Suggested fix | Run `_probe_through_wal`'s connection through `_open_with_retry` (and translate the result as `inspect_database` does). In `_migrate_before_read`, catch only `STO_NOT_OUR_DB` and let every other error propagate with its own code. Unverified extra: `Path.resolve().as_uri()` gives a `file://server/share/...` URI for a UNC path, and on Windows `resolve` turns a mapped network drive into one. SQLite refuses a URI authority other than `localhost`, so such a corpus with a non-empty `-wal` would fail the probe. A Windows CI test with a `\\?\` or UNC path would settle it |
 
 ## R1-F2 A report-only read changes `-shm` after a crash and creates a missing `-shm`
@@ -177,7 +177,7 @@ for a later task or a spec edit.
   Tasks 13 to 16.
 - **M1 keys:** each matches its spec 12 row (parsed). RDM-101's allowed set is an explicit
   list, and its planted keys are later-milestone keys.
-- **42b8f47:** the `STO_DB_BUSY` hint and `STO_KEYWORD_REBUILDING` row match spec 02's code
+- **05abb93:** the `STO_DB_BUSY` hint and `STO_KEYWORD_REBUILDING` row match spec 02's code
   table, and STO-287's count is 23.
 
 ## Audit (coordinator, 2026-12-01)

@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Unit | R11 of `docs/plans/2026-11-29-m1-p1-storage-core.md`: Task 22, commit d8976a7 (`storage/originals.py`, `storage/protocols.py`, `tests/storage/test_purge_superseded_holder.py`, the patch to four M0 tests in `tests/storage/test_originals.py`) |
+| Unit | R11 of `docs/plans/2026-11-29-m1-p1-storage-core.md`: Task 22, commit a1976da (`storage/originals.py`, `storage/protocols.py`, `tests/storage/test_purge_superseded_holder.py`, the patch to four M0 tests in `tests/storage/test_originals.py`) |
 | Reviewer | `code-reviewer`, 2026-12-02 |
 | Standard | Spec 02 STO-061, STO-140, STO-142, STO-143, STO-197, STO-198, STO-279, STO-282, STO-343; the plan's Task 22 steps 1 to 9 and error classes, choice 3, SR-7, SR-17, RR-9, RR-15; the implementer's report `docs/plans/reports/m1-p1-task-22.md` |
-| Probes | `tests/_review_r11/test_probe_r11.py` (6 probes, macOS, Python 3.13), run against d8976a7 and against six single-line mutants of `originals.py` in a scratch worktree at d8976a7; probe directory and worktree deleted |
+| Probes | `tests/_review_r11/test_probe_r11.py` (6 probes, macOS, Python 3.13), run against a1976da and against six single-line mutants of `originals.py` in a scratch worktree at a1976da; probe directory and worktree deleted |
 | Result | 0 must-fix, 3 should-fix, 4 notes |
 
 Classes: **must-fix** = wrong behaviour, data loss, safety or a broken decision; **should-fix** =
@@ -26,7 +26,7 @@ them have no test that would fail if they were removed (R11-F1).
 | Requirement | STO-143 (1) "reads the fence ... then it runs `recover_moved`", (2) "an object that cannot be moved keeps its file and its row and is reported as failed", Release "move and delete an object only when no version outside the named ones holds it as `stored`"; STO-197 "also reads the fence before it moves files aside"; STO-343; plan Task 22 behaviour 6 and 8; report section 7 row "`release`'s 'held by another version?' read, then the move" |
 | Where | `src/retrellysrag/storage/originals.py:560` and `:566` (re-read inside the transaction), `:431` (step-4 put-back of an object still held), `:399` (release's `fence_check`), `:378` and `:400` (`_recover()` before the moves), `:557` (`rows[0][1] in failed`) |
 | Scenario | Each mutant below is a plausible regression that the task's own tests (`test_purge_superseded_holder.py`, `test_originals.py`, `test_protocols.py`, 130 tests) all pass. M-a: `_release_rows` drops the in-transaction `_held_elsewhere` check (`free = digest in moved`, row deleted whenever moved). Then an in-process document commit that takes O as `stored` between release's move and its transaction (its `record` check ran before the move) ends with that version `stored`, O's `originals` row deleted and O's file deleted: **data loss of a referenced original**. M-b: step 4 does not put back an object whose row stayed: the same scenario leaves O in `tmp/` while a version holds it `stored`. M-c: `release` without its `fence_check`: a superseded holder's release moves files before any fence read. M-d: `purge` without `_recover()`: a crash-left `purge-` file of O makes the next purge find O missing, report `bytes_freed` 0 and write events with `bytes_freed` 0. M-e: `_release_rows` ignores `failed`: a version whose object could not be moved becomes `purged` with its file and row kept, so the expiry retry (DAT-077) never happens |
-| Evidence | Scratch worktree at d8976a7, each mutant applied alone: M-a, M-b, M-c, M-d, M-e and "no recover in release": `130 passed` each. The report's mutant list (section 3) covers other guards but not these. Probes on the real code all pass, and each fails on its mutant: `test_probe_release_rereads_holders_in_txn` (M-a: `rows []`, `bytes_freed=8`, the new version `stored`; M-b: object missing at its path), `test_probe_release_fence_before_move` (M-c), `test_probe_purge_runs_recover_first` (M-d: `bytes_freed=0`), `test_probe_release_failed_move_keeps_version_stored` (M-e). The probes are kept at `<scratch>/a7e398b9-6c70-4c2d-8210-2315bb8c2608/scratchpad/test_probe_r11.py` for reuse |
+| Evidence | Scratch worktree at a1976da, each mutant applied alone: M-a, M-b, M-c, M-d, M-e and "no recover in release": `130 passed` each. The report's mutant list (section 3) covers other guards but not these. Probes on the real code all pass, and each fails on its mutant: `test_probe_release_rereads_holders_in_txn` (M-a: `rows []`, `bytes_freed=8`, the new version `stored`; M-b: object missing at its path), `test_probe_release_fence_before_move` (M-c), `test_probe_purge_runs_recover_first` (M-d: `bytes_freed=0`), `test_probe_release_failed_move_keeps_version_stored` (M-e). The probes are kept at `<scratch>/a7e398b9-6c70-4c2d-8210-2315bb8c2608/scratchpad/test_probe_r11.py` for reuse |
 | Suggested fix | Add four tests (the probes are a starting point): release with a version that becomes `stored` in the `_after_move` seam (row kept, file back at its path, no `purge-` file); release with the fence raised (`LeaseLost`, `_before_move` never reached); release with a move that fails (version stays `stored`, no event, `failed` set); purge with a crash-left `purge-` file of a stored object (`bytes_freed` is the size, events carry the size, no `purge-` file left). Run each against its mutant |
 
 ## R11-F2 `recover_moved` lets a raw `sqlite3.OperationalError` from the fence read escape; the test injects a `STO_DB_BUSY` that `fence_check` cannot raise
@@ -64,7 +64,7 @@ them have no test that would fail if they were removed (R11-F1).
 | Status | confirmed (reading) |
 | Requirement | STO-279 ("It skips `purge-*` files ... whatever their age"); STO-143 (`recover_moved` at each lease start) |
 | Where | `src/retrellysrag/storage/maintenance.py:191-227` (no `purge-` skip; `collect_tmp_hook` runs at acquire) |
-| Scenario | At d8976a7 nothing runs `recover_moved` at lease start, and `collect_tmp` deletes every corpus `tmp/` file older than 24 h. A holder killed between its move and its commit leaves `tmp/purge-O-*.tmp` with O still `stored`. If no purge or release of that corpus runs within 24 h, the next lease start deletes the only copy of a referenced original. Both halves belong to Task 21 (plan, "Ownership of choice 3's pieces"), so this is a sequencing point, not a Task 22 defect |
+| Scenario | At a1976da nothing runs `recover_moved` at lease start, and `collect_tmp` deletes every corpus `tmp/` file older than 24 h. A holder killed between its move and its commit leaves `tmp/purge-O-*.tmp` with O still `stored`. If no purge or release of that corpus runs within 24 h, the next lease start deletes the only copy of a referenced original. Both halves belong to Task 21 (plan, "Ownership of choice 3's pieces"), so this is a sequencing point, not a Task 22 defect |
 | Suggested fix | Keep Task 21 before any build that runs purges outside tests, and keep its planned test of a 48-hour-old `purge-` file surviving `collect_tmp` |
 
 ## R11-N2 The patched M0 crash test no longer tests a crash
@@ -167,26 +167,26 @@ Coordinator, 2026-12-02.
 
 Task 20 waits for FB-9 and its short re-review (Task 20's expiry calls `release`).
 
-## Re-review of FB-9 (commit da36a3c, 2026-12-03)
+## Re-review of FB-9 (commit f471e9b, 2026-12-03)
 
 | | |
 |---|---|
 | Unit | FB-9: R11-F1, F2, F3, N2, N3 (`storage/originals.py`, `tests/storage/test_purge_superseded_holder.py`, `tests/storage/test_originals.py`); report `docs/plans/reports/m1-p1-fb-9.md` |
 | Reviewer | `code-reviewer`, 2026-12-03 |
-| Probes | The six R11 probes, plus `tests/_review_r11fb9/test_probe_fb9.py` (3 cases), run in a scratch worktree at da36a3c, against the report's mutants and four more; the new tests run in a scratch worktree at da36a3c~1. macOS, Python 3.13 and 3.12. Probe directory and worktrees deleted; the probe file is kept in the session scratchpad as `test_probe_fb9.py` |
+| Probes | The six R11 probes, plus `tests/_review_r11fb9/test_probe_fb9.py` (3 cases), run in a scratch worktree at f471e9b, against the report's mutants and four more; the new tests run in a scratch worktree at f471e9b~1. macOS, Python 3.13 and 3.12. Probe directory and worktrees deleted; the probe file is kept in the session scratchpad as `test_probe_fb9.py` |
 | Result | 0 must-fix, 1 should-fix, 3 notes. R11-F1, F2, F3, N2 and N3 are closed |
 
 ### Closure of the R11 findings
 
 | Finding | Outcome | Evidence |
 |---|---|---|
-| R11-F1 | Closed | The report's mutant list rerun at da36a3c: M-a, M-a1, M-a2, M-b, M-c, M-d, M-d2, M-e each fail exactly the test the report names; unmutated 139 passed. The four R11 probes for these guards still pass on the fixed code |
-| R11-F2 | Closed | R11 probe `test_probe_recover_moved_raw_busy_at_fence` now returns 0 (it raised `sqlite3.OperationalError` at d8976a7). The new busy tests fail on da36a3c~1 (`database is locked` escapes; `assert 1 == 0`) and on the F2 mutant |
-| R11-F3 | Closed for one superseded holder, both variants | R11 probe `test_probe_superseded_recover_resurrects_successor_purge`, which asserts the defect, now fails: A gets `LeaseLost` at `originals_recover`, B reports 15 bytes freed and the object is not at its path. Both new F3 tests fail on da36a3c~1 (A put back B's file; `bytes_freed` 0 != 15). F3a (unfenced `_restore`) and F3b with a `pass` body (the report's run was a syntax error) each fail their test |
+| R11-F1 | Closed | The report's mutant list rerun at f471e9b: M-a, M-a1, M-a2, M-b, M-c, M-d, M-d2, M-e each fail exactly the test the report names; unmutated 139 passed. The four R11 probes for these guards still pass on the fixed code |
+| R11-F2 | Closed | R11 probe `test_probe_recover_moved_raw_busy_at_fence` now returns 0 (it raised `sqlite3.OperationalError` at a1976da). The new busy tests fail on f471e9b~1 (`database is locked` escapes; `assert 1 == 0`) and on the F2 mutant |
+| R11-F3 | Closed for one superseded holder, both variants | R11 probe `test_probe_superseded_recover_resurrects_successor_purge`, which asserts the defect, now fails: A gets `LeaseLost` at `originals_recover`, B reports 15 bytes freed and the object is not at its path. Both new F3 tests fail on f471e9b~1 (A put back B's file; `bytes_freed` 0 != 15). F3a (unfenced `_restore`) and F3b with a `pass` body (the report's run was a syntax error) each fail their test |
 | R11-N2 | Closed | Test renamed, docstring says "injected failure, not a crash" and points to the crash-left-file test |
 | R11-N3 | Closed | The no-`purge-`-file assertion is in `test_purge_rows_are_fenced__STO_143__STO_197`; the N3 copy-back mutant fails it |
 
-Red run of the new tests on da36a3c~1: 4 failed (the two busy tests and the two F3 tests), 31
+Red run of the new tests on f471e9b~1: 4 failed (the two busy tests and the two F3 tests), 31
 passed; the F1 tests pass there as expected, and their red runs are the mutants above.
 
 ### Data loss of a referenced original
@@ -228,7 +228,7 @@ object that a version holds as `stored`. Checked:
 | Requirement | STO-143 (`recover_moved` puts back a file only when a version is `stored`; the report counts each deleted object once); R11-F3 fix (1); report deviation 6 |
 | Where | `src/retrellysrag/storage/originals.py:684-693` |
 | Scenario | Mutant D3: `_restore` reads `held` inside its fenced transaction, then moves or deletes after the commit, outside the lock. All 140 project tests in the three files pass; only the two probe cases fail. Under D3, the window the docstring says is closed opens again. A holder's read and its move can have a successor's fence raise, recovery and purge commit between them. If the successor's step-1 recovery or its retry stopped on a busy lock, the old holder then puts back an object whose row the successor just deleted. That is R11-F3's end state: content the user purged, possibly a flagged secret, left on disk while the report says it was freed |
-| Evidence | Probe `test_probe_restore_moves_under_the_write_lock[True, False]`: `recover_moved` runs on its own thread with its own store, and `_place` (put-back case) or `_unlink` (delete case) is stalled. While it is stalled, a second connection's `BEGIN IMMEDIATE` with timeout 0 must fail. It passes at da36a3c and fails on D3 in both cases. Deviation 6's premise that the test "needs a seam inside `_restore`, plus a second writer blocked on the lock" is not needed: the module-level `_place` and `_unlink` are the seam, and a non-blocking lock attempt replaces the blocked writer. Mutant D3b (read through a separate read transaction, then the fenced write transaction for the move) passes everything, including the probe. Today it is equivalent, because only purge and release (under the mutex or fence) change `stored` away. So D3b needs no test |
+| Evidence | Probe `test_probe_restore_moves_under_the_write_lock[True, False]`: `recover_moved` runs on its own thread with its own store, and `_place` (put-back case) or `_unlink` (delete case) is stalled. While it is stalled, a second connection's `BEGIN IMMEDIATE` with timeout 0 must fail. It passes at f471e9b and fails on D3 in both cases. Deviation 6's premise that the test "needs a seam inside `_restore`, plus a second writer blocked on the lock" is not needed: the module-level `_place` and `_unlink` are the seam, and a non-blocking lock attempt replaces the blocked writer. Mutant D3b (read through a separate read transaction, then the fenced write transaction for the move) passes everything, including the probe. Today it is equivalent, because only purge and release (under the mutex or fence) change `stored` away. So D3b needs no test |
 | Suggested fix | Add the probe (about 40 lines, in the session scratchpad as `test_probe_fb9.py`) to `test_purge_superseded_holder.py` as `test_recover_moved_moves_under_the_write_lock__STO_143`, and show its red run on mutant D3 |
 
 ### FB9-N1 Two or more superseded holders: the object is listed as purged with 0 bytes and comes back at its path with no row

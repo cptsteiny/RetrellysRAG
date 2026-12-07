@@ -1,6 +1,6 @@
 # M0 review of the fix unit "API, CLI and configuration"
 
-Re-review of commit 9f46be3 ("M0 review fix unit: API, CLI and configuration"). It set out
+Re-review of commit 92b24bd ("M0 review fix unit: API, CLI and configuration"). It set out
 to fix R2-F1 to R2-F9 (`m0-r2-api-approval-config.md`) and R3-F10, R3-F14, R3-F16 and R3-F17
 (`m0-r3-test-quality.md`), as the audit (`m0-audit.md`) assigned. The implementer's report is
 `docs/plans/reports/m0-review-fix-api.md`.

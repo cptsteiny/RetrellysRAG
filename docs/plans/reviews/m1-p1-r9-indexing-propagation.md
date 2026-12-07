@@ -1,7 +1,7 @@
 # M1 P1 review R9: indexing and propagation (Tasks 19 and 20)
 
-Unit: plan `docs/plans/2026-11-29-m1-p1-storage-core.md`, Tasks 19 (commit 516de73) and 20
-(commit 1de0d8e). Implementer reports: `docs/plans/reports/m1-p1-task-19.md`,
+Unit: plan `docs/plans/2026-11-29-m1-p1-storage-core.md`, Tasks 19 (commit 5ffff11) and 20
+(commit 87fa203). Implementer reports: `docs/plans/reports/m1-p1-task-19.md`,
 `docs/plans/reports/m1-p1-task-20.md`. Standard: spec 01 sections 2.3, 5, 6, 8 and 9 (DAT-010 to
 DAT-012, DAT-070 to DAT-077, DAT-140 to DAT-148, DAT-160 to DAT-166, DAT-170, DAT-171, DAT-280);
 spec 02 STO-060, STO-061, STO-093, STO-096, STO-103, STO-108, STO-109, STO-143, STO-151,
@@ -10,7 +10,7 @@ TIR-111, TIR-123); the decision log; the plan's focus for R9.
 
 Probes ran under `tests/_review_r9/` on macOS, Python 3.13, against the shared working tree (6
 probes, all confirming; the directory is deleted). Every probe targets code that is new in these
-commits (`tiers/` and `ingest/` do not exist at 516de73~1), so a red run on the parent commit
+commits (`tiers/` and `ingest/` do not exist at 5ffff11~1), so a red run on the parent commit
 would prove nothing. Each probe instead asserts the wrong outcome exactly and passed, which
 confirms the defect.
 
@@ -167,16 +167,16 @@ Coordinator, 2026-12-03.
 
 ## Re-review of FB-12
 
-Reviewer, 2026-12-04. Scope: commit ed49a75 (`ingest/propagate.py`, `tests/ingest/test_propagate.py`,
+Reviewer, 2026-12-04. Scope: commit 744bbe1 (`ingest/propagate.py`, `tests/ingest/test_propagate.py`,
 `tests/support/records.py`) against R9-F3, F4, F6 and F8, report `docs/plans/reports/m1-p1-fb-12.md`.
-Method: scratch worktrees at ed49a75~1 (new tests copied in) and at ed49a75 (mutants), run with the
+Method: scratch worktrees at 744bbe1~1 (new tests copied in) and at 744bbe1 (mutants), run with the
 main venv's interpreter and `PYTHONPATH` pointed at the worktree (checked: `retrellysrag` and
-`tests.support` resolved to the worktree). Both worktrees are removed. `tests/ingest` at ed49a75:
+`tests.support` resolved to the worktree). Both worktrees are removed. `tests/ingest` at 744bbe1:
 37 passed (slow crash test included), macOS, Python 3.13.
 
 ### Assigned findings
 
-| Finding | Fixed | Red on ed49a75~1 | Notes |
+| Finding | Fixed | Red on 744bbe1~1 | Notes |
 |---|---|---|---|
 | R9-F3 | Yes: `audit_lost` decides "no longer indexed" from placements (`_searchably_placed`, `propagate.py:394`) and adds the flag check | Yes: `[] == ['indexed flag', 'keyword', 'vectors']` | Both mutants (flag check dropped; placement decision reverted to the flag) are caught by the `kinds` assertion |
 | R9-F4 | Yes: `_status_of_links` (`propagate.py:817`) applies step 6 before `rewrite` or `create` | Yes, with an F6-only shim on the old code (the test otherwise fails on the return type): `total_changes` 89 != 81 (tombstoned artifact rewritten), and the deviation-4 test `'valid' == 'stale'` | Mutant "context links ignored" caught (2 failures). Over lost inputs the result is step 6's status, never `valid`: DAT-160, DAT-255 and DAT-170 hold |
@@ -273,12 +273,12 @@ R9 is closed.
 
 ## Re-review of FB-13a
 
-Reviewer, 2026-12-05. Scope: commit 2494c8b (diff against 2494c8b~1), report
+Reviewer, 2026-12-05. Scope: commit bff06de (diff against bff06de~1), report
 `docs/plans/reports/m1-p1-fb-13a.md`, against R9-F1, R9-F2, R9-F7, RF12-N1 to N3, R1-F4, R1-F5,
 DAT-104 and spec 04 open point 13. Specs: 04 (TIR-025, TIR-026, TIR-027, TIR-063, TIR-125), 01
 (DAT-104, DAT-165, section 9 steps 1 and 6), 02 (STO-093, STO-096, STO-283). Method: probes under
-`tests/_review_fb13a/` (deleted); scratch worktrees at 2494c8b~1 (new tests copied in) and at
-2494c8b (mutants), run with the main venv's interpreter and `PYTHONPATH` on the worktree (checked:
+`tests/_review_fb13a/` (deleted); scratch worktrees at bff06de~1 (new tests copied in) and at
+bff06de (mutants), run with the main venv's interpreter and `PYTHONPATH` on the worktree (checked:
 `retrellysrag` resolved to the worktree). Both worktrees are removed. macOS, Python 3.13.
 
 ### Must-fix
@@ -357,8 +357,8 @@ None.
   the (`model_fingerprint`, `chunk_seq`) key, and `embeddings.model_fingerprint` references
   `embedding_spaces`, so no row is missed by iterating spaces. Contract tests cover removed rows,
   orphans, artifacts and a write transaction. `ingest` now runs no SQL (AST test).
-- **Red on the old code.** On 2494c8b~1 with the new tests copied in, every new `changed`, audit,
-  MST-040 and REPLACE test fails for the stated reason. Mutants at 2494c8b: `regenerate_artifact`
+- **Red on the old code.** On bff06de~1 with the new tests copied in, every new `changed`, audit,
+  MST-040 and REPLACE test fails for the stated reason. Mutants at bff06de: `regenerate_artifact`
   passing `changed=[]` fails the prefix test; `reprocess_version` passing no `header_changed` fails
   the reprocess test; `set_index_header` always reporting a change fails
   `test_unchanged_header_lists_nothing` and the repository test.

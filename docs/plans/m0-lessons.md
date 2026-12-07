@@ -1,6 +1,6 @@
 # M0 lessons and carry-forward
 
-M0 (Foundation) closed on 2026-11-29 at commit 3eee113. This file holds what the
+M0 (Foundation) closed on 2026-11-29 at commit 21814c3. This file holds what the
 milestone taught and what it hands to M1. The evidence is in
 `docs/plans/reviews/m0-reconciliation-inventory.md` (96 items, R-1 to R-96) and
 `docs/plans/reviews/m0-audit.md`.
@@ -45,7 +45,7 @@ an ID are already placed in M1 by spec 16.
 | The CI-workflow check does not constrain `with:` keys on `uses:` steps | inventory R-25 | tooling task in any phase |
 | `data.check.sample_pct` has no user (spec 02 open point 13): define a sampled check level or remove the key | inventory R-51 | the phase with `doctor` |
 | Leftover `*.tmp` files at the data home's top level, in `logs/` and at a corpus directory's top level are reported but nothing removes them (one source: spec 12's `config.toml` temporary file) | spec 02 open point 15 | the phase with `doctor` |
-| Sync-folder rule: the prefix and equality lists of STO-013 are now in code; confirm on the owner's machines that business OneDrive folders are refused | STO-013, commit 9300a31 | release phase manual checks |
+| Sync-folder rule: the prefix and equality lists of STO-013 are now in code; confirm on the owner's machines that business OneDrive folders are refused | STO-013, commit 79f1e38 | release phase manual checks |
 | Error codes named by specs 12 and 13 but missing from the catalogue (`OPS_APPROVAL_PENDING`, `OPS_JOB_NOT_FOUND`, `OPS_JOB_FINAL`, `CFG_SETTING_HELD`) | OPS-014, OPS-015, OPS-080, CFG-119 | M1 |
 | Manual checks on the owner's machines: real cloud-sync folders on Windows and macOS, exFAT and FUSE names, virus-scanner sharing errors | spec 02 open point 10; inventory R-57 | release phase, ask the owner |
 | Platform skips outside the harness paths (directory fsync, open-file limit, exec bit, root) | inventory R-27 | review when touched |

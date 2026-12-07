@@ -523,7 +523,7 @@ the steps) follows the M0 plan's form.
 
 ### Task 1: Spec clarifications (spec 02 open points 1, 8, 14, 17; specs 01, 04, 15)
 
-**Status:** done (commits dc34ccf, fadc349; review and re-review in `docs/plans/reviews/m1-p1-spec-clarifications-review.md`). The text below is the brief as written; the specs as reviewed govern.
+**Status:** done (commits 0b5c009, 931d564; review and re-review in `docs/plans/reviews/m1-p1-spec-clarifications-review.md`). The text below is the brief as written; the specs as reviewed govern.
 
 **Agents:** `spec-writer` (Opus, high), then `spec-reviewer` (Opus, high). Committed before
 Task 4 starts.

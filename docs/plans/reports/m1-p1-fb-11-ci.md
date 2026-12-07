@@ -2,7 +2,7 @@
 
 Plan: `docs/plans/2026-11-29-m1-p1-storage-core.md`. Two parts. Part 1 is the CI failure in
 `test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195` (CI run 47283858974,
-commit 6612171). Part 2 is RF11-N2 from the FB-11 re-review
+commit 4df173b). Part 2 is RF11-N2 from the FB-11 re-review
 (`docs/plans/reviews/m1-p1-r8-vector-files.md`), added by the coordinator.
 
 ## Files changed
@@ -21,10 +21,10 @@ was committed.
 ### Root cause
 
 **FB-11 did not cause it.** The same assertion failed on macOS, both Pythons, one commit earlier
-at 8ea5506 (FB-10; CI run 47281716605). That commit does not contain FB-11. Between b2a3c3c,
-the last run where macOS passed (CI 47142512846), and 8ea5506, these files are byte-identical:
+at 474936b (FB-10; CI run 47281716605). That commit does not contain FB-11. Between ba5a80f,
+the last run where macOS passed (CI 47142512846), and 474936b, these files are byte-identical:
 the test, `lease.py`, `vecfile.py`, `oslock.py`, `lock_proc.py` and `vec_writer.py`
-(`git log b2a3c3c..8ea5506` over them is empty). FB-11's `on_os_lock` hook runs only on B's
+(`git log ba5a80f..474936b` over them is empty). FB-11's `on_os_lock` hook runs only on B's
 runner thread through `run_due_os_lock_hooks`. The test calls that only after the failing
 wait, so the hook plays no part in A's free. R8 stays closed.
 

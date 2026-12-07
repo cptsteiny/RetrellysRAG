@@ -1,4 +1,4 @@
-# Re-review: M0 review fix unit "tooling, launcher, CI and the plan map" (commit b2c26c7)
+# Re-review: M0 review fix unit "tooling, launcher, CI and the plan map" (commit 6ba329c)
 
 Reviewer: adversarial, read-only. Scope: Tasks 1 to 4, 26, 27 and the Requirement map; findings R4-F1 to F14 and
 R3-F4, F9, F12, F13, F18, F19, F20. Probe scripts were run from `tests/_review_fix_tooling/` (deleted afterwards);

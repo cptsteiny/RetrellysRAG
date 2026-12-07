@@ -1,6 +1,6 @@
 # M0 review fix, storage unit S2: re-review
 
-Commit under review: `6bfa07a` (migrations, SQLite layer, STO-199, STO-287 hint). Findings it
+Commit under review: `74be76b` (migrations, SQLite layer, STO-199, STO-287 hint). Findings it
 set out to fix: R1-F2 (blocker), R1-F9 (`m0-r1-storage-concurrency.md`), R3-F2, R3-F8
 (`m0-r3-test-quality.md`), the STO-287 hint and the new STO-199 rule. Report:
 `docs/plans/reports/m0-review-fix-storage-s2.md`.
@@ -9,7 +9,7 @@ Standard: spec 02 (re-approved 2026-11-21) STO-002, STO-051, STO-056, STO-250 to
 STO-287 to STO-289, section 20, STO-199; spec 12 CFG-103, CFG-110, CFG-120, CFG-121.
 
 The reviewed files (`storage/migrate.py`, `storage/sqlite.py`, `storage/codes.py`,
-`config/*`) are identical in the working tree and in `6bfa07a`; the uncommitted S1 changes
+`config/*`) are identical in the working tree and in `74be76b`; the uncommitted S1 changes
 touch none of them.
 
 Result: R1-F2, R1-F9, R3-F2, R3-F8, STO-287 and STO-199 are fixed. No blocker or major
@@ -69,7 +69,7 @@ finding. Three minor findings, all confirmed by probes.
 | STO-199 at unset | Refused when the default would break the pair (the coordinator's addition), apart from the race in S2-F2. |
 | STO-199 at load | Both keys set by the user layer are ignored with `CFG_KEY_IGNORED`, reason `invalid_value`, when the pair breaks; only the one set is ignored when the layer sets one; an unrelated key still applies. M0 has only the default and user layers, so "the highest layer that sets either" is the user layer. |
 | Existing test configs vs STO-199 | `test_lease`, `test_worker`, `test_multiprocess` and `test_slots` write `heartbeat_s = 1` before `lapse_s = 3`, and `make_registry` writes in keyword order, so each write is valid. `test_takes_effect` (180) and `test_userfile` (c) were adjusted. No other test or fixture sets either key. |
-| New tests fail on the previous code | The committed tests were run against `git show 6bfa07a^` sources: 21 fail, covering all R1-F2, R1-F9, STO-199 and STO-287 tests. The R3-F2 and R3-F8 tests pin behaviour that was already correct. |
+| New tests fail on the previous code | The committed tests were run against `git show 74be76b^` sources: 21 fail, covering all R1-F2, R1-F9, STO-199 and STO-287 tests. The R3-F2 and R3-F8 tests pin behaviour that was already correct. |
 | In-scope suite | `tests/storage/test_migrate.py tests/storage/test_sqlite.py tests/config tests/model`: 251 passed. |
 
 Probes were run under `tests/_review_s2/` and deleted afterwards.

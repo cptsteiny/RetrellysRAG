@@ -1,7 +1,7 @@
 # M1 P1 review R5: Lease and approvals (Tasks 8 and 12)
 
 Reviewer: `code-reviewer` (adversarial). Plan: `docs/plans/2026-11-29-m1-p1-storage-core.md`,
-Tasks 8 (commit `0ae1020`) and 12 (commit `5c2f7ab`), review unit R5. Reports:
+Tasks 8 (commit `e8bb8cb`) and 12 (commit `3d5cebd`), review unit R5. Reports:
 `docs/plans/reports/m1-p1-task-08.md`, `docs/plans/reports/m1-p1-task-12.md`.
 
 Standard: spec 02 (section 3, STO-032, STO-034; section 12 Acquire, Heartbeat, Release,
@@ -9,7 +9,7 @@ STO-195 to STO-198; STO-111; STO-342, STO-343; section 14 registry row; section 
 the decision log (D-058), spec 13 OPS-083, OPS-084, OPS-089, and the plan's choice 2,
 "Error boundaries" and Task 8/12 text.
 
-Probes ran in a scratch worktree at `fffed32` (`git worktree add --detach`), under
+Probes ran in a scratch worktree at `819d278` (`git worktree add --detach`), under
 `tests/_review_r5/`, on Python 3.13, macOS. Mutants were applied only inside that worktree.
 The worktree was removed afterwards; nothing in the shared tree was changed except this file.
 
@@ -37,7 +37,7 @@ honour.
 | Requirement | STO-195 ("`LeaseLost` is an internal exception of storage ... A holder that finds `LeaseLost` by any route ... rolls back, stops its heartbeat, runs the Release registry update, releases `worker.lock`, logs at warning and starts no new unit"); section 12 step 6 (a `LeaseLost` there means "this process has lost the lease"); plan Task 8 deviation 1 |
 | Where | `src/retrellysrag/storage/lease.py:490-493` (`except LeaseLost: raise`); `src/retrellysrag/storage/worker.py:480` (`self._acquire` is outside `_step`'s `try ... except LeaseLost`), `worker.py:671` (`run` catches only `RagError`) |
 | Scenario | A holder takes `worker.lock` at step 3; at step 6 its `on_os_lock` hook (Task 21's `vector_file_checks`) makes a fenced write and meets a successor's fence (or the verifier refuses after a stall). `_run_os_lock_hooks` gives the lease up and re-raises; `try_acquire` re-raises; the worker's `_step` does not catch it; `run()` catches only `RagError`, so `run_worker` raises `LeaseLost` and the worker thread ends. Every other corpus that worker served is abandoned until restart. The same leak exists for an `on_acquire` hook (M0), and the MCP server's acquire at enqueue (STO-191) would see an internal exception. |
-| Evidence | Probe `test_probe_worker_survives_leaselost_from_os_lock_hook`: `WorkerLease.__init__` wrapped to append an `on_os_lock` hook raising `LeaseLost`; a queued job; `run_worker` on a thread. Result on `fffed32`: `AssertionError: LeaseLost('fenced during vector_file_checks')`: the loop ended with the exception within 3 s. Step 6's own `LeaseLost` (`_become_holder`) already returns `held_elsewhere` (`lease.py:460-462`), so the two routes disagree. |
+| Evidence | Probe `test_probe_worker_survives_leaselost_from_os_lock_hook`: `WorkerLease.__init__` wrapped to append an `on_os_lock` hook raising `LeaseLost`; a queued job; `run_worker` on a thread. Result on `819d278`: `AssertionError: LeaseLost('fenced during vector_file_checks')`: the loop ended with the exception within 3 s. Step 6's own `LeaseLost` (`_become_holder`) already returns `held_elsewhere` (`lease.py:460-462`), so the two routes disagree. |
 | Suggested fix | In `try_acquire`, after the give-up, turn a `LeaseLost` from `on_os_lock` (and from `on_acquire`) into `AcquireResult("held_elsewhere", None)`, as step 6 does; keep `STO_DB_CORRUPT` raised. Add the probe as a test. Do not leave it to Task 21's worker change alone, since a server-side acquire also calls `try_acquire`. |
 
 ### R5-F2: an `OSError` from the heartbeat-time lock try kills the heartbeat thread
@@ -63,7 +63,7 @@ honour.
 | Requirement | STO-342 ("... proceeds as step 5, whose transaction re-checks that the row is still released and still that old"); section 12 step 5 |
 | Where | `lease.py:665` (`if row is None or not self._takeable(row)`); tests `tests/storage/test_lease_released_at.py::test_step_5_rechecks_a_released_row__STO_342` (its seam makes D take the row, so only the holder-heartbeat branch is re-checked) and `::test_released_row_newer_than_lapse_is_not_taken__STO_342` (refreshes `released_at` before each call, so step 4 refuses and step 5 is never reached) |
 | Scenario | Mutant: step 5's in-transaction test is M0's `self._lapsed(row.heartbeat_at)` instead of `_takeable(row)`. A released row has `heartbeat_at` null, which `_age` reads as infinitely old, so step 5 takes any released row whatever its `released_at`. Interleaving: C's step 4 sees a released row older than `lapse_s`; before C's step-5 transaction another process takes the lease and releases it again (fresh `released_at`); C must return `held_elsewhere`, but the mutant takes over. |
-| Evidence | With the mutant in the scratch worktree, `pytest tests/storage/test_lease_released_at.py tests/storage/test_lease_os_lock_retry.py -k STO_342`: 9 passed (all of them). Probe `test_probe_step5_rechecks_released_at_age` (C's `_corpus_values` seam re-releases the row with a fresh `released_at` and a higher generation): passes on `fffed32`, fails on the mutant. |
+| Evidence | With the mutant in the scratch worktree, `pytest tests/storage/test_lease_released_at.py tests/storage/test_lease_os_lock_retry.py -k STO_342`: 9 passed (all of them). Probe `test_probe_step5_rechecks_released_at_age` (C's `_corpus_values` seam re-releases the row with a fresh `released_at` and a higher generation): passes on `819d278`, fails on the mutant. |
 | Suggested fix | Add the probe's case to `test_lease_released_at.py` (seam re-releases the row between step 4 and step 5; assert `held_elsewhere` and the row unchanged). |
 
 ### R5-F4: a loss found by another thread just after the flag write is confirmed leaves `worker.lock` held
@@ -168,7 +168,7 @@ honour.
   `test_probe_lost_during_flag_write_frees_lock` (another thread runs `_mark_lost` right after
   the write commits): `os_lock_held` never turns true, the due flag is never set, and the lock
   is freed through `before_lock_release` in the order enter (marked, still locked), exit
-  (freed). Passed on `fffed32`. Only the post-confirmation window fails (R5-F4).
+  (freed). Passed on `819d278`. Only the post-confirmation window fails (R5-F4).
 - Flag-write failure (`STO_DB_BUSY`, `STO_REGISTRY_READONLY`, `sqlite3.Error`) frees the lock
   through `_free_lock`, keeps the lease, retries next beat; the registry row and the lock
   agree (row 0 while freed).
@@ -203,7 +203,7 @@ honour.
 
 ## Probe record
 
-| Probe (`tests/_review_r5/test_probes.py`, scratch worktree, removed) | On `fffed32` | Meaning |
+| Probe (`tests/_review_r5/test_probes.py`, scratch worktree, removed) | On `819d278` | Meaning |
 |---|---|---|
 | `test_probe_worker_survives_leaselost_from_os_lock_hook` | failed: `LeaseLost` ended `run_worker` | R5-F1 |
 | `test_probe_heartbeat_survives_lock_try_oserror` | failed: heartbeat thread died | R5-F2 |
@@ -225,12 +225,12 @@ honour.
 | R5-F7 | Spec point; end-of-phase spec clarification of STO-342 (a clean release older than `lapse_s` turns a step-2 race into a takeover without the lock; safe) |
 | R5-F8 | Put in Task 18's brief: `vector_file_checks` tests `os_lock_held`, not `file_writes_allowed` |
 
-## Re-review of FB-6 (commit 92edc67, 2026-12-02)
+## Re-review of FB-6 (commit b82827a, 2026-12-02)
 
 Reviewer: `code-reviewer`. Scope: R5-F1 to R5-F5 and the deviations of
 `docs/plans/reports/m1-p1-fb-6.md` (`src/retrellysrag/storage/lease.py`). Red runs: scratch
-worktree at `f975009` (92edc67's parent) with only the three test files of 92edc67 copied in.
-Mutations and probes: scratch worktree at `92edc67`. macOS, Python 3.13. All worktrees removed.
+worktree at `f9cc49a` (b82827a's parent) with only the three test files of b82827a copied in.
+Mutations and probes: scratch worktree at `b82827a`. macOS, Python 3.13. All worktrees removed.
 
 **Verdict: no must-fix, no should-fix.** One note on a window that the F4 fix still leaves
 open.
@@ -291,7 +291,7 @@ open.
   poll. `STO_DB_CORRUPT` gives the lease back and halts. A heartbeat lock error is logged at
   warning and retried at the next beat. A free that fails at the loop's end is logged, and the
   next write or release gives the lease up.
-- **The fix-batch tests pass** on `92edc67` (24 selected across both batches, 3.13).
+- **The fix-batch tests pass** on `b82827a` (24 selected across both batches, 3.13).
   `wait_for` margins are seconds, every child process is stopped in `env.close`, and none of
   the tests has a skip.
 

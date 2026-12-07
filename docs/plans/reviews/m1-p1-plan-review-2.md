@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Documents | `docs/plans/2026-11-29-m1-p1-storage-core.md`; `docs/plans/2026-11-29-m1-phases.md` (as at `ac6dd0f`) |
+| Documents | `docs/plans/2026-11-29-m1-p1-storage-core.md`; `docs/plans/2026-11-29-m1-phases.md` (as at `ccda89b`) |
 | First review | `docs/plans/reviews/m1-p1-plan-review.md` (PR-1 to PR-27 and the coordinator's audit) |
 | Reviewer | `plan-reviewer`, 2026-11-29 |
-| Scope | Only the fixes (`git diff 80cb6d0 ac6dd0f -- docs/plans/`), in the order of weight the coordinator gave: PR-4, PR-6, PR-5, PR-11, the phase-map moves, and new inconsistencies |
+| Scope | Only the fixes (`git diff 4c86c5d ccda89b -- docs/plans/`), in the order of weight the coordinator gave: PR-4, PR-6, PR-5, PR-11, the phase-map moves, and new inconsistencies |
 | Commands and probes | A scratch script checked section 4 of the phase map against `spec_check.milestone_ids` (1,009 M1 IDs, each in exactly one row, every row count right; P1 90, P2 179, P3 236, P4 167, P5 167, P6 157, P7 13). A second script checked the 90 requirement-map rows against their tasks' text (every test named in its task, its ID in its name, no backticks). An in-memory FTS5 probe on SQLite 3.53.1 (Python 3.13, the project venv) checked how an external-content trigram table answers a rowid lookup and a `delete` of a row it does not hold |
 
 | Severity | Count |

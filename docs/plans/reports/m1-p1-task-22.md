@@ -34,7 +34,7 @@ fails it).
 
 ## 3. Red run (step 2), on HEAD in a scratch worktree
 
-`git worktree add --detach <scratch>/wt22 HEAD` (HEAD was 2c5dec7), new test file copied in,
+`git worktree add --detach <scratch>/wt22 HEAD` (HEAD was 751a932), new test file copied in,
 `timeout 600 uv run pytest tests/storage/test_purge_superseded_holder.py -q`; exit 1:
 
 ```

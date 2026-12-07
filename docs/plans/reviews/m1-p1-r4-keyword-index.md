@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Plan | `docs/plans/2026-11-29-m1-p1-storage-core.md`, Task 16; Review units row R4 |
-| Commit | 1f7a808 (`storage/keyword.py`, `tests/storage/test_keyword.py`, `tests/storage/contracts/keyword_index_contract.py`, `tests/storage/test_protocols.py`, `storage/__init__.py`) |
+| Commit | ebb394c (`storage/keyword.py`, `tests/storage/test_keyword.py`, `tests/storage/contracts/keyword_index_contract.py`, `tests/storage/test_protocols.py`, `storage/__init__.py`) |
 | Report | `docs/plans/reports/m1-p1-task-16.md` |
 | Reviewer | `code-reviewer`, 2026-12-01 |
 | Method | Spec 02 section 6, STO-090 to STO-097, STO-108, STO-151, STO-255, STO-283, STO-320, TIR-050, TIR-051 read against the code and tests. Probes and mutations ran in a scratch worktree (`git worktree add --detach`, removed afterwards; no project file changed). SQLite 3.53.1, Python 3.13, macOS |
@@ -215,9 +215,9 @@ Result: **0 must-fix, 6 should-fix, 5 notes.** No finding changes a decision.
 | R4-F10 | Agreed. Fix now in FB-4 |
 | R4-F11 | The spec's reading (STO-092) is accepted; the plan sentence is loose wording, no change |
 
-## Re-review of FB-4 (commit 04ac51f, 2026-12-02)
+## Re-review of FB-4 (commit 3f4cead, 2026-12-02)
 
-Reviewer: `code-reviewer`. Method: the fix diff and report `docs/plans/reports/m1-p1-fb-4.md` read against STO-092 to STO-097, STO-255, STO-283 and the audit's class for R4-F4. Red run repeated: the two test files of 04ac51f copied into a scratch worktree at `04ac51f^`: `16 failed, 145 passed`, the same 16 as the report. Mutations of the fixed code, each caught: `_is_expression_error` always true (caught by the locked-database test); the `no such ...` exclusion removed (caught by the missing-table test); the malformed-row warning removed. The report's mutations M1 to M11 cover R4-F2, F3, F5, F6 and F10, whose tests pass on the old code because only tests were missing. A probe ran under `tests/_review_fb/` (deleted). Worktrees removed.
+Reviewer: `code-reviewer`. Method: the fix diff and report `docs/plans/reports/m1-p1-fb-4.md` read against STO-092 to STO-097, STO-255, STO-283 and the audit's class for R4-F4. Red run repeated: the two test files of 3f4cead copied into a scratch worktree at `3f4cead^`: `16 failed, 145 passed`, the same 16 as the report. Mutations of the fixed code, each caught: `_is_expression_error` always true (caught by the locked-database test); the `no such ...` exclusion removed (caught by the missing-table test); the malformed-row warning removed. The report's mutations M1 to M11 cover R4-F2, F3, F5, F6 and F10, whose tests pass on the old code because only tests were missing. A probe ran under `tests/_review_fb/` (deleted). Worktrees removed.
 
 | Finding | Verdict |
 |---|---|
@@ -264,9 +264,9 @@ Sound: the fixed `ValueError` message is raised `from None` and carries no query
 | FB4-F1 a damaged or incompatible FTS5 index reported as a malformed expression | Confirmed (probe). Fix now: batch FB-7 (allow-list of the parser's messages) |
 | FB4-F2 strict parsing plus "malformed reads as missing" | Task 21: a round-trip test of every `keyword_rebuild` row it writes (tell it at dispatch) |
 
-## Re-review of FB-7 (commit 84d888d, 2026-12-02)
+## Re-review of FB-7 (commit 38c40f1, 2026-12-02)
 
-Reviewer: `code-reviewer`. Scope: the FB4-F1 half of FB-7 (`_is_expression_error` and `_EXPRESSION_MESSAGES`, `src/retrellysrag/storage/keyword.py:96-110`, `:458-464`; the two tests in `tests/storage/test_keyword.py`). Method: the fix diff and report read against STO-095, STO-288 and the plan's "Error classes at boundaries". Red run repeated: the two test files of 84d888d copied into a scratch worktree at `84d888d~1`: the 5 keyword tests named by the report fail there (the damaged-format probe and the four non-parser messages), and `no such table` and `no such module` pass, as the report says. Mutations of the fixed code in a scratch worktree at 84d888d: each of the six allow-list entries removed in turn, and each time `tests/storage/test_keyword.py` fails (5, 3, 2, 1, 2 and 1 tests). A probe over the real `chunk_fts` DDL (`detail = full`, the `ident` column) ran under `tests/_review_fb7/` (deleted). Worktrees removed.
+Reviewer: `code-reviewer`. Scope: the FB4-F1 half of FB-7 (`_is_expression_error` and `_EXPRESSION_MESSAGES`, `src/retrellysrag/storage/keyword.py:96-110`, `:458-464`; the two tests in `tests/storage/test_keyword.py`). Method: the fix diff and report read against STO-095, STO-288 and the plan's "Error classes at boundaries". Red run repeated: the two test files of 38c40f1 copied into a scratch worktree at `38c40f1~1`: the 5 keyword tests named by the report fail there (the damaged-format probe and the four non-parser messages), and `no such table` and `no such module` pass, as the report says. Mutations of the fixed code in a scratch worktree at 38c40f1: each of the six allow-list entries removed in turn, and each time `tests/storage/test_keyword.py` fails (5, 3, 2, 1, 2 and 1 tests). A probe over the real `chunk_fts` DDL (`detail = full`, the `ident` column) ran under `tests/_review_fb7/` (deleted). Worktrees removed.
 
 | Finding | Verdict |
 |---|---|

@@ -25,7 +25,7 @@
 
 ## 2. Red run (on M0 code, in a scratch worktree)
 
-I ran this in `git worktree add --detach <scratchpad>/wt4 HEAD` (HEAD was d470d1a), with the four test files copied in, using
+I ran this in `git worktree add --detach <scratchpad>/wt4 HEAD` (HEAD was 8018075), with the four test files copied in, using
 `timeout 600 uv run pytest tests/storage/test_m1_schema.py tests/storage/test_schema.py tests/storage/test_corpus_store.py -q --tb=line`.
 Afterwards I removed the worktree with `git worktree remove --force`.
 Result: **24 failed, 25 passed, exit 1**.

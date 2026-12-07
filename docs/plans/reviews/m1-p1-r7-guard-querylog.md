@@ -1,9 +1,9 @@
 # M1 P1 review R7: epoch guard and query log (Tasks 10 and 11)
 
 Plan: `docs/plans/2026-11-29-m1-p1-storage-core.md`, review unit R7 (Tasks 10 and 11).
-Commits: a210bc3 (Task 10), d5bba20 (Task 11). Standard: spec 02 (STO-345, STO-346, STO-231,
+Commits: 258bd80 (Task 10), cb93f36 (Task 11). Standard: spec 02 (STO-345, STO-346, STO-231,
 STO-055, STO-341, STO-166, STO-151, STO-253, STO-271), spec 14 EVL-003, the decision log and
-the plan. Reviewed files are unchanged at da36a3c.
+the plan. Reviewed files are unchanged at f471e9b.
 
 Probe tests ran under `tests/_review_r7/` (deleted afterwards). The two task test files and
 `tests/storage/test_querylog.py` pass on Python 3.13 and 3.12 (34 passed each, exit 0).
@@ -118,16 +118,16 @@ Coordinator, 2026-12-03.
 | R7-N2 PASSIVE checkpoint reports True when incomplete | FB-10: return the real outcome |
 | R7-N3 `set_authorizer(None)` disables the guard; re-prepare cost | Note: P8 performance work measures the re-prepare cost; tests do not call `set_authorizer(None)` on a store connection without restoring it |
 
-## Re-review of FB-10 (commit 8ea5506, 2026-12-03)
+## Re-review of FB-10 (commit 474936b, 2026-12-03)
 
 Scope: the fixes for R7-F1, F2, F3, N1 and N2 (report `docs/plans/reports/m1-p1-fb-10.md`,
 main part and Follow-up), `storage/corpus.py`, `storage/jobs.py`, `storage/protocols.py`,
 `storage/worker.py`, `tests/storage/test_epoch_guard_m1.py`. Probes ran under
-`tests/_review_r7fb10/` (deleted); the red check ran in a scratch worktree at 8ea5506~1
+`tests/_review_r7fb10/` (deleted); the red check ran in a scratch worktree at 474936b~1
 (removed).
 
-- `tests/storage/test_epoch_guard_m1.py` at 8ea5506: 29 passed (3.13).
-- The same file copied onto 8ea5506~1: 13 failed, 16 passed. The 13 are every new test except
+- `tests/storage/test_epoch_guard_m1.py` at 474936b: 29 passed (3.13).
+- The same file copied onto 474936b~1: 13 failed, 16 passed. The 13 are every new test except
   R7-N1 paths (1), (3) and (4), which test behaviour that was already right; the report's
   mutation runs M1, M3 and M4 show those three are not vacuous.
 - The reviewer's two probes are in the file and red on the old code: the trigger writing
@@ -146,11 +146,11 @@ for the plain case but RF10-F2 remains.
 |---|---|
 | ID | RF10-F1 |
 | Severity | must-fix (blocker: a regression; a stop request or SIGTERM is not honoured while a busy lasts, and other corpora get no service) |
-| Status | confirmed (probe, red against the fix, green against 8ea5506~1) |
+| Status | confirmed (probe, red against the fix, green against 474936b~1) |
 | Requirement | STO-055, STO-161; plan Task 10 busy rule ("claimed at the next tick"); the worker's stop contract (`run_worker`: "until ... `stop` is set") |
 | Where | `src/retrellysrag/storage/worker.py:566-575` (`_step`: `while True` over `_step_once` while the result is `held`, no stop check, no bound); `worker.py:648-653` (`not_before = now + tick_s`, set when the requeue is written, after the handler's run) |
 | Scenario | The docstring's argument "each such pass holds one more job back, so the loop ends" holds only when a busy run is shorter than `tick_s`. A write that meets `SQLITE_BUSY` raises `STO_DB_BUSY` only after `data.sqlite.busy_timeout_ms` (30 000 ms by default) plus STO-055's retries, while `tick_s` is at most 1 s. With jobs A and B due on corpus X, both failing busy (another process holds the write lock, for example a migration with its backup copy): A runs 30 s, is held until now + 1 s, B is claimed, runs 30 s, is held; A is due again and claimed, and so on. `_step(X)` never returns to `run()`, so `stop` is never checked (a handler checks it only after a committed checkpoint, which a busy write never reaches), no other corpus is stepped, `_refresh` never runs, and `pending_truncate` is not served. Before FB-10 `_step` returned after each job and `run()` checked `stop` and the other corpora every pass. |
-| Evidence | Probe: corpora alpha and beta; alpha has two `busy` jobs whose handler sleeps 1.3 s (over the 1 s tick) then raises `STO_DB_BUSY`; after 3 s an `other` job is enqueued on beta; `stop` is set 10 s later. At 8ea5506: `beta_state=queued busy_runs=16 other_runs=0 worker_alive_8s_after_stop=True`; the worker returned only after the handlers were made to succeed. The same probe at 8ea5506~1: `beta_state=succeeded other_runs=1`, the worker stopped 1.2 s after `stop`. Lease yield and lease loss are still checked in each `_step_once`, so those paths are unaffected; the heartbeat runs on its own thread. |
+| Evidence | Probe: corpora alpha and beta; alpha has two `busy` jobs whose handler sleeps 1.3 s (over the 1 s tick) then raises `STO_DB_BUSY`; after 3 s an `other` job is enqueued on beta; `stop` is set 10 s later. At 474936b: `beta_state=queued busy_runs=16 other_runs=0 worker_alive_8s_after_stop=True`; the worker returned only after the handlers were made to succeed. The same probe at 474936b~1: `beta_state=succeeded other_runs=1`, the worker stopped 1.2 s after `stop`. Lease yield and lease loss are still checked in each `_step_once`, so those paths are unaffected; the heartbeat runs on its own thread. |
 | Suggested fix | Do not loop inside `_step`: return the tri-state to `run()`, and have `run()` start its next pass without waiting a tick when any corpus returned `held` (without resetting `idle_since`), so `stop`, the other corpora and `_refresh` are served between claims. Add a test with two busy jobs whose run is longer than a tick: a second corpus's job runs and `stop` ends the loop within one job's run. |
 
 ### Should-fix
@@ -232,20 +232,20 @@ for the plain case but RF10-F2 remains.
 | RF10-N1 | Fix in the same follow-up: corrupt while listing `running` jobs at release halts |
 | RF10-N2 | Accepted: every `not_before` in STO-161 uses the wall clock |
 
-## Re-review of FB-10 follow-up (commit b735214, 2026-12-04)
+## Re-review of FB-10 follow-up (commit 854dbc5, 2026-12-04)
 
 Scope: the second follow-up (report `docs/plans/reports/m1-p1-fb-10.md`, "Second follow-up"
 and "CI failure on Windows Python 3.13"), `storage/worker.py` and
-`tests/storage/test_epoch_guard_m1.py` at b735214. Probes ran under `tests/_review_r7fb10b/`
-(deleted); red checks ran in a scratch worktree at b735214~1 (removed).
+`tests/storage/test_epoch_guard_m1.py` at 854dbc5. Probes ran under `tests/_review_r7fb10b/`
+(deleted); red checks ran in a scratch worktree at 854dbc5~1 (removed).
 
-- The six new tests copied onto b735214~1: 6 failed (RF10-F1, RF10-F2 a and b, RF10-N1, and
+- The six new tests copied onto 854dbc5~1: 6 failed (RF10-F1, RF10-F2 a and b, RF10-N1, and
   both cases of the CI test).
-- Mutations on b735214's `worker.py` in the worktree: the idle fix removed (line 906 made a
+- Mutations on 854dbc5's `worker.py` in the worktree: the idle fix removed (line 906 made a
   no-op): both `test_a_busy_run_is_not_idle_time` cases fail; the hold set back to `tick_s`
   alone: `test_slow_busy_jobs_leave_stop_and_other_work_served` times out after 30 s. Each
   part of the change is held by a test.
-- `test_epoch_guard_m1.py` and `test_worker.py` at b735214 (3.13): 62 passed.
+- `test_epoch_guard_m1.py` and `test_worker.py` at 854dbc5 (3.13): 62 passed.
 
 Summary: 1 must-fix, 1 minor. RF10-F1, RF10-F2 and RF10-N1 are fixed.
 
@@ -275,7 +275,7 @@ Summary: 1 must-fix, 1 minor. RF10-F1, RF10-F2 and RF10-N1 are fixed.
 | Status | confirmed (probe) |
 | Requirement | STO-191 (idle exit), R7-F2 audit (whether a forever-busy job should ever end is the owner's question at the end of P1) |
 | Where | `src/retrellysrag/storage/worker.py:903-908` (a pass that claimed a job but finished none is not idle time; `held` starts the next pass with no wait) |
-| Scenario | Jobs A, B and C on one corpus each fail busy after a run `r` longer than a tick. A is held until `A_end + tick + r`; C ends at about `A_end + 2r`, so A is due at once whenever `r >= tick`. Every pass claims a job and returns `held`; no pass waits, so `idle_since` moves forward by each pass's whole length and idle time never accrues. The comment at line 905 ("a job busy forever lets the loop go idle") and the report's statement hold only for one or two such jobs. With two, idle time accrues about one tick per `2r`: with production values (`r` about 31 s, tick 1 s, `idle_exit_s` 300) the loop exits idle only after about five hours. `stop`, `_refresh` and the other corpora are still served every pass (checked), so this is not a starvation. Not a regression: at b735214~1 two such jobs already kept `_step` from returning (RF10-F1). STO-191 counts only time "with no runnable job", and a due busy job is runnable, so the behaviour is defensible; the comment is not. |
+| Scenario | Jobs A, B and C on one corpus each fail busy after a run `r` longer than a tick. A is held until `A_end + tick + r`; C ends at about `A_end + 2r`, so A is due at once whenever `r >= tick`. Every pass claims a job and returns `held`; no pass waits, so `idle_since` moves forward by each pass's whole length and idle time never accrues. The comment at line 905 ("a job busy forever lets the loop go idle") and the report's statement hold only for one or two such jobs. With two, idle time accrues about one tick per `2r`: with production values (`r` about 31 s, tick 1 s, `idle_exit_s` 300) the loop exits idle only after about five hours. `stop`, `_refresh` and the other corpora are still served every pass (checked), so this is not a starvation. Not a regression: at 854dbc5~1 two such jobs already kept `_step` from returning (RF10-F1). STO-191 counts only time "with no runnable job", and a due busy job is runnable, so the behaviour is defensible; the comment is not. |
 | Evidence | Probe, `idle_exit_s=1`, three jobs that wait 1.3 s then raise `STO_DB_BUSY`: the 25 s limit stopped the loop (`reason=stopped`, 19 runs). Two such jobs: `reason=idle` after 6.3 s, 4 runs. |
 | Suggested fix | Correct the comment and the report to state the limit, and add it to the forever-busy question already on the end-of-P1 list for the owner. A fix of RF10b-F1 that shortens the hold does not change this. |
 
@@ -325,17 +325,17 @@ for long jobs explicitly; RF10b-N1 needs only a comment change and the owner's l
 
 R7 closes when the third follow-up is verified and committed.
 
-## Re-review of FB-10 third follow-up (commit 8819d22, 2026-12-04)
+## Re-review of FB-10 third follow-up (commit 870e8c3, 2026-12-04)
 
 Scope: the third follow-up (report `docs/plans/reports/m1-p1-fb-10.md`, "Third follow-up"),
-`storage/worker.py` and `tests/storage/test_epoch_guard_m1.py` at 8819d22, against
+`storage/worker.py` and `tests/storage/test_epoch_guard_m1.py` at 870e8c3, against
 `storage/sqlite.py` (`_begin_immediate`, `connect`), spec 02 STO-055 and STO-191, and spec 12
 CFG-007 (`takes_effect`). Probes ran under `tests/_review_r7fb10c/` (deleted); red checks ran
-in a scratch worktree at 8819d22~1 (removed).
+in a scratch worktree at 870e8c3~1 (removed).
 
-- The new test copied onto 8819d22~1: fails with `AssertionError: held 6.00 s`, as the report
-  says. At 8819d22 it passes.
-- `test_epoch_guard_m1.py` and `test_worker.py` at 8819d22 (3.13): 63 passed, exit 0.
+- The new test copied onto 870e8c3~1: fails with `AssertionError: held 6.00 s`, as the report
+  says. At 870e8c3 it passes.
+- `test_epoch_guard_m1.py` and `test_worker.py` at 870e8c3 (3.13): 63 passed, exit 0.
 - The new test, the RF10-F1 test and both cases of the CI test, run 4 times with every core
   of the machine held busy by spin loops: 4 passed each time.
 - The budget formula matches the code: `_begin_immediate` makes `BUSY_RETRIES + 1` tries of
@@ -354,13 +354,13 @@ Summary: 1 must-fix, 3 minor.
 | Field | Content |
 |---|---|
 | ID | RF10c-F1 |
-| Severity | must-fix (major: a regression from b735214 of the property RF10-F1 was fixed for, and the new docstrings state it still holds) |
-| Status | confirmed (probe, red at 8819d22, green at 8819d22~1) |
+| Severity | must-fix (major: a regression from 854dbc5 of the property RF10-F1 was fixed for, and the new docstrings state it still holds) |
+| Status | confirmed (probe, red at 870e8c3, green at 870e8c3~1) |
 | Requirement | STO-055, STO-161, STO-191; RF10-F1; the coordinator's RF10b-F1 decision ("keeps the RF10-F1 guarantee for jobs whose run is mostly the busy wait") |
 | Where | `src/retrellysrag/storage/worker.py:845-846` (`hold_s = tick_s + min(run, busy_budget_s)`); docstrings that now say the opposite: `worker.py:298-300` ("so a later due job gets its turn even when each busy run is longer than a tick"), `worker.py:42-43` ("One or two jobs that stay busy let the loop go idle while they are held"); report table at `docs/plans/reports/m1-p1-fb-10.md:462` |
-| Scenario | Jobs A and B on corpus X each run `r = w + b`: `w` of work (parse, embed) before a write that waits the full busy wait `b` (another process holds X's write lock for minutes, the case RF10-F1 was built for), then fail busy. A is held until `A_end + tick + min(r, budget)`; B ends at `A_end + r`. A is due again at B's end whenever `r >= tick + budget`, that is whenever `w >= tick + (budget - b)`. Since `b` is the four timeouts plus three random delays, `budget - b` is at most 0.6 s (0.3 s on average), so the guarantee is lost once each job works more than about 1.3 s (default tick 1 s) before its write. A and B then alternate forever: a later job of the same priority on X is never claimed while the busy lasts, and no pass finds nothing due, so the loop never goes idle. With b735214's hold (tick + whole run) A is due only at `A_end + tick + r`, after B's run, so the later job is reached. "Mostly the busy wait" is not enough: a 2 s embed before a 120 s busy wait is 98% busy wait and still alternates. `stop`, `_refresh` and the other corpora are still served every pass (unchanged), and a later job on a corpus busy that long usually fails busy too (the same argument that the report accepts for three or more jobs). |
-| Evidence | Probe, `busy_timeout_ms=100` (budget 1.15 s), tick 1 s, two jobs that wait 2.65 s (1.5 s of work plus the budget) and raise `STO_DB_BUSY`, a later `other` job on the same corpus, `idle_exit_s=3`, 25 s limit. At 8819d22: `reason=stopped took=26.8 runs={'busy': 10} later=queued`. Same probe at 8819d22~1: `reason=idle took=24.5 runs={'busy': 8, 'other': 1} later=succeeded`. |
-| Suggested fix | No cap below the run keeps both properties; the coordinator chooses. (a) Accept it as a known limit next to the three-job one: say in the docstrings and the report that a later job is reached only while each busy run is shorter than a tick plus the budget, and add it to the owner's forever-busy question. (b) Measure the hold from the later of the handler's start and its last committed checkpoint (the RF10b-F1 suggestion): a job that committed nothing this run (the two-job case) is held for its whole run as at b735214, and a long job that committed units is held only for its uncommitted tail. Either way, add the two-job probe above as a test of whichever behaviour is chosen. |
+| Scenario | Jobs A and B on corpus X each run `r = w + b`: `w` of work (parse, embed) before a write that waits the full busy wait `b` (another process holds X's write lock for minutes, the case RF10-F1 was built for), then fail busy. A is held until `A_end + tick + min(r, budget)`; B ends at `A_end + r`. A is due again at B's end whenever `r >= tick + budget`, that is whenever `w >= tick + (budget - b)`. Since `b` is the four timeouts plus three random delays, `budget - b` is at most 0.6 s (0.3 s on average), so the guarantee is lost once each job works more than about 1.3 s (default tick 1 s) before its write. A and B then alternate forever: a later job of the same priority on X is never claimed while the busy lasts, and no pass finds nothing due, so the loop never goes idle. With 854dbc5's hold (tick + whole run) A is due only at `A_end + tick + r`, after B's run, so the later job is reached. "Mostly the busy wait" is not enough: a 2 s embed before a 120 s busy wait is 98% busy wait and still alternates. `stop`, `_refresh` and the other corpora are still served every pass (unchanged), and a later job on a corpus busy that long usually fails busy too (the same argument that the report accepts for three or more jobs). |
+| Evidence | Probe, `busy_timeout_ms=100` (budget 1.15 s), tick 1 s, two jobs that wait 2.65 s (1.5 s of work plus the budget) and raise `STO_DB_BUSY`, a later `other` job on the same corpus, `idle_exit_s=3`, 25 s limit. At 870e8c3: `reason=stopped took=26.8 runs={'busy': 10} later=queued`. Same probe at 870e8c3~1: `reason=idle took=24.5 runs={'busy': 8, 'other': 1} later=succeeded`. |
+| Suggested fix | No cap below the run keeps both properties; the coordinator chooses. (a) Accept it as a known limit next to the three-job one: say in the docstrings and the report that a later job is reached only while each busy run is shorter than a tick plus the budget, and add it to the owner's forever-busy question. (b) Measure the hold from the later of the handler's start and its last committed checkpoint (the RF10b-F1 suggestion): a job that committed nothing this run (the two-job case) is held for its whole run as at 854dbc5, and a long job that committed units is held only for its uncommitted tail. Either way, add the two-job probe above as a test of whichever behaviour is chosen. |
 
 ### Minor
 
@@ -398,7 +398,7 @@ Summary: 1 must-fix, 3 minor.
 | Severity | minor (spec wording, no code change) |
 | Status | confirmed (exact reasoning) |
 | Requirement | STO-055 (`docs/specs/02-storage.md:107`) |
-| Where | `src/retrellysrag/storage/sqlite.py:501-514` (`_begin_immediate`, unchanged since ea765db) |
+| Where | `src/retrellysrag/storage/sqlite.py:501-514` (`_begin_immediate`, unchanged since cd2ff92) |
 | Scenario | STO-055: "After the timeout a write retries up to 3 times with a random 50 to 250 ms delay, then raises `STO_DB_BUSY`." The text does not say whether a retry waits the timeout again. The code's retries are full `BEGIN IMMEDIATE` calls on a connection with `busy_timeout` set, so each waits it: the worst case is 4 × 30 s + 0.75 s = 120.75 s, not the 30.75 s a reader of "after the timeout" would compute. The code does not break the text, and the worker budget follows the code correctly, but the spec understates the wait by a factor of four; a later reader sizing a hold, a client timeout or a test from the spec will be wrong. |
 | Evidence | `sqlite.py:502` loops `BUSY_RETRIES + 1` times; `sqlite.py:326` and `sqlite.py:372` set the busy timeout for every statement of the connection. |
 | Suggested fix | A spec 02 wording edit for the coordinator: "each try, the first and up to 3 retries, waits the busy timeout; the longest wait is 4 × `data.sqlite.busy_timeout_ms` plus the delays". Changing the code instead (retries without the timeout) would change STO-233's measured behaviour and is not suggested. |
@@ -410,7 +410,7 @@ Summary: 1 must-fix, 3 minor.
   imported `BUSY_RETRIES` and `max(BUSY_DELAY_RANGE_S)`, so a change of those constants
   follows. A long job that committed units and then failed busy is held about a tick plus the
   budget and resumes from its checkpoint (the new test).
-- The new test is meaningful (red at 8819d22~1 with `held 6.00 s`) and its margins fit slow
+- The new test is meaningful (red at 870e8c3~1 with `held 6.00 s`) and its margins fit slow
   runners: the hold bound has 0.5 s for the time between the raise and `not_before` (a log
   line and a `min`; `not_before` is computed before the requeue's `BEGIN IMMEDIATE`), the
   re-claim bound has about 2 s over the worst case of the hold plus one tick, `idle_exit_s` 10 s
@@ -419,7 +419,7 @@ Summary: 1 must-fix, 3 minor.
   acceptable, the formula is checked above.
 - Stop and refresh handling, idle accounting and the earlier FB-10 tests: the diff touches only
   the hold value, the import and text. `run()` is unchanged; RF10-F1, RF10-F2, RF10-N1, R7-F2
-  and the CI tests pass at 8819d22.
+  and the CI tests pass at 870e8c3.
 - No new environment read, process launch, path or text in logs; the import from
   `storage.sqlite` stays inside the `storage` subpackage.
 

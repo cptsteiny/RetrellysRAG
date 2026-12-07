@@ -27,8 +27,8 @@ Not committed.
 
 ## Red runs
 
-Scratch worktree `git worktree add --detach <scratchpad>/fb6-red HEAD` (HEAD `2c5dec7`; the
-lease, approvals and their tests are unchanged since `fffed32`), the new test files copied in,
+Scratch worktree `git worktree add --detach <scratchpad>/fb6-red HEAD` (HEAD `751a932`; the
+lease, approvals and their tests are unchanged since `819d278`), the new test files copied in,
 removed afterwards.
 
 F1, F2, F4 on HEAD's code (`-k "keeps_the_worker_running or lock_try_error or

@@ -16,7 +16,7 @@
 | `tests/storage/test_keyword.py` | new: 14 test functions (26 test items with the STO-092 parameter table) |
 | `tests/storage/contracts/keyword_index_contract.py` | new: `KeywordIndexContract`, 7 tests |
 | `tests/storage/test_protocols.py` | `KeywordIndex` in `PROTOCOL_NAMES`; `TestKeywordIndexDefault(KeywordIndexContract)` binding; the default in the defaults map; the Task 5 assertion "no default yet" now says KeywordIndex has one and VectorIndex not yet; the annotation loop de-duplicates the protocol names; `keyword` added to the cheap-import list |
-| `src/retrellysrag/storage/codes.py` | not changed: `STO_KEYWORD_REBUILDING` was already there (42b8f47), as the dispatch said |
+| `src/retrellysrag/storage/codes.py` | not changed: `STO_KEYWORD_REBUILDING` was already there (05abb93), as the dispatch said |
 
 ## Red run (step 2)
 

@@ -1,12 +1,12 @@
 # M1 P1 review R8: vector files (Task 18)
 
-Unit: plan `docs/plans/2026-11-29-m1-p1-storage-core.md`, Task 18, commit f5e3f0e. Implementer
+Unit: plan `docs/plans/2026-11-29-m1-p1-storage-core.md`, Task 18, commit 2ba2b17. Implementer
 report: `docs/plans/reports/m1-p1-task-18.md`. Standard: spec 02 section 8 (STO-107, STO-110 to
 STO-125), STO-195, STO-198, STO-230, STO-288, STO-343, D-051, choice 2, and the plan's error
 boundaries.
 
 Probes ran under `tests/_review_r8/` on macOS, Python 3.13 (15 probes; directory deleted).
-They target code new in this commit (`vecfile.py` does not exist at f5e3f0e~1), so a red run
+They target code new in this commit (`vecfile.py` does not exist at 2ba2b17~1), so a red run
 against the parent commit would prove nothing. Each probe was paired with a control or an
 exact assertion of the failure instead.
 
@@ -147,16 +147,16 @@ Coordinator, 2026-12-03.
 
 ## Re-review of FB-11
 
-Commit 6612171 (`vecfile.py`, `embeddings.py`, `test_vecfile.py`); report
+Commit 4df173b (`vecfile.py`, `embeddings.py`, `test_vecfile.py`); report
 `docs/plans/reports/m1-p1-fb-11.md`. Reviewer, 2026-12-04. macOS only.
 
-Red runs: the commit's `test_vecfile.py` copied into a scratch worktree at 6612171~1. The F2 to
+Red runs: the commit's `test_vecfile.py` copied into a scratch worktree at 4df173b~1. The F2 to
 F5 tests fail there (9 failed: `never_waits`, `never_fails[corrupt, migrating]`,
 `ahead_of_sqlite[reused, torn, ahead]`, `moves_ahead[replace, orphan]`, `serialised`). The F3
 control and the two F6 cases pass there, as expected. I checked F6 by mutation: with
 `_remove_own_tmp` removed from the failure path, both cases fail. `never_fails[corrupt]` fails
 before the fix only because the `_open_nowait` seam is missing. Green: `test_vecfile.py` plus
-`test_protocols.py` passed on 3.13 (161 passed) at 6612171, and `test_vecfile.py` passed on 3.12
+`test_protocols.py` passed on 3.13 (161 passed) at 4df173b, and `test_vecfile.py` passed on 3.12
 (51 passed). I ran two probes under `tests/_review_rf11/` in a scratch worktree, then deleted
 them and removed the worktrees.
 

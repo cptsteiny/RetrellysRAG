@@ -1,6 +1,6 @@
 # M0 re-review 2 of the fix unit "API, CLI and configuration"
 
-Unit: commit 2326663 ("M0 API re-review fixes (FIXAPI-F1 to F3)"), fixing F1 to F3 of
+Unit: commit 0b5b269 ("M0 API re-review fixes (FIXAPI-F1 to F3)"), fixing F1 to F3 of
 `m0-fix-api-review.md`. Implementer's report: `docs/plans/reports/m0-review-fix-api-2.md`.
 Standard: D-062, D-070, spec 12 CFG-112 to CFG-119, spec 15 SEC-194.
 
@@ -8,7 +8,7 @@ Result: **no findings.** 0 blocker, 0 major, 0 minor.
 
 ## 1. Is each of F1 to F3 fixed, and does its new test fail on the previous code
 
-The previous `src/` (`git archive 2326663~1 src`, outside the repo) was run with the new tests.
+The previous `src/` (`git archive 0b5b269~1 src`, outside the repo) was run with the new tests.
 
 | Finding | Fixed | New test on previous code |
 |---|---|---|

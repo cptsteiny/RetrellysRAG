@@ -1,4 +1,4 @@
-# Review: supply chain strict (commit 5ba30fd)
+# Review: supply chain strict (commit 06601f1)
 
 Scope: the three owner rules of 2026-11-21 (SEC-301, SEC-304, D-045). No blockers. Two minor
 findings and one unverified-impact note. Probe tests were run and deleted.

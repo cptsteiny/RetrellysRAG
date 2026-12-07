@@ -21,7 +21,7 @@ case list the coordinator gave; the case table below lists each case with its te
 
 ## The red run (step 1)
 
-The new plants and tests were added first, with the scanner as committed at 816bf34
+The new plants and tests were added first, with the scanner as committed at 1e7785a
 (`timeout 600 uv run pytest tests/docs/test_publishable.py -q -p no:randomly`): exit 1,
 50 failed, 75 passed.
 
@@ -39,12 +39,12 @@ The new plants and tests were added first, with the scanner as committed at 816b
 The `scan_blob` red is a signature red. Its behaviour red is the second half of
 `test_scan_blob_hashes_a_history_blob_not_the_working_tree__RDM_226`: the committed blob holds a
 removed file's bytes and the working tree has moved on, and `scan_tracked_files` (the only API
-at 816bf34) returns `[]` for it, which the test asserts; only a scan of the blob's own bytes
-finds it. `planted_kind[windows_forward]` passed at 816bf34 (the POSIX rule already saw
+at 1e7785a) returns `[]` for it, which the test asserts; only a scan of the blob's own bytes
+finds it. `planted_kind[windows_forward]` passed at 1e7785a (the POSIX rule already saw
 `C:/Users/<name>`); it is kept as a case of the invariant.
 
 Tests added after the scanner change, each shown to kill a mutant below:
-`test_scan_reports_a_removed_path_missing_from_disk__RDM_226` (pins behaviour that 816bf34 had),
+`test_scan_reports_a_removed_path_missing_from_disk__RDM_226` (pins behaviour that 1e7785a had),
 the "each occurrence" and session-folder cases of `test_an_allow_entry_hides_only_its_exact_text`,
 and four lines of placeholders and ordinary words in
 `test_publishable_scan_allows_placeholders_and_safe_addresses__RDM_226`.

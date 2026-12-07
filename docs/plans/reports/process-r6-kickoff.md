@@ -33,15 +33,15 @@ the next step. Length is 159 lines, of which 25 are the deferred table.
 
 | Row | Why it is closed |
 |---|---|
-| CI red since fadc349; R1-F6; R1-F4; FB-13a `has_rows`/`live_ids`; `valid_context_prefix`; FB-1; FB-2/3/4; FB-7; R7; R8; R9; FB-9; FB-13; CI 47041552283 | Outcome already "Fixed", "Done" or closed |
+| CI red since 931d564; R1-F6; R1-F4; FB-13a `has_rows`/`live_ids`; `valid_context_prefix`; FB-1; FB-2/3/4; FB-7; R7; R8; R9; FB-9; FB-13; CI 47041552283 | Outcome already "Fixed", "Done" or closed |
 | R1-F5; R7-F2 | Settled (FB-13a; D-110). RF10c-F1 stays a known limit under D-110 |
-| R1-F7, R2-F5, R3-F4, R3-F6, R4-F7, R5-F7, R8-F7, FB-3 points, FB5-N1, RF11-N3, FB-5 open part, S9 | End-of-P1 spec clarification committed (e4ed4db) and FB-13b; checked in spec 02 (section 5 `embeddings_live`, STO-094, STO-100, STO-121, STO-342, section 14 report-only reads) and spec 04 (TIR-063) |
+| R1-F7, R2-F5, R3-F4, R3-F6, R4-F7, R5-F7, R8-F7, FB-3 points, FB5-N1, RF11-N3, FB-5 open part, S9 | End-of-P1 spec clarification committed (a664130) and FB-13b; checked in spec 02 (section 5 `embeddings_live`, STO-094, STO-100, STO-121, STO-342, section 14 report-only reads) and spec 04 (TIR-063) |
 | R1-F8, R2-F2, R4-F8, FB4-F2, R11-N4, FB9-N1, FB9-N3, R5-F6, R5-F8, Task 8 deviations 1, 2, 8, 9 | Handled by Tasks 11, 18, 20, 21 (`m1-p1-task-18.md` item 16, `m1-p1-task-21.md` items 1 and 6) and checked by R8, R9, R10 |
 | FB3-F1 (recreate `embeddings_live`) | Now stated in spec 02 section 5, the `embeddings` row |
 | Task 19 report (index text changes keep the old vector) | FB-13a fixed the `reembed` listing (R9-F1/F2/F7); TIR-063 (P4) states staleness for the embed job |
 | Task 23: read-only `registry.db` | STO_DB_READONLY fix (`m1-p1-sto-db-readonly.md`) |
 | Task 23: idle store on another thread (Windows) | R10-N3, fixed in FB-14 (re-review in `m1-p1-r10-rebuild-notice-usage.md`) |
-| RF11-N1; STO_DB_READONLY paths; CI flakes STO-163, STO-193; CI 47142512846 | FB-13b, 2314499, FB-11; their Windows proof is folded into the check-7 row |
+| RF11-N1; STO_DB_READONLY paths; CI flakes STO-163, STO-193; CI 47142512846 | FB-13b, 9c4774a, FB-11; their Windows proof is folded into the check-7 row |
 | DAT-104 fixture at `tests/storage/test_schema.py` | FB-13a (`line_count_of`) |
 | "End-of-P1 spec clarification" (two rows); "In flight (2026-12-02)"; "CI paused" | Done, stale, or moved to "What is open" |
 
@@ -49,7 +49,7 @@ the next step. Length is 159 lines, of which 25 are the deferred table.
 
 | Row | Target |
 |---|---|
-| P1 check 7 (CI), with the STO-163/STO-193 Windows proof and R10's give-up-path re-check (48ba9ef) | P1 close, after the owner's go-ahead |
+| P1 check 7 (CI), with the STO-163/STO-193 Windows proof and R10's give-up-path re-check (708b753) | P1 close, after the owner's go-ahead |
 | PR-25 (RDM-102 and PLG-912 `parts`) | Next spec 16 change |
 | R3-F5; FB2-F3; FB7-R3-2 | P3 |
 | FB3-F2 | The embed job, P4 in the phase map (the R6 audit said "P3 embed job"; the phase map puts the embed job in P4) |

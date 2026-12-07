@@ -6,7 +6,7 @@ reviews, the spec clarification review); agent reports `docs/plans/reports/m1-p1
 test and CI audit `docs/prompts/test-and-ci-audit-2026-12.md` with its three test-audit
 reports and `public-readiness-audit.md`; the I1 plan
 `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md`; `docs/changes.md` CH-001 to CH-013;
-`git log` from 8df0cdd to fa0f3d9.
+`git log` from c676ded to 4d5fa39.
 
 Status words: **ALREADY** means the rule is in force (or placed in an approved I1 task) and
 the line is quoted; **NEW** gives the exact text to add at the target. "Sharpens M0 row"
@@ -22,7 +22,7 @@ names the row of `docs/plans/m0-lessons.md` section 1 that the lesson extends.
 | L4. The test audit found about 50 weak tests and 3 vanity tests counted as coverage; STO-001's only test never deletes or rebuilds a vector file; spy-only STO-234 tests, constant-against-constant tests and change-detectors | ALREADY placed: I1 Task 10 ("STO-001 ... a test that deletes every derived file a corpus has ... Planted fault: a rebuild that skips one derived kind"), Tasks 11 and 13 (every non-KEEP item), Task 15 (CLAUDE.md rule 3 gains "a test that would pass with its requirement broken does not count"; `code-reviewer` gains "test value (name the planted fault each new or changed test fails on)") | I1 Tasks 10, 11, 13, 15 |
 | L5. Timing bounds failed on slow runners, and a fix widened one until it passed a mutant twice the spec's interval (FB13b-F3). Other causes: measuring from a step the platform controls (STO-163: Windows releases a dead process's lock late), assuming which of two unordered contenders wins (fb-11-ci: the probe or B's heartbeat takes `worker.lock`), borrowing a token from the registry row before step 6 raised the fence (R10 flake verdict), sending `go` before the branch under test (R8-F1). Sharpens M0 row "Windows and CI exposed what local macOS runs hid" | ALREADY: "Tests that race processes or threads use generous margins and condition waits (`wait_for`), never a bare `sleep` as the assertion" (`testing.md`). NEW (`testing.md`, "Timing and processes"): "Measure a bound from the event the spec names (the slot is free, the fence is raised), not from a step whose length the platform controls (process exit, a lock release on Windows). A bound widened to cure a flake must still fail on a mutant that breaks the spec's bound, for example twice the stated interval; record that mutant. Assume which of two contenders wins only when the protocol orders them, and never read a token or other protocol state before the step that makes it valid." | `.claude/rules/testing.md` |
 | L6. Failures seen only in CI: the macOS STO-343 failure was not reproduced locally and stayed open across four runs; the STO-163, STO-193 and R10 flakes were settled only once reproduced (36 CPU-bound processes beside the test; a 0.6 s delay injected at `_become_holder`; a 4.5 s stall of the holder) | NEW (`testing.md`, "Timing and processes"): "A failure seen only in CI is reproduced before it is called fixed: under load (CPU-bound processes beside the test) or with a delay injected at the suspected step. If it cannot be reproduced, the test gains diagnostics (the holder's stacks, the events it saw) and the kickoff keeps the item open until CI passes." | `.claude/rules/testing.md` |
-| L7. CI found a product defect local runs hid: on Windows 3.13 a busy pass counted as idle time, so the worker exited "idle" with due work (FB-10 CI section). CI then stopped on billing on 2026-12-04; macOS took 71 % of billed minutes and doc-only pushes 47 %; Windows branches (reaper on thread end, `BEGIN IMMEDIATE` probing, the FB-5 `mode=ro` probe) have run nowhere since. Sharpens M0 row "Windows and CI exposed what local macOS runs hid" | ALREADY placed: D-112; I1 Task 14 (path filters, `cancel-in-progress`, `timeout-minutes`, cache); I1 Task 16 and the kickoff's deferred row "P1 check 7 ... The run also proves the STO-163 and STO-193 flake fixes on Windows and re-checks R10's give-up path (48ba9ef)" | I1 Tasks 14, 16 |
+| L7. CI found a product defect local runs hid: on Windows 3.13 a busy pass counted as idle time, so the worker exited "idle" with due work (FB-10 CI section). CI then stopped on billing on 2026-12-04; macOS took 71 % of billed minutes and doc-only pushes 47 %; Windows branches (reaper on thread end, `BEGIN IMMEDIATE` probing, the FB-5 `mode=ro` probe) have run nowhere since. Sharpens M0 row "Windows and CI exposed what local macOS runs hid" | ALREADY placed: D-112; I1 Task 14 (path filters, `cancel-in-progress`, `timeout-minutes`, cache); I1 Task 16 and the kickoff's deferred row "P1 check 7 ... The run also proves the STO-163 and STO-193 flake fixes on Windows and re-checks R10's give-up path (708b753)" | I1 Tasks 14, 16 |
 | L8. The suite grew from 1,116 tests (about 3 min) to 1,809 items (10 min 26 s serial on 3.13, about 21 min on both versions) and every task ran it twice; 89 % of the time is waiting; fixed sleeps of 1.5 to 6 s prove negatives in about 25 places although `testing.md` bans a bare sleep as an assertion; `slow` deselects nothing | ALREADY placed: D-112, D-113; I1 Tasks 6 to 9 and 12 (xdist, suites, "Negative checks count ticks, not seconds", the timing scan); Task 15 (implementer: "inner loop on the task's suites; before hand-back the full parallel run and `--serial` on 3.13, not 3.12") | I1 Tasks 6 to 9, 12, 15 |
 | L9. Contract suites left out obligations the protocol states: R4-F5 (notice, refusal, `ValueError`), R6-F1 (rejection of non-finite vectors not on the protocol), R1-F3 (byte rule of `StoredVector.vector`), R8-F8 (the suite never reaches the file path), FB3-F2 (an empty return that still changed rows) | NEW: "A protocol's contract suite covers every obligation the protocol states: each refusal, error, notice and type or byte rule, for every backend and storage type. An obligation written only in a docstring is untested until the suite checks it." | `.claude/rules/python.md` |
 | L10. `INSERT OR REPLACE` and `UPDATE OR REPLACE` bypass guard triggers: R1-F4 (told to Tasks 13 and 15 at dispatch), then FB13a-N2 (`UPDATE OR REPLACE` still deleted a kept origin record) | NEW: "On a table with guard triggers or fixed columns, never use `INSERT OR REPLACE`, `UPDATE OR REPLACE` or an upsert: REPLACE deletes the old row without firing its UPDATE triggers. Guard triggers refuse the REPLACE path too, with a test for each." | `.claude/rules/python.md` |
@@ -53,12 +53,12 @@ Notes for applying them:
   repair under a later generation (RF14-N1): product items already placed in P5 or P6 or
   accepted by the spec; no rule would change.
 - The end-of-phase spec clarification: about 29 spec points from the reviews were batched
-  into one pass (e4ed4db, b6c79ec) and reviewed. It worked; the M0 rule (implementers state
+  into one pass (a664130, d0fedd7) and reviewed. It worked; the M0 rule (implementers state
   each deviation with the spec text it reads) is enough.
 - The plan review found the design races early (PR-4, PR-5, PR2-1: 9 plus 1 must-fix). It
   worked as designed; no change.
-- Owner corrections during the phase (coordinator picks model and effort, a85a60f; planning
-  and implementation in separate sessions, 5a872a4; check-ins, in-place editing, the
+- Owner corrections during the phase (coordinator picks model and effort, db97136; planning
+  and implementation in separate sessions, 1f65d9b; check-ins, in-place editing, the
   `close-phase` skill): already applied (CLAUDE.md rule 2 and "Sub-agents", CH-001, CH-002,
   CH-011).
 - Session limits and stalled agents: no new evidence in P1's reports; the kickoff's
@@ -82,7 +82,7 @@ Notes for applying them:
 
 - Re-reviews of fixes found 6 new must-fix findings (L1). Concurrency and error-class units
   (R3, R7, R8, R9) took three or four rounds; contained units (R5, R6, R10) took one.
-- Suite at P1's end (fc20d5c, 3.13, 18-core Mac, serial): 1,809 items from about 1,250 test
+- Suite at P1's end (ce3b94f, 3.13, 18-core Mac, serial): 1,809 items from about 1,250 test
   functions; 10 min 26 s; CPU 70 s; `tests/storage` 600 of 625 s; 124 tests of 1 s or more
   take 88 % of the time; slowest test 21 s (`test_three_process_race`). Both versions: about
   21 min. At M0's end: 1,116 tests, about 3 min.
@@ -93,6 +93,6 @@ Notes for applying them:
   P1 closes "complete locally" with check 7 carried to I1 Task 16.
 - CI-only failures in P1: one product defect (busy pass counted as idle, Windows 3.13) and
   five test races (R8-F1 Windows; STO-343 macOS, four runs; STO-163 and STO-193 Windows 3.12;
-  M0's STO-191 on slow macOS, efea1fc).
+  M0's STO-191 on slow macOS, 64bf44f).
 - Plan review: 9 must-fix, then 1 must-fix on the re-review, before approval.
 - Deferred findings carried in the kickoff at P1's end: 24 open rows, each with a target.

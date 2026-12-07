@@ -9,7 +9,7 @@ Inputs:
 
 | Input | Where |
 |---|---|
-| Timed serial run at fc20d5c, Python 3.13, this Mac (18 cores) | Measured by the coordinator; figures below |
+| Timed serial run at ce3b94f, Python 3.13, this Mac (18 cores) | Measured by the coordinator; figures below |
 | CI history, 52 runs from 2026-11-20 to 2026-12-04 | `gh run list` and `gh run view` |
 | Test value audit, storage concurrency files (269 tests) | `docs/plans/reports/test-audit-storage-concurrency.md` |
 | Test value audit, storage data files (392 tests) | `docs/plans/reports/test-audit-storage-data.md` |
@@ -232,7 +232,7 @@ Must do first:
 
 | # | Item | Effort | Owner decision? |
 |---|---|---|---|
-| P1 | **Copyrighted full text in history:** `docs/research/benchmarks/fed.txt` is the full text of Shokouhi and Si, *Federated Search* (2011), 231 KB, added in c00f8f5. Deleting the file does not remove it from history. Confirmed by the coordinator | See P2 | Yes |
+| P1 | **Copyrighted full text in history:** `docs/research/benchmarks/fed.txt` is the full text of Shokouhi and Si, *Federated Search* (2011), 231 KB, added in 573e950. Deleting the file does not remove it from history. Confirmed by the coordinator | See P2 | Yes |
 | P2 | **Personal data in commit metadata:** all 305 commits carry the owner's personal name and Gmail address. The GitHub account name is public anyway | Rewrite: 2 to 3 h with checks | Yes |
 | P3 | **Docling code copies:** `docs/research/benchmarks/docdoc.py` (253 KB) and `b_base.py` are copies of Docling code (MIT). Delete them, or credit them in NOTICE | 15 min | Recommended: delete |
 | P4 | **A local user path** at `docs/plans/reviews/m1-p1-r11-originals-purge.md:29`; scratch files in `docs/research/benchmarks/` | 15 min | No |

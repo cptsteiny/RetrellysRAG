@@ -39,8 +39,8 @@ finding that does not reproduce comes back to the coordinator.
 
 | Unit | Result |
 |---|---|
-| Storage S2 | Re-review: 3 minor, fixed by the coordinator (d3e5958) |
-| Storage S1 | Re-review: 2 major, 2 minor, fixed by an implementer (7179c9d); second re-review: 1 major, 3 minor, fixed by the coordinator (3eee113), each new test checked to fail on the previous code |
+| Storage S2 | Re-review: 3 minor, fixed by the coordinator (ec3f6aa) |
+| Storage S1 | Re-review: 2 major, 2 minor, fixed by an implementer (92bdb8a); second re-review: 1 major, 3 minor, fixed by the coordinator (21814c3), each new test checked to fail on the previous code |
 | Windows CI | Two test-only failures outside storage (RDM-102 skip in `tests/cli`, licence-scan wording), fixed |
 
-Completion checks on 3eee113: full suite on Python 3.13 and 3.12 (1116 passed each), `pytest -m completion`, ruff, spec check (0 problems, M0: 222), trace check (`untested: 0`), licence scan, register check and lock checks all pass; CI green on all seven jobs. M0 is complete. Still owed before the M1 plan: R4-F12 and R3-F7.
+Completion checks on 21814c3: full suite on Python 3.13 and 3.12 (1116 passed each), `pytest -m completion`, ruff, spec check (0 problems, M0: 222), trace check (`untested: 0`), licence scan, register check and lock checks all pass; CI green on all seven jobs. M0 is complete. Still owed before the M1 plan: R4-F12 and R3-F7.

@@ -41,7 +41,7 @@ Not changed: `storage/querylog.py` (Task 11 sets the budget to 0 there), `plugin
 
 ## Red run (step 1)
 
-The three changed test files were copied into a scratch worktree at `HEAD` (6fda53c;
+The three changed test files were copied into a scratch worktree at `HEAD` (0711c52;
 `git worktree add --detach <scratchpad>/fb1-red HEAD`), run there, and the worktree removed
 (`git worktree remove --force`). Command:
 `timeout 600 uv run pytest -q -p no:cacheprovider tests/storage/test_reopen_after_crash.py tests/storage/test_m1_schema.py tests/config/test_relative_data_home.py -k "probe or budget or crash or drive_relative or report_only"`.

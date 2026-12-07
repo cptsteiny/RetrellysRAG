@@ -1,7 +1,7 @@
 # M1 P1 review R10: rebuilds, epoch noticing, disk usage
 
-Unit: Task 21 (commit 9979eb0, with the `worker.py` patch applied in that commit), Task 23
-(0f5fe75), Task 24 (1244562), and the macOS CI fix with RF11-N2 (48ba9ef). Plan
+Unit: Task 21 (commit bbb3ba3, with the `worker.py` patch applied in that commit), Task 23
+(a12850f), Task 24 (193c65c), and the macOS CI fix with RF11-N2 (708b753). Plan
 `docs/plans/2026-11-29-m1-p1-storage-core.md`, review-unit table row R10. Reviewer:
 `code-reviewer`, adversarial.
 
@@ -107,7 +107,7 @@ Numbering: R10-Fn must-fix, R10-Nn minor.
 | Evidence | Code reading only; R5 area. Settled by a test that holds `_mutex` on another thread while a lease is lost and asserts the lock is freed within a heartbeat. |
 | Suggested fix | Let the heartbeat thread retry the drop at its interval until it succeeds or the hold is dropped, instead of exiting after two non-blocking tries. |
 
-## On the macOS CI fix (48ba9ef): can A's give-up path stall?
+## On the macOS CI fix (708b753): can A's give-up path stall?
 
 Judgement: **not indefinitely, by code reading**. The path `_heartbeat_loop` -> `_mark_lost` ->
 `_drop` -> `_free_lock` -> `hold_writes_for_release` has two waits:
@@ -195,20 +195,20 @@ Coordinator, 2026-12-04.
 | R10-N4 `collect_orphans` deletes files inside a write transaction (STO-051) | Fix now, FB-14 |
 | R10-N5 STO-282 text vs code (`collect_orphans` removes only the corpus's own temporaries) | Spec wording: added to the end-of-P1 spec clarification fixes |
 | R10-N6 heartbeat gives up on a busy lease mutex after two tries | FB-14 verifies; fix if real |
-| 48ba9ef give-up path | No stall found by reading; root cause of the four macOS CI failures stays unproven. The changed test still fails if A never frees the lock and now dumps A's stacks. Re-check on the first CI run after the owner's go-ahead |
+| 708b753 give-up path | No stall found by reading; root cause of the four macOS CI failures stays unproven. The changed test still fails if A never frees the lock and now dumps A's stacks. Re-check on the first CI run after the owner's go-ahead |
 
 R10 closes after a short re-review of FB-14.
 
 ## Re-review of FB-14
 
-Reviewer: `code-reviewer`, 2026-12-05. Unit: commit 61aab92 (FB-14) against the specs as
-committed at e4ed4db and the findings above. No source file touched by FB-14 changed after
-61aab92 (only 3275342, a kickoff edit). Probes lived in `tests/_review_r10_fb14/` and were
-deleted; the scratch worktree at 61aab92~1 was removed.
+Reviewer: `code-reviewer`, 2026-12-05. Unit: commit f30abaa (FB-14) against the specs as
+committed at a664130 and the findings above. No source file touched by FB-14 changed after
+f30abaa (only d923839, a kickoff edit). Probes lived in `tests/_review_r10_fb14/` and were
+deleted; the scratch worktree at f30abaa~1 was removed.
 
-### Red runs at 61aab92~1 (the new tests copied into a scratch worktree)
+### Red runs at f30abaa~1 (the new tests copied into a scratch worktree)
 
-| Test | At 61aab92~1 | At 61aab92 |
+| Test | At f30abaa~1 | At f30abaa |
 |---|---|---|
 | `test_worker_relocation.py`, all five (F1 x4, N1) | 5 failed (F1: job at B never runs, fence refusals per poll; N1: `['preempt', 'preempt'] == [None, 'preempt']`) | pass |
 | `test_lease_lost_mutex.py::test_lost_lease_freed_once_the_mutex_is_free__STO_195__STO_111` (N6) | failed (`worker.lock` not freed in 10 s) | pass |
@@ -258,7 +258,7 @@ the test covers (see RF14-N1).
 - FB-14 is not involved. F1's registry re-read runs only in `_acquire` before
   `try_acquire`, and `_refresh` compares two paths read from the same registry, so neither can
   misfire here (no relocation, identical path strings, including the `é` data home). N6's
-  slice loop runs only after a loss. The race exists at 61aab92~1 too (the test and the step
+  slice loop runs only after a loss. The race exists at f30abaa~1 too (the test and the step
   order are older than FB-14).
 - Other `holder_row` users (`:640`, `:709`) only assert the holder is gone; no other test
   borrows a token from the row.

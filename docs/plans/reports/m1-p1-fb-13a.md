@@ -3,7 +3,7 @@
 Plan: `docs/plans/2026-11-29-m1-p1-storage-core.md`. Sources: `docs/plans/reviews/m1-p1-r9-indexing-propagation.md`
 (R9-F1, R9-F2, R9-F7 and the re-review of FB-12: RF12-N1 to N3), `docs/plans/reviews/m1-p1-r1-schema-interfaces.md`
 (R1-F4, R1-F5), spec 01 section 7.1 (DAT-104), spec 04 open point 13. Implemented to the spec text committed in
-e4ed4db. Nothing committed.
+a664130. Nothing committed.
 
 ## Files changed
 
@@ -60,7 +60,7 @@ None of FB-14's files was touched.
 
 **Tests.** `test_tombstoned_artifact_rewritten_to_valid_when_inputs_live__DAT_165` (N1), `test_artifact_input_live_only_while_valid__DAT_160__DAT_165` (N2, branch at `_status_of_links`'s artifact input), `test_stale_artifact_without_live_support_not_rewritten__DAT_160__DAT_165` (N2, the existing-artifact early return), both N2 tests over constructed rows (statuses set with `ArtifactRepo.set_status`), `test_regeneration_result_exported__DAT_165` (N3).
 
-**Red run.** N3: `AssertionError: assert 'Regeneration' in ['CommitContext', 'PropagationReport', 'audit_lost', ...]`. N1 and N2 test behaviour that exists, so they pass on HEAD (e4ed4db) in a scratch worktree (`10 passed`, with the DAT-104 cases). Each fails on the reviewer's mutant applied to HEAD in that worktree:
+**Red run.** N3: `AssertionError: assert 'Regeneration' in ['CommitContext', 'PropagationReport', 'audit_lost', ...]`. N1 and N2 test behaviour that exists, so they pass on HEAD (a664130) in a scratch worktree (`10 passed`, with the DAT-104 cases). Each fails on the reviewer's mutant applied to HEAD in that worktree:
 - N1 mutant (a tombstoned artifact rewritten toward `valid` capped at `stale`): `E AssertionError: assert ('ar_403a5ef7...9c5', 'stale') == ('ar_403a5ef7...9c5', 'valid')`.
 - N2 mutant A (an artifact input live unless `tombstoned`): `E AssertionError: assert 'valid' == 'tombstoned'`.
 - N2 mutant B (the no-live-support early return limited to tombstoned rows): `E assert 34 == 32` (`total_changes`: the stale artifact was rewritten).
@@ -88,13 +88,13 @@ Both only `RAISE`, so the script stays additive (STO-252: "triggers that refuse 
 
 **Red run.** `E Failed: DID NOT RAISE IntegrityError` at the first `INSERT OR REPLACE` of `derived_artifacts`.
 
-**R1-F5: no trigger change.** DAT-165 as written in e4ed4db: "Regeneration with the same kind, inputs and generator ... rewrites that row's `text`, `text_sha256`, `generated_at` and `status`. No other field of an artifact is edited in place." `input_fingerprint` is therefore fixed in place, which is what `derived_artifacts_fixed` enforces; the minimal trigger change consistent with DAT-165 is none. The existing `test_m1_triggers_refuse_writes__STO_252` already tests that an UPDATE of `input_fingerprint` is refused, and `test_regeneration_identity__DAT_165` that a same-id rewrite keeps it. Whether an in-place rewrite should also refresh `input_fingerprint` (and the links' `input_hash`) for an artifact whose artifact input was rewritten is the question of spec 04 open point 12 (dependents of a replaced or rewritten artifact, M5/M6), so it needs a spec decision there, not here. The P7 freeze of `0002_m1.sql` does not lock it in: a later migration can drop and recreate the trigger (it would then not be additive under STO-252, which is a cost the M5/M6 planner should know). I did not stop on this, because no change is needed to match DAT-165 as written.
+**R1-F5: no trigger change.** DAT-165 as written in a664130: "Regeneration with the same kind, inputs and generator ... rewrites that row's `text`, `text_sha256`, `generated_at` and `status`. No other field of an artifact is edited in place." `input_fingerprint` is therefore fixed in place, which is what `derived_artifacts_fixed` enforces; the minimal trigger change consistent with DAT-165 is none. The existing `test_m1_triggers_refuse_writes__STO_252` already tests that an UPDATE of `input_fingerprint` is refused, and `test_regeneration_identity__DAT_165` that a same-id rewrite keeps it. Whether an in-place rewrite should also refresh `input_fingerprint` (and the links' `input_hash`) for an artifact whose artifact input was rewritten is the question of spec 04 open point 12 (dependents of a replaced or rewritten artifact, M5/M6), so it needs a spec decision there, not here. The P7 freeze of `0002_m1.sql` does not lock it in: a later migration can drop and recreate the trigger (it would then not be additive under STO-252, which is a cost the M5/M6 planner should know). I did not stop on this, because no change is needed to match DAT-165 as written.
 
 ## Results
 
 | Command | Result |
 |---|---|
-| `uv run pytest -p no:cacheprovider -q` (Python 3.13, whole suite, with FB-14's changes then in the tree, now committed as 61aab92) | `1760 passed, 3 deselected in 611.31s`, exit 0 |
+| `uv run pytest -p no:cacheprovider -q` (Python 3.13, whole suite, with FB-14's changes then in the tree, now committed as f30abaa) | `1760 passed, 3 deselected in 611.31s`, exit 0 |
 | `uv run --isolated --python 3.12 pytest -p no:cacheprovider -q` (whole suite; FB-14 committed, FB-13b edits partly in the tree meanwhile) | `1760 passed, 3 deselected in 615.46s`, exit 0 |
 | `uv run ruff check --no-cache` | after my change: `All checks passed!`, exit 0. Rerun at the end: exit 1, two E501 in FB-13b's in-progress files (`storage/settings.py:123`, `tests/storage/test_vecfile.py:692`), not mine |
 | `uv run ruff format --check` | after my change: `250 files already formatted`, exit 0. Rerun at the end: exit 1, three of FB-13b's in-progress files (`storage/maintenance.py`, `storage/settings.py`, `tests/storage/test_vecfile.py`) |
@@ -116,7 +116,7 @@ Both only `RAISE`, so the script stays additive (STO-252: "triggers that refuse 
 
 ## Found, not changed
 
-- **TIR-027 tie-break.** `ArtifactRepo.valid_context_prefix` orders by `generated_at DESC, artifact_seq DESC` (the newest). TIR-027 as clarified in e4ed4db says "the one with the earliest `generated_at`, then the lowest `artifact_id`". Only TIR-125 (b) (M4) can leave two prefixes `valid`, so nothing in P1 reaches it. It is outside this batch's items and not changed. It needs a fix with a test before M4 writes prefixes.
+- **TIR-027 tie-break.** `ArtifactRepo.valid_context_prefix` orders by `generated_at DESC, artifact_seq DESC` (the newest). TIR-027 as clarified in a664130 says "the one with the earliest `generated_at`, then the lowest `artifact_id`". Only TIR-125 (b) (M4) can leave two prefixes `valid`, so nothing in P1 reaches it. It is outside this batch's items and not changed. It needs a fix with a test before M4 writes prefixes.
 
 ## Not completed
 

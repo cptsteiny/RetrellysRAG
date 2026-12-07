@@ -281,7 +281,7 @@ Counts: 72 IDs. 51 strong, 19 partial, 1 weak, 1 misses.
   - appending `|| true` to any gate;
   - commenting a step out (`# run: ...`);
   - moving the supply-chain gates out of the job that must pass.
-- **Evidence:** The test checks substrings only. Commit 7bd105b removed `--report-only`, but nothing guards against it coming back.
+- **Evidence:** The test checks substrings only. Commit c30288d removed `--report-only`, but nothing guards against it coming back.
 - **Suggested fix:** Parse `ci.yml` as YAML. For each `run:` of the gates, assert it equals `uv run python <script>` with no `--report-only` and no `||`. Assert the steps sit in jobs without `if:` or `continue-on-error`.
 
 ## Checked and sound

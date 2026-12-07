@@ -1,6 +1,6 @@
 # M1 P1 fix batch FB-13b (end of phase)
 
-Plan: `docs/plans/2026-11-29-m1-p1-storage-core.md`. Specs as committed at e4ed4db. Nothing is
+Plan: `docs/plans/2026-11-29-m1-p1-storage-core.md`. Specs as committed at a664130. Nothing is
 committed; no push, no CI run. Another agent (FB-13a) worked in the same tree; none of its files
 were edited. The six items each have a test written first and a red run, quoted below. Raw
 outputs of the red, mutant and demo runs were kept in the session scratchpad while working.
@@ -116,8 +116,8 @@ All on macOS. Exit status printed for each.
 |---|---|
 | `timeout 1700 uv run pytest -q -p no:cacheprovider` (3.13, shared tree, FB-13a's work uncommitted) | `1 failed, 1775 passed, 3 deselected`, exit 1. The failure is `tests/storage/test_rebuild.py::test_keyword_rebuild_keeps_changes_between_units__STO_283__STO_093` (`assert 154 in set()` for `prefix : newprefixword`), in FB-13a's area (index text of changed prefixes), not mine: see the next two rows |
 | `timeout 1700 uv run --isolated --python 3.12 pytest -q -p no:cacheprovider` (shared tree) | `1 failed, 1775 passed, 3 deselected`, exit 1; the same single test |
-| Scratch worktree at 055fffe with only my 15 files copied in: `uv run --isolated pytest tests/storage/test_rebuild.py`, then `timeout 1700 uv run --isolated --python 3.13 pytest -q -p no:cacheprovider` | `26 passed`; whole suite `1749 passed, 3 deselected`, exit 0 |
-| After FB-13a was committed (2494c8b, HEAD 30f816c), shared tree: `timeout 900 uv run pytest -q -p no:cacheprovider tests/storage/test_rebuild.py tests/config tests/storage/test_db_readonly.py tests/storage/test_vecfile.py tests/storage/test_purge_superseded_holder.py tests/storage/test_slots.py tests/storage/test_lease.py tests/storage/test_migrate.py tests/storage/test_copy.py tests/storage/test_maintenance.py tests/storage/test_originals.py` | `458 passed`, exit 0 (the `test_rebuild` failure is gone with FB-13a's committed code) |
+| Scratch worktree at b2405b0 with only my 15 files copied in: `uv run --isolated pytest tests/storage/test_rebuild.py`, then `timeout 1700 uv run --isolated --python 3.13 pytest -q -p no:cacheprovider` | `26 passed`; whole suite `1749 passed, 3 deselected`, exit 0 |
+| After FB-13a was committed (bff06de, HEAD 1063f3b), shared tree: `timeout 900 uv run pytest -q -p no:cacheprovider tests/storage/test_rebuild.py tests/config tests/storage/test_db_readonly.py tests/storage/test_vecfile.py tests/storage/test_purge_superseded_holder.py tests/storage/test_slots.py tests/storage/test_lease.py tests/storage/test_migrate.py tests/storage/test_copy.py tests/storage/test_maintenance.py tests/storage/test_originals.py` | `458 passed`, exit 0 (the `test_rebuild` failure is gone with FB-13a's committed code) |
 | `uv run ruff check --no-cache` (whole tree) | `All checks passed!`, exit 0 |
 | `uv run ruff format --check` (whole tree) | `250 files already formatted`, exit 0 |
 | `uv run ruff format` and `uv run ruff check --no-cache` on my 15 files | 3 reformatted, then all checks passed, exit 0 |

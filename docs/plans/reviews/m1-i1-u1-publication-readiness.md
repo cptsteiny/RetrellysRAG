@@ -1,7 +1,7 @@
 # M1 I1 review U1: Publication readiness (Tasks 1 and 2)
 
-Plan: `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md`, Tasks 1 and 2. Commits 37539e0
-(Task 1's removals only), fe1e8aa, e3fc2d8, a415d2c. Requirements: RDM-226, RDM-227
+Plan: `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md`, Tasks 1 and 2. Commits 8f4d02a
+(Task 1's removals only), adf1416, 56fd8fd, 0acd91c. Requirements: RDM-226, RDM-227
 (`docs/specs/16-roadmap.md`); decision D-111. Reports: `docs/plans/reports/m1-i1-task-01.md`,
 `m1-i1-task-02.md`.
 
@@ -133,7 +133,7 @@ uses the invented name the module already uses (`pat` + `ricia`), never a real o
 |---|---|---|
 | U1-N1 | `CODE_OF_CONDUCT.md:55` | A word diff against upstream Contributor Covenant 2.1 (`EthicalSource/contributor_covenant`, `content/version/2/1/code_of_conduct.md`, release branch) shows one change besides the planned enforcement contact and the attribution: "official e-mail address" became "official email address". Restore the upstream spelling, or name the change in the attribution with the other one. |
 | U1-N2 | `docs/research/benchmarks/run_all.sh:2`, `llama_*.json` (6 lines) | Harness session paths (`~/AppData/Local/Temp/claude/<id>/<session>/scratchpad`) remain; Task 1 replaced the same path with `<scratchpad>` in five other files. No user name, so not RDM-226; inconsistent with Task 1's own treatment. |
-| U1-N3 | Commit 37539e0 | Task 1's `git rm` of four files is in the commit titled Task 3. The history rewrite drops three of the files from every commit, so after Task 4 only `bench_us1m.log`'s removal remains there; CH-017 names it. No action beyond knowing it. |
+| U1-N3 | Commit 8f4d02a | Task 1's `git rm` of four files is in the commit titled Task 3. The history rewrite drops three of the files from every commit, so after Task 4 only `bench_us1m.log`'s removal remains there; CH-017 names it. No action beyond knowing it. |
 | U1-N4 | `tests/docs/test_publishable.py:245` | The `SECURITY.md` check accepts any account in `github.com/<account>/RetrellysRAG/security/advisories/new`, so a mistyped account passes. Comparing with the `public` remote's owner after Task 4 would pin it; the current link is correct for the account named in the owner points. |
 
 ## Checked and found sound
@@ -174,7 +174,7 @@ uses the invented name the module already uses (`pat` + `ricia`), never a real o
 
 ## Re-review of FB-U1
 
-Commit aced9ad (CH-019), report `docs/plans/reports/m1-i1-fb-u1.md`. Counts: 1 must-fix,
+Commit bdf3357 (CH-019), report `docs/plans/reports/m1-i1-fb-u1.md`. Counts: 1 must-fix,
 2 should-fix, 3 nits. Probes ran under `tests/_review_u1b/` (deleted before this section was
 committed) and use only the module's invented name.
 
@@ -184,8 +184,8 @@ committed) and use only the module's invented name.
 |---|---|
 | Requirement | RDM-226 (1); CLAUDE.md rule 3 |
 | Where | `docs/plans/reports/m1-i1-fb-u1.md:47`, `:80`, `:82` |
-| Scenario | At aced9ad, `timeout 600 uv run pytest tests/docs/test_publishable.py -q` exits 1: 1 failed, 69 passed. `test_tracked_files_are_publishable__RDM_226` reports `docs/plans/reports/m1-i1-fb-u1.md [user-path]`. The fix report quotes the harness Windows form (line 80) and the research-note URL (lines 47 and 82); `user` is no longer a placeholder and `ALLOWED_PATH_TEXT` has no entry for this file. The report's "404 passed" was run before the report was added. |
-| Evidence | Run above, on a clean tree at aced9ad. Because of it, every mutant of the module is "killed" by the real-tree test; the mutant results below were taken with that test deselected. |
+| Scenario | At bdf3357, `timeout 600 uv run pytest tests/docs/test_publishable.py -q` exits 1: 1 failed, 69 passed. `test_tracked_files_are_publishable__RDM_226` reports `docs/plans/reports/m1-i1-fb-u1.md [user-path]`. The fix report quotes the harness Windows form (line 80) and the research-note URL (lines 47 and 82); `user` is no longer a placeholder and `ALLOWED_PATH_TEXT` has no entry for this file. The report's "404 passed" was run before the report was added. |
+| Evidence | Run above, on a clean tree at bdf3357. Because of it, every mutant of the module is "killed" by the real-tree test; the mutant results below were taken with that test deselected. |
 | Suggested fix | Reword the three quotes in the report to describe the forms without spelling them (an error correction of a record), rather than adding a fourth file-tied entry; run the whole module after the last file is written. |
 
 ### FB-U1-R2 (should-fix): the file-tied harness entries hide any name that begins with `user`
@@ -224,7 +224,7 @@ committed) and use only the module's invented name.
   entry is present; the old POSIX lookbehind restored; the dashed end-of-text case dropped;
   the `-home-` and `-Users-` lookbehinds loosened; `user` restored as a placeholder; `~` and
   `{` restored as prefixes.
-- `REMOVED_HASHES`: each equals the SHA-256 of the file's last committed blob before 37539e0
+- `REMOVED_HASHES`: each equals the SHA-256 of the file's last committed blob before 8f4d02a
   and the table in the Task 1 report; each path has one blob version in all history.
 - Privacy: the owner's full name, each name part as a word, email, its local part and login,
   read at run time and never printed: 0 tracked files in each check (text), 0 in a
@@ -242,7 +242,7 @@ committed) and use only the module's invented name.
 
 ## Re-review of FB-U1b
 
-Commit 19ca424 (CH-020), report `docs/plans/reports/m1-i1-fb-u1b.md`. Counts: 0 must-fix,
+Commit 7b95a1d (CH-020), report `docs/plans/reports/m1-i1-fb-u1b.md`. Counts: 0 must-fix,
 1 should-fix, 3 nits. Probes ran under `tests/_review_u1c/` (deleted before this section was
 committed) and use only the module's invented name; nothing found was printed.
 
@@ -288,17 +288,17 @@ committed) and use only the module's invented name; nothing found was printed.
   `<uid>` is the only change there. `CODE_OF_CONDUCT.md` names both changes to the template.
 - Privacy: the owner's full name, each name part as a word, email, its local part and login,
   read at run time and never printed: 0 tracked files in each check, and 0 hits in each file
-  of 19ca424; the login is not a placeholder name or prefix.
+  of 7b95a1d; the login is not a placeholder name or prefix.
 
 ## Audit
 
 | Finding | Outcome |
 |---|---|
-| U1-F1 to U1-F7, U1-F9, U1-N1, U1-N2 | Fixed in FB-U1 (aced9ad, CH-019); re-reviewed |
+| U1-F1 to U1-F7, U1-F9, U1-N1, U1-N2 | Fixed in FB-U1 (bdf3357, CH-019); re-reviewed |
 | U1-F8 | Fixed in FB-U1: the Code of Conduct says GitHub's reporting tools reach GitHub Support on a personal-account repository, and names the issue route to ask for a private channel. Whether to add a project contact address is put to the owner |
 | U1-N3 | Noted: Task 1's removals landed in the Task 3 commit (shared index); the coordinator commits by path from here on |
 | U1-N4 | Accepted: the link must name an account; its form is checked |
-| FB-U1-R1 (must-fix), R2, R3, R5, R6 | Fixed in FB-U1b (19ca424, CH-020) against the written invariant (second round); re-reviewed with no must-fix |
+| FB-U1-R1 (must-fix), R2, R3, R5, R6 | Fixed in FB-U1b (7b95a1d, CH-020) against the written invariant (second round); re-reviewed with no must-fix |
 | FB-U1-R4 | Accepted out of scope: binary and BOM-less UTF-16 files are not text-scanned (stated in the module docstring); the history holds none |
 | FB-U1b-R1 | Deferred to the end of I1, fixed before the completion checks: dashed project-folder forms behind another prefix (`-mnt-c-Users-`, `-System-Volumes-Data-Users-`, `-var-home-`, `--wsl--<distro>-home-`). Not a blocker for Task 4: the development machine produces only the plain `-Users-` form, which is caught, and Task 4's history check also searches for the owner's own strings read at run time |
 | FB-U1b-R2 to R4 | Deferred with FB-U1b-R1 to the end of I1 |

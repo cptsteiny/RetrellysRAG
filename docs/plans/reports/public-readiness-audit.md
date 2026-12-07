@@ -1,6 +1,6 @@
 # Public-readiness audit
 
-Audited 2026-12-06 at HEAD fc20d5c (305 commits, 519 tracked files, .git 6.1 MB). Read-only: git log/grep/ls-files/rev-list/cat-file, `gh repo view`, `gh api` GET. Nothing was changed except this file.
+Audited 2026-12-06 at HEAD ce3b94f (305 commits, 519 tracked files, .git 6.1 MB). Read-only: git log/grep/ls-files/rev-list/cat-file, `gh repo view`, `gh api` GET. Nothing was changed except this file.
 
 ## Verdict
 
@@ -17,7 +17,7 @@ Not ready yet, but close. The tree and history hold no secrets and no real email
 ## 2. Personal data
 
 File contents:
-- The only real username leak is `docs/plans/reviews/m1-p1-r11-originals-purge.md:29`: a scratchpad path under `<scratch>/...`. It was added in one commit (a4125e3). CLAUDE.md rule 10 forbids this.
+- The only real username leak is `docs/plans/reviews/m1-p1-r11-originals-purge.md:29`: a scratchpad path under `<scratch>/...`. It was added in one commit (9526b14). CLAUDE.md rule 10 forbids this.
 - Other `/Users/...` hits are placeholders (`/Users/<name>`, `/Users/someone`) in `tests/api/test_server.py:171-173`, `tests/api/test_validate.py:305` and `docs/plans/reviews/m0-r2-api-approval-config.md:103-107`. They are fine.
 - `docs/research/benchmarks/fed.txt:95` has the author's address (removed). It comes from a copied paper (see section 3).
 - No email addresses, machine names or hostnames of the owner were found. Benchmark logs show timings only.
@@ -27,13 +27,13 @@ Commit metadata, from `git log --all --format='%an|%ae|%cn|%ce' | sort -u`: one 
 Options:
 - Accept the exposure. This is zero effort.
 - Switch to the GitHub noreply address (`<id>+cptsteiny@users.noreply.github.com`) for new commits and enable "Block command line pushes that expose my email". This protects only future commits.
-- Rewrite history (`git filter-repo` or `git rebase`) to replace the email and the path. This is destructive, changes every hash and breaks the commit hashes cited in the docs (for example `d8976a7`, `c00f8f5`). CLAUDE.md rule 9 forbids it unless asked. It is the owner's decision alone.
+- Rewrite history (`git filter-repo` or `git rebase`) to replace the email and the path. This is destructive, changes every hash and breaks the commit hashes cited in the docs (for example `a1976da`, `573e950`). CLAUDE.md rule 9 forbids it unless asked. It is the owner's decision alone.
 - Alternative to a rewrite: publish a fresh squashed repo and keep this one private. This loses history and the `docs/changes.md` provenance.
 
 ## 3. Third-party material
 
 - `docs/reference/` does not exist in the tree, although CLAUDE.md lists it. There is no owner-supplied material to worry about. CLAUDE.md should drop the row or the directory should be added.
-- **Copyright risk: `docs/research/benchmarks/fed.txt`** (231 KB, 4,514 lines, added in c00f8f5). It is the full text of Shokouhi and Si, "Federated Search", Foundations and Trends in Information Retrieval 5(1), 2011 (copyright 2011 by the authors). Republishing it is not a quotation, so remove it or replace it with a link and a hash. It is a benchmark input, and the benchmark logs can still cite it.
+- **Copyright risk: `docs/research/benchmarks/fed.txt`** (231 KB, 4,514 lines, added in 573e950). It is the full text of Shokouhi and Si, "Federated Search", Foundations and Trends in Information Retrieval 5(1), 2011 (copyright 2011 by the authors). Republishing it is not a quotation, so remove it or replace it with a link and a hash. It is a benchmark input, and the benchmark logs can still cite it.
 - **Vendored code: `docs/research/benchmarks/docdoc.py`** (253 KB) **and `b_base.py`** (17 KB). They are copies of Docling's `docling_core` modules ("Models for the Docling Document data type"). Docling is MIT-licensed, which permits this only if the MIT notice is kept. Neither file has a licence header, and `NOTICE` does not credit Docling. Either delete them (they are benchmark scaffolding) or add the MIT notice to `NOTICE`.
 - `docs/research/*.md`: no checked review for long verbatim quotations. A spot check showed citations and short excerpts. Skim for large copied blocks.
 - `NOTICE` is short, with no third-party attributions. It states the patent screening and the IP notice (US20250131289A1). Apache-2.0 needs no per-file headers. `src/` files have no copyright headers, which is fine. Add a NOTICE entry for every bundled third-party file you keep.
@@ -86,7 +86,7 @@ Options:
 | 1 | Owner decision on commit metadata: accept the real name and Gmail address, or switch to a noreply address (future commits only), or rewrite history. A rewrite is destructive, so only on the owner's explicit say-so. | 5 min to decide; 1 to 2 h if rewriting |
 | 2 | Remove `docs/research/benchmarks/fed.txt` (copyrighted full text). If history must be clean too, this needs a rewrite. If not, accept that it stays in history. | 5 min, plus rewrite cost |
 | 3 | Resolve `docdoc.py` and `b_base.py`: delete, or keep and credit Docling (MIT) in `NOTICE` with its licence text. | 15 min |
-| 4 | Redact the `/Users/<user>/...` path in `docs/plans/reviews/m1-p1-r11-originals-purge.md:29` (a records file, so a corrective edit; history still has it from a4125e3). | 5 min |
+| 4 | Redact the `/Users/<user>/...` path in `docs/plans/reviews/m1-p1-r11-originals-purge.md:29` (a records file, so a corrective edit; history still has it from 9526b14). | 5 min |
 | 5 | Add `SECURITY.md` (private reporting via GitHub Security Advisories), `CONTRIBUTING.md`, and a short `CODE_OF_CONDUCT.md`. | 1 h |
 | 6 | Strengthen README for outsiders: install and use, "pre-release" notice, how the repo is developed. Fix the `docs/reference/` row in CLAUDE.md. | 1 h |
 | 7 | Owner's explicit go-ahead (D-047, M1 P7 says the owner is asked first), and after the flip, first CI run to confirm green. | n/a |

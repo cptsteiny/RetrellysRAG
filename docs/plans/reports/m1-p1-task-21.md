@@ -144,7 +144,7 @@ attempt stopping with `FileWritesStopped` and being requeued. That is the defect
 
    (`test_lease_start_checks.py` imports from `test_rebuild.py` and from
    `retrellysrag.storage.rebuild`, so it fails the same way.)
-2. At HEAD (244aec2) in a scratch worktree, with the two new test files copied in, the plan's
+2. At HEAD (970ff76) in a scratch worktree, with the two new test files copied in, the plan's
    two named tests:
 
    ```

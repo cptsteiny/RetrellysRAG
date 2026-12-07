@@ -1,6 +1,6 @@
 # M1 P1 review R6: Embeddings in SQLite (Task 17)
 
-Plan: `docs/plans/2026-11-29-m1-p1-storage-core.md`, Task 17. Commit `1accdfa`. Implementer
+Plan: `docs/plans/2026-11-29-m1-p1-storage-core.md`, Task 17. Commit `4ea462d`. Implementer
 report: `docs/plans/reports/m1-p1-task-17.md`. Reviewer: `code-reviewer` (Opus, high).
 
 Classes: **must-fix** (wrong behaviour, data loss, safety, a broken decision), **should-fix**
@@ -115,9 +115,9 @@ contract suite, and two behaviour probes. 28 probe items ran, exit 0.
 | R6-F5 | Confirmed. Fix now in FB-3: the smallest change that lets a caller tell when a space was created, so the epoch is raised with reason `space` exactly then (SR-19) |
 | Deviations 1 to 9 | Accepted, as the reviewer judged |
 
-## Re-review of FB-3 (commit 83aa997, 2026-12-02)
+## Re-review of FB-3 (commit 15d2368, 2026-12-02)
 
-Reviewer: `code-reviewer`. Method: the fix diff and report `docs/plans/reports/m1-p1-fb-3.md` read against STO-100, STO-101, STO-105, STO-109, STO-151, STO-251, STO-320 and SR-19. Red run repeated: the three test files of 83aa997 copied into a scratch worktree at `83aa997^`: `12 failed, 117 passed`, the same 12 as the report. Mutations of the fixed code, each caught: no orphaning on a refused vector; orphaning in every space instead of the one space; `created` appended when an existing space is found. Worktrees removed.
+Reviewer: `code-reviewer`. Method: the fix diff and report `docs/plans/reports/m1-p1-fb-3.md` read against STO-100, STO-101, STO-105, STO-109, STO-151, STO-251, STO-320 and SR-19. Red run repeated: the three test files of 15d2368 copied into a scratch worktree at `15d2368^`: `12 failed, 117 passed`, the same 12 as the report. Mutations of the fixed code, each caught: no orphaning on a refused vector; orphaning in every space instead of the one space; `created` appended when an existing space is found. Worktrees removed.
 
 | Finding | Verdict |
 |---|---|

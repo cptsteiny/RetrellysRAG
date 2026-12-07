@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Task | FB-9: R11-F1, R11-F2, R11-F3, R11-N2, R11-N3 of `docs/plans/reviews/m1-p1-r11-originals-purge.md` (Task 22 of `docs/plans/2026-11-29-m1-p1-storage-core.md`, commit d8976a7) |
+| Task | FB-9: R11-F1, R11-F2, R11-F3, R11-N2, R11-N3 of `docs/plans/reviews/m1-p1-r11-originals-purge.md` (Task 22 of `docs/plans/2026-11-29-m1-p1-storage-core.md`, commit a1976da) |
 | Requirements | STO-143, STO-343, STO-197, STO-061 (rename only) |
 | Status | Fixed; tests pass on 3.13 and 3.12 (section 4). Not committed, as instructed |
 

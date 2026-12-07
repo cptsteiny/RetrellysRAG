@@ -4,7 +4,7 @@ Plan: `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md`, Task 2. Decision: D-1
 
 ## Hand-overs from earlier reviews
 
-None were handed over. Task 1 (commit fe1e8aa) had already landed when this task finished, so
+None were handed over. Task 1 (commit adf1416) had already landed when this task finished, so
 `test_tracked_files_are_publishable__RDM_226` is shown green on the tree after Task 1.
 
 ## Files
