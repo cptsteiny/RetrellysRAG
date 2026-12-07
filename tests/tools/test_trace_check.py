@@ -421,6 +421,13 @@ def test_trace_check_ignores_files_pytest_does_not_collect__RDM_100(tmp_path):
         "test_root.py",
     ]
 
+    # An annotated table is read the same way (U2B-F3).
+    (tests_dir / "conftest.py").write_text(
+        'SUITE_TABLE: dict[str, str] = {\n    "tests": "docs",\n    "tests/config": "config",\n}\n',
+        encoding="utf-8",
+    )
+    assert trace_check.named_ids(tests_dir) == {"MST-001", "MST-002"}
+
     # Without a suite table (a tests directory of another layout) only the probes drop out.
     (tests_dir / "conftest.py").unlink()
     assert trace_check.named_ids(tests_dir) == {"MST-001", "MST-002", "MST-005", "MST-006"}

@@ -323,3 +323,19 @@ worktree's `src`, one change at a time, each restored before the next.
 
 Counts: U2-F1 to U2-F11 fixed (U2-F6 pending the C2 log); new: 0 must-fix, 1 should-fix
 (U2B-F1), 3 nits (U2B-F2 to U2B-F4).
+
+## Audit of the re-review
+
+U2-F1 to U2-F11 are fixed. U2-F6 is confirmed by the C2 CI log. The coordinator reproduced U2B-F1: before the fix, `-n 0 --serial` with a node ID that runs nothing exited 0.
+
+| Finding | Decision | Note |
+|---|---|---|
+| U2B-F1 | Fixed directly (CH-027) | The exit-0 rule needs `args_source == TESTPATHS`. The new case in `test_a_pass_with_nothing_selected_passes__RDM_223` was red before the fix (exit 0, expected 5). |
+| U2B-F2 | Fixed directly (CH-027) | `_target` is read with `getattr` |
+| U2B-F3 | Fixed directly (CH-027) | An annotated `SUITE_TABLE` is read. The new case was red before the fix. |
+| U2B-F4 | Fixed directly (CH-027) | The plan's file table is updated |
+| Parallel pass exits 5 when nothing is selected | Accepted | No whole-tree parallel pass selects nothing |
+| `-n logical` is not capped | Accepted | An explicit request, like `-n 12` |
+| `Thread._target` is private | Accepted | A rename fails loudly for every unmarked storage test |
+
+U2 is closed. The fix round needed no third round.

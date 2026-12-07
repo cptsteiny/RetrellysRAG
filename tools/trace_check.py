@@ -161,7 +161,12 @@ def suite_directories(tests_dir: Path) -> set[str] | None:
         return None
     tree = ast.parse(conftest.read_text(encoding="utf-8"), filename=str(conftest))
     for node in tree.body:
-        targets = node.targets if isinstance(node, ast.Assign) else []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = [node.target]  # `SUITE_TABLE: dict[...] = {...}` (U2B-F3)
+        else:
+            targets = []
         if any(isinstance(t, ast.Name) and t.id == "SUITE_TABLE" for t in targets):
             table = ast.literal_eval(node.value)
             return {str(key) for key in table}

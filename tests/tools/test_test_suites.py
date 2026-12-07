@@ -253,6 +253,11 @@ def test_a_pass_with_nothing_selected_passes__RDM_223(tmp_path: Path) -> None:
     run = run_pytest(root, "-q", "-rA", "--serial")
     assert run.code == 0, run.out
     assert run.passed() == ["tests/cli/test_s.py::test_serial"], run.out
+    # A path or node ID named on the command line that runs nothing still exits 5: the rule is
+    # for a whole-tree pass only (U2B-F1).
+    for args in (("-n", "0"), ("-n", "2")):
+        named = run_pytest(root, "-q", "--serial", *args, "tests/config/test_c.py::test_plain")
+        assert named.code == 5, (args, named.out)
     empty = plant(tmp_path / "empty", {"tests/config/test_none.py": "X = 1\n"})
     assert run_pytest(empty, "-q", "--serial").code == 5
     # The RDM-102 skip guard still wins: a harness directory skipped at collection fails a

@@ -147,9 +147,9 @@ Task 4, asked first (phase map section 7), and nothing of it enters the lock.
 | `docs/plans/reports/m1-i1-publication.md` | 4 | The rewrite's evidence (no personal strings) |
 | `pyproject.toml`, `uv.lock`, `supply-chain/register.toml` | 6, 7 | Dependency (6); `addopts`, markers, `junit_duration_report` (7) |
 | `docs/plans/reports/i1-parallel-baseline.md` | 6, 7, 11, 16 | Serial and parallel measurements |
-| `tests/conftest.py` | 7 | Suite table, `--suite`, `--serial`, worker cap, skip guard, JUnit properties |
+| `tests/suite_options.py` (new), `tests/conftest.py` | 7 | The `--suite`, `--serial` and `--run-manual` options, loaded by `-p` (CH-026); suite table, serial selection, worker cap, skip and process guards, JUnit properties |
 | `tools/test_budget.py`, `tests/tools/test_test_budget.py`, `tests/tools/test_test_suites.py` | 7 | RDM-222 to RDM-224 |
-| `tests/test_harness_platforms.py` | 7 | Nested run replaced by the guard's planted-file tests |
+| `tests/support/test_harness_platforms.py` (moved from `tests/`, CH-026), `tests/support/planted.py` (new) | 7 | Nested run replaced by the guard's planted-file tests; planted projects |
 | `.github/workflows/ci.yml` | 7 (minimum), 14 | Task 7: the serial pass, probes at `-n 0`; Task 14: RDM-225 in full |
 | `tests/support/timing.py`, `tests/support/lease_kit.py`, `tests/tools/test_timing_scan.py` | 8 (the coordinator empties its `PENDING` set after wave 6) | Test timings; lease helper kit; the RDM-224 (1) scan |
 | Lease test files | 8 | `test_lease.py`, `test_lease_os_lock_retry.py`, `test_lease_released_at.py`, `test_lease_lost_mutex.py`, `test_lease_start_checks.py` |

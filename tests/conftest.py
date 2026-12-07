@@ -230,11 +230,14 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if config.stash[_SKIPPED]:
         if session.exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
-    elif session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED and config.stash.get(
-        _SELECTED_NONE, False
+    elif (
+        session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+        and config.stash.get(_SELECTED_NONE, False)
+        and config.args_source == pytest.Config.ArgsSource.TESTPATHS
     ):
-        # Tests were collected and `--suite` or `--serial` selected none of them: nothing
-        # failed, so the pass passes ("both runs pass", RDM-223).
+        # A whole-tree pass collected tests and `--suite` or `--serial` selected none of them:
+        # nothing failed, so the pass passes ("both runs pass", RDM-223). A path or node ID
+        # named on the command line that runs nothing still exits 5 (U2B-F1).
         session.exitstatus = pytest.ExitCode.OK
 
 
@@ -308,7 +311,8 @@ def _process_marker_guard(
     heartbeat_loop = lease.WorkerLease._heartbeat_loop
 
     def guarded_start(thread: threading.Thread) -> None:
-        target = getattr(thread._target, "__func__", None)  # set by `Thread.__init__`
+        # `_target` is set by `Thread.__init__` and deleted once the thread has run (U2B-F2).
+        target = getattr(getattr(thread, "_target", None), "__func__", None)
         if target is heartbeat_loop or (thread.name or "").startswith("lease-heartbeat"):
             raise _violation("a lease heartbeat")
         start(thread)
