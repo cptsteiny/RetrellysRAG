@@ -125,3 +125,20 @@ planned = true
 reviewed = 2026-11-29
 note = "Owner decision before it becomes a dependency: its binary wheels bundle libiconv under LGPL-2.1 (lxml LICENSES.txt), besides libxml2 and libxslt (MIT) and zlib. Four advisories were published on 2026-11-27; the advisory audit checks the locked version when it is added."
 
+[pytest-xdist]
+licence = "MIT"
+maintainer = "pytest-dev organisation"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 46396
+reviewed = 2026-12-06
+note = "3.8.0 (uploaded 2025-07-01), Trusted Publishing with attestations; evidence in docs/research/supply-chain/2026-12-xdist-release-history.md. Needs execnet>=2.1 and pytest>=7.0.0. 3.6.0 was yanked (regression with pytest-cov). No advisories found."
+
+[execnet]
+licence = "MIT"
+maintainer = "pytest-dev organisation (repository); three individual PyPI owner accounts"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 40708
+reviewed = 2026-12-06
+note = "2.1.2 (uploaded 2025-11-12), Trusted Publishing with attestations on the wheel; transitive dependency of pytest-xdist, no runtime dependencies of its own. Evidence in docs/research/supply-chain/2026-12-xdist-release-history.md. No yanks among the 12 newest releases; no advisories found."
