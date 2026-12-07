@@ -202,3 +202,21 @@ ran in a scratch worktree (`git worktree add --detach`, removed afterwards).
   passed; the U2 tests' call times are all under 2 s locally except the `slow` one.
 - Living documents: the baseline report gained an "After Task 7" section at its end (a
   record); CH-024 and CH-025 rows are present.
+
+## Audit
+
+The coordinator reproduced U2-F1 (`uv run pytest --suite docs` exits 4 at the root) and U2-F2 (`--suite config --serial` exits 5). The other findings were checked against the code they cite.
+
+| Finding | Decision | Note |
+|---|---|---|
+| U2-F1 | Fix now (FB-U2) | Options must load before the command line is parsed |
+| U2-F2 | Fix now (FB-U2) | A `--serial` run that selects no serial tests passes |
+| U2-F3 | Fix now (FB-U2) | The guard must not depend on the thread name alone; its test must fail on a rename |
+| U2-F4 | Fix now (FB-U2) | The guard sees `multiprocessing` starts on every platform |
+| U2-F5 | Fix now (FB-U2) | A conftest-raised skip fails in-process runs too |
+| U2-F6 | Fix now (FB-U2) | Count logical cores, still capped at 8, so 4-vCPU runners get 4 workers; the C2 CI log confirms |
+| U2-F7 | Fix now (FB-U2) | The STO-012 probe fails when the file-system type is not detected |
+| U2-F8 | Fix now (FB-U2) | The trace check counts only collected test files |
+| U2-F9 | Fix now (FB-U2) | The harness test moves to `interfaces` (RDM-222) |
+| U2-F10 | Fix now (FB-U2) | `-n logical` and `PYTEST_XDIST_AUTO_NUM_WORKERS=0` honoured |
+| U2-F11 | Fix now (FB-U2) | Marked `serial` |
