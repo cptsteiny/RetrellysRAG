@@ -9,7 +9,7 @@ usearch HNSW i8: build 130s (771/s) file=53MB rss=326MB query p50=2.03ms recall@
    usearch view(mmap) query p50=2.43ms recall=0.900
 lancedb create 1s
 lancedb flat (no index): p50=242ms p95=324ms recall=1.000
-C:\Users\<user>\AppData\Local\Temp\claude\<id>\b10670c3-58fc-4e7c-ba09-f125f51742b9\scratchpad\bench_vec.py:76: DeprecationWarning: The create_index() API with metric/num_partitions parameters is deprecated and will be removed in a future version. Please migrate to the new unified API:
+<scratchpad>\bench_vec.py:76: DeprecationWarning: The create_index() API with metric/num_partitions parameters is deprecated and will be removed in a future version. Please migrate to the new unified API:
   # Old (deprecated):
   table.create_index('l2', vector_column_name='my_vector')
   # New (recommended):
