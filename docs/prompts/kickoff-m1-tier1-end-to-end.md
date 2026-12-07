@@ -164,7 +164,7 @@ the coordinator commits, updates "Resume here" and tells the owner. It also stop
 unplanned check-in when a session has run long.
 
 **Resume here:** P1's close, step 3 (open-question sweep). Steps 1 (checks 1 to 6 pass
-locally, the 3.12 run to confirm; check 7 carried to I1) and 2 (lessons in `docs/plans/m1-lessons.md`,
+locally on Python 3.13 and 3.12; check 7 carried to I1) and 2 (lessons in `docs/plans/m1-lessons.md`,
 applied, CH-014) are done; the sweep's inventory draft is
 `docs/plans/reviews/m1-p1-open-questions.md`.
 
