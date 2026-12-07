@@ -110,11 +110,10 @@ is in `docs/changes.md`.
 
 The repository is public; `main` tracks the remote `public`. CI runs on every code push; push at check-ins only (D-112). Never push `private-main` or to the remote `archive`, which hold the private history. The repository's own git identity is the account name and its noreply address; a privacy scan reads the owner's identity with `git config --global`.
 
-First CI run on the public repository (workflow_dispatch, commit `5ba8b15`): supply chain and trace passed (0.3 min); Linux 3.12 and 3.13 passed (10 and 10.5 min); macOS 3.12 and 3.13 passed (12.5 and 13 min); Windows 3.12 and 3.13 failed (16 min each) on three Windows-only test faults, fixed in CH-022 and open until Windows passes.
+First CI run on the public repository (workflow_dispatch, commit `5ba8b15`): supply chain and trace passed (0.3 min); Linux 3.12 and 3.13 passed (10 and 10.5 min); macOS 3.12 and 3.13 passed (12.5 and 13 min); Windows 3.12 and 3.13 failed (16 min each) on three Windows-only test faults, fixed in CH-022. The C1 push's run (commit `8d560f1`) passed on every job: Linux 10.5 and 11.5 min, macOS 12.5 min, Windows 17 and 18 min (CH-023).
 
 | Item | ID | Placed in | Exit test |
 |---|---|---|---|
-| Windows CI: `test_rebuild_derived_gives_same_results` (a mapped file deleted), two STO-347 lower bounds (timer tick); fixed in CH-022, not reproducible locally | STO-284, STO-347 | C1 push | The Windows jobs pass on the C1 push |
 | FB-U1b-R1 to R4: the publishable scan misses dashed project folders behind another prefix (`-mnt-c-Users-`, `-System-Volumes-Data-Users-`, `-var-home-`, `--wsl--<distro>-home-`), a session folder at line end, the `-home-` rule's case, and a few unlikely encodings | RDM-226 | End of I1, before the completion checks | A planted file of each form is reported by `tests/docs/test_publishable.py` |
 | P1 check 7: CI green on Windows, macOS and Linux, Python 3.12 and 3.13; proves the STO-163 and STO-193 flake fixes on Windows and R10's give-up path | RDM-225 | I1 Task 16 | The full matrix passes on the public repository |
 
@@ -156,7 +155,7 @@ prompt: no sub-agent in flight, every review audited, all committed (and pushed,
 wave 2 (repository public, first CI run recorded); C2 after wave 4 and U2 (parallel suite);
 C3 after wave 6, U3b and U4b; C4 after wave 8 (completion checks; points to I1's close).
 
-**Resume here:** I1, wave 3: Task 6 (add pytest-xdist, measure the baseline; about 35 minutes of runs, tell the owner when they start). First confirm the C1 push's CI run: Windows green closes the Windows item above.
+**Resume here:** I1, wave 3: Task 6 (add pytest-xdist, measure the baseline; about 35 minutes of runs, tell the owner when they start).
 
 ## The next step
 
