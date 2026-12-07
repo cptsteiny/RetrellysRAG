@@ -50,7 +50,10 @@ testpaths = ["tests"]
 timeout = 120
 # Parallel by default (RDM-223, D-113): `--serial` runs the `serial` tests in this process;
 # `-n 0` runs in process for debugging. `-p no:xdist` is not supported while this holds `-n`.
-addopts = "-m 'not completion and not manual and not network' -n auto --dist worksteal"
+# `-p tests.suite_options` registers `--suite`, `--serial` and `--run-manual` before pytest
+# parses the command line; `pythonpath` makes it importable (U2-F1).
+pythonpath = ["."]
+addopts = "-p tests.suite_options -m 'not completion and not manual and not network' -n auto --dist worksteal"
 junit_duration_report = "call"
 markers = [
     "slow: a test whose call phase may take more than 2 s (RDM-224)",

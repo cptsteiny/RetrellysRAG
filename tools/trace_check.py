@@ -150,9 +150,38 @@ def _tests(tree: ast.Module) -> Iterator[tuple[str, set[str], bool]]:
                     )
 
 
+_PROBE_PREFIX = "_review_"  # reviewer probe directories, never collected by a plain run
+
+
+def suite_directories(tests_dir: Path) -> set[str] | None:
+    """The directories named by `SUITE_TABLE` in `tests_dir/conftest.py` (rootdir-relative,
+    for example `tests/config`), read without importing it; None without such a table."""
+    conftest = tests_dir / "conftest.py"
+    if not conftest.is_file():
+        return None
+    tree = ast.parse(conftest.read_text(encoding="utf-8"), filename=str(conftest))
+    for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        if any(isinstance(t, ast.Name) and t.id == "SUITE_TABLE" for t in targets):
+            table = ast.literal_eval(node.value)
+            return {str(key) for key in table}
+    return None
+
+
 def pytest_files(tests_dir: Path) -> list[Path]:
-    """The files pytest collects: `test_*.py` and `*_test.py`."""
-    return sorted({*tests_dir.rglob("test_*.py"), *tests_dir.rglob("*_test.py")})
+    """The files pytest collects: `test_*.py` and `*_test.py`, outside the reviewer probe
+    directories `_review_*` (CH-014) and, when `conftest.py` holds the suite table, only in a
+    directory the table names; a file elsewhere is a collection error (RDM-222, U2-F8)."""
+    listed = suite_directories(tests_dir)
+    files = []
+    for path in {*tests_dir.rglob("test_*.py"), *tests_dir.rglob("*_test.py")}:
+        relative = path.parent.relative_to(tests_dir.parent)
+        if any(part.startswith(_PROBE_PREFIX) for part in relative.parts):
+            continue
+        if listed is not None and relative.as_posix() not in listed:
+            continue
+        files.append(path)
+    return sorted(files)
 
 
 def collectable_tests(path: Path) -> list[tuple[str, bool]]:

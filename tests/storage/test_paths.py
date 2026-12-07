@@ -282,6 +282,9 @@ def test_known_local_list_matches_spec__STO_012() -> None:
 def test_this_system_temp_is_known_local__STO_012(tmp_path: Path) -> None:
     name = fs_type(tmp_path)
     print(f"fs_type of this system's temp directory: {name!r} (platform {sys.platform})")
+    # Every CI runner's temp directory is on a file system psutil can name; None means the
+    # detection is broken, which the branches below would accept (U2-F7).
+    assert name is not None, "fs_type found no file system for this system's temp directory"
     result = check_path(tmp_path, allow_unsafe=False)
     assert result.fs_type == name
     # Relative to the probe's result, so a runner's file system does not decide the outcome:

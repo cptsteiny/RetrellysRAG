@@ -1367,7 +1367,7 @@ Every ID the map of spec 16 section 11 places in M0, with the task that implemen
 | RDM-006 | 2 | tools/test_spec_check.py::test_spec_check_reports_each_problem_kind__RDM_006 |
 | RDM-100 | 28 | test_completion.py::test_trace_check_m0_empty__RDM_100 |
 | RDM-101 | 27 | test_milestone_scope.py::test_no_capability_of_a_later_milestone__RDM_101 |
-| RDM-102 | 27 | test_harness_platforms.py::test_harness_runs_unskipped_on_this_system__RDM_102 |
+| RDM-102 | 27 | support/test_harness_platforms.py::test_harness_runs_unskipped_on_this_system__RDM_102 |
 | RDM-103 | 19 | storage/test_worker.py::test_crash_recovery_kill_mid_job__RDM_103__STO_166__MST_092 |
 | RDM-104 | 4 | tools/test_ci_workflow.py::test_ci_runs_locked_install_and_supply_chain_gates__RDM_104 |
 | RDM-105 | 2 | tools/test_trace_check.py::test_trace_check_finds_names_docstrings_markers__RDM_105 |

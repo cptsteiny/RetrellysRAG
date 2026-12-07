@@ -393,3 +393,34 @@ def test_phase_ids_filter_by_prefix_and_range__RDM_203():
     text = _phase_map(rows=[("P1", "MST", "003", "005", "2"), ("P2", "DAT", "001", "009", "1")])
     assert trace_check.phase_ids(text, ids, "P1") == {"MST-003", "MST-004"}
     assert trace_check.phase_ids(text, ids, "P2") == {"DAT-004"}
+
+
+# --- only the files pytest collects count (U2-F8; RDM-100, RDM-222, CH-014) -------------------
+
+
+def test_trace_check_ignores_files_pytest_does_not_collect__RDM_100(tmp_path):
+    """A reviewer probe under `tests/_review_*` and a file in a directory the suite table of
+    `tests/conftest.py` does not name are not collected by pytest, so they name no ID."""
+    tests_dir = tmp_path / "tests"
+    files = {
+        "conftest.py": 'SUITE_TABLE = {\n    "tests": "docs",\n    "tests/config": "config",\n}\n',
+        "test_root.py": "def test_a__MST_001():\n    pass\n",
+        "config/test_listed.py": "def test_b__MST_002():\n    pass\n",
+        "_review_u9/test_probe.py": "def test_c__MST_003():\n    pass\n",
+        "config/_review_u9/test_probe.py": "def test_d__MST_004():\n    pass\n",
+        "newdir/test_unlisted.py": "def test_e__MST_005():\n    pass\n",
+        "config/sub/test_nested.py": "def test_f__MST_006():\n    pass\n",
+    }
+    for rel, body in files.items():
+        path = tests_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    assert trace_check.named_ids(tests_dir) == {"MST-001", "MST-002"}
+    assert [p.relative_to(tests_dir).as_posix() for p in trace_check.pytest_files(tests_dir)] == [
+        "config/test_listed.py",
+        "test_root.py",
+    ]
+
+    # Without a suite table (a tests directory of another layout) only the probes drop out.
+    (tests_dir / "conftest.py").unlink()
+    assert trace_check.named_ids(tests_dir) == {"MST-001", "MST-002", "MST-005", "MST-006"}

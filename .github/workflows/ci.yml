@@ -41,7 +41,7 @@ jobs:
         run: uv sync --locked --no-build
 
       - name: Runner size (D-049, macOS audit T6)
-        run: uv run python -c "import os, psutil; print('cpus', os.cpu_count(), 'memory_bytes', psutil.virtual_memory().total)"
+        run: uv run python -c "import os, psutil; print('cpus', os.cpu_count(), 'physical_cores', psutil.cpu_count(logical=False), 'memory_bytes', psutil.virtual_memory().total)"
 
       - name: Lint
         run: uv run ruff check

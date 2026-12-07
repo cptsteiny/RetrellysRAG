@@ -217,6 +217,8 @@ def test_config_problem_never_fails_a_call__CFG_350(data_home: Path) -> None:
     assert snap.get("test.restrictive") is True
 
 
+# `serial`: a mean bound of 5 ms is a wall-clock bound under 1 s (RDM-223, U2-F11).
+@pytest.mark.serial
 def test_warm_resolution_one_stat__CFG_353(
     data_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

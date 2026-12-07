@@ -68,11 +68,18 @@ code push at no cost; and the process documents say how each of these is used.
    `serial` tests out; `uv run pytest --serial` selects only them. `--serial` forces an
    in-process run: a `tryfirst` `pytest_cmdline_main` hook in `tests/conftest.py` sets
    `numprocesses = 0` and `dist = "no"` before xdist reads them, and a test checks that the
-   serial tests then run in the main process (`worker_id == "master"`). `-n 0` is the
+   serial tests then run in the main process (`worker_id == "master"`). A pass whose
+   selection leaves no test exits 0, so both passes can pass for every suite. `-n 0` is the
    debugging route; `-p no:xdist` is not supported while `addopts` holds `-n` (RDM-223).
+   `--suite`, `--serial` and `--run-manual` are registered by `tests/suite_options.py`, which
+   `addopts` loads with `-p` (and `pythonpath` makes importable), so pytest knows them before
+   it parses the command line; otherwise `--suite docs` takes `docs` for the root's `docs/`
+   directory (CH-026).
 3. **Work stealing, at most 8 workers.** `-n auto --dist worksteal` in `addopts`; a
    `pytest_xdist_auto_num_workers` hook (marked `optionalhook=True`) returns
-   `min(cores, 8)` `[CAL]` and honours `PYTEST_XDIST_AUTO_NUM_WORKERS` when it is set. The
+   `min(logical cores, 8)` `[CAL]`, so a 4-vCPU runner with 2 physical cores gets 4 workers;
+   `-n logical` gets every logical core, and `PYTEST_XDIST_AUTO_NUM_WORKERS` wins when it is
+   set, `0` (in process) included (CH-026). The
    audits suggested `--dist loadgroup` with a group for the lapse-bound tests; work stealing
    is chosen because a few long tests dominate the wall time. The risk is contention on 4
    vCPU runners: Task 8 runs the lease files at `-n 16` on the coordinator's machine as a
@@ -100,8 +107,11 @@ code push at no cost; and the process documents say how each of these is used.
    skipped report of a test under `tests/cli`, `tests/api/conformance` or `tests/support`
    (it runs on the xdist controller too); `pytest_sessionfinish` sets a failing exit status
    and names each. This sees marker skips, `pytest.skip()` in a test body, `importorskip`
-   and skips raised by fixtures. It replaces the nested pytest run of
-   `tests/test_harness_platforms.py`. No `manual` test may live under those paths.
+   and skips raised by fixtures or by a harness directory's `conftest.py`; the recording hooks
+   sit on a plugin object registered in `pytest_configure`, because a conftest's own hooks
+   are filtered by path (CH-026). It replaces the nested pytest run that
+   `test_harness_platforms.py` held; that file lives in `tests/support`, so the harness suite
+   `interfaces` holds it (RDM-222, CH-026). No `manual` test may live under those paths.
 8. **Budget on the call phase.** `junit_duration_report = "call"` in
    `[tool.pytest.ini_options]`. A hook appends each test's suite and markers to
    `item.user_properties`, which the JUnit file carries as properties.

@@ -1,9 +1,11 @@
 """Planted pytest projects for the tests of the suite configuration (I1 Task 7).
 
-A planted project copies the real `tests/conftest.py` and the real `[tool.pytest.ini_options]`
-section of `pyproject.toml` into a temporary directory, so a nested pytest run there behaves
-like the real tree: the suite table, `--suite`, `--serial`, the worker cap, the RDM-102 skip
-guard, the process-marker guard and the JUnit properties all come from the real files.
+A planted project copies the real top-level modules of `tests/` (`conftest.py` and the
+`-p` plugin that registers the run options) and the real `[tool.pytest.ini_options]` section
+of `pyproject.toml` into a temporary directory, beside a `docs/` directory as in the real
+tree, so a nested pytest run there behaves like the real tree: the suite table, `--suite`,
+`--serial`, the worker cap, the RDM-102 skip guard, the process-marker guard and the JUnit
+properties all come from the real files.
 """
 
 from __future__ import annotations
@@ -40,21 +42,37 @@ def ini_section() -> str:
 
 
 def plant(root: Path, files: dict[str, str]) -> Path:
-    """Make a project at `root` with the real conftest and ini section, plus `files`.
+    """Make a project at `root` with the real top-level test modules and ini section, a
+    `docs/` directory, plus `files`.
 
-    Each key of `files` is a path relative to `root`; each value is dedented before it is
-    written.
+    The `docs/` directory matters: pytest takes the value of an option it does not know yet
+    for a path, and `docs` names a directory at the real root (U2-F1). Each key of `files` is
+    a path relative to `root`; each value is dedented before it is written.
     """
     tests = root / "tests"
     tests.mkdir(parents=True)
-    shutil.copyfile(REPO_ROOT / "tests" / "conftest.py", tests / "conftest.py")
-    (tests / "__init__.py").write_text("", encoding="utf-8")
+    for module in sorted((REPO_ROOT / "tests").glob("*.py")):
+        if not module.name.startswith("test_"):
+            shutil.copyfile(module, tests / module.name)
+    (root / "docs").mkdir()
+    (root / "docs" / "README.md").write_text("Planted documents.\n", encoding="utf-8")
     (root / "pyproject.toml").write_text(ini_section(), encoding="utf-8")
     for rel, body in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(body), encoding="utf-8")
     return root
+
+
+def support_files() -> dict[str, str]:
+    """The real helper modules of `tests/support` (not its tests), for a planted test that
+    needs them, for example `store_fixtures.make_registry`."""
+    support = REPO_ROOT / "tests" / "support"
+    return {
+        f"tests/support/{path.name}": path.read_text(encoding="utf-8")
+        for path in sorted(support.glob("*.py"))
+        if not path.name.startswith("test_")
+    }
 
 
 @dataclass(frozen=True)

@@ -5,19 +5,22 @@ to 3, 7 and 8):
 
 - `SUITE_TABLE` maps each test directory to its suite; a test file in a directory the table
   does not name fails collection. In `tests/storage` the `process` marker splits
-  `storage-process` from `storage-core`. `--suite <name>` (repeatable) selects suites.
-- `uv run pytest` runs on parallel workers (`-n auto --dist worksteal` in `addopts`, at most
-  `MAX_WORKERS`) and leaves out tests marked `serial`; `--serial` runs only those, in this
-  process. `-n 0` runs in process for debugging.
+  `storage-process` from `storage-core`. `--suite <name>` (repeatable) selects suites. The
+  options themselves are registered by `tests/suite_options.py`, a plugin `addopts` loads with
+  `-p`, so pytest knows them before it parses the command line (U2-F1).
+- `uv run pytest` runs on parallel workers (`-n auto --dist worksteal` in `addopts`, one per
+  logical core up to `MAX_WORKERS`) and leaves out tests marked `serial`; `--serial` runs only
+  those, in this process. `-n 0` runs in process for debugging. A run whose collected tests
+  the suite or serial selection removed entirely passes (U2-F2).
 - Reviewer probe directories `tests/_review_*` are collected only when named on the command
   line.
 - The RDM-102 skip guard fails the session when a test under `HARNESS_PATHS` is skipped.
-- A storage test without the `process` marker that starts a process, a lease heartbeat or the
-  worker loop fails, naming itself.
+- A storage test without the `process` marker that starts a process (`subprocess`, `os`,
+  `multiprocessing`), a lease heartbeat or the worker loop fails, naming itself.
 - Each test's suite and markers go to `item.user_properties`, which the JUnit file carries.
 
-This file imports nothing from the `tests` package, so a planted project can copy it
-(`tests/support/planted.py`).
+This file imports nothing from the `tests` package, so a planted project can copy it with the
+other top-level modules of `tests/` (`tests/support/planted.py`).
 """
 
 from __future__ import annotations
@@ -29,8 +32,6 @@ from collections.abc import Generator, Iterator
 from pathlib import Path
 
 import pytest
-
-SUITES = ("docs", "config", "storage-core", "storage-process", "interfaces", "pipeline")
 
 # Each test directory, relative to the rootdir, and its suite (RDM-222). `storage` is split
 # by the `process` marker. A new test directory is added here with its first test.
@@ -54,31 +55,9 @@ SUITE_TABLE = {
 PROBE_PREFIX = "_review_"
 PROBE_SUITE = "review-probe"  # not one of the six: `--suite` never selects a probe
 OUTSIDE_SUITE = "outside-tests"  # a path outside the table's tree, named on the command line
-MAX_WORKERS = 8  # [CAL] RDM-223
+MAX_WORKERS = 8  # [CAL] RDM-223: one worker per logical core up to this
 HARNESS_PATHS = ("tests/cli", "tests/api/conformance", "tests/support")  # RDM-102
 GUARD_PREFIX = "RDM-102 skip under a harness path: "
-
-
-def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption(
-        "--run-manual",
-        action="store_true",
-        default=False,
-        help="run tests marked manual (checks on a real machine, run after asking the owner)",
-    )
-    parser.addoption(
-        "--suite",
-        action="append",
-        choices=SUITES,
-        default=[],
-        help="run only the tests of this suite; repeat for several (RDM-222)",
-    )
-    parser.addoption(
-        "--serial",
-        action="store_true",
-        default=False,
-        help="run only the tests marked serial, in this process (RDM-223)",
-    )
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -89,19 +68,25 @@ def pytest_cmdline_main(config: pytest.Config) -> None:
         config.option.dist = "no"
 
 
-def _cores() -> int:
+def _logical_cores() -> int:
+    """Logical cores: a 4-vCPU runner with 2 physical cores counts 4 (U2-F6)."""
     import psutil
 
-    return psutil.cpu_count(logical=False) or os.cpu_count() or 1
+    return psutil.cpu_count(logical=True) or os.cpu_count() or 1
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_auto_num_workers(config: pytest.Config | None) -> int:
-    """`-n auto`: one worker per core up to `MAX_WORKERS`; the xdist variable wins."""
-    chosen = os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
-    if chosen.strip().isdigit() and int(chosen) > 0:
+    """`-n auto`: one worker per logical core up to `MAX_WORKERS`. `-n logical` asks for every
+    logical core, uncapped. `PYTEST_XDIST_AUTO_NUM_WORKERS` wins over both, `0` (in process)
+    included, as in xdist's own hook (U2-F10)."""
+    chosen = os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "").strip()
+    if chosen.isdigit():
         return int(chosen)
-    return min(_cores(), MAX_WORKERS)
+    cores = _logical_cores()
+    if getattr(getattr(config, "option", None), "numprocesses", None) == "logical":
+        return cores
+    return min(cores, MAX_WORKERS)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -109,7 +94,10 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", 'req(*ids): requirement IDs the test verifies, for example req("STO-166")'
     )
     config.stash[_SKIPPED] = {}
-    _STATE["config"] = config
+    config.stash[_SELECTED_NONE] = False
+    # A plugin object, not module hooks: a conftest's hooks are filtered by path, and a skip
+    # raised by a harness directory's conftest did not reach them in process (U2-F5).
+    config.pluginmanager.register(_SkipRecorder(config), "rdm102-skip-recorder")
     sys.addaudithook(_audit)
 
 
@@ -186,6 +174,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep
+        config.stash[_SELECTED_NONE] = not keep
 
     if config.getoption("--run-manual"):
         return
@@ -198,7 +187,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 # --- RDM-102: no skip under the harness paths (choice 7) ------------------------------------
 
 _SKIPPED = pytest.StashKey[dict[str, str]]()
-_STATE: dict[str, pytest.Config] = {}
+# True when the suite or serial selection removed every collected test (U2-F2).
+_SELECTED_NONE = pytest.StashKey[bool]()
 
 
 def _harness(nodeid: str) -> bool:
@@ -212,30 +202,40 @@ def _reason(report: pytest.TestReport | pytest.CollectReport) -> str:
     return str(longrepr)
 
 
-def _record_skip(report: pytest.TestReport | pytest.CollectReport) -> None:
-    config = _STATE.get("config")
-    if config is None or hasattr(config, "workerinput"):
-        return  # an xdist worker: its controller sees the same report
-    if report.skipped and _harness(report.nodeid):
-        config.stash[_SKIPPED].setdefault(report.nodeid, _reason(report))
+class _SkipRecorder:
+    """Records each skipped report under `HARNESS_PATHS`. Registered on the plugin manager in
+    `pytest_configure`, so its hooks see every report, whatever the path."""
 
+    def __init__(self, config: pytest.Config) -> None:
+        self.config = config
 
-def pytest_runtest_logreport(report: pytest.TestReport) -> None:
-    # Runs on the xdist controller for every worker's report, and in an in-process run.
-    _record_skip(report)
+    def _record(self, report: pytest.TestReport | pytest.CollectReport) -> None:
+        if hasattr(self.config, "workerinput"):
+            return  # an xdist worker: its controller sees the same report
+        if report.skipped and _harness(report.nodeid):
+            self.config.stash[_SKIPPED].setdefault(report.nodeid, _reason(report))
 
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        # Runs on the xdist controller for every worker's report, and in an in-process run.
+        self._record(report)
 
-def pytest_collectreport(report: pytest.CollectReport) -> None:
-    # A skip at collection (a module-level `importorskip`); xdist forwards skipped reports.
-    _record_skip(report)
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        # A skip at collection (a module-level `importorskip`, a skip in a directory's
+        # conftest); xdist forwards skipped reports.
+        self._record(report)
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    if session.config.stash[_SKIPPED] and session.exitstatus in (
-        pytest.ExitCode.OK,
-        pytest.ExitCode.NO_TESTS_COLLECTED,
+    config = session.config
+    if config.stash[_SKIPPED]:
+        if session.exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    elif session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED and config.stash.get(
+        _SELECTED_NONE, False
     ):
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        # Tests were collected and `--suite` or `--serial` selected none of them: nothing
+        # failed, so the pass passes ("both runs pass", RDM-223).
+        session.exitstatus = pytest.ExitCode.OK
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
@@ -267,6 +267,7 @@ _LAUNCH_EVENTS = frozenset(
         "os.forkpty",
         "os.exec",
         "os.startfile",
+        "_winapi.CreateProcess",  # Windows: `multiprocessing` and `subprocess` both end here
     }
 )
 
@@ -297,19 +298,31 @@ def _process_marker_guard(
         yield
         return
 
-    from retrellysrag.storage import worker
+    import multiprocessing.process
+
+    from retrellysrag.storage import lease, worker
 
     start = threading.Thread.start
+    # The heartbeat is the thread whose target is this method (U2-F3); its name is a second
+    # sign. A rename of the method makes this line fail for every unmarked storage test.
+    heartbeat_loop = lease.WorkerLease._heartbeat_loop
 
     def guarded_start(thread: threading.Thread) -> None:
-        if (thread.name or "").startswith("lease-heartbeat"):
+        target = getattr(thread._target, "__func__", None)  # set by `Thread.__init__`
+        if target is heartbeat_loop or (thread.name or "").startswith("lease-heartbeat"):
             raise _violation("a lease heartbeat")
         start(thread)
+
+    def guarded_process_start(process: object) -> None:
+        # Every start method on every system: `spawn` and `forkserver` start their child
+        # through `_posixsubprocess`, which raises no audit event of `_LAUNCH_EVENTS` (U2-F4).
+        raise _violation(f"a process ({type(process).__name__}.start)")
 
     def guarded_run(*args: object, **kwargs: object) -> object:
         raise _violation("the worker loop")
 
     monkeypatch.setattr(threading.Thread, "start", guarded_start)
+    monkeypatch.setattr(multiprocessing.process.BaseProcess, "start", guarded_process_start)
     monkeypatch.setattr(worker._Runner, "run", guarded_run)
     _GUARD_SEEN.clear()
     node.stash[_SEEN] = _GUARD_SEEN

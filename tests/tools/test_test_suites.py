@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.planted import REPO_ROOT, Run, plant, run_pytest
+from tests.support.planted import REPO_ROOT, Run, plant, run_pytest, support_files
 
 SUITES = ("docs", "config", "storage-core", "storage-process", "interfaces", "pipeline")
 
@@ -135,10 +135,15 @@ def test_every_test_is_in_exactly_one_suite__RDM_222(tmp_path: Path) -> None:
     assert wrong == [], wrong[:20]
     seen = {row.split("|")[1].strip() for row in rows}
     assert seen == set(SUITES)
+    # RDM-222 puts the test harness in `interfaces`, its RDM-102 test included (U2-F9).
+    harness = [r for r in rows if "::test_harness_runs_unskipped_on_this_system__RDM_102" in r]
+    assert [r.split("|")[1].strip() for r in harness] == ["interfaces"], harness
 
 
 def test_suite_option_selects_exactly_its_tests__RDM_222(tmp_path: Path) -> None:
+    """Each `--suite <name>`, value after a space, from a root that holds `docs/` (U2-F1)."""
     root, expected, serial = suites_project(tmp_path)
+    assert (root / "docs").is_dir()
     for suite in SUITES:
         run = run_pytest(root, "--collect-only", "-q", "-n", "0", "--suite", suite)
         assert run.code == 0, run.out
@@ -150,6 +155,15 @@ def test_suite_option_selects_exactly_its_tests__RDM_222(tmp_path: Path) -> None
     assert run.code == 0, run.out
     want = sorted(i for i, s in expected.items() if s in ("config", "pipeline") and i not in serial)
     assert sorted(run.collected()) == want, run.out
+    for args in (
+        ("--suite", "config", "--suite", "docs", "-n", "0"),
+        ("--suite", "docs", "-n", "0"),
+    ):
+        run = run_pytest(root, "--collect-only", "-q", *args)
+        assert run.code == 0, (args, run.out)
+        names = {"config", "docs"} if "config" in args else {"docs"}
+        want = sorted(i for i, s in expected.items() if s in names and i not in serial)
+        assert sorted(run.collected()) == want, (args, run.out)
     run = run_pytest(
         root,
         "--collect-only",
@@ -227,6 +241,35 @@ def test_parallel_and_serial_runs_cover_every_test_once__RDM_223(tmp_path: Path)
     assert alone == ["tests/cli/test_cli_serial.py::test_serial"]
 
 
+def test_a_pass_with_nothing_selected_passes__RDM_223(tmp_path: Path) -> None:
+    """A `--serial` pass whose suites hold no `serial` test exits 0, so "both runs pass" can
+    hold for every suite (U2-F2). A project that collects nothing at all still exits 5."""
+    root = plant(tmp_path / "p", {"tests/config/test_c.py": PLAIN, "tests/cli/test_s.py": SERIAL})
+    for args in (("--suite", "config", "--serial"), ("--serial", "--suite", "config", "-n", "0")):
+        run = run_pytest(root, "-q", "-rA", *args)
+        assert run.code == 0, (args, run.out)
+        assert run.passed() == [], run.out
+        assert "2 deselected" in run.out, run.out  # one by suite, one by serial
+    run = run_pytest(root, "-q", "-rA", "--serial")
+    assert run.code == 0, run.out
+    assert run.passed() == ["tests/cli/test_s.py::test_serial"], run.out
+    empty = plant(tmp_path / "empty", {"tests/config/test_none.py": "X = 1\n"})
+    assert run_pytest(empty, "-q", "--serial").code == 5
+    # The RDM-102 skip guard still wins: a harness directory skipped at collection fails a
+    # pass that has nothing else to run.
+    skipped = plant(
+        tmp_path / "skipped",
+        {
+            "tests/config/test_c.py": PLAIN,
+            "tests/cli/conftest.py": CONFTEST_SKIP,
+            "tests/cli/test_s.py": SERIAL,
+        },
+    )
+    run = run_pytest(skipped, "-q", "-rA", "--serial")
+    assert run.code == 1, run.out
+    assert f"{GUARD}tests/cli (planted conftest skip)" in run.out, run.out
+
+
 IN_PROCESS = """
     import os
 
@@ -258,35 +301,68 @@ def test_serial_runs_in_process__RDM_223(tmp_path: Path) -> None:
     assert spread.code == 1, spread.out
 
 
-def test_worker_count_is_capped__RDM_223(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _fake_cores(monkeypatch: pytest.MonkeyPatch, logical: int, physical: int) -> None:
     import psutil
+
+    monkeypatch.setattr(
+        psutil, "cpu_count", lambda logical=True, lo=logical, ph=physical: lo if logical else ph
+    )
+    monkeypatch.setattr(os, "cpu_count", lambda lo=logical: lo)
+
+
+@pytest.mark.slow
+def test_worker_count_is_capped__RDM_223(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`-n auto` gives one worker per logical core, at most 8 (U2-F6): a 4-vCPU runner with 2
+    physical cores gets 4. `-n logical` and `PYTEST_XDIST_AUTO_NUM_WORKERS` are honoured, `0`
+    included (U2-F10)."""
+    from types import SimpleNamespace
 
     from tests import conftest
 
+    auto = SimpleNamespace(option=SimpleNamespace(numprocesses="auto"))
+    logical = SimpleNamespace(option=SimpleNamespace(numprocesses="logical"))
     monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
     for cores, want in ((2, 2), (4, 4), (8, 8), (16, 8)):
-        monkeypatch.setattr(psutil, "cpu_count", lambda logical=True, n=cores: n)
-        monkeypatch.setattr(os, "cpu_count", lambda n=cores: n)
+        _fake_cores(monkeypatch, logical=cores, physical=max(cores // 2, 1))
+        assert conftest.pytest_xdist_auto_num_workers(config=auto) == want, cores
         assert conftest.pytest_xdist_auto_num_workers(config=None) == want, cores
-    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "3")
-    assert conftest.pytest_xdist_auto_num_workers(config=None) == 3
+        assert conftest.pytest_xdist_auto_num_workers(config=logical) == cores, cores
+    for chosen in ("3", "0"):
+        monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", chosen)
+        assert conftest.pytest_xdist_auto_num_workers(config=auto) == int(chosen)
+        assert conftest.pytest_xdist_auto_num_workers(config=logical) == int(chosen)
 
-    # The hook is the one xdist calls for `-n auto` (from addopts): 16 faked cores give 8
-    # workers, and the variable still wins over the cap.
+    # The hook is the one xdist calls for `-n auto` (from addopts) and `-n logical`.
     (tmp_path / "fakecores.py").write_text(
         "import os\nimport psutil\n\n"
-        "psutil.cpu_count = lambda logical=True: 16\n"
-        "os.cpu_count = lambda: 16\n",
+        "psutil.cpu_count = lambda logical=True: 9 if logical else 3\n"
+        "os.cpu_count = lambda: 9\n",
         encoding="utf-8",
     )
-    root = plant(tmp_path / "p", {"tests/docs/test_one.py": PLAIN})
+    (tmp_path / "fourvcpu.py").write_text(
+        "import os\nimport psutil\n\n"
+        "psutil.cpu_count = lambda logical=True: 4 if logical else 2\n"
+        "os.cpu_count = lambda: 4\n",
+        encoding="utf-8",
+    )
+    root = plant(tmp_path / "p", {"tests/cli/test_where.py": IN_PROCESS})
     env = {"PYTHONPATH": str(tmp_path)}
-    capped = run_pytest(root, "-p", "fakecores", env=env)
-    assert capped.code == 0, capped.out
-    assert "8 workers" in capped.out, capped.out
+    for plugin, args, workers in (
+        ("fakecores", (), "8 workers"),
+        ("fourvcpu", (), "4 workers"),
+        ("fakecores", ("-n", "logical"), "9 workers"),
+    ):
+        run = run_pytest(root, "-p", plugin, *args, env=env)
+        assert run.code == 1, run.out  # `test_plain_where` fails on a worker
+        assert workers in run.out, (plugin, args, run.out)
     chosen = run_pytest(root, "-p", "fakecores", env={**env, "PYTEST_XDIST_AUTO_NUM_WORKERS": "3"})
-    assert chosen.code == 0, chosen.out
+    assert chosen.code == 1, chosen.out
     assert "3 workers" in chosen.out, chosen.out
+    alone = run_pytest(
+        root, "-q", "-rA", "-p", "fakecores", env={**env, "PYTEST_XDIST_AUTO_NUM_WORKERS": "0"}
+    )
+    assert alone.code == 0, alone.out  # in process: `worker_id == "master"`
+    assert alone.passed() == ["tests/cli/test_where.py::test_plain_where"], alone.out
 
 
 # --- RDM-102: no skip under the harness paths -----------------------------------------------
@@ -351,6 +427,10 @@ IMPORT_SKIP = 'import pytest\n\npytest.importorskip("retrellys_planted_missing_m
 )
 
 
+CONFTEST_SKIP = 'import pytest\n\npytest.skip("planted conftest skip", allow_module_level=True)\n'
+CONFTEST_IMPORT_SKIP = 'import pytest\n\npytest.importorskip("retrellys_planted_missing_module")\n'
+
+
 def test_skip_guard_fails_on_each_kind_of_skip__RDM_102(tmp_path: Path) -> None:
     files = {"tests/storage/test_store_skip.py": SKIPS}  # not a harness path: no failure
     for path in HARNESS_PATHS:
@@ -382,6 +462,23 @@ def test_skip_guard_fails_on_each_kind_of_skip__RDM_102(tmp_path: Path) -> None:
             want.add(f"{path}/test_{stem}_import.py")  # a skip at collection (importorskip)
         assert named(run) == want, (mode, run.out)
         assert f"test_passes{suffix}" in " ".join(run.passed()), run.out
+
+    # A conftest under a harness path that skips at import skips its whole directory; the
+    # report's node ID is the directory. In process and on workers alike (U2-F5).
+    files = {
+        "tests/cli/conftest.py": CONFTEST_SKIP,
+        "tests/api/conformance/conftest.py": CONFTEST_IMPORT_SKIP,
+        "tests/support/conftest.py": CONFTEST_SKIP,
+        "tests/docs/test_runs.py": SERIAL + "\n\n" + PLAIN,
+    }
+    for path in HARNESS_PATHS:
+        files[f"{path}/test_{path.replace('/', '_')}_x.py"] = SERIAL + "\n\n" + PLAIN
+    root = plant(tmp_path / "conftest_skips", files)
+    for mode in (("-n", "0"), ("-n", "2"), ("--serial",)):
+        run = run_pytest(root, "-q", "-rA", *mode)
+        assert run.code == 1, (mode, run.out)
+        assert named(run) == set(HARNESS_PATHS), (mode, run.out)
+        assert len(run.passed()) == 1, (mode, run.out)  # tests/docs still runs
 
 
 # --- RDM-224 (3): JUnit properties ----------------------------------------------------------
@@ -484,10 +581,68 @@ PROCESS_GUARD = """
     """
 
 
+# The guard must see the real lease heartbeat, not a thread name the test chose (U2-F3), and
+# a `multiprocessing` start with every start method of this system (U2-F4).
+PROCESS_GUARD_REAL = """
+    import concurrent.futures
+    import multiprocessing
+    import os
+
+    import pytest
+
+    from retrellysrag.storage.lease import WorkerLease
+    from tests.support.store_fixtures import make_registry
+
+
+    def _hold_a_lease(data_home):
+        registry, cfg = make_registry(
+            data_home,
+            data__worker__heartbeat_s=1,
+            data__worker__lapse_s=3,
+            data__worker__election_poll_s=1,
+        )
+        uid = registry.create_corpus("alpha").corpus_uid
+        lease = WorkerLease(registry, cfg, holder_kind="server")
+        result = lease.try_acquire(uid)
+        try:
+            assert result.state == "acquired", result
+        finally:
+            if result.token is not None:
+                lease.release(result.token)
+
+
+    def test_real_lease_unmarked(data_home):
+        _hold_a_lease(data_home)
+
+
+    @pytest.mark.process
+    def test_real_lease_marked(data_home):
+        _hold_a_lease(data_home)
+
+
+    @pytest.mark.parametrize("method", multiprocessing.get_all_start_methods())
+    def test_mp_unmarked(method):
+        child = multiprocessing.get_context(method).Process(target=os.getpid)
+        child.start()
+        child.join(60)
+        assert child.exitcode == 0
+
+
+    def test_pool_unmarked():
+        spawn = multiprocessing.get_context("spawn")
+        with concurrent.futures.ProcessPoolExecutor(1, mp_context=spawn) as pool:
+            assert pool.submit(os.getpid).result(timeout=60) > 0
+    """
+
+
 def test_process_helpers_need_the_process_marker__RDM_222(tmp_path: Path) -> None:
+    import multiprocessing
+
     root = plant(
         tmp_path,
         {
+            **support_files(),
+            "tests/storage/test_pg_real.py": PROCESS_GUARD_REAL,
             "tests/storage/test_pg.py": PROCESS_GUARD,
             "tests/cli/test_cli_child.py": (
                 "import subprocess\nimport sys\n\n\ndef test_child_outside_storage():\n"
@@ -500,18 +655,27 @@ def test_process_helpers_need_the_process_marker__RDM_222(tmp_path: Path) -> Non
         assert run.code == 1, run.out
         failed = {line.split(" - ")[0] for line in run.lines_with("FAILED ")}
         module = "tests/storage/test_pg.py"
+        real = "tests/storage/test_pg_real.py"
+        mp = {f"{real}::test_mp_unmarked[{m}]" for m in multiprocessing.get_all_start_methods()}
         assert failed == {
             f"{module}::test_child_unmarked",
             f"{module}::test_child_from_a_thread_unmarked",
             f"{module}::test_heartbeat_unmarked",
             f"{module}::test_worker_loop_unmarked",
+            f"{real}::test_real_lease_unmarked",
+            f"{real}::test_pool_unmarked",
+            *mp,
         }, run.out
         assert set(run.passed()) == {
             f"{module}::test_child_marked",
             f"{module}::test_heartbeat_marked",
             f"{module}::test_plain_thread_unmarked",
+            f"{real}::test_real_lease_marked",
             "tests/cli/test_cli_child.py::test_child_outside_storage",
         }, run.out
         for name in ("test_child_unmarked", "test_heartbeat_unmarked", "test_worker_loop_unmarked"):
             assert f"{module}::{name} starts" in run.out, run.out
+        assert f"{real}::test_real_lease_unmarked starts a lease heartbeat" in run.out, run.out
+        for nodeid in (*mp, f"{real}::test_pool_unmarked"):
+            assert f"{nodeid} starts a process" in run.out, (nodeid, run.out)
         assert "without the `process` marker" in run.out, run.out

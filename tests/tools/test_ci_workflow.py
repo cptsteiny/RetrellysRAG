@@ -24,7 +24,8 @@ TEST_JOB_RUNS = [
     "uv python install ${{ matrix.python }}",
     SYNC,
     'uv run python -c "import os, psutil; print('
-    "'cpus', os.cpu_count(), 'memory_bytes', psutil.virtual_memory().total)\"",
+    "'cpus', os.cpu_count(), 'physical_cores', psutil.cpu_count(logical=False), "
+    "'memory_bytes', psutil.virtual_memory().total)\"",
     "uv run ruff check",
     "uv run ruff format --check",
     "uv run python tools/supply_chain/licence_scan.py",
