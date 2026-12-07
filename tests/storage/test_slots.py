@@ -36,6 +36,7 @@ def procs() -> Iterator[list[subprocess.Popen[str]]]:
         stop(*started)
 
 
+@pytest.mark.process
 def test_try_take_none_while_another_process_holds_the_slot__STO_163(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
@@ -51,6 +52,7 @@ def test_try_take_none_while_another_process_holds_the_slot__STO_163(
     slots.release(0)
 
 
+@pytest.mark.process
 def test_killed_holder_frees_the_slot__STO_163(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
@@ -102,6 +104,7 @@ def test_two_objects_of_one_process_share_the_limit__STO_163(data_home: Path) ->
     first.release(0)
 
 
+@pytest.mark.process
 def test_available_does_not_keep_a_slot__STO_163(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
@@ -115,6 +118,7 @@ def test_available_does_not_keep_a_slot__STO_163(
     assert not slots.available()
 
 
+@pytest.mark.process
 def test_slots_are_independent_of_the_corpus__STO_163(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
@@ -149,6 +153,7 @@ def _codes(record: object) -> list[str]:
     return [n.code for n in record.notices]  # type: ignore[attr-defined]
 
 
+@pytest.mark.process
 def test_get_carries_wait_notice_while_no_slot_is_free__STO_163(
     env: _Env, data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
@@ -183,6 +188,7 @@ def test_wait_notice_only_on_a_queued_job__STO_163(env: _Env, data_home: Path) -
         set_lease_verifier(None)
 
 
+@pytest.mark.process
 def test_queue_without_slots_never_adds_the_notice__STO_163(
     env: _Env, data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
@@ -196,6 +202,7 @@ def test_queue_without_slots_never_adds_the_notice__STO_163(
 # --- two corpora, two worker processes (the entry is tests/support/worker_entry.py) -----------
 
 
+@pytest.mark.process
 def test_cpu_heavy_limit_across_corpora__STO_163(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:

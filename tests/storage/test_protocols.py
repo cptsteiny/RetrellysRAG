@@ -118,6 +118,7 @@ class TestJobQueueDefault(JobQueueContract):
         return LeaseToken(self.uid, "wk_contract", 1)
 
 
+@pytest.mark.process
 class TestWorkerLeaseDefault(WorkerLeaseContract):
     @pytest.fixture
     def worker_lease(self, data_home: Path) -> Iterator[LeaseImpl]:
@@ -548,6 +549,7 @@ def _snake(name: str) -> str:
     return out
 
 
+@pytest.mark.process
 def test_importing_storage_is_cheap_and_cycle_free__MST_040() -> None:
     """Nothing opens or loads until a name is used, and any submodule imports first."""
     cheap = subprocess.run(

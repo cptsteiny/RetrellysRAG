@@ -122,6 +122,7 @@ def lease_generation(env: Env, uid: str) -> int:
     return int(env.lease_rows()[uid][1])
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_worker_runs_a_job_enqueued_at_the_new_path__STO_155__STO_191(
@@ -155,6 +156,7 @@ def test_worker_runs_a_job_enqueued_at_the_new_path__STO_155__STO_191(
         store_b.close()
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_worker_follows_relocation_without_lease_churn__STO_155__STO_197(
@@ -198,6 +200,7 @@ def test_worker_follows_relocation_without_lease_churn__STO_155__STO_197(
         store_b.close()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_preemption_counts_only_kinds_the_claim_takes__STO_165__STO_111(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
@@ -231,6 +234,7 @@ def test_preemption_counts_only_kinds_the_claim_takes__STO_165__STO_111(
     assert reasons == [None, "preempt"]
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_open_failure_at_the_new_path_is_retried__STO_155__STO_341(
@@ -277,6 +281,7 @@ def test_open_failure_at_the_new_path_is_retried__STO_155__STO_341(
         store_b.close()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(60)
 def test_halted_corpus_stays_halted_at_relocation__STO_155__STO_288(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch

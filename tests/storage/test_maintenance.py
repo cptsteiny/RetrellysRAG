@@ -357,6 +357,7 @@ def test_deleting_derived_files_loses_nothing__STO_001(data_home: Path) -> None:
 # --- STO-235 ---------------------------------------------------------------------------------
 
 
+@pytest.mark.process
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such limit (STO-235)")
 def test_open_file_limit_raised__STO_235() -> None:
     from tests.support.procs import run_py

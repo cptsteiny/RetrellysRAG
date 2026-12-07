@@ -455,6 +455,7 @@ def blank_file(path: Path, capacity: int, dim: int = 4) -> None:
         fh.write(struct.pack("<q", -1) * capacity)
 
 
+@pytest.mark.process
 @pytest.mark.slow
 def test_seq_protocol_never_accepts_mixed_counters__STO_111(tmp_path: Path) -> None:
     n = 100_000
@@ -485,6 +486,7 @@ def test_read_counters_refuses_odd_and_unequal_seq__STO_111(tmp_path: Path) -> N
     assert vecfile.SEQ_TRIES == 100
 
 
+@pytest.mark.process
 def test_writer_killed_between_publishing_writes_leaves_seq_odd__STO_111(env: Env) -> None:
     add_random(env, list(range(1, 41)), seed=3)
     env.index.rebuild(env.token, FP)
@@ -848,6 +850,7 @@ def test_tombstone_after_commit_and_stale_ids__STO_115(
     assert env.index.tombstone_stale(env.token, FP) == 0
 
 
+@pytest.mark.process
 def test_mapped_generation_unlink_by_platform__STO_116(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1334,6 +1337,7 @@ def raw_corpus(env: Env) -> sqlite3.Connection:
     return sqlite3.connect(env.record.path / "corpus.db", timeout=30, isolation_level=None)
 
 
+@pytest.mark.serial
 def test_search_rebuild_request_never_waits_for_a_writer__STO_230__STO_055(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1998,6 +2002,7 @@ def a_builds_and_stalls(p: ProcEnv) -> VecChild:
     return a
 
 
+@pytest.mark.process
 def test_holder_without_os_lock_writes_no_file__STO_343__STO_230(penv: ProcEnv) -> None:
     a = a_builds_and_stalls(penv)
     path = penv.file()
@@ -2020,6 +2025,7 @@ def test_holder_without_os_lock_writes_no_file__STO_343__STO_230(penv: ProcEnv) 
     assert not {5, 6} & {i for i, _ in got} and {41, 50} <= {i for i, _ in got}
 
 
+@pytest.mark.process
 def test_holder_gets_lock_at_heartbeat_then_checks_then_publishes__STO_343__STO_111(
     penv: ProcEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2065,6 +2071,7 @@ def max_eid_p(p: ProcEnv) -> int:
         return int(txn.query("SELECT max(embedding_id) FROM embeddings")[0][0])
 
 
+@pytest.mark.process
 def test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195(penv: ProcEnv) -> None:
     a = VecChild(penv)
     assert a.ask("acquire", "state")["state"] == "acquired"
@@ -2118,6 +2125,7 @@ def test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195(penv: P
     assert ids[34] == ids[35] == -1
 
 
+@pytest.mark.process
 def test_lock_not_freed_during_a_file_write__STO_343__STO_198(penv: ProcEnv) -> None:
     lease_a = penv.lease()
     result = lease_a.try_acquire(penv.uid)
@@ -2173,6 +2181,7 @@ def test_lock_not_freed_during_a_file_write__STO_343__STO_198(penv: ProcEnv) -> 
     assert file_sha(path) == digest
 
 
+@pytest.mark.process
 def test_file_write_renews_a_stale_heartbeat_first__STO_198(penv: ProcEnv) -> None:
     """Task 8 deviation 9: `os_lock_held` reads memory only, so each file write first runs the
     verifier through `fence_check`, which renews a stale heartbeat and refuses a lost one."""
@@ -2216,6 +2225,7 @@ def test_file_write_renews_a_stale_heartbeat_first__STO_198(penv: ProcEnv) -> No
     assert file_sha(path) == digest
 
 
+@pytest.mark.process
 def test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113(
     penv: ProcEnv,
 ) -> None:

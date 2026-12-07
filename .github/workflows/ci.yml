@@ -53,14 +53,19 @@ jobs:
         run: uv run python tools/supply_chain/licence_scan.py
 
       # `-m "not manual"` replaces the -m of addopts on purpose: the `network` and `completion`
-      # tests run on every leg. The end-to-end launcher test carries its own timeout.
+      # tests run on every leg. The end-to-end launcher test carries its own timeout. The first
+      # run is parallel (addopts: `-n auto --dist worksteal`) and leaves out `serial` tests; the
+      # serial pass runs only them, in one process (RDM-223).
       - name: Tests
-        run: uv run pytest -m "not manual"
+        run: uv run pytest -m "not manual" --junitxml=junit.xml
+
+      - name: Tests, serial pass
+        run: uv run pytest -m "not manual" --serial --junitxml=junit-serial.xml
 
       # Prints each probe's measurement so the log records it per system (spec 02 open
-      # points 6 and 10; Task 28 step 5).
+      # points 6 and 10; Task 28 step 5). In process, so the output reaches the log.
       - name: Platform probes (output shown)
-        run: uv run pytest -m probe -s -q
+        run: uv run pytest -m probe -s -q -n 0
 
   supply-chain:
     name: supply chain and trace

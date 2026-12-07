@@ -72,6 +72,7 @@ def _backup_files(data_home: Path) -> list[str]:
     return sorted(p.name for p in backups.iterdir()) if backups.exists() else []
 
 
+@pytest.mark.process
 def test_query_log_open_never_waits_on_another_process_lock__STO_346(data_home: Path) -> None:
     lock_path = _lock_path(data_home)
     lock_path.parent.mkdir(parents=True)

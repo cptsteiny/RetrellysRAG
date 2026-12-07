@@ -28,8 +28,9 @@ TEST_JOB_RUNS = [
     "uv run ruff check",
     "uv run ruff format --check",
     "uv run python tools/supply_chain/licence_scan.py",
-    'uv run pytest -m "not manual"',
-    "uv run pytest -m probe -s -q",
+    'uv run pytest -m "not manual" --junitxml=junit.xml',
+    'uv run pytest -m "not manual" --serial --junitxml=junit-serial.xml',
+    "uv run pytest -m probe -s -q -n 0",
 ]
 SUPPLY_CHAIN_JOB_RUNS = [
     "uv python install 3.13",
@@ -313,7 +314,7 @@ def _key_mutations(text: str) -> dict[str, str]:
         "      - name: Advisory audit\n"
         "        run: uv run python tools/supply_chain/advisory_audit.py\n"
     )
-    tests = '      - name: Tests\n        run: uv run pytest -m "not manual"\n'
+    tests = '      - name: Tests\n        run: uv run pytest -m "not manual" --junitxml=junit.xml\n'
     steps_test = "    steps:\n      - name: Check out\n"
     job_env = "    env:\n      UV_PYTHON: ${{ matrix.python }}\n"
     top_env = "env:\n  UV_PYTHON_PREFERENCE: only-managed\n"
@@ -410,7 +411,17 @@ def _mutations() -> dict[str, str]:
         ),
         "unlocked sync": text.replace("uv sync --locked --no-build", "uv sync --no-build", 1),
         "tests with a failing guard": text.replace(
-            'run: uv run pytest -m "not manual"', 'run: uv run pytest -m "not manual" -x || exit 0'
+            'run: uv run pytest -m "not manual" --junitxml=junit.xml',
+            'run: uv run pytest -m "not manual" --junitxml=junit.xml -x || exit 0',
+        ),
+        "serial pass with a failing guard": text.replace(
+            "--serial --junitxml=junit-serial.xml",
+            "--serial --junitxml=junit-serial.xml || exit 0",
+        ),
+        "serial pass removed": text.replace(
+            '      - name: Tests, serial pass\n        run: uv run pytest -m "not manual" --serial '
+            "--junitxml=junit-serial.xml\n\n",
+            "",
         ),
         "unpinned action": text.replace(
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v7", 1

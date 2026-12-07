@@ -165,6 +165,7 @@ def loop(env: Env, **kwargs: object) -> Loop:
 # --- RDM-103: crash recovery -----------------------------------------------------------------
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_crash_recovery_kill_mid_job__RDM_103__STO_166__MST_092(
@@ -198,6 +199,7 @@ def test_crash_recovery_kill_mid_job__RDM_103__STO_166__MST_092(
     assert json.loads(report[0][0])["counts"] == {"units": 10}
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_job_survives_every_process_exit__MST_033(make_env: Callable[..., Env]) -> None:
@@ -222,6 +224,7 @@ def test_job_survives_every_process_exit__MST_033(make_env: Callable[..., Env]) 
 # --- STO-191: the loop -----------------------------------------------------------------------
 
 
+@pytest.mark.process
 def test_idle_loop_exits_and_returns__STO_191__MST_020(data_home: Path) -> None:
     make_registry(data_home, **FAST)
     started = time.monotonic()
@@ -233,6 +236,7 @@ def test_idle_loop_exits_and_returns__STO_191__MST_020(data_home: Path) -> None:
     ]
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(100)
 def test_worker_loop_competes_yields_and_idles__STO_191(make_env: Callable[..., Env]) -> None:
@@ -268,6 +272,7 @@ def test_worker_loop_competes_yields_and_idles__STO_191(make_env: Callable[..., 
     assert env.state("beta", again["beta"]) == "succeeded"
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(180)
 def test_yield_makes_holder_release_and_stay_away__STO_191(make_env: Callable[..., Env]) -> None:
@@ -305,6 +310,7 @@ def test_yield_makes_holder_release_and_stay_away__STO_191(make_env: Callable[..
     holder.finish()
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(100)
 def test_run_report_same_in_process_and_worker_process__STO_191(
@@ -335,6 +341,7 @@ def test_run_report_same_in_process_and_worker_process__STO_191(
 # --- control, preemption and a lost lease at a checkpoint ------------------------------------
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(100)
 def test_pause_resume_and_cancel_stop_at_a_checkpoint__STO_164__MST_092(
@@ -356,6 +363,7 @@ def test_pause_resume_and_cancel_stop_at_a_checkpoint__STO_164__MST_092(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(100)
 def test_higher_priority_job_preempts_at_a_checkpoint__STO_165(
@@ -373,6 +381,7 @@ def test_higher_priority_job_preempts_at_a_checkpoint__STO_165(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_stalled_holder_stops_when_resumed__STO_195__MST_092(
@@ -434,6 +443,7 @@ def unit_rows(env: Env, job_id: str) -> list[str]:
     return sorted(r[0].split(":", 1)[1] for r in rows)
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_disk_full_pauses_the_job_until_resume__STO_288(make_env: Callable[..., Env]) -> None:
     env = make_env()
@@ -455,6 +465,7 @@ def test_disk_full_pauses_the_job_until_resume__STO_288(make_env: Callable[..., 
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_finish_error_is_retried_and_does_not_block_the_corpus__STO_168__STO_161(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
@@ -485,6 +496,7 @@ def test_finish_error_is_retried_and_does_not_block_the_corpus__STO_168__STO_161
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_renewal_on_a_busy_registry_loses_the_lease_not_the_job__STO_198__STO_195(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
@@ -550,6 +562,7 @@ def _holder(env: Env, name: str = "alpha") -> str | None:
     return env.lease_rows()[env.records[name].corpus_uid][0]
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_corrupt_database_at_a_job_change_stops_the_corpus__STO_288(
     make_env: Callable[..., Env],
@@ -598,6 +611,7 @@ def test_corrupt_database_at_a_job_change_stops_the_corpus__STO_288(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_disk_full_at_a_job_change_pauses_the_job_for_disk__STO_288(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
@@ -630,6 +644,7 @@ def test_disk_full_at_a_job_change_pauses_the_job_for_disk__STO_288(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191(
     make_env: Callable[..., Env],
@@ -669,6 +684,7 @@ def test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_readonly_inside_a_handler_fails_the_job_with_its_code__STO_288__STO_168(
     make_env: Callable[..., Env],
@@ -695,6 +711,7 @@ def test_readonly_inside_a_handler_fails_the_job_with_its_code__STO_288__STO_168
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_readonly_at_a_job_change_stays_pending_and_is_retried__STO_288(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
@@ -726,6 +743,7 @@ def test_readonly_at_a_job_change_stays_pending_and_is_retried__STO_288(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_corrupt_database_inside_a_handler_stops_the_corpus__STO_288(
     make_env: Callable[..., Env],
@@ -782,6 +800,7 @@ def test_corrupt_database_inside_a_handler_stops_the_corpus__STO_288(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_yield_with_a_pending_disk_pause_does_not_requeue__STO_288__STO_191(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
@@ -820,6 +839,7 @@ def test_yield_with_a_pending_disk_pause_does_not_requeue__STO_288__STO_191(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_requeue_error_is_retried__STO_165(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
@@ -847,6 +867,7 @@ def test_requeue_error_is_retried__STO_165(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.timeout(100)
 def test_job_of_an_unknown_kind_stays_queued__STO_161(make_env: Callable[..., Env]) -> None:
     env = make_env()
@@ -862,6 +883,7 @@ def test_job_of_an_unknown_kind_stays_queued__STO_161(make_env: Callable[..., En
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(100)
 def test_no_preemption_for_a_job_the_claim_cannot_take__STO_165(
@@ -884,6 +906,7 @@ def test_no_preemption_for_a_job_the_claim_cannot_take__STO_165(
     running.finish()
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_cpu_heavy_slot_released_after_finish_pause_and_preemption__STO_163(
@@ -955,6 +978,7 @@ def wal_size(record: CorpusRecord) -> int:
     return path.stat().st_size if path.exists() else 0
 
 
+@pytest.mark.process
 def test_wal_checkpoint_after_each_job_at_idle_and_release__STO_231(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -979,6 +1003,7 @@ def test_wal_checkpoint_after_each_job_at_idle_and_release__STO_231(
     assert wal_size(env.records["alpha"]) == 0
 
 
+@pytest.mark.process
 def test_wal_over_the_limit_is_truncated_between_jobs__STO_231(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -996,6 +1021,7 @@ def test_wal_over_the_limit_is_truncated_between_jobs__STO_231(
     assert "TRUNCATE" in modes[:second]  # the oversized WAL is truncated before job two starts
 
 
+@pytest.mark.process
 def test_blocked_truncate_is_retried_at_the_next_tick__STO_231(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
 ) -> None:

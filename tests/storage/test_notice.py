@@ -138,8 +138,9 @@ class Recorder:
 # --- STO-153, STO-154: noticing ------------------------------------------------------------
 
 
+@pytest.mark.process
 def test_epoch_change_runs_drop_callbacks__STO_153(env: Env) -> None:
-    threads_before = threading.active_count()
+    threads_before = set(threading.enumerate())
     watch = EpochWatch()
     recorder = Recorder()
     watch.on_change(recorder)
@@ -172,7 +173,11 @@ def test_epoch_change_runs_drop_callbacks__STO_153(env: Env) -> None:
     assert recorder.calls == [(env.uid, first, third)]
     check()
     assert len(recorder.calls) == 1
-    assert threading.active_count() == threads_before  # no thread, no polling
+    # No thread, no polling: no thread started during the test is still running. A baseline
+    # set, not a count, so a daemon thread of an earlier test that ends meanwhile cannot
+    # disturb it.
+    started = [t for t in threading.enumerate() if t not in threads_before and t.is_alive()]
+    assert started == []
 
 
 def test_graph_derived_state_dropped_only_on_graph_change__STO_153(env: Env) -> None:
@@ -312,6 +317,7 @@ def test_failing_callback_does_not_hide_the_change__STO_153(
 # --- STO-155: set_corpus_path --------------------------------------------------------------
 
 
+@pytest.mark.process
 def test_set_corpus_path_raises_relocated_last__STO_155(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -412,6 +418,7 @@ class OpenSpy:
         monkeypatch.setattr(notice, "_open_store", spy)
 
 
+@pytest.mark.process
 def test_process_reopens_at_new_path_after_relocation__STO_155(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -454,6 +461,7 @@ def test_process_reopens_at_new_path_after_relocation__STO_155(
     assert all(s._conn is None for s in spy.opened)
 
 
+@pytest.mark.process
 def test_moved_directory_carrying_relocated_does_not_loop__STO_155(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -498,6 +506,7 @@ def test_moved_directory_carrying_relocated_does_not_loop__STO_155(
         fresh.close()
 
 
+@pytest.mark.process
 def test_stores_are_per_thread_and_retired_ones_close_on_their_thread__STO_155(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -542,6 +551,7 @@ def _relocated_env(env: Env, tmp_path: Path) -> tuple[Path, CorpusHandles, list[
     return b, CorpusHandles(env.registry, env.cfg, watch), told
 
 
+@pytest.mark.process
 def test_registry_read_failure_keeps_the_store_and_retries__STO_155(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -570,6 +580,7 @@ def test_registry_read_failure_keeps_the_store_and_retries__STO_155(
         handles.close()
 
 
+@pytest.mark.process
 def test_open_failure_at_new_path_raises_then_retries__STO_155(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -600,6 +611,7 @@ def test_open_failure_at_new_path_raises_then_retries__STO_155(
         handles.close()
 
 
+@pytest.mark.process
 def test_vector_file_holder_plugs_into_the_watch__STO_153(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -633,6 +645,7 @@ def test_vector_file_holder_plugs_into_the_watch__STO_153(
         handles.close()
 
 
+@pytest.mark.process
 def test_a_reading_on_a_store_retired_before_its_check_does_not_record_it__STO_155(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -704,6 +717,7 @@ def _wait_closed(stores: list[SqliteCorpusStore], timeout: float = 30.0) -> bool
     return True
 
 
+@pytest.mark.process
 def test_close_reaches_the_stores_of_threads_that_ended__STO_155(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -738,6 +752,7 @@ def test_close_reaches_the_stores_of_threads_that_ended__STO_155(
 # --- STO-155: a failed last step of set_corpus_path is repairable (review R10-N2) -----------
 
 
+@pytest.mark.process
 def test_set_corpus_path_retry_raises_relocated_on_the_old_path__STO_155(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

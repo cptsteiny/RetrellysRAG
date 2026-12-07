@@ -471,6 +471,7 @@ def warnings_naming(caplog: pytest.LogCaptureFixture, *parts: str) -> list[str]:
     ]
 
 
+@pytest.mark.process
 def test_busy_handler_error_requeues_the_job__STO_055(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -501,6 +502,7 @@ def test_busy_handler_error_requeues_the_job__STO_055(
     assert (failed.state, failed.error_code) == ("failed", "STO_NOT_OUR_DB")
 
 
+@pytest.mark.process
 def test_corrupt_handler_error_still_halts__STO_055(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -522,6 +524,7 @@ def open_failure(subject: str) -> RagError:
     return err
 
 
+@pytest.mark.process
 def test_open_failure_ends_the_job_at_the_crash_limit__STO_341__STO_166(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -569,6 +572,7 @@ def _job_state(db: Path, job_id: str) -> str:
         conn.close()
 
 
+@pytest.mark.process
 def test_failed_reopen_keeps_the_job_running__STO_341(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -606,6 +610,7 @@ def test_failed_reopen_keeps_the_job_running__STO_341(
     assert calls == [0, 1]
 
 
+@pytest.mark.process
 def test_open_failure_unsettled_at_release_leaves_the_job_running__STO_341__STO_166(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -739,6 +744,7 @@ def counted(runs: dict[str, int], name: str) -> JobHandler:
     return handler
 
 
+@pytest.mark.process
 def test_busy_job_waits_a_tick_while_others_run__STO_055(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -829,6 +835,7 @@ def _busy_requeue_fails(
     return calls
 
 
+@pytest.mark.process
 def test_busy_requeue_that_fails_busy_is_written_at_the_next_tick__STO_055(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -849,6 +856,7 @@ def test_busy_requeue_that_fails_busy_is_written_at_the_next_tick__STO_055(
     assert len(calls) >= 2 and all(c is not None for c in calls)  # every busy requeue holds
 
 
+@pytest.mark.process
 def test_busy_requeue_that_meets_corruption_halts__STO_055__STO_288(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -865,6 +873,7 @@ def test_busy_requeue_that_meets_corruption_halts__STO_055__STO_288(
     assert halt_lines(caplog, busy.job_id)
 
 
+@pytest.mark.process
 def test_busy_requeue_that_loses_the_lease_gives_it_up__STO_055__STO_195(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -885,6 +894,7 @@ def test_busy_requeue_that_loses_the_lease_gives_it_up__STO_055__STO_195(
     assert len(set(released)) >= 2  # the lost lease was given up, then a new one taken
 
 
+@pytest.mark.process
 def test_named_unit_is_dead_lettered_after_an_open_failure__STO_341__STO_167(env: Env) -> None:
     """R7-F3: a handler names its unit through the job context; the runner records that
     subject on the dead-letter list when it counts the open failure (STO-341)."""
@@ -908,6 +918,7 @@ def test_named_unit_is_dead_lettered_after_an_open_failure__STO_341__STO_167(env
     assert letters == [("document", "doc-7", "open", "STO_DB_BUSY")]
 
 
+@pytest.mark.process
 def test_open_failure_without_a_named_unit_records_no_dead_letter__STO_341(env: Env) -> None:
     """STO-341 records a subject only when the unit's subject is a document, work item or
     artifact: a failure outside any named unit is counted with no dead letter. A unit whose
@@ -944,6 +955,7 @@ def _open_then(env: Env, monkeypatch: pytest.MonkeyPatch, error: RagError) -> di
     return armed
 
 
+@pytest.mark.process
 def test_corrupt_reopen_after_an_open_failure_halts__STO_341__STO_288(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -965,6 +977,7 @@ def test_corrupt_reopen_after_an_open_failure_halts__STO_341__STO_288(
     assert halt_lines(caplog, job.job_id)
 
 
+@pytest.mark.process
 def test_lease_lost_while_counting_an_open_failure_stops__STO_341__STO_195__STO_166(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1011,6 +1024,7 @@ def test_lease_lost_while_counting_an_open_failure_stops__STO_341__STO_195__STO_
     assert env.rows("SELECT count(*) FROM dead_letters")[0][0] == 0
 
 
+@pytest.mark.process
 def test_corrupt_count_write_halts__STO_341__STO_288(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1037,6 +1051,7 @@ def test_corrupt_count_write_halts__STO_341__STO_288(
     assert len(halt_lines(caplog, job.job_id)) == 1
 
 
+@pytest.mark.process
 def test_other_count_write_error_is_retried_at_the_next_tick__STO_341(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1069,6 +1084,7 @@ def test_other_count_write_error_is_retried_at_the_next_tick__STO_341(
     assert warnings_naming(caplog, job.job_id, "open failure not counted")
 
 
+@pytest.mark.process
 def test_corrupt_reopen_at_release_halts__STO_341__STO_288(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1175,6 +1191,7 @@ def _release_after_a_busy_finish(
     return job.job_id, requeued, checkpoints
 
 
+@pytest.mark.process
 def test_corrupt_pending_change_at_release_halts__STO_288(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1191,6 +1208,7 @@ def test_corrupt_pending_change_at_release_halts__STO_288(
     assert halt_lines(caplog, job_id)
 
 
+@pytest.mark.process
 def test_corrupt_requeue_at_release_halts__STO_288(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1215,6 +1233,7 @@ def _second_corpus(env: Env, name: str = "beta") -> tuple[SqliteCorpusStore, Sql
     return store, SqliteJobQueue(store, cfg)
 
 
+@pytest.mark.process
 def test_slow_busy_jobs_leave_stop_and_other_work_served__STO_055__STO_161(env: Env) -> None:
     """RF10-F1 (the reviewer's probe): two jobs on one corpus whose runs take longer than a tick
     and then fail busy. The runner returns to its loop after each held job, so a later job of
@@ -1275,6 +1294,7 @@ def test_slow_busy_jobs_leave_stop_and_other_work_served__STO_055__STO_161(env: 
         beta_store.close()
 
 
+@pytest.mark.process
 def test_unit_name_does_not_outlive_a_caught_error__STO_341__STO_167(env: Env) -> None:
     """RF10-F2 (a): a unit whose error the handler caught is not the subject of a later open
     failure raised outside any unit (MST-042: record the item and continue)."""
@@ -1298,6 +1318,7 @@ def test_unit_name_does_not_outlive_a_caught_error__STO_341__STO_167(env: Env) -
     assert env.rows("SELECT kind, subject FROM dead_letters") == []
 
 
+@pytest.mark.process
 def test_inner_unit_ending_keeps_the_outer_unit__STO_341__STO_167(env: Env) -> None:
     """RF10-F2 (b): an inner unit that ended normally does not clear the outer one; the
     failure that leaves the outer unit records the outer subject."""
@@ -1321,6 +1342,7 @@ def test_inner_unit_ending_keeps_the_outer_unit__STO_341__STO_167(env: Env) -> N
     assert letters == [("document", "doc-outer", "open")]
 
 
+@pytest.mark.process
 def test_corrupt_running_list_at_release_halts__STO_288(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1352,6 +1374,7 @@ def test_corrupt_running_list_at_release_halts__STO_288(
     assert not [r for r in caplog.records if "lease release hook failed" in r.getMessage()]
 
 
+@pytest.mark.process
 @pytest.mark.parametrize("failure", ["busy", "lease_lost"])
 def test_a_busy_run_is_not_idle_time__STO_055__STO_191(
     env: Env, monkeypatch: pytest.MonkeyPatch, failure: str
@@ -1390,6 +1413,7 @@ def test_a_busy_run_is_not_idle_time__STO_055__STO_191(
         assert runs == {"busy": 2, "other": 1}
 
 
+@pytest.mark.process
 def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO_162(
     env: Env,
 ) -> None:
@@ -1425,6 +1449,7 @@ def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO
     assert marks["again"] - marks["raised"] < tick_s + budget_s + 3.0  # claimed soon after
 
 
+@pytest.mark.process
 def test_two_busy_jobs_past_the_budget_alternate_until_the_busy_ends__STO_055__STO_191(
     env: Env,
 ) -> None:

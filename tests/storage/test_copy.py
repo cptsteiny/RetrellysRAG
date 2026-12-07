@@ -32,6 +32,7 @@ def _dead_letter(store, subject: str) -> None:  # type: ignore[no-untyped-def]
         )
 
 
+@pytest.mark.process
 def test_copy_consistent__STO_300(data_home: Path, tmp_path: Path) -> None:
     registry, cfg, record, store = make_env(data_home)
     seed_document(store, record.corpus_uid)

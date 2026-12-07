@@ -152,6 +152,7 @@ def make_lenv(data_home: Path) -> Iterator[Callable[..., LEnv]]:
 # --- STO-097, STO-255, STO-257, STO-283: keyword checks ---------------------------------------
 
 
+@pytest.mark.process
 def test_keyword_options_change_enqueues_one_rebuild__STO_097(
     make_lenv: Callable[..., LEnv],
 ) -> None:
@@ -199,6 +200,7 @@ def test_keyword_options_change_enqueues_one_rebuild__STO_097(
     assert env.store.epoch().last_reason == "index"
 
 
+@pytest.mark.process
 def test_migration_rebuild_enqueued_never_run_in_open__STO_255(
     make_lenv: Callable[..., LEnv], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -250,6 +252,7 @@ def _v1_corpus_with_chunks(env: LEnv, tmp_path: Path, count: int) -> None:
         conn.close()
 
 
+@pytest.mark.process
 def test_m1_migration_rebuild_indexes_every_chunk__STO_257(
     make_lenv: Callable[..., LEnv], tmp_path: Path
 ) -> None:
@@ -307,6 +310,7 @@ def store_jobs(store: SqliteCorpusStore, kind: str) -> list[tuple[str, str]]:
         ]
 
 
+@pytest.mark.process
 def test_failed_or_cancelled_rebuild_is_reenqueued_at_acquire__STO_283(
     make_lenv: Callable[..., LEnv],
 ) -> None:
@@ -392,6 +396,7 @@ def _query() -> bytes:
     return records.vector(424242)
 
 
+@pytest.mark.process
 def test_odd_seq_file_rebuilt_when_lock_held__STO_111__STO_113(
     make_lenv: Callable[..., LEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -428,6 +433,7 @@ def test_odd_seq_file_rebuilt_when_lock_held__STO_111__STO_113(
     assert [i for i, _ in again] == [i for i, _ in got]
 
 
+@pytest.mark.process
 def test_checks_wait_for_the_os_lock__STO_115__STO_116(
     make_lenv: Callable[..., LEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -585,6 +591,7 @@ def _moved_object(env: LEnv) -> tuple[str, bytes, Path, Path]:
     return digest, data, path, moved
 
 
+@pytest.mark.process
 def test_hook_errors__STO_288(
     make_lenv: Callable[..., LEnv],
     monkeypatch: pytest.MonkeyPatch,
@@ -701,6 +708,7 @@ def test_hook_errors__STO_288(
     assert path.read_bytes() == data and not moved.exists()
 
 
+@pytest.mark.process
 def test_lease_lost_in_a_hook_gives_the_lease_up__STO_195(
     make_lenv: Callable[..., LEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -748,6 +756,7 @@ def test_lease_lost_in_a_hook_gives_the_lease_up__STO_195(
     assert job_of(env, job_id).state == "succeeded"
 
 
+@pytest.mark.process
 def test_worker_registers_the_hooks__STO_190(
     make_lenv: Callable[..., LEnv],
     monkeypatch: pytest.MonkeyPatch,
@@ -818,6 +827,7 @@ def _purge_killed_after_move(env: LEnv, data: bytes, uri: str) -> tuple[str, Pat
     return digest, path, moved
 
 
+@pytest.mark.process
 def test_moved_original_restored_after_a_day__STO_343__STO_279(
     make_lenv: Callable[..., LEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:

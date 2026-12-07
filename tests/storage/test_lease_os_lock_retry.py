@@ -491,6 +491,7 @@ def _both(token: LeaseToken) -> tuple[bool, bool]:
 # --- the heartbeat-time lock take ------------------------------------------------------------
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_step_5_holder_takes_the_lock_once_the_stalled_owner_dies__STO_342__STO_343(
@@ -541,6 +542,7 @@ def test_step_5_holder_takes_the_lock_once_the_stalled_owner_dies__STO_342__STO_
     assert lease_module.os_lock_checks_due(token) is False
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_released_row_takeover_also_retries_the_lock__STO_342__STO_343(env: Env) -> None:
@@ -573,6 +575,7 @@ def test_released_row_takeover_also_retries_the_lock__STO_342__STO_343(env: Env)
     assert (row["holder_id"], row["generation"], row["holds_os_lock"]) == (c.holder_id, 3, 1)
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_late_flag_write_after_a_further_takeover_changes_no_row__STO_111(
@@ -610,6 +613,7 @@ def test_late_flag_write_after_a_further_takeover_changes_no_row__STO_111(
     assert _both(token) == (False, False)
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_heartbeat_thread_runs_no_file_check__STO_111(env: Env) -> None:
@@ -636,6 +640,7 @@ def test_heartbeat_thread_runs_no_file_check__STO_111(env: Env) -> None:
     assert _both(token) == (True, True)
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_holder_with_the_lock_runs_os_lock_hooks_once_at_acquire__STO_343(env: Env) -> None:
@@ -665,6 +670,7 @@ def test_holder_with_the_lock_runs_os_lock_hooks_once_at_acquire__STO_343(env: E
     assert len(order) == 2  # ten heartbeats later the hook has still run once
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_hooks_never_run_while_another_process_holds_the_lock__STO_343(env: Env) -> None:
@@ -683,6 +689,7 @@ def test_hooks_never_run_while_another_process_holds_the_lock__STO_343(env: Env)
     assert runner.results and not any(runner.results) and not runner.errors
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(180)
 def test_file_write_functions_follow_the_hook_outcome__STO_343(
@@ -775,6 +782,7 @@ def test_file_write_functions_follow_the_hook_outcome__STO_343(
     assert lease_module.run_due_os_lock_hooks(token_d) is False
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_heartbeat_is_not_delayed_by_a_slow_hook__STO_343(env: Env) -> None:
@@ -802,6 +810,7 @@ def test_heartbeat_is_not_delayed_by_a_slow_hook__STO_343(env: Env) -> None:
     assert hook.threads == [RUNNER]
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_flag_write_that_finds_the_lease_taken_frees_the_lock__STO_342(env: Env) -> None:
@@ -822,6 +831,7 @@ def test_flag_write_that_finds_the_lease_taken_frees_the_lock__STO_342(env: Env)
     assert _both(token) == (False, False)
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 @pytest.mark.parametrize(
@@ -869,6 +879,7 @@ def test_flag_write_failure_frees_the_lock_and_retries__STO_111(
     assert lease_module.run_due_os_lock_hooks(token) is True
 
 
+@pytest.mark.process
 @pytest.mark.timeout(60)
 def test_os_lock_hook_corrupt_database_is_raised__STO_343(env: Env) -> None:
     """`STO_DB_CORRUPT` from an `on_os_lock` hook is not a check failure: at a step-3 acquire
@@ -902,6 +913,7 @@ def test_os_lock_hook_corrupt_database_is_raised__STO_343(env: Env) -> None:
 # --- every path that frees worker.lock (SR-23) -----------------------------------------------
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(240)
 def test_before_lock_release_holds_the_lock_until_the_hook_exits__STO_343(
@@ -1004,6 +1016,7 @@ def test_before_lock_release_holds_the_lock_until_the_hook_exits__STO_343(
 # --- fix batch FB-6 (review R5) --------------------------------------------------------------
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 @pytest.mark.parametrize("hooks", ["on_os_lock", "on_acquire"])
@@ -1044,6 +1057,7 @@ def test_lease_lost_from_an_acquire_hook_keeps_the_worker_running__STO_195(
     assert worker.result is not None and worker.result.reason == "stopped"
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_lock_try_error_keeps_the_heartbeat_and_retries__STO_111(
@@ -1090,6 +1104,7 @@ def test_lock_try_error_keeps_the_heartbeat_and_retries__STO_111(
     assert hook.calls == 1 and _both(token) == (True, True)
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_lock_error_after_the_take_frees_the_lock_and_retries__STO_111(
@@ -1144,6 +1159,7 @@ def test_lock_error_after_the_take_frees_the_lock_and_retries__STO_111(
     wait_for(lambda: lease_module.os_lock_checks_due(token), timeout=15, what="the due flag")
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_loss_found_just_after_the_flag_write_still_frees_the_lock__STO_195(

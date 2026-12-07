@@ -40,6 +40,8 @@ def last_json(out: str) -> dict:
     return json.loads(out.strip().splitlines()[-1])
 
 
+@pytest.mark.serial
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_readers_not_blocked_by_holder__STO_230(
@@ -74,6 +76,7 @@ def test_readers_not_blocked_by_holder__STO_230(
         store.close()
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
 def test_concurrent_registry_and_job_writers__STO_233(

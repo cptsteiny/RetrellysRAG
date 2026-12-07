@@ -544,6 +544,7 @@ def test_keyword_rebuild_rows_round_trip__STO_283__STO_097(
         assert (options.split_identifiers, options.trigram) == (split, trigram)
 
 
+@pytest.mark.process
 def test_keyword_rebuild_resumes_after_kill__STO_283__STO_162(
     make_env: Callable[..., KEnv],
 ) -> None:
@@ -581,6 +582,7 @@ def test_keyword_rebuild_resumes_after_kill__STO_283__STO_162(
     assert len(ids) == len(set(ids)) and set(ids) == env.indexed_ids()
 
 
+@pytest.mark.process
 def test_rebuild_job_error_classes__STO_283__STO_288(
     make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1542,6 +1544,7 @@ def _space_with_rows(env: KEnv, n: int) -> SqliteVectorIndex:
     return index
 
 
+@pytest.mark.process
 def test_vector_jobs_wait_for_the_lock_and_stop_without_failure__STO_113__STO_114(
     make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1594,6 +1597,7 @@ def test_vector_jobs_wait_for_the_lock_and_stop_without_failure__STO_113__STO_11
     assert not thread.is_alive()
 
 
+@pytest.mark.process
 def test_vector_rebuild_stopped_without_the_lock_is_requeued__STO_113(
     make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1660,6 +1664,7 @@ def test_vector_rebuild_stopped_without_the_lock_is_requeued__STO_113(
     assert env.one("SELECT count(*) FROM dead_letters") == 0
 
 
+@pytest.mark.process
 def test_vector_rebuild_job_publishes_when_the_file_has_room__STO_113__STO_120(
     make_env: Callable[..., KEnv],
 ) -> None:
@@ -1691,6 +1696,7 @@ def test_vector_rebuild_job_publishes_when_the_file_has_room__STO_113__STO_120(
 # --- STO-284, MST-019: rebuilding the derived stores --------------------------------------------
 
 
+@pytest.mark.process
 def test_rebuild_derived_gives_same_results__STO_284__MST_019(
     make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1759,6 +1765,7 @@ def test_rebuild_derived_gives_same_results__STO_284__MST_019(
 # --- the production kinds -----------------------------------------------------------------------
 
 
+@pytest.mark.process
 def test_production_kinds__STO_283__STO_282(make_env: Callable[..., KEnv]) -> None:
     kinds = production_kinds()
     assert set(kinds) == {
@@ -1780,6 +1787,7 @@ def test_production_kinds__STO_283__STO_282(make_env: Callable[..., KEnv]) -> No
     assert job_of(env, unknown.job_id).state == "queued"
 
 
+@pytest.mark.process
 def test_history_unsearchable_production_kind__STO_282(make_env: Callable[..., KEnv]) -> None:
     """The production `history_unsearchable` handler builds its context from the corpus."""
     env = make_env(**WORKER)

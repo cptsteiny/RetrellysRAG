@@ -292,6 +292,7 @@ def test_failing_script_keeps_last_good_version_and_backup__STO_253(
     Path(str(path) + "-shm").unlink(missing_ok=True)
 
 
+@pytest.mark.process
 def test_two_processes_one_migrates__STO_253(tmp_path: Path, data_home: Path) -> None:
     path, backups = _at_version(tmp_path, data_home, "migrations_basic", "0001")
     folder = scripts(tmp_path, "migrations_basic")
@@ -313,6 +314,7 @@ def test_two_processes_one_migrates__STO_253(tmp_path: Path, data_home: Path) ->
     assert [r[0] for r in _rows(path, "SELECT version FROM schema_migrations")] == [1, 2, 3]
 
 
+@pytest.mark.process
 def test_kill_between_scripts_resumes__STO_253(tmp_path: Path, data_home: Path) -> None:
     """Review Focus 5: a process killed after script 2 committed and before script 3 began."""
     path, backups = _at_version(tmp_path, data_home, "migrations_basic", "0001")

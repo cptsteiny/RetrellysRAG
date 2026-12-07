@@ -1280,6 +1280,7 @@ def _run_sql(proc: subprocess.Popen[str], sql: str) -> None:
     assert read_line(proc) == "ok"
 
 
+@pytest.mark.process
 def test_report_only_read_leaves_older_corpus_unchanged__STO_253(
     older: Older, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1382,6 +1383,7 @@ os._exit(0)
 """
 
 
+@pytest.mark.process
 def test_report_only_read_after_a_crash_changes_no_file__STO_253(older: Older) -> None:
     """A writer of the older corpus ended without closing (its `-wal` not empty, no process
     holding the `-shm`). The report-only read leaves `corpus.db` and `-wal` byte-identical and
@@ -1583,6 +1585,7 @@ def test_older_corpus_read_ignores_registry_writability__STO_253__STO_034(
     assert _version(older.db) == 2
 
 
+@pytest.mark.process
 def test_older_corpus_read_never_waits_for_the_lock__STO_253(
     older: Older, monkeypatch: pytest.MonkeyPatch
 ) -> None:

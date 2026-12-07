@@ -9,6 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.serial
 @pytest.mark.completion
 def test_trace_check_m0_empty__RDM_100() -> None:
     result = subprocess.run(

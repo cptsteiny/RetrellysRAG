@@ -67,6 +67,7 @@ def _all_rows(db: Path) -> list[tuple]:
 # --- compare-and-set across processes -----------------------------------------------------
 
 
+@pytest.mark.process
 def test_two_processes_approve_one_request_once__STO_032(data_home: Path) -> None:
     reg, _ = make_registry(data_home)
     ids = [_new(reg, tool=f"t{i}") for i in range(20)]

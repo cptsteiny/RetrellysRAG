@@ -1,57 +1,39 @@
 """RDM-102: the harness tests run, unskipped, on the system that runs them.
 
-CI runs this on Windows, macOS and Linux. A test of the conformance suite or the CLI that
-skips on one system (a POSIX-only or Windows-only branch written as a skip) fails here.
+CI runs the whole suite on Windows, macOS and Linux. A skip of any test under
+`tests/cli`, `tests/api/conformance` or `tests/support` (a POSIX-only or Windows-only branch
+written as a skip) fails the session there: the skip guard of `tests/conftest.py` records
+every skipped report under those paths and sets a failing exit status naming each
+(I1 plan, choice 7). The planted kinds of skip are tested in
+`tests/tools/test_test_suites.py::test_skip_guard_fails_on_each_kind_of_skip__RDM_102`.
 """
 
 from __future__ import annotations
 
-import re
-import subprocess
-import sys
 from pathlib import Path
 
-import pytest
+from tests.support.planted import plant, run_pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-PATHS = ("tests/api/conformance", "tests/cli")
+GUARD = "RDM-102 skip under a harness path: "
 
 
-def run_pytest(*args: str, cwd: Path = ROOT, timeout: int = 540) -> tuple[int, str]:
-    proc = subprocess.run(
-        [sys.executable, "-m", "pytest", *args, "-q", "-rs", "-p", "no:cacheprovider"],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
+def test_harness_runs_unskipped_on_this_system__RDM_102(tmp_path: Path) -> None:
+    """The real configuration passes a harness test that runs and fails one that skips."""
+    body = (
+        "import sys\n\nimport pytest\n\n\n"
+        "def test_runs():\n    pass\n\n\n"
+        "@pytest.mark.skipif(sys.platform != 'never', reason='planted platform skip')\n"
+        "def test_platform_branch():\n    pass\n"
     )
-    return proc.returncode, proc.stdout + proc.stderr
+    root = plant(tmp_path / "skips", {"tests/cli/test_branch.py": body})
+    run = run_pytest(root, "-q", "-rA", "-n", "0")
+    assert run.code == 1, run.out
+    assert run.lines_with(GUARD) == [
+        "tests/cli/test_branch.py::test_platform_branch (planted platform skip)"
+    ], run.out
 
-
-def skipped_count(output: str) -> int:
-    m = re.search(r"(\d+) skipped", output)
-    return int(m.group(1)) if m else 0
-
-
-@pytest.mark.slow
-@pytest.mark.timeout(600)
-def test_harness_runs_unskipped_on_this_system__RDM_102() -> None:
-    code, out = run_pytest(*PATHS)
-    assert code == 0, out[-3000:]
-    assert re.search(r"\d+ passed", out), out[-1000:]
-    assert skipped_count(out) == 0, out[-3000:]
-    assert "SKIPPED" not in out, out[-3000:]
-
-
-def test_skip_detector_sees_a_skipped_test__RDM_102(tmp_path: Path) -> None:
-    (tmp_path / "test_planted.py").write_text(
-        "import pytest\n\n\n"
-        "def test_ok():\n    pass\n\n\n"
-        "@pytest.mark.skipif(True, reason='planted')\n"
-        "def test_skipped():\n    pass\n",
-        encoding="utf-8",
-    )
-    code, out = run_pytest("test_planted.py", cwd=tmp_path, timeout=120)
-    assert code == 0
-    assert skipped_count(out) == 1
-    assert "SKIPPED" in out
+    clean = plant(tmp_path / "clean", {"tests/cli/test_branch.py": body.split("\n\n\n@")[0]})
+    run = run_pytest(clean, "-q", "-rA", "-n", "0")
+    assert run.code == 0, run.out
+    assert run.passed() == ["tests/cli/test_branch.py::test_runs"], run.out
+    assert GUARD not in run.out, run.out

@@ -594,6 +594,7 @@ def _held_probe() -> tuple[type[sqlite3.Connection], threading.Event, threading.
     return Held, reached, release
 
 
+@pytest.mark.process
 def test_probe_never_makes_another_open_read_only__STO_253__STO_341(data_home: Path) -> None:
     """A corpus whose last writer died (its `-wal` not empty) and no connection to it open in
     this process. A report-only read's version probe is held open while this thread opens the
@@ -845,6 +846,7 @@ def _risen(writer: Any, path: Path, cfg: Any, start: int) -> bool:
     return _epoch(path, cfg) >= start + 20
 
 
+@pytest.mark.process
 @pytest.mark.slow
 def test_open_right_after_killing_a_writer__STO_341(
     data_home: Path,

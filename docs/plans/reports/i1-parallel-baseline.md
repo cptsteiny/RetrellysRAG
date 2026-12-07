@@ -87,3 +87,99 @@ on the length of the limit.
   (see the forkpty warning above).
 - The worker cap of 8 (RDM-223) costs about 15 s over 12 workers on this machine. Hosted
   runners have 2 to 4 cores, so the cap does not bind there.
+
+## After Task 7
+
+Task 7 made the parallel run the default (`-n auto --dist worksteal`, at most 8 workers),
+moved the `serial` tests to their own in-process pass and marked the storage tests that start
+a process, heartbeat or worker loop `process`. Same machine as above, one run at a time.
+Each run with `-q -p no:cacheprovider --junitxml=<file>`; `-n auto` gives 8 workers here (18
+cores, capped).
+
+| Run | Python | Wall time (s) | Result |
+|---|---|---|---|
+| `uv run pytest` (3 runs) | 3.13 | 107.0, 109.6, 108.4 | 1,943 passed each (10 `serial` and 3 marker-deselected left out) |
+| `uv run pytest --serial` (3 runs) | 3.13 | 5.8, 5.1, 5.1 | 10 passed each |
+| `uv run --isolated --python 3.12 pytest` | 3.12 | 120.9 | 1,943 passed |
+| `uv run --isolated --python 3.12 pytest --serial` | 3.12 | 7.6 | 10 passed |
+
+A full local run on 3.13 (parallel plus serial) takes about 114 s, against 635 s serial before
+Task 6. The parallel run matches Task 6's `-n 8` runs (104 to 110 s): the long storage tests
+still set the floor.
+
+### Suite totals (call phase, third 3.13 run plus its serial pass)
+
+| Suite | Tests | Sum of call times (s) |
+|---|---|---|
+| docs | 482 | 38.2 |
+| config | 232 | 8.4 |
+| storage-core | 710 | 57.9 |
+| storage-process | 184 | 565.4 |
+| interfaces | 221 | 7.2 |
+| pipeline | 124 | 6.9 |
+
+### Over budget
+
+`uv run python tools/test_budget.py <parallel.xml> <serial.xml> --total-limit 300` on the
+third 3.13 run: wall time 108.2 s, within the limit; exit 1 with 52 unmarked tests over
+the 2.0 s budget, as expected before Tasks 8 to 13. One of them,
+`tests/tools/test_test_budget.py::test_budget_counts_the_call_phase__RDM_224` (a planted
+project that sleeps past the budget on purpose), has been marked `slow` since; the other 51:
+
+| Call time (s) | Test | Suite |
+|---|---|---|
+| 19.32 | `tests/storage/test_epoch_guard_m1.py::test_two_busy_jobs_past_the_budget_alternate_until_the_busy_ends__STO_055__STO_191` | storage-process |
+| 18.21 | `tests/storage/test_epoch_guard_m1.py::test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO_162` | storage-process |
+| 12.28 | `tests/storage/test_epoch_guard_m1.py::test_failed_reopen_keeps_the_job_running__STO_341` | storage-process |
+| 9.72 | `tests/storage/test_rebuild.py::test_rebuild_job_error_classes__STO_283__STO_288` | storage-process |
+| 7.47 | `tests/storage/test_vecfile.py::test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195` | storage-process |
+| 6.55 | `tests/storage/test_lease_start_checks.py::test_checks_wait_for_the_os_lock__STO_115__STO_116` | storage-process |
+| 5.95 | `tests/storage/test_lease.py::test_lapsed_holder_renews_before_a_content_write__STO_198` | storage-process |
+| 5.55 | `tests/storage/test_rebuild.py::test_vector_rebuild_stopped_without_the_lock_is_requeued__STO_113` | storage-process |
+| 5.36 | `tests/storage/test_lease_start_checks.py::test_lease_lost_in_a_hook_gives_the_lease_up__STO_195` | storage-process |
+| 4.80 | `tests/storage/test_lease.py::test_status_heartbeat_age_and_no_worker__STO_194` | storage-process |
+| 4.77 | `tests/storage/test_lease_start_checks.py::test_worker_registers_the_hooks__STO_190` | storage-process |
+| 4.51 | `tests/storage/test_vecfile.py::test_holder_gets_lock_at_heartbeat_then_checks_then_publishes__STO_343__STO_111` | storage-process |
+| 4.38 | `tests/storage/test_vecfile.py::test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113` | storage-process |
+| 4.36 | `tests/storage/test_busy_cap.py::test_pause_and_resume_between_busy_runs_adds_and_resets_nothing__STO_347` | storage-process |
+| 4.33 | `tests/storage/test_vecfile.py::test_lock_not_freed_during_a_file_write__STO_343__STO_198` | storage-process |
+| 4.33 | `tests/storage/test_lease.py::test_lease_and_storage_logging__STO_289` | storage-process |
+| 4.32 | `tests/storage/test_worker.py::test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191` | storage-process |
+| 3.81 | `tests/storage/test_lease.py::test_one_holder_per_corpus_takeover_on_exit_or_lapse__MST_032` | storage-process |
+| 3.69 | `tests/storage/test_epoch_guard_m1.py::test_a_busy_run_is_not_idle_time__STO_055__STO_191[lease_lost]` | storage-process |
+| 3.69 | `tests/storage/test_lease_lost_mutex.py::test_release_while_the_heartbeat_waits_for_the_mutex__STO_195` | storage-process |
+| 3.65 | `tests/storage/test_epoch_guard_m1.py::test_a_busy_run_is_not_idle_time__STO_055__STO_191[busy]` | storage-process |
+| 3.65 | `tests/storage/test_lease.py::test_unreadable_corpus_values_write_nothing__STO_190` | storage-process |
+| 3.57 | `tests/storage/test_lease_lost_mutex.py::test_lost_lease_freed_once_the_mutex_is_free__STO_195__STO_111` | storage-process |
+| 3.50 | `tests/storage/test_lease.py::test_generation_never_repeats__STO_196` | storage-process |
+| 3.47 | `tests/storage/test_lease.py::test_stalled_holder_writes_nothing_after_takeover__STO_195` | storage-process |
+| 3.47 | `tests/storage/test_rebuild.py::test_vector_jobs_wait_for_the_lock_and_stop_without_failure__STO_113__STO_114` | storage-process |
+| 3.46 | `tests/storage/test_vecfile.py::test_holder_without_os_lock_writes_no_file__STO_343__STO_230` | storage-process |
+| 3.37 | `tests/storage/test_lease.py::test_stale_holder_that_meets_the_fence_frees_the_lock__STO_195__STO_197` | storage-process |
+| 3.17 | `tests/storage/test_rebuild.py::test_rebuild_derived_gives_same_results__STO_284__MST_019` | storage-process |
+| 2.99 | `tests/storage/test_epoch_guard_m1.py::test_slow_busy_jobs_leave_stop_and_other_work_served__STO_055__STO_161` | storage-process |
+| 2.92 | `tests/storage/test_rebuild.py::test_keyword_rebuild_resumes_after_kill__STO_283__STO_162` | storage-process |
+| 2.82 | `tests/storage/test_worker.py::test_corrupt_database_at_a_job_change_stops_the_corpus__STO_288` | storage-process |
+| 2.74 | `tests/storage/test_worker.py::test_corrupt_database_inside_a_handler_stops_the_corpus__STO_288` | storage-process |
+| 2.65 | `tests/storage/test_vecfile.py::test_matrix_float32_never_converted_per_query__STO_122` | storage-core |
+| 2.60 | `tests/storage/test_lease_start_checks.py::test_m1_migration_rebuild_indexes_every_chunk__STO_257` | storage-process |
+| 2.51 | `tests/storage/test_worker.py::test_requeue_error_is_retried__STO_165` | storage-process |
+| 2.37 | `tests/storage/test_lease.py::test_yield_request_reaches_the_holder__STO_190` | storage-process |
+| 2.36 | `tests/storage/test_rebuild.py::test_vector_rebuild_job_publishes_when_the_file_has_room__STO_113__STO_120` | storage-process |
+| 2.35 | `tests/storage/test_epoch_guard_m1.py::test_open_failure_ends_the_job_at_the_crash_limit__STO_341__STO_166` | storage-process |
+| 2.34 | `tests/storage/test_worker.py::test_disk_full_at_a_job_change_pauses_the_job_for_disk__STO_288` | storage-process |
+| 2.34 | `tests/storage/test_epoch_guard_m1.py::test_busy_requeue_that_loses_the_lease_gives_it_up__STO_055__STO_195` | storage-process |
+| 2.27 | `tests/storage/test_worker.py::test_disk_full_pauses_the_job_until_resume__STO_288` | storage-process |
+| 2.26 | `tests/storage/test_epoch_guard_m1.py::test_busy_handler_error_requeues_the_job__STO_055` | storage-process |
+| 2.26 | `tests/storage/test_busy_cap.py::test_job_that_commits_a_unit_between_busy_runs_is_not_failed__STO_347` | storage-process |
+| 2.25 | `tests/storage/test_busy_cap.py::test_cap_is_read_when_the_loop_starts__STO_347` | storage-process |
+| 2.22 | `tests/storage/test_epoch_guard_m1.py::test_busy_requeue_that_fails_busy_is_written_at_the_next_tick__STO_055` | storage-process |
+| 2.19 | `tests/storage/test_slots.py::test_cpu_heavy_limit_across_corpora__STO_163` | storage-process |
+| 2.17 | `tests/storage/test_epoch_guard_m1.py::test_lease_lost_while_counting_an_open_failure_stops__STO_341__STO_195__STO_166` | storage-process |
+| 2.11 | `tests/storage/test_rebuild.py::test_keyword_rebuild_unit_reads_inside_its_transaction__STO_283` | storage-core |
+| 2.10 | `tests/storage/test_epoch_guard_m1.py::test_other_count_write_error_is_retried_at_the_next_tick__STO_341` | storage-process |
+| 2.08 | `tests/storage/test_lease.py::test_step_6_busy_is_retried_at_each_heartbeat__STO_190` | storage-process |
+
+49 are in `storage-process` and 2 in `storage-core` (`test_vecfile.py::test_matrix_float32_never_converted_per_query__STO_122`,
+`test_rebuild.py::test_keyword_rebuild_unit_reads_inside_its_transaction__STO_283`); the
+lists of Tasks 8 to 12 cover their files.

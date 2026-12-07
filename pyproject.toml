@@ -48,9 +48,14 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 120
-addopts = "-m 'not completion and not manual and not network'"
+# Parallel by default (RDM-223, D-113): `--serial` runs the `serial` tests in this process;
+# `-n 0` runs in process for debugging. `-p no:xdist` is not supported while this holds `-n`.
+addopts = "-m 'not completion and not manual and not network' -n auto --dist worksteal"
+junit_duration_report = "call"
 markers = [
-    "slow: a test that takes more than a few seconds",
+    "slow: a test whose call phase may take more than 2 s (RDM-224)",
+    "process: a storage test that starts a process, a lease heartbeat or the worker loop (RDM-222)",
+    "serial: run only by --serial, in one process: a console or pseudo-terminal, a wall-clock bound under 1 s, or the whole test tree (RDM-223)",
     "network: a test that needs network access",
     "manual: a check run by hand on a real machine, after asking the owner (--run-manual)",
     "completion: a milestone completion check (RDM-100)",

@@ -260,6 +260,7 @@ def _insert_source(store: SqliteCorpusStore, token: LeaseToken, uid: str, name: 
 # --- STO-190: the acquire procedure --------------------------------------------------------
 
 
+@pytest.mark.process
 def test_acquire_procedure__STO_190(env: Env) -> None:
     store = env.store()
     queue = SqliteJobQueue(store, env.cfg)
@@ -308,6 +309,7 @@ def test_acquire_procedure__STO_190(env: Env) -> None:
     env.tokens.append(second.token)
 
 
+@pytest.mark.process
 def test_hooks_run_when_acquired_and_a_failing_hook_gives_the_lease_back__STO_190(
     env: Env,
 ) -> None:
@@ -330,6 +332,7 @@ def test_hooks_run_when_acquired_and_a_failing_hook_gives_the_lease_back__STO_19
     assert env.child().ask("acquire")["state"] == "acquired"  # and the OS lock is free
 
 
+@pytest.mark.process
 def test_yield_request_reaches_the_holder__STO_190(env: Env) -> None:
     lease = env.lease()
     token = env.acquire(lease)
@@ -356,6 +359,7 @@ def test_yield_request_reaches_the_holder__STO_190(env: Env) -> None:
 # --- MST-032: one holder, takeover on exit or lapse ----------------------------------------
 
 
+@pytest.mark.process
 def test_one_holder_per_corpus_takeover_on_exit_or_lapse__MST_032(env: Env) -> None:
     lease = env.lease()
     holder = env.child()
@@ -396,6 +400,7 @@ def test_one_holder_per_corpus_takeover_on_exit_or_lapse__MST_032(env: Env) -> N
 # --- MST-031: readers need no lease, writes use WAL ----------------------------------------
 
 
+@pytest.mark.process
 def test_readers_need_no_lease_writes_use_wal__MST_031(env: Env) -> None:
     store = env.store()
     lease = env.lease()
@@ -424,6 +429,7 @@ def test_readers_need_no_lease_writes_use_wal__MST_031(env: Env) -> None:
 # --- STO-053: content writes need the lease ------------------------------------------------
 
 
+@pytest.mark.process
 def test_content_writes_need_lease__STO_053(env: Env) -> None:
     store = env.store()
     lease = env.lease()  # creating a WorkerLease installs the verifier
@@ -469,6 +475,7 @@ def test_content_writes_need_lease__STO_053(env: Env) -> None:
 # --- STO-193: three processes race ---------------------------------------------------------
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(110)
 def test_three_process_race__STO_193(env: Env) -> None:
@@ -506,6 +513,7 @@ def test_three_process_race__STO_193(env: Env) -> None:
 # --- STO-194: status, and a running job outlives its holder --------------------------------
 
 
+@pytest.mark.process
 def test_status_heartbeat_age_and_no_worker__STO_194(env: Env) -> None:
     store = env.store()
     queue = SqliteJobQueue(store, env.cfg)
@@ -553,6 +561,7 @@ def test_status_heartbeat_age_and_no_worker__STO_194(env: Env) -> None:
 # --- STO-195 and STO-196: a stalled holder is fenced ---------------------------------------
 
 
+@pytest.mark.process
 def test_stalled_holder_writes_nothing_after_takeover__STO_195(env: Env) -> None:
     """Case (a) of STO-195: the holder stalls between units."""
     store = env.store()
@@ -592,6 +601,7 @@ def test_stalled_holder_writes_nothing_after_takeover__STO_195(env: Env) -> None
     assert env.units(job.job_id) == ["u1", "u2"]  # every unit committed exactly once
 
 
+@pytest.mark.process
 def test_generation_never_repeats__STO_196(env: Env) -> None:
     store = env.store()
     queue = SqliteJobQueue(store, env.cfg)
@@ -637,6 +647,7 @@ def test_generation_never_repeats__STO_196(env: Env) -> None:
 # --- STO-289: logging ----------------------------------------------------------------------
 
 
+@pytest.mark.process
 def test_lease_and_storage_logging__STO_289(env: Env, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger=LOGGER)
     lease = env.lease()
@@ -685,6 +696,7 @@ def test_lease_and_storage_logging__STO_289(env: Env, caplog: pytest.LogCaptureF
             assert "é" not in record.getMessage()
 
 
+@pytest.mark.process
 def test_verifier_looks_at_the_registry_when_its_last_look_is_old__STO_053(env: Env) -> None:
     """A holder whose lease was taken cannot keep writing content, even before its heartbeat
     notices: the verifier reads the row again once its last look is half a second old."""
@@ -705,6 +717,7 @@ def test_verifier_looks_at_the_registry_when_its_last_look_is_old__STO_053(env: 
 # --- STO-195 (b), STO-197: a stall inside a unit, and a stale holder that meets the fence -----
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_holder_stalled_inside_a_unit_commits_before_the_successor__STO_195(env: Env) -> None:
@@ -756,6 +769,7 @@ def test_holder_stalled_inside_a_unit_commits_before_the_successor__STO_195(env:
     assert answer["lost"] is True
 
 
+@pytest.mark.process
 def test_stale_holder_that_meets_the_fence_frees_the_lock__STO_195__STO_197(env: Env) -> None:
     """A holder past its own lease check, held before `BEGIN IMMEDIATE`, resumes after a
     successor's fence raise: the fence check inside its transaction refuses the unit, and it
@@ -796,6 +810,7 @@ def test_stale_holder_that_meets_the_fence_frees_the_lock__STO_195__STO_197(env:
 # --- STO-196: a lost registry row --------------------------------------------------------------
 
 
+@pytest.mark.process
 def test_lost_registry_row_never_reissues_a_generation__STO_196(env: Env) -> None:
     lease = env.lease()
     for expected in range(1, 6):
@@ -815,6 +830,7 @@ def test_lost_registry_row_never_reissues_a_generation__STO_196(env: Env) -> Non
 # --- STO-190 steps 3, 5 and 6 ------------------------------------------------------------------
 
 
+@pytest.mark.process
 def test_unreadable_corpus_values_write_nothing__STO_190(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -841,6 +857,7 @@ def test_unreadable_corpus_values_write_nothing__STO_190(
     other.resume()
 
 
+@pytest.mark.process
 def test_step_6_busy_is_retried_at_each_heartbeat__STO_190(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -861,6 +878,7 @@ def test_step_6_busy_is_retried_at_each_heartbeat__STO_190(
     assert env.fence() == token.generation
 
 
+@pytest.mark.process
 def test_step_6_below_the_fence_gives_the_lease_up__STO_195(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -885,6 +903,7 @@ def test_step_6_below_the_fence_gives_the_lease_up__STO_195(
 # --- STO-198: a lapsed holder makes no write --------------------------------------------------
 
 
+@pytest.mark.process
 def test_lapsed_holder_renews_before_a_content_write__STO_198(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -916,6 +935,7 @@ def test_lapsed_holder_renews_before_a_content_write__STO_198(
     assert env.lock_held_here() is False
 
 
+@pytest.mark.process
 def test_wall_clock_jump_renews_before_writing__STO_198(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -946,6 +966,7 @@ def test_wall_clock_jump_renews_before_writing__STO_198(
     assert beats == [jump, later]
 
 
+@pytest.mark.process
 def test_a_stale_row_is_not_confirmation__STO_198(env: Env) -> None:
     store = env.store()
     lease = env.lease()
@@ -959,6 +980,7 @@ def test_a_stale_row_is_not_confirmation__STO_198(env: Env) -> None:
     assert row is not None and row["heartbeat_at"] > old  # renewed, not taken as confirmation
 
 
+@pytest.mark.process
 @pytest.mark.parametrize(
     "failure",
     [

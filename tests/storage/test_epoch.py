@@ -109,6 +109,7 @@ def test_bump_epoch_in_same_transaction__STO_151(
         store.bump_epoch(None, "document")  # type: ignore[arg-type]
 
 
+@pytest.mark.process
 def test_reader_sees_snapshot_epoch__STO_152(data_home: Path, setup) -> None:  # type: ignore[no-untyped-def]
     store, record = setup
     with store.read() as rtxn:

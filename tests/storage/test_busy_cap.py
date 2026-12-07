@@ -130,6 +130,7 @@ def busy_runs(seen: list[float], *, before: Callable[[JobContext, int], None] | 
 # --- the worker loop (the spec's test) ------------------------------------------------------
 
 
+@pytest.mark.process
 def test_job_busy_every_run_fails_at_the_first_requeue_reaching_the_cap__STO_347(
     env: Env,
 ) -> None:
@@ -161,6 +162,7 @@ def test_job_busy_every_run_fails_at_the_first_requeue_reaching_the_cap__STO_347
     assert done.crash_resumes == 0
 
 
+@pytest.mark.process
 def test_job_that_commits_a_unit_between_busy_runs_is_not_failed__STO_347(env: Env) -> None:
     """A committed unit sets `busy_s` back to 0: three busy runs that each commit a unit stay
     below the cap, where without the reset the second requeue would reach it."""
@@ -184,6 +186,7 @@ def test_job_that_commits_a_unit_between_busy_runs_is_not_failed__STO_347(env: E
     assert all(1 <= s < CAP for s in seen[1:]), seen  # one requeue's worth, never two
 
 
+@pytest.mark.process
 def test_pause_and_resume_between_busy_runs_adds_and_resets_nothing__STO_347(
     env: Env,
 ) -> None:
@@ -212,6 +215,7 @@ def test_pause_and_resume_between_busy_runs_adds_and_resets_nothing__STO_347(
     assert done.error_code == "STO_DB_BUSY" and done.busy_s >= CAP
 
 
+@pytest.mark.process
 @pytest.mark.parametrize("control", ["cancel", "pause"])
 def test_pending_control_wins_at_the_capping_requeue__STO_347__STO_164(
     env: Env, control: str
@@ -413,6 +417,7 @@ TICK_S = 1.0  # the loop's tick at the default election_poll_s (30 s / 4, capped
 TIMER_SLACK_S = 0.05
 
 
+@pytest.mark.process
 @pytest.mark.slow
 def test_busy_seconds_add_the_run_and_the_hold__STO_347(data_home: Path) -> None:
     """R12-F1: a run that works `WORK_S` before `STO_DB_BUSY` adds the run and the hold (one
@@ -441,6 +446,7 @@ def test_busy_seconds_add_the_run_and_the_hold__STO_347(data_home: Path) -> None
         big.close()
 
 
+@pytest.mark.process
 def test_cap_is_read_when_the_loop_starts__STO_347(env: Env) -> None:
     """R12-F2: the cap (2) is raised to 100 in the user config during run 1; the loop keeps
     the cap it read at its start, so run 2's busy requeue still fails the job. With the new
@@ -466,6 +472,7 @@ def test_cap_is_read_when_the_loop_starts__STO_347(env: Env) -> None:
 SHORT_WORK_S = 0.3
 
 
+@pytest.mark.process
 def test_capping_requeue_report_has_the_last_run_time__STO_347__MST_093(env: Env) -> None:
     """R12-F3: the run report written when the cap fails the job carries `timings.run_s` of
     the last run, as a finished job's report does."""
@@ -484,6 +491,7 @@ def test_capping_requeue_report_has_the_last_run_time__STO_347__MST_093(env: Env
     assert SHORT_WORK_S - TIMER_SLACK_S <= run_s < SHORT_WORK_S + 10
 
 
+@pytest.mark.process
 def test_cancel_at_busy_requeue_report_has_the_last_run_time__STO_164__MST_093(
     env: Env,
 ) -> None:

@@ -181,6 +181,7 @@ def _age_s(text: str) -> float:
 # --- Release writes released_at --------------------------------------------------------------
 
 
+@pytest.mark.process
 def test_release_writes_released_at__STO_342(env: Env) -> None:
     lease = env.lease()
     token = lease.try_acquire(env.uid).token
@@ -210,6 +211,7 @@ def test_release_writes_released_at__STO_342(env: Env) -> None:
 # --- STO-342: a takeover after the clean exit of a stalled holder's successor ----------------
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_takeover_after_clean_exit_of_a_stalled_holders_successor__STO_342(env: Env) -> None:
@@ -245,6 +247,7 @@ def test_takeover_after_clean_exit_of_a_stalled_holders_successor__STO_342(env: 
     assert env.row()["holder_id"] is None
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_step_5_rechecks_a_released_row__STO_342(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -274,6 +277,7 @@ def test_step_5_rechecks_a_released_row__STO_342(env: Env, monkeypatch: pytest.M
     assert env.fence() == 3  # D's step 6; C issued no number, so none was issued twice
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_step_5_rechecks_the_released_at_age__STO_342(
@@ -312,6 +316,7 @@ def test_step_5_rechecks_the_released_at_age__STO_342(
     assert row["holder_id"] is None and row["generation"] == 3
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_released_row_without_released_at_stays_held__STO_342(env: Env) -> None:
@@ -339,6 +344,7 @@ def test_released_row_without_released_at_stays_held__STO_342(env: Env) -> None:
     assert env.row() == before
 
 
+@pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_released_row_newer_than_lapse_is_not_taken__STO_342(env: Env) -> None:

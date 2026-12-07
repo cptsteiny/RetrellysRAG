@@ -610,6 +610,7 @@ def test_release_originals_per_version__STO_143(env: Env) -> None:
 # --- STO-197, STO-198, SR-17: the fence read and the heartbeat rule before any move -----------
 
 
+@pytest.mark.process
 def test_purge_reads_fence_before_moving__STO_143__STO_197(
     data_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

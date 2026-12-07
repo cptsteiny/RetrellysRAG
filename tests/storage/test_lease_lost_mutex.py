@@ -93,6 +93,7 @@ def lenv(data_home: Path) -> Iterator[LEnv]:
         set_lease_verifier(None)
 
 
+@pytest.mark.process
 @pytest.mark.timeout(120)
 def test_lost_lease_freed_once_the_mutex_is_free__STO_195__STO_111(lenv: LEnv) -> None:
     """R10-N6: the heartbeat finds the lease taken while another thread holds the mutex; once
@@ -110,6 +111,7 @@ def test_lost_lease_freed_once_the_mutex_is_free__STO_195__STO_111(lenv: LEnv) -
     wait_for(lambda: not lenv.lock_held(), timeout=10, what="worker.lock to be freed")
 
 
+@pytest.mark.process
 @pytest.mark.timeout(120)
 def test_release_while_the_heartbeat_waits_for_the_mutex__STO_195(lenv: LEnv) -> None:
     """The thread that holds the mutex releases the lost lease itself: the release does not

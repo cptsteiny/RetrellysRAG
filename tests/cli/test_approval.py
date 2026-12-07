@@ -192,6 +192,7 @@ def test_gated_without_terminal_records_pending__PLG_905(data_home: Path) -> Non
     assert not _done_file(data_home, "t1").exists()
 
 
+@pytest.mark.serial
 def test_gated_at_pseudo_terminal_answer_y_runs__PLG_905(data_home: Path) -> None:
     child = PtyChild(["test", "gate", "t2"], data_home)
     seen = child.read_until("Approve? [y/N]")
@@ -202,6 +203,7 @@ def test_gated_at_pseudo_terminal_answer_y_runs__PLG_905(data_home: Path) -> Non
     assert _pending_rows(data_home) == []
 
 
+@pytest.mark.serial
 def test_gated_at_pseudo_terminal_answer_n_declines__PLG_905(data_home: Path) -> None:
     child = PtyChild(["test", "gate", "t2n"], data_home)
     child.read_until("Approve? [y/N]")
@@ -212,6 +214,7 @@ def test_gated_at_pseudo_terminal_answer_n_declines__PLG_905(data_home: Path) ->
     assert _pending_rows(data_home) == []
 
 
+@pytest.mark.serial
 def test_pseudo_terminal_empty_answer_declines__PLG_313(data_home: Path) -> None:
     child = PtyChild(["test", "gate", "t2e"], data_home)
     child.read_until("Approve? [y/N]")
@@ -505,6 +508,7 @@ def test_no_device_and_screen_not_on_answer_terminal_records_pending__SEC_194__P
     assert not _done_file(data_home, "t9").exists()
 
 
+@pytest.mark.serial
 def test_no_device_and_screen_on_another_terminal_does_not_ask__SEC_194__PLG_313(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -548,6 +552,7 @@ def test_device_shows_screen_whatever_standard_error_is__SEC_194__PLG_313(
     assert "THE SCREEN" in device.writer.getvalue() and stderr.getvalue() == ""
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("flag", ["--dry-run", "--estimate-only", "--inspect-only"])
 def test_dry_flags_ask_nothing_at_a_terminal__PLG_313__API_097(data_home: Path, flag: str) -> None:
     target = "t3" + flag.strip("-").replace("-", "")
