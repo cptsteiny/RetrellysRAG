@@ -100,7 +100,7 @@ before its notification arrives. Update the state below after every sub-agent, a
 | Phase | Status |
 |---|---|
 | P1 Storage and records | Closed, complete locally (CH-016): 91 requirements, reviews R1 to R12 closed, checks 1 to 6 pass on macOS with Python 3.13 and 3.12; lessons in `docs/plans/m1-lessons.md` (CH-014); open questions swept (`docs/plans/reviews/m1-p1-open-questions.md`, CH-015); check 7 (CI) carried to I1 Task 16 |
-| I1 Test and CI foundation | Next. Plan `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md` (16 tasks, check-ins C1 to C4), content agreed by the owner (D-111 to D-113); not started |
+| I1 Test and CI foundation | In progress. Plan `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md` (16 tasks, check-ins C1 to C4; D-111 to D-113). Wave 1 done: Task 1 (tree cleaned, CH-017), Task 2 (RDM-226, RDM-227, CH-018), Task 3 (xdist 3.8.0 and execnet 2.1.2 reviewed); reports `docs/plans/reports/m1-i1-task-0*.md`. U1 review: in progress |
 | P2 to P7 | Not started; no plan written |
 
 Each P1 task's report is in `docs/plans/reports/m1-p1-*.md`; each review's findings and
@@ -154,8 +154,7 @@ prompt: no sub-agent in flight, every review audited, all committed (and pushed,
 wave 2 (repository public, first CI run recorded); C2 after wave 4 and U2 (parallel suite);
 C3 after wave 6, U3b and U4b; C4 after wave 8 (completion checks; points to I1's close).
 
-**Resume here:** I1, Task 1 (wave 1). P1 is closed; nothing of I1 is started. Tasks 4 and
-5 need the owner present; C1 follows them.
+**Resume here:** I1, review U1 (Tasks 1 and 2), then Tasks 4 and 5 with the owner present; C1 follows them.
 
 ## The next step
 
