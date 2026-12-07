@@ -1,5 +1,10 @@
 # RetrellysRAG
 
+**Work in progress.** RetrellysRAG is under active development and has no release yet. It
+is not yet usable, and its interfaces and data formats may change. The [roadmap](#roadmap)
+below shows what is built and what comes next; [WORKFLOW.md](WORKFLOW.md) explains how the
+work proceeds.
+
 A retrieval plugin for AI agents that scales its own complexity to the job.
 
 A small project gets fast keyword-plus-embedding search and may never need more. A
@@ -28,11 +33,34 @@ would help and, for costly tiers, only when you agree.
 It runs locally as a Python MCP server, wrapped by a Claude Code plugin, with a
 `retrellys` command-line tool.
 
-## Status
+## Roadmap
 
-In development. Milestone M0 (foundation) is complete and M1 is in progress; the roadmap
-holds each milestone's status. How the work proceeds, and what comes next:
-[WORKFLOW.md](WORKFLOW.md).
+The work is organised spec first: the specification (`docs/specs/`) and its decisions are
+written and agreed, then a plan per milestone, then the code, test first, with every test
+tracing to a requirement. Spec 16 divides the build into milestones M0 to M7; each is complete
+only when every requirement it covers has a passing test.
+
+| Milestone | Name | What a user can do | Status |
+|---|---|---|---|
+| M0 | Foundation | Run the tests, start the worker loop and drive test-only tools through the command line and the MCP layer; nothing searches yet | complete |
+| M1 | Tier 1 end to end (first usable release) | Install the plugin or CLI, create a corpus, ingest files, search with hybrid retrieval, open and verify citations, export, snapshot and restore | in progress |
+| M2 | Precision and conflicts | Choose a tier, get reranked results, see conflicts with the preferred claim and why each loser lost | planned |
+| M3 | Escalation and model evaluation | Read tier reports, let cheap tiers promote and demote on measured benefit, switch embedding models, run a bake-off | planned |
+| M4 | Contextual tier | Enable T3 with an API provider or host-delegated work, ask `deep` questions, set spend caps | planned |
+| M5 | Associative tier | Turn on T4, get graph-assisted results for multi-entity questions, declare linked groups | planned |
+| M6 | Knowledge-graph tier | Enable T5 after consent and ask corpus-wide questions answered by cited map-reduce | planned |
+| M7 | Rich ingestion and scale | Ingest scanned PDFs, tables, figures, URLs and git sources, watch folders, and use an approximate index for very large corpora | planned |
+
+M1 is built in phases: P1 (the storage core) is closed, I1 (the test and CI foundation, and
+this repository's publication) is the current one, and P2 to P7 follow.
+
+## Install
+
+There is no release yet, so there is nothing to install. The planned routes are the Python
+package `retrellysrag` on PyPI, with its `retrellys` command, and the Claude Code plugin
+marketplace served from this repository (D-047). `uv` will be a prerequisite.
+
+## Documentation
 
 | To find | Look in |
 |---|---|
@@ -42,6 +70,8 @@ holds each milestone's status. How the work proceeds, and what comes next:
 | The evidence behind the design | [docs/research/](docs/research/) |
 | How the documentation is organized | [docs/README.md](docs/README.md) |
 | The development flow and what is next | [WORKFLOW.md](WORKFLOW.md) |
+| How to take part | [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md) |
+| How to report a vulnerability | [SECURITY.md](SECURITY.md) |
 
 ## License
 
