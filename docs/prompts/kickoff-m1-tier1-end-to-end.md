@@ -14,8 +14,7 @@ Closes, planning and spec work run at high effort.
 Granted without asking again:
 
 - Every task, wave, review and fix of an approved phase plan, sub-agents and local commits
-  included. Nothing is pushed until I1's Task 4 publishes the repository with the owner;
-  after that, pushes happen at check-ins (CLAUDE.md rule 9; D-111, D-112).
+  included. Pushes happen at check-ins (CLAUDE.md rule 9; D-111, D-112).
 - Writing the plans of P2 to P7, and approving each once the `plan-reviewer` finds no
   must-fix issue and it stays inside the approved specs and decisions; tell the owner.
 - Low-risk deviations in the spirit of M1 (reorder, split or merge tasks; redesign a test
@@ -100,7 +99,7 @@ before its notification arrives. Update the state below after every sub-agent, a
 | Phase | Status |
 |---|---|
 | P1 Storage and records | Closed, complete locally (CH-016): 91 requirements, reviews R1 to R12 closed, checks 1 to 6 pass on macOS with Python 3.13 and 3.12; lessons in `docs/plans/m1-lessons.md` (CH-014); open questions swept (`docs/plans/reviews/m1-p1-open-questions.md`, CH-015); check 7 (CI) carried to I1 Task 16 |
-| I1 Test and CI foundation | In progress. Plan `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md` (16 tasks, check-ins C1 to C4; D-111 to D-113). Wave 1 done: Task 1 (tree cleaned, CH-017), Task 2 (RDM-226, RDM-227, CH-018), Task 3 (xdist 3.8.0 and execnet 2.1.2 reviewed); reports `docs/plans/reports/m1-i1-task-0*.md`. U1 closed (`docs/plans/reviews/m1-i1-u1-publication-readiness.md`, audit at its end): two fix rounds (FB-U1, CH-019; FB-U1b, CH-020), no must-fix left; FB-U1b-R1 to R4 deferred to the end of I1. Next: Task 4 with the owner |
+| I1 Test and CI foundation | In progress. Plan `docs/plans/2026-12-06-m1-i1-test-ci-foundation.md` (16 tasks, check-ins C1 to C4; D-111 to D-113). Wave 1 done: Task 1 (CH-017), Task 2 (RDM-226, RDM-227, CH-018), Task 3 (xdist 3.8.0, execnet 2.1.2); U1 closed after two fix rounds (CH-019, CH-020). Wave 2 done: Task 4 (history rewritten, hashes remapped CH-021, evidence `docs/plans/reports/m1-i1-publication.md`, rewrite check `docs/plans/reviews/m1-i1-rewrite-check.md`; repository public) and Task 5 (all seven settings read back as set; templates, `CODEOWNERS` and Dependabot version updates declined until contributions open). C1 reached |
 | P2 to P7 | Not started; no plan written |
 
 Each P1 task's report is in `docs/plans/reports/m1-p1-*.md`; each review's findings and
@@ -109,11 +108,13 @@ is in `docs/changes.md`.
 
 ## What is open
 
-CI stays paused until I1's Task 4 publishes the repository (D-111): commit locally, push
-nothing, start no CI run before then.
+The repository is public; `main` tracks the remote `public`. CI runs on every code push; push at check-ins only (D-112). Never push `private-main` or to the remote `archive`, which hold the private history. The repository's own git identity is the account name and its noreply address; a privacy scan reads the owner's identity with `git config --global`.
+
+First CI run on the public repository (workflow_dispatch, commit `5ba8b15`): supply chain and trace passed (0.3 min); Linux 3.12 and 3.13 passed (10 and 10.5 min); macOS 3.12 and 3.13 passed (12.5 and 13 min); Windows 3.12 and 3.13 failed (16 min each) on three Windows-only test faults, fixed in CH-022 and open until Windows passes.
 
 | Item | ID | Placed in | Exit test |
 |---|---|---|---|
+| Windows CI: `test_rebuild_derived_gives_same_results` (a mapped file deleted), two STO-347 lower bounds (timer tick); fixed in CH-022, not reproducible locally | STO-284, STO-347 | C1 push | The Windows jobs pass on the C1 push |
 | FB-U1b-R1 to R4: the publishable scan misses dashed project folders behind another prefix (`-mnt-c-Users-`, `-System-Volumes-Data-Users-`, `-var-home-`, `--wsl--<distro>-home-`), a session folder at line end, the `-home-` rule's case, and a few unlikely encodings | RDM-226 | End of I1, before the completion checks | A planted file of each form is reported by `tests/docs/test_publishable.py` |
 | P1 check 7: CI green on Windows, macOS and Linux, Python 3.12 and 3.13; proves the STO-163 and STO-193 flake fixes on Windows and R10's give-up path | RDM-225 | I1 Task 16 | The full matrix passes on the public repository |
 
@@ -155,7 +156,7 @@ prompt: no sub-agent in flight, every review audited, all committed (and pushed,
 wave 2 (repository public, first CI run recorded); C2 after wave 4 and U2 (parallel suite);
 C3 after wave 6, U3b and U4b; C4 after wave 8 (completion checks; points to I1's close).
 
-**Resume here:** I1, Task 4 step 1 (with the owner), then Task 5's settings inside Task 4's order; C1 follows them.
+**Resume here:** I1, wave 3: Task 6 (add pytest-xdist, measure the baseline; about 35 minutes of runs, tell the owner when they start). First confirm the C1 push's CI run: Windows green closes the Windows item above.
 
 ## The next step
 
