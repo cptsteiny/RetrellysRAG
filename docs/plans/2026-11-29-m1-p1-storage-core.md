@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Status | Complete locally on macOS, Python 3.13 and 3.12; check 7 (CI) waits for the owner; reviews R1 to R12 closed; 91 requirements (STO-347 added by D-110) (CH-009) |
+| Status | Complete locally; CI check open, carried to I1 Task 16 (CH-016). The plan is finished and frozen: the specs govern |
 | Milestone | M1 - Tier 1 end to end (spec 16 section 4), phase P1 of `docs/plans/2026-11-29-m1-phases.md` |
 | Written | 2026-11-29 |
 | Requirement IDs | 91: the P1 rows of the phase map, section 4, STO-347 included (D-110); plus the M1 parts of M0-placed requirements that the phase map's section 5 gives P1 (table "Carry-forward from M0 placed in P1") |
