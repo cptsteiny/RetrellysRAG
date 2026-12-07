@@ -171,3 +171,71 @@ uses the invented name the module already uses (`pat` + `ricia`), never a real o
 - `CODE_OF_CONDUCT.md` is otherwise word for word Contributor Covenant 2.1, with its
   attribution and the CC BY 4.0 licence named.
 - CH-017 and CH-018 rows and the kickoff edit are in place, not appended history.
+
+## Re-review of FB-U1
+
+Commit aced9ad (CH-019), report `docs/plans/reports/m1-i1-fb-u1.md`. Counts: 1 must-fix,
+2 should-fix, 3 nits. Probes ran under `tests/_review_u1b/` (deleted before this section was
+committed) and use only the module's invented name.
+
+### FB-U1-R1 (must-fix): the committed tree fails its own RDM-226 test
+
+| Field | Content |
+|---|---|
+| Requirement | RDM-226 (1); CLAUDE.md rule 3 |
+| Where | `docs/plans/reports/m1-i1-fb-u1.md:47`, `:80`, `:82` |
+| Scenario | At aced9ad, `timeout 600 uv run pytest tests/docs/test_publishable.py -q` exits 1: 1 failed, 69 passed. `test_tracked_files_are_publishable__RDM_226` reports `docs/plans/reports/m1-i1-fb-u1.md [user-path]`. The fix report quotes the harness Windows form (line 80) and the research-note URL (lines 47 and 82); `user` is no longer a placeholder and `ALLOWED_PATH_TEXT` has no entry for this file. The report's "404 passed" was run before the report was added. |
+| Evidence | Run above, on a clean tree at aced9ad. Because of it, every mutant of the module is "killed" by the real-tree test; the mutant results below were taken with that test deselected. |
+| Suggested fix | Reword the three quotes in the report to describe the forms without spelling them (an error correction of a record), rather than adding a fourth file-tied entry; run the whole module after the last file is written. |
+
+### FB-U1-R2 (should-fix): the file-tied harness entries hide any name that begins with `user`
+
+| Field | Content |
+|---|---|
+| Requirement | RDM-226 (1); U1-F7 |
+| Where | `tests/docs/test_publishable.py:55` to `:77` (`_HARNESS_WIN`, `_HARNESS_POSIX`, `_HARNESS_DASH`), `:181` |
+| Scenario | The entries are removed from the text by plain `str.replace` and end at the name with no separator. In `m1-i1-task-01.md` or this review file, a later edit (or, when the scanner is reused on history, an older version of the same path) that holds a real account whose name starts with `user`, in any of the three forms, is not reported: removing `/Users/<user>` leaves only the rest of the name, which no pattern sees. |
+| Evidence | Probe `test_allow_text_prefix_hides_real_name`, 6 cases (`/Users/`, `C:\Users\`, `c--Users-` and `-Users-` each followed by `user` plus the invented name, and `/Users/` plus `username`, in the two listed files): each returned `[]` where `[(rel, 'user-path')]` was expected. Today no tracked file is affected (the owner's login does not start with `user`; checked at run time, not printed). What follows the entries in those files today is only a separator or a backtick (`\Users\<user>\`, `-Users-<user>-`, and one each of `/Users/<user>` and `\Users\<user>` before a backtick), so each entry can carry its terminator. |
+| Suggested fix | Give each entry its closing character (`\Users\<user>\`, `-Users-<user>-`, and the backtick-ended quotes), or match entries as a pattern that requires a separator after the name; add a planted case of `user` plus a name in a listed file that must be reported. |
+
+### FB-U1-R3 (should-fix): forms the scanner still misses, which matter for the history scan
+
+| Field | Content |
+|---|---|
+| Requirement | RDM-226 (1); Task 4 reuses the scanner on every blob |
+| Where | `tests/docs/test_publishable.py:120` to `:132` |
+| Scenario and evidence | Probe `test_other_forms`, each `[]` where a `user-path` was expected: (a) lower-case `/users/<name>/` (macOS is case-insensitive, so typed paths take this form; the POSIX pattern has no `re.I`, the Windows one has); (b) a Windows path with no drive letter, `\Users\<name>\` (as after `\\host\c$`); (c) a Windows path escaped twice, four backslashes per separator (JSON inside a JSON string, as in pasted tool logs; the pattern allows one or two); (d) the harness form escaped once, `Temp\\claude\\<hex>`; (e) a dashed name followed by a character outside the lookahead set, such as `=`, `#`, `|`, `!`, `*` or a non-ASCII dash. For (e) the lookahead adds nothing: the name class is greedy and the lookbehind already rules out `bar-Users-guide`, so dropping the lookahead or ending the name at any non-name character reports these. |
+| Suggested fix | Add `re.I` to the POSIX and dashed patterns (with a check that the tree still passes), make the drive letter optional and allow `\{1,4}` separators in the Windows and harness patterns, and drop the dashed lookahead; plant each form. |
+
+### Nits
+
+| ID | Where | Point |
+|---|---|---|
+| FB-U1-R4 | `tests/docs/test_publishable.py:150` | A file with a NUL in its first 8 KB, or UTF-16 without a BOM, is never text-scanned. History today has no such blob (0 of 1,633 blobs have a NUL; none has a BOM), so this matters only if the history scan meets one; scanning binaries as Latin-1 text would close it. |
+| FB-U1-R5 | `tests/docs/test_publishable.py:172` | The removed-file hash is taken from working-tree bytes. With `* text=auto eol=lf` the bytes equal the blob on every platform today; the history scan should hash the blob itself. |
+| FB-U1-R6 | `CODE_OF_CONDUCT.md`, attribution | It names one change to the template (the contact address); the Enforcement section also adds the paragraph on GitHub's tools. Name both, as U1-N1 asked for any change. |
+
+### Re-review: checked and found sound
+
+- Each finding's fix holds. 16 mutants, each run on a copy of the module with the real-tree
+  test deselected, all killed by a unit test: symlink followed; UTF-16 branch removed; LE BOM
+  only; hash check removed; harness rule removed; harness rule POSIX only; harness id length
+  raised; `-home-` rule removed; allow text applied to every file; whole file skipped when an
+  entry is present; the old POSIX lookbehind restored; the dashed end-of-text case dropped;
+  the `-home-` and `-Users-` lookbehinds loosened; `user` restored as a placeholder; `~` and
+  `{` restored as prefixes.
+- `REMOVED_HASHES`: each equals the SHA-256 of the file's last committed blob before 37539e0
+  and the table in the Task 1 report; each path has one blob version in all history.
+- Privacy: the owner's full name, each name part as a word, email, its local part and login,
+  read at run time and never printed: 0 tracked files in each check (text), 0 in a
+  byte-level check. `THIRD_PARTY_EMAILS` is empty and the audit record no longer holds the
+  address; older commits still do, for Task 4's replace-text file as the report says.
+- Speed: seven 1 MB adversarial inputs (a long dashed name with a bad end, many such runs,
+  repeated `/Users/`, `-Users--Users-`, `Temp/claude/` with a long tail or repeated, repeated
+  `-home-`) each scan in well under 5 s.
+- The harness rule finds the macOS and Linux session folder and the Windows hex id; the one
+  allow entry for it is the exact uid form in the plan review.
+- `CODE_OF_CONDUCT.md`: the Enforcement text is accurate for a personal-account repository
+  and gives no address; "official e-mail address" is restored. README: "What it is designed
+  to do" opens with the planned-capabilities sentence and uses "will"; the notice and table
+  are unchanged.
