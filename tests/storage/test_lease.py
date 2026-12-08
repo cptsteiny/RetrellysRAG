@@ -1,223 +1,44 @@
 """The worker lease (M0 plan Task 17; spec 02 section 12, STO-190 to STO-198, STO-053).
 
-Process tests use `heartbeat_s=1`, `lapse_s=3`, `election_poll_s=2` in the data home's
-`config.toml`, so the STO-198 margin is 2 s. The children are `tests.support.lease_holder`. A
-child is always resumed and killed in `finally`.
+The timings are those of `tests/support/timing.py` (heartbeat 1 s, lapse 3 s), so the STO-198
+margin is 2 s. The children (`tests.support.lease_holder`) and the environment come from
+`tests/support/lease_kit.py`, whose `close` resumes and stops every child's tree. Waits for a
+lapse or a margin are measured from the registry row's own stamps; a negative check counts
+heartbeats, not seconds (I1 plan choice 5).
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import sqlite3
-import subprocess
 import sys
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import psutil
 import pytest
 
 from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.ids import source_id
 from retrellysrag.model.timefmt import to_utc_text, utc_now
 from retrellysrag.storage import lease as lease_module
-from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, WriteTxn, set_lease_verifier
+from retrellysrag.storage.corpus import LeaseLost, WriteTxn, set_lease_verifier
 from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
-from retrellysrag.storage.lease import AcquireResult, WorkerLease
-from retrellysrag.storage.oslock import lock_for
+from retrellysrag.storage.lease import AcquireResult
 from retrellysrag.storage.sqlite import connect, nowait_write
-from tests.support.procs import read_line, resume_tree, send_line, stop, suspend_tree
-from tests.support.procs import run_py as start_child
-from tests.support.store_fixtures import make_registry
+from tests.support import timing
+from tests.support.lease_kit import WAIT_S, LeaseEnv, lease_env, stop_heartbeat
+from tests.support.lease_kit import insert_source as _insert_source
+from tests.support.procs import wait_for
 
 LOGGER = "retrellysrag.storage.lease"
-
-
-class Child:
-    """A `tests.support.lease_holder` process."""
-
-    def __init__(self, env: Env, *flags: str) -> None:
-        self.proc: subprocess.Popen[str] = start_child(
-            "lease_holder", str(env.data_home), env.uid, *flags
-        )
-        env.procs.append(self)
-        self.suspended = False
-        assert read_line(self.proc) == "ready"
-
-    def send(self, command: str) -> None:
-        send_line(self.proc, command)
-
-    def answer(self) -> dict:
-        return json.loads(read_line(self.proc))
-
-    def ask(self, command: str) -> dict:
-        self.send(command)
-        return self.answer()
-
-    def suspend(self) -> None:
-        suspend_tree(self.proc.pid)  # the whole tree: see `suspend_tree` on Windows
-        self.suspended = True
-
-    def resume(self) -> None:
-        if self.suspended:
-            resume_tree(self.proc.pid)
-            self.suspended = False
-
-    def kill(self) -> None:
-        self.resume()
-        stop(self.proc)
-
-    def wait_until(self, command: str, field: str, value: object, timeout: float = 8.0) -> dict:
-        deadline = time.monotonic() + timeout
-        while True:
-            answer = self.ask(command)
-            if answer[field] == value or time.monotonic() > deadline:
-                return answer
-            time.sleep(0.2)
-
-
-class Env:
-    def __init__(self, data_home: Path) -> None:
-        self.data_home = data_home
-        self.registry, self.cfg = make_registry(
-            data_home,
-            data__worker__heartbeat_s=1,
-            data__worker__lapse_s=3,
-            data__worker__election_poll_s=2,
-        )
-        self.record = self.registry.create_corpus("alpha")
-        self.uid = self.record.corpus_uid
-        self.procs: list[Child] = []
-        self.tokens: list[LeaseToken] = []
-        self.leases: list[WorkerLease] = []
-        self.stores: list[SqliteCorpusStore] = []
-
-    def lease(self) -> WorkerLease:
-        lease = WorkerLease(self.registry, self.cfg, holder_kind="server")
-        self.leases.append(lease)
-        return lease
-
-    def store(self) -> SqliteCorpusStore:
-        store = SqliteCorpusStore.open(self.record, "write", self.cfg)
-        self.stores.append(store)
-        return store
-
-    def child(self, *flags: str) -> Child:
-        return Child(self, *flags)
-
-    def acquire(self, lease: WorkerLease, **kw: bool) -> LeaseToken:
-        result = lease.try_acquire(self.uid, **kw)
-        assert result.state == "acquired" and result.token is not None, result
-        self.tokens.append(result.token)
-        return result.token
-
-    def acquire_when_possible(
-        self, lease: WorkerLease, timeout: float = 25.0
-    ) -> tuple[AcquireResult, float]:
-        started = time.monotonic()
-        while True:
-            result = lease.try_acquire(self.uid)
-            if result.state != "held_elsewhere" or time.monotonic() - started > timeout:
-                if result.token is not None:
-                    self.tokens.append(result.token)
-                return result, time.monotonic() - started
-            time.sleep(0.2)
-
-    def row(self) -> dict | None:
-        conn = sqlite3.connect(self.data_home / "registry.db")
-        conn.row_factory = sqlite3.Row
-        try:
-            row = conn.execute(
-                "SELECT * FROM worker_leases WHERE corpus_uid = ?", (self.uid,)
-            ).fetchone()
-        finally:
-            conn.close()
-        return None if row is None else dict(row)
-
-    def sql(self, sql: str, params: tuple = ()) -> None:
-        conn = sqlite3.connect(self.data_home / "registry.db", timeout=30)
-        try:
-            conn.execute(sql, params)
-            conn.commit()
-        finally:
-            conn.close()
-
-    def corpus_rows(self, sql: str, params: tuple = ()) -> list[tuple]:
-        conn = sqlite3.connect(
-            f"file:{(self.record.path / 'corpus.db').as_posix()}?mode=ro", uri=True, timeout=30
-        )
-        try:
-            return conn.execute(sql, params).fetchall()
-        finally:
-            conn.close()
-
-    def fence(self) -> int | None:
-        """The corpus fence: `corpus_meta.lease_generation` (STO-197)."""
-        rows = self.corpus_rows(
-            "SELECT CAST(value AS INTEGER) FROM corpus_meta WHERE key = 'lease_generation'"
-        )
-        return None if not rows else int(rows[0][0])
-
-    def units(self, job_id: str) -> list[str]:
-        """The unit rows the job's checkpoints wrote, one `sources` row per commit."""
-        rows = self.corpus_rows(
-            "SELECT canonical_uri FROM sources WHERE canonical_uri LIKE ? ORDER BY canonical_uri",
-            (f"{job_id}:%",),
-        )
-        return [r[0].split(":", 1)[1] for r in rows]
-
-    def lock_held_here(self) -> bool:
-        return lock_for(self.registry.corpus_dir(self.uid) / "worker.lock").held
-
-    def digest(self) -> str:
-        """SHA-256 over every row of every table of `corpus.db`."""
-        conn = sqlite3.connect(
-            f"file:{(self.record.path / 'corpus.db').as_posix()}?mode=ro", uri=True
-        )
-        try:
-            names = [
-                r[0]
-                for r in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
-                )
-            ]
-            h = hashlib.sha256()
-            for name in names:
-                rows = sorted(repr(r) for r in conn.execute(f'SELECT * FROM "{name}"'))
-                h.update(f"{name}:{rows}".encode())
-        finally:
-            conn.close()
-        return h.hexdigest()
-
-    def close(self) -> None:
-        for child in self.procs:
-            try:
-                child.resume()
-            except psutil.Error:
-                pass
-        for lease, token in [(lease, t) for lease in self.leases for t in self.tokens]:
-            try:
-                lease.release(token)
-            except Exception:  # noqa: BLE001
-                pass
-        for child in self.procs:
-            stop(child.proc)
-        for store in self.stores:
-            store.close()
+Env = LeaseEnv
 
 
 @pytest.fixture
 def env(data_home: Path) -> Iterator[Env]:
-    e = Env(data_home)
-    try:
-        yield e
-    finally:
-        e.close()
-        set_lease_verifier(None)
+    yield from lease_env(data_home)
 
 
 def _noop(txn: object) -> None:
@@ -238,25 +59,6 @@ def _unit(uid: str, job_id: str, key: str):  # type: ignore[no-untyped-def]
     return apply
 
 
-def _stop_heartbeat(lease: WorkerLease, uid: str) -> None:
-    """Stall the heartbeat thread of a held lease (the test reaches into the lease)."""
-    held = lease._held[uid]
-    held.stop.set()
-    assert held.thread is not None
-    held.thread.join(10)
-    assert not held.thread.is_alive()
-
-
-def _insert_source(store: SqliteCorpusStore, token: LeaseToken, uid: str, name: str) -> None:
-    with store.write(name="test.write", lease=token, content=True) as txn:
-        txn.execute(
-            "INSERT INTO sources (source_id, canonical_uri, uri_kind, status, first_seen_at)"
-            " VALUES (?, ?, 'file', 'active', ?)",
-            (source_id(uid, name), name, utc_now()),
-        )
-        store.bump_epoch(txn, "document")
-
-
 # --- STO-190: the acquire procedure --------------------------------------------------------
 
 
@@ -273,7 +75,7 @@ def test_acquire_procedure__STO_190(env: Env) -> None:
     assert job is not None
     queue.finish(old, job.job_id, "succeeded", result={}, report={})
     set_lease_verifier(None)
-    assert env.row() is None
+    assert env.row_or_none() is None
     assert env.fence() == 5
 
     lease = env.lease()
@@ -302,11 +104,9 @@ def test_acquire_procedure__STO_190(env: Env) -> None:
     assert row is not None  # the row stays (STO-196)
     assert (row["holder_id"], row["holds_os_lock"], row["heartbeat_at"]) == (None, 0, None)
     assert row["generation"] == 6
-    second = lease.try_acquire(env.uid)  # a released row: generation + 1
-    assert second.state == "acquired" and second.token is not None
-    assert second.token.generation == 7
+    second = env.keep(lease, lease.try_acquire(env.uid))  # a released row: generation + 1
+    assert second.generation == 7
     assert env.fence() == 7
-    env.tokens.append(second.token)
 
 
 @pytest.mark.process
@@ -333,6 +133,7 @@ def test_hooks_run_when_acquired_and_a_failing_hook_gives_the_lease_back__STO_19
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_yield_request_reaches_the_holder__STO_190(env: Env) -> None:
     lease = env.lease()
     token = env.acquire(lease)
@@ -341,18 +142,14 @@ def test_yield_request_reaches_the_holder__STO_190(env: Env) -> None:
     assert other.ask("acquire_yield")["state"] == "held_elsewhere"  # step 4 asks it to yield
     row = env.row()
     assert row is not None and row["yield_requested"] == 1
-    deadline = time.monotonic() + 5
-    while not lease.yield_requested(token) and time.monotonic() < deadline:
-        time.sleep(0.1)
+    env.wait_beats(2)  # the beat after the request has read it
     assert lease.yield_requested(token) is True  # seen at the next heartbeat
     lease.release(token)
     row = env.row()
     assert row is not None and row["yield_requested"] == 0
     token = env.acquire(lease)
     lease.request_yield(env.uid)  # the explicit form
-    deadline = time.monotonic() + 5
-    while not lease.yield_requested(token) and time.monotonic() < deadline:
-        time.sleep(0.1)
+    env.wait_beats(2)
     assert lease.yield_requested(token) is True
 
 
@@ -360,6 +157,7 @@ def test_yield_request_reaches_the_holder__STO_190(env: Env) -> None:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_one_holder_per_corpus_takeover_on_exit_or_lapse__MST_032(env: Env) -> None:
     lease = env.lease()
     holder = env.child()
@@ -369,7 +167,7 @@ def test_one_holder_per_corpus_takeover_on_exit_or_lapse__MST_032(env: Env) -> N
     holder.kill()  # the operating system frees the file lock at once
     started = time.monotonic()
     token = env.acquire(lease)  # step 3 (the heartbeat is still fresh)
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < timing.LAPSE_S  # step 3, not a wait for the lapse
     row = env.row()
     assert row is not None
     assert (row["generation"], row["holds_os_lock"], row["holder_id"]) == (
@@ -483,11 +281,11 @@ def test_three_process_race__STO_193(env: Env) -> None:
 
     The race is about `worker.lock` among live holders, so the lapse is set far beyond the
     race's 20 s: no holder can be taken over as stalled (acquire step 5) or after an old
-    `released_at` (STO-342). With the fixture's `lapse_s = 3`, a heartbeat that waited over 3 s
+    `released_at` (STO-342). With the test lapse of 3 s, a heartbeat that waited over 3 s
     for the registry write lock (three racers write it in a tight loop on a 2-core runner)
     let a step-5 takeover in, legitimately (the fence decides every write, STO-197), and the
     superseded holder then read a row naming its successor (CI run 47352929143, Windows)."""
-    env.cfg.write_user("data.worker.lapse_s", 60, actor="test")  # read by the children at start
+    timing.apply_timings(env.cfg, lapse_s=timing.RACE_LAPSE_S)  # read by the children at start
     racers = [env.child() for _ in range(3)]
     for seed, racer in enumerate(racers):
         racer.send(f"race 20 {seed}")
@@ -514,6 +312,7 @@ def test_three_process_race__STO_193(env: Env) -> None:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_status_heartbeat_age_and_no_worker__STO_194(env: Env) -> None:
     store = env.store()
     queue = SqliteJobQueue(store, env.cfg)
@@ -523,7 +322,7 @@ def test_status_heartbeat_age_and_no_worker__STO_194(env: Env) -> None:
     assert [n.code for n in empty.notices] == ["STO_NO_WORKER"]
 
     token = env.acquire(lease)
-    time.sleep(1.4)  # one heartbeat
+    env.wait_beats(1)
     status = lease.status(env.uid)
     assert status.holder_id == lease.holder_id and status.generation == token.generation
     assert status.heartbeat_age_s is not None and status.heartbeat_age_s < 2
@@ -540,14 +339,12 @@ def test_status_heartbeat_age_and_no_worker__STO_194(env: Env) -> None:
     assert victim.ask("claim")["job_id"] == job.job_id
     victim.kill()
     assert queue.get(job.job_id).state == "running"
-    deadline = time.monotonic() + 10
+    # Measured from the dead holder's last beat: once it is older than lapse_s, no worker.
+    env.wait_row_older(timing.LAPSE_S + 0.2)
     status = lease.status(env.uid)
-    while not status.notices and time.monotonic() < deadline:
-        time.sleep(0.3)
-        status = lease.status(env.uid)
     assert [n.code for n in status.notices] == ["STO_NO_WORKER"]
     assert status.holder_id == answer["holder_id"]  # lapsed, but still the one named
-    assert status.heartbeat_age_s is not None and status.heartbeat_age_s > 3
+    assert status.heartbeat_age_s is not None and status.heartbeat_age_s > timing.LAPSE_S
     assert queue.get(job.job_id).state == "running"  # nobody recovered it yet
 
     env.acquire(lease)  # step 6 recovers the jobs of older generations
@@ -562,6 +359,7 @@ def test_status_heartbeat_age_and_no_worker__STO_194(env: Env) -> None:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_stalled_holder_writes_nothing_after_takeover__STO_195(env: Env) -> None:
     """Case (a) of STO-195: the holder stalls between units."""
     store = env.store()
@@ -602,6 +400,7 @@ def test_stalled_holder_writes_nothing_after_takeover__STO_195(env: Env) -> None
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_generation_never_repeats__STO_196(env: Env) -> None:
     store = env.store()
     queue = SqliteJobQueue(store, env.cfg)
@@ -648,6 +447,7 @@ def test_generation_never_repeats__STO_196(env: Env) -> None:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_lease_and_storage_logging__STO_289(env: Env, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger=LOGGER)
     lease = env.lease()
@@ -685,10 +485,8 @@ def test_lease_and_storage_logging__STO_289(env: Env, caplog: pytest.LogCaptureF
         " WHERE corpus_uid = ?",
         (env.uid,),
     )
-    deadline = time.monotonic() + 6
-    while not lease.lost(result.token) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert lease.lost(result.token) is True
+    token = result.token
+    wait_for(lambda: lease.lost(token), timeout=2 * timing.LAPSE_S, what="the loss")
     assert len(records(logging.WARNING, "lost")) == 1
     for record in caplog.records:
         if record.name == LOGGER:
@@ -708,7 +506,7 @@ def test_verifier_looks_at_the_registry_when_its_last_look_is_old__STO_053(env: 
         " WHERE corpus_uid = ?",
         (env.uid,),
     )
-    time.sleep(0.7)
+    time.sleep(lease_module.RECHECK_AFTER_S + 0.2)  # its last look is old now
     with pytest.raises(LeaseLost):
         _insert_source(store, token, env.uid, "late")
     assert lease.lost(token) is True
@@ -737,11 +535,12 @@ def test_holder_stalled_inside_a_unit_commits_before_the_successor__STO_195(env:
 
     b = env.child()
     b.send("acquire_wait 60")
-    deadline = time.monotonic() + 30
-    while (env.row() or {}).get("generation") != 2:  # B's step 5 committed in the registry
-        assert time.monotonic() < deadline, "B did not take the registry lease"
-        time.sleep(0.1)
-    time.sleep(0.5)
+    wait_for(
+        lambda: (env.row_or_none() or {}).get("generation") == 2,
+        timeout=WAIT_S,
+        what="B's step 5 in the registry",
+    )
+    env.wait_beats(2)  # B's heartbeat runs while its step 6 waits (two ticks)
     assert env.fence() == 1  # B's step 6 waits for A's write lock
     assert queue.get(job.job_id).state == "running"
 
@@ -770,6 +569,7 @@ def test_holder_stalled_inside_a_unit_commits_before_the_successor__STO_195(env:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_stale_holder_that_meets_the_fence_frees_the_lock__STO_195__STO_197(env: Env) -> None:
     """A holder past its own lease check, held before `BEGIN IMMEDIATE`, resumes after a
     successor's fence raise: the fence check inside its transaction refuses the unit, and it
@@ -801,10 +601,8 @@ def test_stale_holder_that_meets_the_fence_frees_the_lock__STO_195__STO_197(env:
     assert a.ask("locked?")["locked"] is False  # A gave worker.lock back
     answer = a.ask("lost?")
     assert answer["lost"] is True and answer["threads"] == 0
-    again = b.try_acquire(env.uid)  # step 3: the lock is free now
-    assert again.state == "acquired" and again.token is not None
-    env.tokens.append(again.token)
-    assert again.token.generation == 3
+    again = env.keep(b, b.try_acquire(env.uid))  # step 3: the lock is free now
+    assert again.generation == 3
 
 
 # --- STO-196: a lost registry row --------------------------------------------------------------
@@ -831,6 +629,7 @@ def test_lost_registry_row_never_reissues_a_generation__STO_196(env: Env) -> Non
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_unreadable_corpus_values_write_nothing__STO_190(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -843,13 +642,13 @@ def test_unreadable_corpus_values_write_nothing__STO_190(
     with pytest.raises(RagError) as err:  # step 3
         lease.try_acquire(env.uid)
     assert err.value.code == "STO_DB_CORRUPT"
-    assert env.row() is None  # nothing written to the registry
+    assert env.row_or_none() is None  # nothing written to the registry
     assert env.lock_held_here() is False  # and the lock was given back
 
     other = env.child()
     assert other.ask("acquire")["generation"] == 1
     other.suspend()
-    time.sleep(3.5)  # past the lapse time: step 5 applies
+    env.wait_row_older(timing.LAPSE_S + 0.2)  # past the lapse time: step 5 applies
     before = env.row()
     with pytest.raises(RagError):
         lease.try_acquire(env.uid)
@@ -858,6 +657,7 @@ def test_unreadable_corpus_values_write_nothing__STO_190(
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_step_6_busy_is_retried_at_each_heartbeat__STO_190(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -874,7 +674,7 @@ def test_step_6_busy_is_retried_at_each_heartbeat__STO_190(
     monkeypatch.setattr(SqliteJobQueue, "requeue_orphaned", busy_twice)
     token = env.acquire(lease)
     assert len(calls) == 3
-    assert calls[2] - calls[0] >= 1.5  # one heartbeat interval (1 s) between tries
+    assert calls[2] - calls[0] >= 1.5 * timing.HEARTBEAT_S  # a heartbeat between tries
     assert env.fence() == token.generation
 
 
@@ -904,23 +704,32 @@ def test_step_6_below_the_fence_gives_the_lease_up__STO_195(
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_lapsed_holder_renews_before_a_content_write__STO_198(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
     store = env.store()
     lease = env.lease()
     token = env.acquire(lease)
-    _stop_heartbeat(lease, env.uid)
-    row = env.row()
-    assert row is not None
-    first_beat = row["heartbeat_at"]
-    time.sleep(2.3)  # past lapse_s - heartbeat_s (2 s), within lapse_s (3 s)
-    _insert_source(store, token, env.uid, "renewed")
-    row = env.row()
-    assert row is not None and row["heartbeat_at"] > first_beat  # it renewed, then wrote
-    assert env.corpus_rows("SELECT canonical_uri FROM sources") == [("renewed",)]
+    stop_heartbeat(lease, env.uid)
 
-    time.sleep(3.5)  # past the lapse time: another process takes over (step 5)
+    # A stale row is not confirmation (audit item :949 merged here): the holder's own beat is
+    # fresh, but the row it reads again says its heartbeat is old, so it renews before writing.
+    old = to_utc_text(datetime.now(UTC) - timedelta(seconds=10))
+    env.sql("UPDATE worker_leases SET heartbeat_at = ? WHERE corpus_uid = ?", (old, env.uid))
+    time.sleep(lease_module.RECHECK_AFTER_S + 0.2)  # the lease check reads the row again
+    _insert_source(store, token, env.uid, "stale")
+    first_beat = env.row()["heartbeat_at"]
+    assert first_beat > old  # renewed, not taken as confirmation
+
+    # Its own beat past the margin (lapse_s - heartbeat_s), within lapse_s: renewed, then written.
+    env.wait_row_older(timing.MARGIN_S + 0.2)
+    _insert_source(store, token, env.uid, "renewed")
+    assert env.row()["heartbeat_at"] > first_beat
+    found = env.corpus_rows("SELECT canonical_uri FROM sources ORDER BY canonical_uri")
+    assert found == [("renewed",), ("stale",)]
+
+    env.wait_row_older(timing.LAPSE_S + 0.2)  # past the lapse: another process takes over
     successor = env.child()
     answer = successor.ask("acquire")
     assert (answer["state"], answer["generation"]) == ("acquired", 2)
@@ -943,7 +752,7 @@ def test_wall_clock_jump_renews_before_writing__STO_198(
     queue = SqliteJobQueue(store, env.cfg)
     lease = env.lease()
     token = env.acquire(lease)
-    _stop_heartbeat(lease, env.uid)
+    stop_heartbeat(lease, env.uid)
     beats: list[datetime] = []
     real_beat = lease._beat
 
@@ -967,20 +776,6 @@ def test_wall_clock_jump_renews_before_writing__STO_198(
 
 
 @pytest.mark.process
-def test_a_stale_row_is_not_confirmation__STO_198(env: Env) -> None:
-    store = env.store()
-    lease = env.lease()
-    token = env.acquire(lease)
-    _stop_heartbeat(lease, env.uid)
-    old = to_utc_text(datetime.now(UTC) - timedelta(seconds=10))
-    env.sql("UPDATE worker_leases SET heartbeat_at = ? WHERE corpus_uid = ?", (old, env.uid))
-    time.sleep(0.7)  # the lease check reads the row again
-    _insert_source(store, token, env.uid, "x")
-    row = env.row()
-    assert row is not None and row["heartbeat_at"] > old  # renewed, not taken as confirmation
-
-
-@pytest.mark.process
 @pytest.mark.parametrize(
     "failure",
     [
@@ -1001,7 +796,7 @@ def test_a_renewal_that_fails_is_a_lost_lease__STO_198__STO_195(
     lease = env.lease()
     token = env.acquire(lease)
     queue.enqueue("t", {}, "free")
-    _stop_heartbeat(lease, env.uid)
+    stop_heartbeat(lease, env.uid)
 
     def failing(held: object) -> bool:
         raise failure()  # type: ignore[operator]

@@ -2,11 +2,11 @@
 STO-111, STO-113, STO-115, STO-116, STO-143, STO-195, STO-255, STO-257, STO-279, STO-283,
 STO-288, STO-343).
 
-The checks run through a real `WorkerLease.try_acquire` with `register_lease_hooks` applied
-(`data.worker.heartbeat_s = 1`, `lapse_s = 3`), or through the worker loop, whose runner
-registers them where it builds its lease. Jobs run through the worker loop in this process.
-Every child tree is stopped and every lease released in `finally`; waits are `wait_for` on a
-row, a file or a child's line.
+The checks run through a real `WorkerLease.try_acquire` with `register_lease_hooks` applied,
+or through the worker loop, whose runner registers them where it builds its lease, with the
+timings of `tests/support/timing.py`. Jobs run through the worker loop in this process. Every
+child tree is stopped and every lease released in `finally`; waits are `wait_for` on a row, a
+file or a child's line, and a negative check counts the worker loop's passes (I1 plan choice 5).
 """
 
 from __future__ import annotations
@@ -52,7 +52,6 @@ from tests.storage.test_rebuild import (
     BASE,
     FP,
     WAIT_S,
-    WORKER,
     KEnv,
     block_text,
     job_of,
@@ -65,7 +64,8 @@ from tests.storage.test_rebuild import (
     use_scripts,
     worker_run,
 )
-from tests.support import records
+from tests.support import records, timing
+from tests.support.lease_kit import WorkerSteps
 from tests.support.originals_fixtures import add_version
 from tests.support.procs import read_line, send_line, stop, suspend_tree, wait_for
 from tests.support.procs import run_py as start_child
@@ -88,7 +88,7 @@ class LEnv(KEnv):
     """A corpus and a `WorkerLease` of this process with Task 21's hooks registered."""
 
     def __init__(self, data_home: Path, corpus_id: str = "alpha", **overrides: object) -> None:
-        merged = {**WORKER, **overrides}
+        merged = {**timing.worker_overrides(), **overrides}
         super().__init__(data_home, corpus_id, **merged)
         self.leases: list[WorkerLease] = []
         self.tokens: list[tuple[WorkerLease, LeaseToken]] = []
@@ -187,7 +187,7 @@ def test_keyword_options_change_enqueues_one_rebuild__STO_097(
     env.seed(1, 3)
     assert "chunk_trgm" not in table_names(env.store)
     env.release_all()
-    worker_run(env)
+    worker_run(env, idle_exit_s=timing.IDLE_EXIT_S)
     assert job_of(env, job[0]).state == "succeeded"
     assert "chunk_trgm" in table_names(env.store)
     with env.store.read() as txn:
@@ -220,7 +220,7 @@ def test_migration_rebuild_enqueued_never_run_in_open__STO_255(
     assert token is not None
     assert len(env.jobs("rebuild_keyword_index")) == 1
     env.release_all()
-    worker_run(env)
+    worker_run(env, idle_exit_s=timing.IDLE_EXIT_S)
     assert env.meta("keyword_rebuild_pending") is None
     with env.store.read() as txn:
         assert SqliteKeywordIndex().available(txn) is True
@@ -253,6 +253,7 @@ def _v1_corpus_with_chunks(env: LEnv, tmp_path: Path, count: int) -> None:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_m1_migration_rebuild_indexes_every_chunk__STO_257(
     make_lenv: Callable[..., LEnv], tmp_path: Path
 ) -> None:
@@ -268,7 +269,7 @@ def test_m1_migration_rebuild_indexes_every_chunk__STO_257(
         assert len(jobs) == 1
         lease.release(token)
         env.tokens.clear()
-        worker_run(env)
+        worker_run(env, idle_exit_s=timing.IDLE_EXIT_S)
         assert store_jobs(store, "rebuild_keyword_index")[0][1] == "succeeded"
         with store.read() as txn:
             indexed = {
@@ -295,7 +296,7 @@ def test_m1_migration_rebuild_indexes_every_chunk__STO_257(
     token = fresh.acquire(fresh.lease())
     assert token is not None and len(fresh.jobs("rebuild_keyword_index")) == 1
     fresh.release_all()
-    worker_run(fresh)
+    worker_run(fresh, idle_exit_s=timing.IDLE_EXIT_S)
     assert json.loads(fresh.meta("keyword_options") or "{}") == {
         "split_identifiers": True,
         "trigram": False,
@@ -420,7 +421,7 @@ def test_odd_seq_file_rebuilt_when_lock_held__STO_111__STO_113(
     assert any(n.code == "STO_VECTOR_FILE_INVALID" for n in notices)
     assert len(got) == 5  # the SQLite rows serve
     env.release_all()
-    worker_run(env)
+    worker_run(env, idle_exit_s=timing.IDLE_EXIT_S)
     assert [s for _, s in env.jobs("rebuild_vector_file")] == ["succeeded"]
     name = str(env.one("SELECT file_name FROM embedding_spaces"))
     assert name != first_name
@@ -434,6 +435,7 @@ def test_odd_seq_file_rebuilt_when_lock_held__STO_111__STO_113(
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_checks_wait_for_the_os_lock__STO_115__STO_116(
     make_lenv: Callable[..., LEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -494,6 +496,7 @@ def test_checks_wait_for_the_os_lock__STO_115__STO_116(
             return real_rebuild(ctx)
 
         kinds["rebuild_vector_file"] = spy_rebuild
+        steps = WorkerSteps(monkeypatch)
         worker = threading.Thread(
             target=worker_run,
             args=(env, kinds),
@@ -524,7 +527,7 @@ def test_checks_wait_for_the_os_lock__STO_115__STO_116(
         holder, generation, _ = seen["row"]
         b_token = LeaseToken(env.uid, holder, generation)
         add_rows(env, index, range(21, 26), lease=b_token, dim=32)
-        time.sleep(3.0)  # several worker ticks
+        steps.wait(2)  # two worker passes with the rebuild job due and no worker.lock
         assert hashlib.sha256(current.read_bytes()).hexdigest() == digest
         assert leftover.exists() and tmp_left.exists()
         assert job_of(env, job_id).state == "queued" and order == []
@@ -751,7 +754,27 @@ def test_lease_lost_in_a_hook_gives_the_lease_up__STO_195(
     monkeypatch.setattr(rebuild_module, "keyword_checks", lost_once)
     job_id = enqueue_collect_orphans(env.store, env.queue)
     assert job_id is not None
-    worker_run(env, idle_exit_s=3)  # raises nothing
+    stop_event = threading.Event()
+    errors: list[BaseException] = []
+
+    def serve() -> None:
+        try:
+            worker_run(env, idle_exit_s=None, stop=stop_event)
+        except BaseException as exc:  # noqa: BLE001 - the test reads it
+            errors.append(exc)
+
+    runner = threading.Thread(target=serve, name="worker-runner")
+    runner.start()
+    try:
+        wait_for(
+            lambda: job_of(env, job_id).state == "succeeded" or not runner.is_alive(),
+            timeout=WAIT_S,
+            what="the job run at a later acquire",
+        )
+    finally:
+        stop_event.set()
+        runner.join(WAIT_S)
+    assert errors == []  # the loop raised nothing and went on
     assert calls[0] >= 2
     assert job_of(env, job_id).state == "succeeded"
 
@@ -770,7 +793,7 @@ def test_worker_registers_the_hooks__STO_190(
     env.set("data.keyword.trigram", True)
     orphans = enqueue_collect_orphans(env.store, env.queue)
     assert orphans is not None
-    worker_run(env, idle_exit_s=2)
+    worker_run(env, idle_exit_s=timing.IDLE_EXIT_S)
     assert job_of(env, orphans).state == "succeeded"
     assert [s for _, s in env.jobs("rebuild_keyword_index")] == ["succeeded"]
     assert "chunk_trgm" in table_names(env.store)
@@ -781,7 +804,7 @@ def test_worker_registers_the_hooks__STO_190(
     monkeypatch.setattr(rebuild_module, "keyword_checks", corrupt)
     again = enqueue_collect_orphans(env.store, env.queue)
     caplog.set_level(logging.ERROR, logger="retrellysrag.storage.worker")
-    worker_run(env, idle_exit_s=2)
+    worker_run(env, idle_exit_s=timing.IDLE_EXIT_S)
     assert "corpus database corrupt" in caplog.text
     assert job_of(env, str(again)).state == "queued"
 

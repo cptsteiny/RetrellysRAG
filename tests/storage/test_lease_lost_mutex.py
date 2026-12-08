@@ -6,7 +6,9 @@ the lease's mutex (an acquire of another corpus, whose step 6 may wait on a busy
 heartbeat of a corpus whose lease was taken cannot give it up at once. It must do so as soon as
 the mutex is free, not leave `worker.lock` held until the next call into the lease.
 
-`heartbeat_s = 1`, `lapse_s = 3`. Every helper thread is ended in a `finally`.
+The timings are those of `tests/support/timing.py`. A negative check counts the heartbeat
+thread's tries for the mutex (`CountingMutex`), not seconds (I1 plan choice 5). Every helper
+thread is ended in a `finally`.
 """
 
 from __future__ import annotations
@@ -19,12 +21,41 @@ from pathlib import Path
 
 import pytest
 
+from retrellysrag.storage import lease as lease_module
 from retrellysrag.storage.corpus import set_lease_verifier
 from retrellysrag.storage.jobs import LeaseToken
 from retrellysrag.storage.lease import WorkerLease
 from retrellysrag.storage.oslock import lock_for
+from tests.support import timing
 from tests.support.procs import wait_for
-from tests.support.store_fixtures import make_registry
+
+# One heartbeat's worth of the give-up loop's tries, and one more: the heartbeat thread is
+# still trying after the beat at which it would next have run (R10-N6).
+TRIES_PAST_A_BEAT = int(timing.HEARTBEAT_S / lease_module.GIVE_UP_SLICE_S) + 1
+
+
+class CountingMutex:
+    """The lease's mutex, counting the heartbeat thread's timed tries: the slices of its loop
+    that waits to give a lost lease up (`_give_up_when_free`), the tick a negative check
+    waits on."""
+
+    def __init__(self, real: threading.RLock) -> None:
+        self.real = real
+        self.tries = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if timeout != -1 and threading.current_thread().name.startswith("lease-heartbeat"):
+            self.tries += 1
+        return self.real.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self.real.release()
+
+    def __enter__(self) -> bool:
+        return self.real.__enter__()
+
+    def __exit__(self, *exc: object) -> None:
+        self.real.__exit__(*exc)  # type: ignore[arg-type]
 
 
 class MutexHolder:
@@ -51,17 +82,28 @@ class MutexHolder:
 class LEnv:
     def __init__(self, data_home: Path) -> None:
         self.data_home = data_home
-        self.registry, self.cfg = make_registry(
-            data_home,
-            data__worker__heartbeat_s=1,
-            data__worker__lapse_s=3,
-            data__worker__election_poll_s=2,
-        )
+        self.registry, self.cfg = timing.timed_registry(data_home)
         self.uid = self.registry.create_corpus("alpha").corpus_uid
         self.lease = WorkerLease(self.registry, self.cfg, holder_kind="server")
         result = self.lease.try_acquire(self.uid)
         assert result.state == "acquired" and result.token is not None
         self.token: LeaseToken = result.token
+        self.mutex = CountingMutex(self.lease._mutex)
+        self.lease._mutex = self.mutex  # type: ignore[assignment]
+
+    def heartbeat_alive(self) -> bool:
+        held = self.lease._held.get(self.uid)
+        return held is not None and held.thread is not None and held.thread.is_alive()
+
+    def wait_tries(self, tries: int) -> None:
+        """Wait until the heartbeat thread has made `tries` more tries for the mutex, or ended."""
+        target = self.mutex.tries + tries
+        wait_for(
+            lambda: self.mutex.tries >= target or not self.heartbeat_alive(),
+            timeout=30,
+            what=f"{tries} tries of the heartbeat for the lease's mutex",
+        )
+        assert self.mutex.tries >= target, "the heartbeat stopped trying to give the lease up"
 
     def lock_held(self) -> bool:
         return lock_for(self.registry.corpus_dir(self.uid) / "worker.lock").held
@@ -94,6 +136,7 @@ def lenv(data_home: Path) -> Iterator[LEnv]:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_lost_lease_freed_once_the_mutex_is_free__STO_195__STO_111(lenv: LEnv) -> None:
     """R10-N6: the heartbeat finds the lease taken while another thread holds the mutex; once
@@ -104,7 +147,7 @@ def test_lost_lease_freed_once_the_mutex_is_free__STO_195__STO_111(lenv: LEnv) -
     try:
         lenv.take_over()
         wait_for(lambda: lenv.lease.lost(lenv.token), timeout=30, what="the loss to be seen")
-        time.sleep(2.5)  # more than two heartbeats: the heartbeat's own tries are over
+        lenv.wait_tries(TRIES_PAST_A_BEAT)  # it keeps trying past its next beat
         assert lenv.lock_held()  # the mutex is still busy: nothing could give it up yet
     finally:
         holder.let_go()
@@ -124,7 +167,7 @@ def test_release_while_the_heartbeat_waits_for_the_mutex__STO_195(lenv: LEnv) ->
     def holder() -> None:
         with lease._mutex:  # noqa: SLF001
             wait_for(lambda: lease.lost(token), timeout=30, what="the loss to be seen")
-            time.sleep(2.5)  # the heartbeat now retries the give-up
+            lenv.wait_tries(3)  # the heartbeat now retries the give-up
             lost_seen.set()
             started = time.monotonic()
             lease.release(token)
