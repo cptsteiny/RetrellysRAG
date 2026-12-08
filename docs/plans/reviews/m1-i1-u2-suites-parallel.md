@@ -339,3 +339,5 @@ U2-F1 to U2-F11 are fixed. U2-F6 is confirmed by the C2 CI log. The coordinator 
 | `Thread._target` is private | Accepted | A rename fails loudly for every unmarked storage test |
 
 U2 is closed. The fix round needed no third round.
+
+C2 CI run 47850304198 (green on all six jobs) confirms U2-F6: the Linux and Windows runners report 4 logical and 2 physical cores, and macOS reports 3 and 3. `-n auto` therefore starts 4 and 3 workers. The CI serial pass selects 12 tests where a local run selects 11, because CI's `-m "not manual"` replaces the default `-m` of `addopts` and so also runs the `completion`-marked `test_trace_check_m0_empty__RDM_100`; that is intended.
