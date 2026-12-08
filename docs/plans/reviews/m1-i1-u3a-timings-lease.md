@@ -156,3 +156,60 @@ The coordinator checked each finding's evidence: the reviewer's mutants and plan
 | U3a-F7 | Fix in part (FB-U3a) | The forms that are cheap to add are scanned, each with a planted file; the rest are listed in the scan's docstring as known gaps (`.claude/rules/testing.md`, guard scans) |
 | U3a-F8 | Accepted | The STO-289 logging test still covers the scenario of the folded :807 test |
 | U3a-F9 | Fix now (FB-U3a) | The kit's registry reads after a kill retry on `disk I/O error`, as the testing rules say for Windows |
+
+## Re-review of FB-U3a
+
+Commit f6c7177 (parent 74c65ef), fix report `docs/plans/reports/m1-i1-fb-u3a.md`. Mutants ran in
+a scratch worktree at f6c7177 with its own `uv sync`, one substitution at a time, each restored
+from `git show HEAD:<path>`; the worktree was removed afterwards. No project file was edited.
+
+Result: every finding the audit sent to FB-U3a is fixed. One new finding, minor (U3aB-F1).
+
+| ID | Fixed | Evidence |
+|---|---|---|
+| U3a-F1 | Yes | Mutant in `_take_lock_late`: count failed `try_acquire` per hold, `_mark_lost` at the sixth: `1 failed`, `assert (None, 0) == ('wk_…', 0)` at the row check. Margin: the same mutant at the seventh try also failed (2 of 2 runs); at the eighth it passed (`1 passed in 18.74s`), so the window holds seven tries, one beat beyond the sixth. |
+| U3a-F2 | Yes | Mutant in `_free_lock`: hooks entered on a helper thread, `join(1.0)`, then the lock freed: both tests `FAILED`, `AssertionError: another process took worker.lock`. `never_takes` counts misses from its call (after the hook's entry), each miss followed by a 0.05 s sleep, so 40 misses span at least 2 s on any runner; a slower runner only lengthens the window. |
+| U3a-F3 | Yes | Mutant `held.stop.wait(2 * self.heartbeat_s)` in `_become_holder`: `1 failed`, `assert (60267.77 - 60263.77) < ((2 * 1.5) * 1)`. Task 8's deviation 5 corrected in place (a record correcting an error). |
+| U3a-F4 | Yes | `_test_files` judges dot directories by `p.relative_to(TESTS).parts`; the planted dot-directory checkout test passes; the whole-tree scan still sees 148 files. |
+| U3a-F5 | Yes | Whole-tree scan at HEAD: offenders minus `PENDING` and `PENDING` minus offenders both empty; no `source` offence anywhere (`test_test_suites.py` converted). 351 multi-line strings in `tests/` parse as Python and are scanned as nested source; none gives a false offence. Scan time 0.37 s. |
+| U3a-F6 | Yes | `slow` on `test_readers_need_no_lease…__MST_031`, both release-hook tests. Call times at `-n 4`, two runs: MST-031 1.70 and 1.71 s, `test_before_lock_release…` 3.38 and 3.49 s, `test_release_holds…` 2.64 and 2.66 s, `test_hook_errors__STO_288` 0.36 and 0.37 s (unmarked; Task 16's CI timings remain the check, report open item 2). |
+| U3a-F7 | Yes | Planted `keyword_value`, `keyword_value_only`, `flag_idle`, `toml_data_table`, `toml_inline`, `source_in_string` reported; non-offences stay clean; the docstring lists the forms not seen. |
+| U3a-F9 | Yes | `_connect` retries only an `OperationalError` whose message starts with `disk I/O error`, every 0.1 s until `DISK_IO_RETRY_S` (5 s `[CAL]`), then raises; at most one more 30 s busy wait past the budget, so it is bounded. Mutant "retry any error" (budget only): both cases of the kit test fail. The first statement (`PRAGMA schema_version`) starts a read, so it reaches the file where a Windows `disk I/O error` after a kill shows; whether that is enough on Windows stays open for the Windows CI run (report open item 1). |
+
+### The report's deviations
+
+| Deviation | Judgement |
+|---|---|
+| 1 (F5: scan form and conversion) | Agree. The scan form is the one that can be shown red; the conversion keeps `PENDING` exact. |
+| 2 (F1: beats counted as lock tries) | Sound on all three systems. `_beat_until_stopped` calls `_take_lock_late` after every live beat; that skips the try only when the lease's `_mutex` is busy, `lock.held` is true in this process, or the hold is stopped or lost. During the watch none of the polled calls (`run_due_os_lock_hooks`, `os_lock_held`, `os_lock_checks_due`, `file_writes_allowed`, `lost`) takes `_mutex` (they use `_holds_lock` or read a set), no other hold of C's lease exists, and C does not hold the lock. The count is platform-independent: a Windows `LockFileEx` refusal returns false and an `OSError` from the try still counts as one try. A slow runner gives fewer beats per second, not beats without tries; a poll that misses a beat makes the watch longer, never shorter. |
+| 3 (kit test named for STO-342) | Acceptable. The test protects the kit read used in the STO-342 scenario; STO-342 has other passing tests, and spec 16 has no requirement for the test kit itself. The coordinator may rename it. |
+| 4 (F4 relative to `tests/`) | Agree: the walk covers only `tests/`, so it gives the same result as the repository root for every file read. |
+| 5 (F2 window 40 tries) | Agree. Two heartbeats from the hook's entry exceed one heartbeat plus `RECHECK_AFTER_S`; the 1 s timed join fails. |
+
+F3's upper bound is measured from the right event: the timestamps are the entries of
+`requeue_orphaned`, the retried step itself, not process start or the acquire's return. Each gap
+is `held.stop.wait(heartbeat_s)` plus 2 to 4 ms of work (mutant run: gaps 2.003 s and 2.004 s at
+twice the interval). Expected total 2.0 s against a bound of 3.0 s: a false failure needs 1 s of
+combined wake-up delay over two `Event.wait` returns, far beyond what a loaded 3-core runner
+shows for a thread wake-up; the twice-interval mutant gives 4.0 s.
+
+### U3aB-F1 (minor): a nested-source offence in a string with `\n` escapes names the wrong line
+
+| Field | Content |
+|---|---|
+| ID | U3aB-F1 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | RDM-224 (1); FB-U3a, `test_python_source_in_a_string_is_reported_at_its_line__RDM_224` |
+| Where | `tests/tools/test_timing_scan.py:229-231` (the nested scan offsets inner lines by the string's starting line) |
+| Scenario | A one-line literal `SRC = "import x\nmake_registry(h, data__worker__lapse_s=3)\n"` on line 2: the offence is reported at line 3, a line that does not hold it. The offset is right only for a triple-quoted string whose line breaks are real. |
+| Evidence | Probe with `_offences_in` on that text: `[(3, 'source', 'keyword: data__worker__lapse_s=3')]`. The file is still named, so `PENDING` and the tree test are unaffected; only the printed line misleads the task that converts the file. |
+| Suggested fix | Offset only when the literal spans as many source lines as the string has breaks (`node.end_lineno - node.lineno`), else report the string's own line; or note it in the docstring. |
+
+### Runs
+
+| Command | Result |
+|---|---|
+| `timeout 600 uv run pytest -n 4 --junitxml=<f> -q <five lease files>`, 2 times | exit 0 each, `65 passed in 61.66s`, `65 passed in 59.55s` |
+| `uv run python tools/test_budget.py <f>` on both | exit 0, `0 unmarked tests over the 2.0 s budget` |
+| `timeout 300 uv run pytest -q tests/tools/test_timing_scan.py tests/tools/test_test_suites.py` | exit 0, `15 passed in 3.46s` |
