@@ -213,3 +213,11 @@ shows for a thread wake-up; the twice-interval mutant gives 4.0 s.
 | `timeout 600 uv run pytest -n 4 --junitxml=<f> -q <five lease files>`, 2 times | exit 0 each, `65 passed in 61.66s`, `65 passed in 59.55s` |
 | `uv run python tools/test_budget.py <f>` on both | exit 0, `0 unmarked tests over the 2.0 s budget` |
 | `timeout 300 uv run pytest -q tests/tools/test_timing_scan.py tests/tools/test_test_suites.py` | exit 0, `15 passed in 3.46s` |
+
+## Audit of the re-review
+
+| ID | Decision | Reason |
+|---|---|---|
+| U3aB-F1 | Accepted | The line number can be off for a one-line string with `\n` escapes, but the file named is right, so `PENDING` and every gate are unaffected |
+
+The kit test keeps its STO-342 name: STO-342's scenario is the read it protects. U3a is closed after one fix round. The kit's disk I/O retry stays open in the kickoff until a Windows CI run.
