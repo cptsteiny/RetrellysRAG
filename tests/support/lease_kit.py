@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
 WAIT_S = 30.0  # [CAL] the bound of a condition wait: hosted runners have 2 to 4 cores
 PROBE_POLL_S = 0.05  # [CAL] the probe's interval between tries of `worker.lock`
 PROBE_LIFE_S = 120.0  # a probe that never gets the lock ends itself after this long
+DISK_IO_RETRY_S = 5.0  # [CAL] how long a registry read retries `disk I/O error` (`_connect`)
 
 
 # --- children --------------------------------------------------------------------------------
@@ -433,15 +435,29 @@ class LeaseEnv:
             store.close()
 
 
-def _connect(path: Path, *, read_only: bool = False):  # type: ignore[no-untyped-def]
-    import sqlite3
-
-    if read_only:
-        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=30)
-    else:
-        conn = sqlite3.connect(path, timeout=30)
-    conn.row_factory = sqlite3.Row
-    return conn
+def _connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+    """Open `path` and run a first statement on it. On Windows the first open after a killed
+    process can fail with `disk I/O error` (testing rules, "Three systems"; the product's own
+    retry is STO-341), and the kit reads the registry right after it kills a child
+    (`late_take`): that error alone is retried every 0.1 s for `DISK_IO_RETRY_S`; any other
+    error, and that one past the budget, goes to the test (U3a-F9)."""
+    deadline = time.monotonic() + DISK_IO_RETRY_S
+    while True:
+        conn: sqlite3.Connection | None = None
+        try:
+            if read_only:
+                conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=30)
+            else:
+                conn = sqlite3.connect(path, timeout=30)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA schema_version").fetchone()
+            return conn
+        except sqlite3.OperationalError as exc:
+            if conn is not None:
+                conn.close()
+            if not str(exc).startswith("disk I/O error") or time.monotonic() > deadline:
+                raise
+        time.sleep(0.1)
 
 
 def lease_env[E: LeaseEnv](

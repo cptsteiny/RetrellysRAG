@@ -11,15 +11,24 @@ to one of those at module level, also inside `int()` or `float()`. The forms it 
 | Form | Example |
 |---|---|
 | keyword | `make_registry(d, data__worker__lapse_s=3)`, `run_worker(..., idle_exit_s=1)` |
+| keyword | `write_user(key="data.worker.lapse_s", value=3)`, the key also positional |
 | default | `def run(idle_exit_s=1.0)` |
 | dict | `{"data__worker__lapse_s": 3}`, `{"data.worker.lapse_s": 3}`, `{"idle_exit_s": 1}` |
 | pair | `write_user("data.worker.lapse_s", 3)`, `("data.worker.lapse_s", 3)`, `"--idle-exit", "2"`|
+| flag | `"--idle-exit=2"` |
 | subscript | `values["data.worker.lapse_s"] = 3` |
-| toml | a string line `heartbeat_s = 1` (a `[data.worker]` table) or `data.worker.lapse_s = 3` |
+| toml | a string line `heartbeat_s = 1` (in `[data.worker]`), `data.worker.lapse_s = 3` |
+| toml | `worker.lapse_s = 3` (in `[data]`), the inline table `worker = { lapse_s = 3 }` |
+| source | Python source in a string (a nested pytest run's file): each form above, at its line |
 
-It is a heuristic (testing rules, "Guard scans are heuristics"): a value built at run time, a
-dynamic import or a `getattr` passes it. `PENDING` names the files not yet converted (Tasks 9
-to 13; the coordinator empties it after wave 6). A task checks its own files with
+It is a heuristic (testing rules, "Guard scans are heuristics") and sees only these forms.
+Known forms it does not see: a local variable, a class attribute or a tuple-unpacked module
+constant holding the number; arithmetic (`2 + 1`); a wrapper whose own parameter has another
+name (`def worker_run(env, idle=1.0)`); TOML text built by an f-string or `%` format, or with a
+quoted key (`"lapse_s" = 3`); any value built at run time; a dynamic import or a `getattr`.
+
+`PENDING` names the files not yet converted (Tasks 9 to 13; the coordinator empties it after
+wave 6). A task checks its own files with
 
     uv run python tests/tools/test_timing_scan.py <file> [<file> ...]
 
@@ -31,9 +40,12 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import textwrap
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "tests"
@@ -49,10 +61,15 @@ IDLE_FLAG = "--idle-exit"
 KEYWORD_NAMES = DUNDER | {IDLE}
 DICT_KEYS = DOTTED | DUNDER | {IDLE}
 PAIR_KEYS = DOTTED | {IDLE_FLAG}
+_TOML_KEY = r"(?:heartbeat_s|lapse_s|election_poll_s)[ \t]*=[ \t]*[-+]?\d"
 TOML_LINE = re.compile(
-    r"^[ \t]*(?:data\.worker\.)?(?:heartbeat_s|lapse_s|election_poll_s)[ \t]*=[ \t]*[-+]?\d",
+    # `lapse_s = 3` (in `[data.worker]`), `worker.lapse_s = 3` (in `[data]`),
+    # `data.worker.lapse_s = 3`, and the inline table `worker = { lapse_s = 3 }`
+    rf"^[ \t]*(?:(?:data\.)?worker\.)?{_TOML_KEY}"
+    rf"|^[ \t]*(?:data\.)?worker[ \t]*=[ \t]*\{{[^}}\n]*\b{_TOML_KEY}",
     re.MULTILINE,
 )
+IDLE_FLAG_VALUE = re.compile(r"--idle-exit=[-+]?\d+(\.\d+)?")
 DIGITS = re.compile(r"[-+]?\d+(\.\d+)?")
 
 # Files not yet converted to `tests/support/timing.py`; each task of wave 6 converts its own
@@ -138,11 +155,31 @@ def _string(node: ast.AST | None, strings: dict[str, str]) -> str | None:
     return None
 
 
-def _offences_in(tree: ast.Module, path: str) -> Iterator[Offence]:
+def _source_in(text: str) -> ast.Module | None:
+    """A string that holds a line break and parses as Python: source a test writes out."""
+    if "\n" not in text:
+        return None
+    try:
+        return ast.parse(textwrap.dedent(text))
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _write_call_offence(node: ast.Call, numbers: set[str], strings: dict[str, str]) -> bool:
+    """`write_user(key=<timing key>, value=<number>)`, or with one of the two positional."""
+    named = {k.arg: k.value for k in node.keywords if k.arg in ("key", "value")}
+    if "value" not in named:
+        return False
+    key = named.get("key", node.args[0] if node.args else None)
+    return _string(key, strings) in DOTTED and _is_number(named["value"], numbers)
+
+
+def _offences_in(tree: ast.Module, path: str, first_line: int = 1) -> Iterator[Offence]:
     numbers, strings = _module_numbers(tree)
 
     def hit(node: ast.AST, form: str) -> Offence:
-        return Offence(path, getattr(node, "lineno", 0), form, ast.unparse(node)[:120])
+        line = getattr(node, "lineno", 1) + first_line - 1
+        return Offence(path, line, form, ast.unparse(node)[:120])
 
     for node in ast.walk(tree):
         if isinstance(node, ast.keyword):
@@ -167,6 +204,8 @@ def _offences_in(tree: ast.Module, path: str) -> Iterator[Offence]:
                 if _string(key, strings) in DICT_KEYS and _is_number(value, numbers):
                     yield hit(node, "dict")
         elif isinstance(node, ast.Call | ast.Tuple | ast.List):
+            if isinstance(node, ast.Call) and _write_call_offence(node, numbers, strings):
+                yield hit(node, "keyword")
             items = node.args if isinstance(node, ast.Call) else node.elts
             for first, second in zip(items, items[1:], strict=False):
                 if _string(first, strings) in PAIR_KEYS and _is_number(second, numbers):
@@ -179,12 +218,15 @@ def _offences_in(tree: ast.Module, path: str) -> Iterator[Offence]:
                     and _is_number(node.value, numbers)
                 ):
                     yield hit(node, "subscript")
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and TOML_LINE.search(node.value)
-        ):
-            yield hit(node, "toml")
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if TOML_LINE.search(node.value):
+                yield hit(node, "toml")
+            if IDLE_FLAG_VALUE.search(node.value):
+                yield hit(node, "flag")
+            nested = _source_in(node.value)
+            if nested is not None:
+                for inner in _offences_in(nested, path, hit(node, "source").line):
+                    yield Offence(path, inner.line, "source", f"{inner.form}: {inner.text}")
 
 
 def _relative(path: Path) -> str:
@@ -208,10 +250,14 @@ def timing_offenders(paths: Iterable[Path]) -> list[Offence]:
 
 
 def _test_files() -> list[Path]:
+    """Every Python file under `tests/` but this one; a dot directory inside `tests/` is
+    skipped, judged by the path relative to `tests/`, so a checkout under a dot directory
+    (`.claude/worktrees/<name>/`) is still scanned (U3a-F4)."""
     return sorted(
         p
         for p in TESTS.rglob("*.py")
-        if _relative(p) != SCAN_FILE and not any(part.startswith(".") for part in p.parts)
+        if _relative(p) != SCAN_FILE
+        and not any(part.startswith(".") for part in p.relative_to(TESTS).parts)
     )
 
 
@@ -243,6 +289,17 @@ PLANTED = {
     "subscript": 'values["data.worker.lapse_s"] = 3\n',
     "toml_table": 'TEXT = "[data.worker]\\nheartbeat_s = 1\\nlapse_s = 3\\n"\n',
     "toml_dotted": 'TEXT = "data.worker.election_poll_s = 2\\n"\n',
+    "toml_data_table": 'TEXT = "[data]\\nworker.lapse_s = 3\\n"\n',
+    "toml_inline": 'TEXT = "[data]\\nworker = { heartbeat_s = 1, lapse_s = 3 }\\n"\n',
+    "keyword_value": 'cfg.write_user(key="data.worker.lapse_s", value=3, actor="t")\n',
+    "keyword_value_only": 'cfg.write_user("data.worker.heartbeat_s", value=1, actor="t")\n',
+    "flag_idle": 'env.worker("--corpus", "alpha", "--idle-exit=2")\n',
+    "source_in_string": (
+        'SOURCE = """\n'
+        "    def _hold(home):\n"
+        "        make_registry(home, data__worker__lapse_s=3)\n"
+        '"""\n'
+    ),
 }
 
 NOT_OFFENCES = {
@@ -263,6 +320,18 @@ NOT_OFFENCES = {
     ),
     "key_names_only": 'KEYS = ["data.worker.heartbeat_s", "data.worker.lapse_s"]\n',
     "loop_value": 'for n in range(3):\n    cfg.write_user("data.worker.election_poll_s", n)\n',
+    "keyword_named_value": (
+        'cfg.write_user(key="data.worker.lapse_s", value=timing.LAPSE_S, actor="t")\n'
+        'cfg.write_user(key="data.jobs.retention_days", value=7, actor="t")\n'
+    ),
+    "flag_never": 'env.worker("--corpus", "alpha", "--idle-exit=never")\n',
+    "source_named_values": (
+        'SOURCE = """\n'
+        "    from tests.support import timing\n"
+        "    make_registry(home, **timing.worker_overrides())\n"
+        '"""\n'
+        'PROSE = """Not Python:\nheartbeat 1 s, lapse 3 s.\n"""\n'
+    ),
 }
 
 
@@ -282,6 +351,34 @@ def test_timing_scan_finds_each_planted_form__RDM_224(tmp_path: Path) -> None:
         assert found[0].path.endswith(f"{name}.py") and found[0].line >= 1
     for name, text in NOT_OFFENCES.items():
         assert _scan_text(tmp_path, name, text) == [], name
+
+
+def test_python_source_in_a_string_is_reported_at_its_line__RDM_224(tmp_path: Path) -> None:
+    """A test that writes Python source out of a string (a nested pytest run) is scanned as
+    that source; the offence names the line of the file the string sits on (U3a-F5)."""
+    found = _scan_text(tmp_path, "nested", "X = 1\n" + PLANTED["source_in_string"])
+    assert [(o.form, o.line) for o in found] == [("source", 4)], found
+    assert "data__worker__lapse_s=3" in found[0].text
+
+
+def test_checkout_under_a_dot_directory_is_scanned__RDM_224(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkout whose own path has a directory starting with a dot (an agent's worktree
+    under `.claude/worktrees/`) is scanned; only dot directories inside `tests/` are skipped
+    (U3a-F4)."""
+    root = tmp_path / ".claude" / "worktrees" / "x"
+    (root / "tests" / "storage").mkdir(parents=True)
+    (root / "tests" / ".cache").mkdir()
+    for rel in ("tests/storage/test_planted_offender.py", "tests/.cache/test_hidden.py"):
+        (root / rel).write_text(PLANTED["keyword_dunder"], encoding="utf-8")
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "REPO", root)
+    monkeypatch.setattr(module, "TESTS", root / "tests")
+    found = timing_offenders(_test_files())
+    assert [(o.path, o.form) for o in found] == [
+        ("tests/storage/test_planted_offender.py", "keyword")
+    ], found
 
 
 def test_timing_file_is_exempt_and_offenders_name_their_file__RDM_224(tmp_path: Path) -> None:

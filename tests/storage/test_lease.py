@@ -199,6 +199,7 @@ def test_one_holder_per_corpus_takeover_on_exit_or_lapse__MST_032(env: Env) -> N
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_readers_need_no_lease_writes_use_wal__MST_031(env: Env) -> None:
     store = env.store()
     lease = env.lease()
@@ -674,7 +675,11 @@ def test_step_6_busy_is_retried_at_each_heartbeat__STO_190(
     monkeypatch.setattr(SqliteJobQueue, "requeue_orphaned", busy_twice)
     token = env.acquire(lease)
     assert len(calls) == 3
-    assert calls[2] - calls[0] >= 1.5 * timing.HEARTBEAT_S  # a heartbeat between tries
+    # Measured between the tries themselves (the spec's event): a heartbeat between tries,
+    # and each of the two gaps under 1.5 heartbeats [CAL] on average, so a retry at twice
+    # the interval fails (U3a-F3).
+    assert calls[2] - calls[0] >= 1.5 * timing.HEARTBEAT_S
+    assert calls[2] - calls[0] < 2 * 1.5 * timing.HEARTBEAT_S, calls
     assert env.fence() == token.generation
 
 

@@ -39,8 +39,8 @@ from retrellysrag.storage.lease import AcquireResult, WorkerLease
 from retrellysrag.storage.oslock import lock_for
 from retrellysrag.storage.sqlite import storage_error
 from retrellysrag.storage.worker import JobContext, JobHandler, JobOutcome, WorkerExit, run_worker
-from tests.support import timing
-from tests.support.lease_kit import WAIT_S, LeaseEnv, lease_env
+from tests.support import lease_kit, timing
+from tests.support.lease_kit import PROBE_POLL_S, WAIT_S, LeaseEnv, lease_env
 from tests.support.lease_kit import insert_source as _insert_source
 from tests.support.procs import stop, wait_for
 from tests.support.store_fixtures import settings_for
@@ -48,6 +48,14 @@ from tests.support.store_fixtures import settings_for
 LOGGER = "retrellysrag.storage.lease"
 RUNNER = "test-runner"
 PROBE_TRIES = 10  # [CAL] failed tries of a lock probe that show the lock stays held
+# Heartbeats a lockless holder is watched for while another process holds `worker.lock`: more
+# than two lapses of its own beats, one lock try each (STO-111, U3a-F1).
+LOCKLESS_BEATS = 2 * timing.LAPSE_FACTOR + 1
+# Failed probe tries a blocked `before_lock_release` hook must keep the lock through: at
+# least two heartbeats from the hook's entry, longer than one heartbeat plus the verifier's
+# re-check, so a free path that waits for its hooks with a bound and then frees the lock
+# anyway fails (STO-343, U3a-F2).
+HOOK_HOLD_TRIES = round(2 * timing.HEARTBEAT_S / PROBE_POLL_S)
 
 
 # --- stand-ins -------------------------------------------------------------------------------
@@ -283,11 +291,13 @@ def test_step_5_holder_takes_the_lock_once_the_stalled_owner_dies__STO_342__STO_
     token = env.take_over(c)
     runner = env.runner(c, token)
 
-    # Three heartbeats while A, stalled, still holds the lock: C's own heartbeat keeps the
-    # lease, no hook runs, and nothing is allowed.
+    # More than two lapses of C's own heartbeats while A, stalled, still holds the lock: each
+    # beat tries the lock and fails, yet C keeps the lease, no hook runs and nothing is
+    # allowed. A lease that gives up after a bounded number of failed tries fails here
+    # (STO-111: a stalled owner can stay stalled for any time, U3a-F1).
     seen = {env.row()["heartbeat_at"]}
-    deadline = time.monotonic() + 3 * timing.HEARTBEAT_S + WAIT_S
-    while len(seen) <= 3:
+    deadline = time.monotonic() + LOCKLESS_BEATS * timing.HEARTBEAT_S + WAIT_S
+    while len(seen) <= LOCKLESS_BEATS:
         assert time.monotonic() < deadline
         row = env.row()
         seen.add(row["heartbeat_at"])
@@ -666,6 +676,7 @@ def test_os_lock_hook_corrupt_database_is_raised__STO_343(env: Env) -> None:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_before_lock_release_holds_the_lock_until_the_hook_exits__STO_343(
     env: Env, release_hooks: list[ReleaseHook]
@@ -683,7 +694,7 @@ def test_before_lock_release_holds_the_lock_until_the_hook_exits__STO_343(
     wait_for(hook.entered.is_set, timeout=WAIT_S, what="the hook entered")
     assert lease_module.os_lock_held(token) is False  # marked before the hook
     assert hook.events == [("enter", False, True)]
-    probe.never_takes(PROBE_TRIES)
+    probe.never_takes(HOOK_HOLD_TRIES)
     assert lock_for(env.lock_path).held is True
     gate.set()
     wait_for(probe.took, timeout=WAIT_S, what="the probe to take the lock")
@@ -693,6 +704,7 @@ def test_before_lock_release_holds_the_lock_until_the_hook_exits__STO_343(
 
 
 @pytest.mark.process
+@pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_release_holds_the_lock_until_the_hook_exits__STO_343(
     env: Env, release_hooks: list[ReleaseHook]
@@ -711,7 +723,7 @@ def test_release_holds_the_lock_until_the_hook_exits__STO_343(
         wait_for(hook.entered.is_set, timeout=WAIT_S, what="the hook entered")
         assert lease_module.os_lock_held(token) is False
         assert hook.events == [("enter", False, True)]
-        probe.never_takes(PROBE_TRIES)
+        probe.never_takes(HOOK_HOLD_TRIES)
     finally:
         gate.set()
         releaser.join(WAIT_S)
@@ -977,3 +989,65 @@ def test_loss_found_just_after_the_flag_write_still_frees_the_lock__STO_195(
     row = env.row()
     assert row["holder_id"] is None and row["holds_os_lock"] == 0
     assert _both(token) == (False, False)
+
+
+# --- the kit's registry read after a kill (U3a-F9) -------------------------------------------
+
+
+class _IoErrors:
+    """A stand-in `sqlite3.connect` that fails the next `fail` opens of `registry.db` with
+    `error`, at the open (`where="open"`) or at the first statement on the new connection
+    (`where="statement"`), and counts the opens."""
+
+    def __init__(self, error: str, fail: int, where: str) -> None:
+        self.real = sqlite3.connect
+        self.error = error
+        self.fail = fail
+        self.where = where
+        self.opens = 0
+
+    def __call__(self, database: object, *args: object, **kw: object) -> sqlite3.Connection:
+        if "registry.db" not in str(database):
+            return self.real(database, *args, **kw)  # type: ignore[arg-type]
+        self.opens += 1
+        failing = self.opens <= self.fail
+        if failing and self.where == "open":
+            raise sqlite3.OperationalError(self.error)
+        if not failing:
+            return self.real(database, *args, **kw)  # type: ignore[arg-type]
+        error = self.error
+
+        class FirstStatementFails(sqlite3.Connection):
+            def execute(self, *a: object, **k: object) -> sqlite3.Cursor:
+                raise sqlite3.OperationalError(error)
+
+        return self.real(database, *args, factory=FirstStatementFails, **kw)  # type: ignore[arg-type]
+
+
+@pytest.mark.timeout(60)  # the budget mutant would retry for ever
+@pytest.mark.parametrize("where", ["open", "statement"])
+def test_kit_registry_read_retries_a_disk_io_error_after_a_kill__STO_342(
+    env: Env, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """The kit reads the registry right after it kills a child (`late_take`); on Windows the
+    first open after a killed process can fail with `disk I/O error` (testing rules, "Three
+    systems"). The kit retries that error alone, for a few seconds; any other error goes to
+    the test at once."""
+    once = _IoErrors("disk I/O error", fail=1, where=where)
+    monkeypatch.setattr(sqlite3, "connect", once)
+    assert env.row_or_none() is None  # no lease row yet: the read itself succeeded
+    assert once.opens == 2
+
+    other = _IoErrors("unable to open database file", fail=1, where=where)
+    monkeypatch.setattr(sqlite3, "connect", other)
+    with pytest.raises(sqlite3.OperationalError, match="unable to open"):
+        env.row_or_none()
+    assert other.opens == 1  # not retried
+
+    monkeypatch.setattr(lease_kit, "DISK_IO_RETRY_S", 0.3)
+    always = _IoErrors("disk I/O error", fail=1000, where=where)
+    monkeypatch.setattr(sqlite3, "connect", always)
+    started = time.monotonic()
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        env.row_or_none()
+    assert 1 < always.opens and time.monotonic() - started < WAIT_S  # tried again, then gave up

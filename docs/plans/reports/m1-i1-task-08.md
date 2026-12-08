@@ -273,9 +273,12 @@ The new scan's own tests (`tests/tools/test_timing_scan.py`, 3 tests) pass in ea
    parametrized form would have kept a test whose flag-write path is never reached.
 5. **`never_takes` and the liveness waits.** Waits raised from 15 s to 30 s (`WAIT_S`) are
    liveness waits that assert no interval; the two interval claims of the file (the heartbeat
-   interval, the step-6 retry) have explicit bounds, each failed by a twice-interval mutant
-   (F18, F9). The status test's lapse bound and the yield bound are measured from the event
-   (the row's stamp, counted beats), not widened.
+   interval, the step-6 retry) have explicit bounds. The heartbeat interval's bound is failed by
+   a twice-interval mutant (F18). The step-6 retry had only a lower bound, failed by a too-fast
+   mutant (F9, a retry at 0.01 s), not a twice-interval one; a retry at twice the interval
+   passed it. Fix batch FB-U3a added the upper bound, which a twice-interval mutant fails
+   (corrected after review U3a-F3). The status test's lapse bound and the yield bound are
+   measured from the event (the row's stamp, counted beats), not widened.
 6. **`slow` markers stay where a test waits a lapse across processes** (3 s by choice 4) or by
    design two heartbeats (`test_step_6_busy...`, `test_yield_request...`); each `slow` test is
    listed in "Runs" with its reason.

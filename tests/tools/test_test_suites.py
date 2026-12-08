@@ -596,16 +596,12 @@ PROCESS_GUARD_REAL = """
     import pytest
 
     from retrellysrag.storage.lease import WorkerLease
+    from tests.support import timing
     from tests.support.store_fixtures import make_registry
 
 
     def _hold_a_lease(data_home):
-        registry, cfg = make_registry(
-            data_home,
-            data__worker__heartbeat_s=1,
-            data__worker__lapse_s=3,
-            data__worker__election_poll_s=1,
-        )
+        registry, cfg = make_registry(data_home, **timing.worker_overrides())
         uid = registry.create_corpus("alpha").corpus_uid
         lease = WorkerLease(registry, cfg, holder_kind="server")
         result = lease.try_acquire(uid)
