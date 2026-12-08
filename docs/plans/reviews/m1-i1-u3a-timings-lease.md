@@ -140,3 +140,19 @@ bound the report claims but the test does not have, and in the scan's file walk 
 - `timing.py`: whole-second keys, lapse three heartbeats, `IDLE_EXIT_S` marked `[CAL]`;
   `worker_overrides` refuses an unknown key.
 - Ruff clean on the changed files; no personal path or address in the commit.
+
+## Audit
+
+The coordinator checked each finding's evidence: the reviewer's mutants and planted files.
+
+| ID | Decision | How |
+|---|---|---|
+| U3a-F1 | Fix now, by sub-agent (FB-U3a) | The merged step-5 test watches long enough, counted in lock tries, to fail on a lease that gives up after six tries (STO-111) |
+| U3a-F2 | Fix now (FB-U3a) | The hook is held for a span, counted in probe tries, that a free path waiting 1 s for the hooks cannot pass |
+| U3a-F3 | Fix now (FB-U3a) | Upper bound on the busy-retry interval, failed by a retry at twice the heartbeat; the report's F9 claim corrected |
+| U3a-F4 | Fix now (FB-U3a) | Dot directories skipped by their path relative to the repository root; a planted test under a dot-directory checkout |
+| U3a-F5 | Fix now (FB-U3a) | The source-string form caught by the scan or converted; `PENDING` stays exact |
+| U3a-F6 | Fix now (FB-U3a) | The two tests mostly made of fixed waits are marked `slow` or shortened; `test_hook_errors__STO_288` is measured at `-n 4` |
+| U3a-F7 | Fix in part (FB-U3a) | The forms that are cheap to add are scanned, each with a planted file; the rest are listed in the scan's docstring as known gaps (`.claude/rules/testing.md`, guard scans) |
+| U3a-F8 | Accepted | The STO-289 logging test still covers the scenario of the folded :807 test |
+| U3a-F9 | Fix now (FB-U3a) | The kit's registry reads after a kill retry on `disk I/O error`, as the testing rules say for Windows |
