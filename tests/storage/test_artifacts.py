@@ -30,7 +30,7 @@ from retrellysrag.storage.artifacts import (
     input_fingerprint,
 )
 from retrellysrag.storage.corpus import ReadTxn, SqliteCorpusStore, WriteTxn
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 NOW = "2026-11-20T10:00:00.000Z"
 LATER = "2026-11-21T10:00:00.000Z"
@@ -44,7 +44,7 @@ def sha(label: str) -> str:
 @pytest.fixture
 def store(data_home: Path) -> Iterator[SqliteCorpusStore]:
     registry, cfg = make_registry(data_home)
-    record: CorpusRecord = registry.create_corpus("alpha")
+    record: CorpusRecord = make_corpus(registry, "alpha")
     opened = SqliteCorpusStore.open(record, "write", cfg)
     try:
         yield opened
@@ -653,10 +653,23 @@ def test_create_never_replaces_an_existing_artifact__DAT_146(store: SqliteCorpus
     assert "ON CONFLICT" not in source.replace("ON CONFLICT (KEY)", "")
 
 
-def test_repository_opens_and_commits_no_transaction__MST_041() -> None:
-    source = Path(artifacts_module.__file__).read_text(encoding="utf-8").upper()
-    for word in ("BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT"):
-        assert word not in source
+def test_repository_leaves_the_transaction_to_its_caller__MST_041(
+    store: SqliteCorpusStore,
+) -> None:
+    """A write that raises inside the caller's transaction is rolled back with it: the
+    repository neither commits nor opens a transaction of its own."""
+    with writing(store, "document") as txn:
+        (chunk,) = seed_chunks(txn, "v1", ["alpha"])
+    before = (rows(store, "SELECT * FROM derived_artifacts"), seq_high(store))
+    with store.read() as rtxn:
+        digest = chunk_hash(rtxn, chunk)
+    artifact, links = build(store, [(chunk, digest, "support")])
+    with pytest.raises(KeyError):
+        with writing(store) as txn:
+            ArtifactRepo(txn).create(artifact, links)
+            raise KeyError("the caller fails after the repository wrote")
+    assert (rows(store, "SELECT * FROM derived_artifacts"), seq_high(store)) == before
+    assert rows(store, "SELECT * FROM derivation_links") == []
 
 
 def test_create_ignores_a_supplied_seq__STO_108(store: SqliteCorpusStore) -> None:

@@ -28,7 +28,6 @@ from retrellysrag.storage.corpus import (
     ReadTxn,
     SqliteCorpusStore,
     WriteTxn,
-    set_lease_lost_handler,
     set_lease_verifier,
 )
 from retrellysrag.storage.embeddings import SqliteVectorIndex
@@ -37,13 +36,14 @@ from retrellysrag.storage.protocols import Coverage, VectorRow
 from tests.storage.test_keyword import seed_artifact, seed_version
 from tests.support.maint_fixtures import NOW, Token
 from tests.support.originals_fixtures import add_version
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 FP = "0123456789abcdef"
 DIM = 8
 FP_JSON = '{"model": "test-embedder", "dim": 8}'
 FILE_ROW_BYTES = DIM * 4 + 8  # a vector file row: dim float32 values and one signed 64-bit id
 STORED_ROW_BYTES = DIM * 2  # the space stores float16
+WRITES = 50  # commits of the STO-302 thread test: enough for the reader to overlap several
 CATEGORIES = (
     "text",
     "keyword_index",
@@ -72,17 +72,13 @@ class Preds:
 
 @pytest.fixture(autouse=True)
 def _process_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    vecfile.CACHE.clear()
+    # The conftest of this directory has cleared the cache, the verifier and the handler.
     set_lease_verifier(lambda token: True)
-    set_lease_lost_handler(None)
     preds = Preds()
     monkeypatch.setattr(vecfile, "os_lock_held", preds.os_lock_held)
     monkeypatch.setattr(vecfile, "file_writes_allowed", preds.file_writes_allowed)
     monkeypatch.setattr(vecfile, "run_due_os_lock_hooks", preds.run_due_os_lock_hooks)
     yield
-    vecfile.CACHE.clear()
-    set_lease_verifier(None)
-    set_lease_lost_handler(None)
 
 
 @dataclass
@@ -102,7 +98,7 @@ class Fx:
 @pytest.fixture
 def fx(data_home: Path) -> Iterator[Fx]:
     registry, cfg = make_registry(data_home, data__vectors__sqlite_scan_rows=0)
-    record = registry.create_corpus("alpha")
+    record = make_corpus(registry, "alpha")
     store = SqliteCorpusStore.open(record, "write", cfg)
     token = Token(record.corpus_uid, "holder", 1)
     with store.write(name="fence") as txn:
@@ -289,11 +285,11 @@ def test_disk_usage_categories__STO_301(fx: Fx) -> None:
 
 @pytest.mark.probe
 def test_dbstat_probe_records_this_systems_branch__STO_301(fx: Fx) -> None:
-    """Prints which branch of STO-301 this system takes; CI's probe step shows it (open point 8)."""
+    """Prints which branch of STO-301 this system takes; CI's probe step shows it (open point 8).
+    What each branch must return is asserted by the tests of the two branches, not here."""
     with fx.store.read() as txn:
         present = usage._has_dbstat(txn)
     print(f"probe dbstat present: {present} (sqlite {sqlite3.sqlite_version})")
-    assert usage.disk_usage(fx.store, fx.dir).estimated is (not present)
 
 
 def test_retired_space_bytes_are_reclaimable__STO_301(fx: Fx) -> None:
@@ -440,7 +436,7 @@ def test_corpus_counts_in_one_snapshot__STO_302(fx: Fx) -> None:
     def writer() -> None:
         store = SqliteCorpusStore.open(fx.record, "write", fx.cfg)
         try:
-            for n in range(200):
+            for n in range(WRITES):
                 seed_version(store, [f"text {n}"], uri=f"file:{n}")
         except BaseException as exc:  # noqa: BLE001 - re-raised in the test thread
             errors.append(exc)
@@ -468,13 +464,13 @@ def test_corpus_counts_in_one_snapshot__STO_302(fx: Fx) -> None:
     assert not errors, errors
     assert not thread.is_alive()
     assert (final.sources, final.versions_by_status["current"], final.indexed_chunks) == (
-        200,
-        200,
-        200,
+        WRITES,
+        WRITES,
+        WRITES,
     )
     assert len(seen) >= 3, "the calls never overlapped the writes"
     assert set(final.coverage) == {FP}
-    assert final.coverage[FP].indexed == 200
+    assert final.coverage[FP].indexed == WRITES
 
 
 def test_corpus_counts_ignore_a_commit_made_mid_read__STO_302(fx: Fx) -> None:

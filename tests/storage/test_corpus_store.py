@@ -10,11 +10,12 @@ import logging
 import sqlite3
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
 
+from retrellysrag.model.errors import RagError
 from retrellysrag.model.ids import source_id
 from retrellysrag.model.records import CorpusRecord
 from retrellysrag.storage import corpus as corpus_module
@@ -25,7 +26,7 @@ from retrellysrag.storage.corpus import (
     set_lease_verifier,
 )
 from retrellysrag.storage.migrate import Migrator
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 NOW = "2026-11-20T10:00:00.000Z"
 
@@ -40,21 +41,12 @@ class Token:
 @pytest.fixture
 def record(data_home: Path) -> Iterator[CorpusRecord]:
     reg, _ = make_registry(data_home)
-    yield reg.create_corpus("alpha")
+    yield make_corpus(reg, "alpha")
 
 
 @pytest.fixture
 def cfg(data_home: Path):  # type: ignore[no-untyped-def]
     return make_registry(data_home)[1]
-
-
-@pytest.fixture(autouse=True)
-def _no_verifier() -> Iterator[None]:
-    set_lease_verifier(None)
-    set_lease_lost_handler(None)
-    yield
-    set_lease_verifier(None)
-    set_lease_lost_handler(None)
 
 
 def set_fence(store: SqliteCorpusStore, generation: int) -> None:
@@ -109,21 +101,15 @@ def test_read_mode_refuses_writes__STO_050(record: CorpusRecord, cfg) -> None:  
         store.close()
 
 
-def test_open_checks_the_directory__STO_234(
-    record: CorpusRecord,
-    cfg,
-    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
-) -> None:
-    seen: list[Path] = []
-    real = corpus_module.ensure_data_home
-
-    def spy(path: Path, *, allow_unsafe: bool):  # type: ignore[no-untyped-def]
-        seen.append(Path(path))
-        return real(path, allow_unsafe=allow_unsafe)
-
-    monkeypatch.setattr(corpus_module, "ensure_data_home", spy)
-    SqliteCorpusStore.open(record, "write", cfg).close()
-    assert seen == [record.path]
+def test_open_refuses_a_synced_directory__STO_234(
+    record: CorpusRecord, cfg, tmp_path: Path
+) -> None:  # type: ignore[no-untyped-def]
+    synced = tmp_path / "Dropbox" / "alpha"
+    synced.mkdir(parents=True)
+    with pytest.raises(RagError) as caught:
+        SqliteCorpusStore.open(replace(record, path=synced), "write", cfg)
+    assert caught.value.code == "STO_PATH_SYNCED"
+    assert list(synced.iterdir()) == []  # refused before any file is created
 
 
 def test_content_write_needs_a_held_lease__STO_053(record: CorpusRecord, cfg) -> None:  # type: ignore[no-untyped-def]
@@ -184,11 +170,14 @@ def test_change_and_epoch_commit_together__STO_060(record: CorpusRecord, cfg) ->
 
 def test_store_is_closed_cleanly__STO_017(record: CorpusRecord, cfg) -> None:  # type: ignore[no-untyped-def]
     store = SqliteCorpusStore.open(record, "write", cfg)
+    set_fence(store, 1)  # a committed write: the connection has a WAL behind it
+    wal = Path(f"{record.path / 'corpus.db'}-wal")
+    assert wal.exists()
     store.close()
     store.close()  # closing twice is harmless
-    conn = sqlite3.connect(record.path / "corpus.db")
-    conn.execute("SELECT 1").fetchall()
-    conn.close()
+    assert not wal.exists()  # the last connection closed and checkpointed the log
+    with pytest.raises(RuntimeError, match="closed"):  # and the store refuses further use
+        store.read().__enter__()
 
 
 def test_fence_is_checked_inside_the_write_transaction__STO_197(

@@ -20,6 +20,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,7 +40,7 @@ from retrellysrag.storage.lease import WorkerLease
 from retrellysrag.storage.notice import CorpusHandles, EpochWatch
 from retrellysrag.storage.registry import SqliteRegistry
 from tests.support.procs import read_line, run_py
-from tests.support.store_fixtures import make_registry, read_only_file
+from tests.support.store_fixtures import make_corpus, make_registry, read_only_file
 
 NOW = "2026-12-01T10:00:00.000Z"
 FP = "f" * 64
@@ -50,7 +51,7 @@ class Env:
     def __init__(self, data_home: Path) -> None:
         self.data_home = data_home
         self.registry, self.cfg = make_registry(data_home)
-        self.record = self.registry.create_corpus("alpha")
+        self.record = make_corpus(self.registry, "alpha")
         self.uid = self.record.corpus_uid
         self.stores: list[SqliteCorpusStore] = []
         self.held: list[tuple[WorkerLease, object]] = []
@@ -219,70 +220,6 @@ def test_an_older_snapshot_does_not_move_the_watch_back__STO_153(env: Env) -> No
     with reader.read() as txn:
         assert watch.check(env.uid, txn).epoch == 2
     assert len(recorder.calls) == 1  # the stored state did not go back
-
-
-class StandInHolder:
-    """Plugs in the way Task 18's holder does: mark on change, verify the space row's
-    `file_generation` on next use, remap only when it differs."""
-
-    def __init__(self) -> None:
-        self.marked: set[str] = set()
-        self.mapping: object | None = None
-        self.generation: int | None = None
-
-    def on_epoch_change(self, uid: str, old: EpochState, new: EpochState) -> None:
-        self.marked.add(uid)
-
-    def use(self, uid: str, txn: ReadTxn) -> object:
-        if self.mapping is None or uid in self.marked:
-            self.marked.discard(uid)
-            (generation,) = txn.query(
-                "SELECT file_generation FROM embedding_spaces WHERE model_fingerprint = ?",
-                (FP,),
-            )[0]
-            if self.mapping is None or generation != self.generation:
-                self.mapping, self.generation = object(), int(generation)
-        return self.mapping
-
-
-def test_mapped_generation_stand_in_drops_only_on_generation_change__STO_153(env: Env) -> None:
-    watch = EpochWatch()
-    holder = StandInHolder()
-    watch.on_change(holder.on_epoch_change)
-    reader, writer = env.store(), env.store("write")
-    with writer.write(name="space") as txn:
-        txn.execute(
-            "INSERT INTO embedding_spaces (model_fingerprint, state, dim, db_dtype,"
-            " fingerprint_json, file_name, file_generation, created_at)"
-            " VALUES (?, 'active', 4, 'float32', '{}', ?, 1, ?)",
-            (FP, f"{FP}.1.vec", NOW),
-        )
-        writer.bump_epoch(txn, "space")
-
-    def use() -> object:
-        with reader.read() as txn:
-            watch.check(env.uid, txn)
-            return holder.use(env.uid, txn)
-
-    first = use()
-    with writer.write(name="batch") as txn:
-        txn.execute(
-            "INSERT INTO embeddings (model_fingerprint, chunk_seq, vector, index_text_sha256,"
-            " embedded_at) VALUES (?, 1, ?, ?, ?)",
-            (FP, b"\0" * 16, "a" * 64, NOW),
-        )
-        writer.bump_epoch(txn, "embeddings")
-    assert use() is first  # an embeddings batch keeps the mapping
-    with writer.write(name="swap") as txn:
-        txn.execute(
-            "UPDATE embedding_spaces SET file_generation = 2, file_name = ?"
-            " WHERE model_fingerprint = ?",
-            (f"{FP}.2.vec", FP),
-        )
-        writer.bump_epoch(txn, "generation")
-    second = use()
-    assert second is not first and holder.generation == 2
-    assert use() is second
 
 
 def test_failing_callback_does_not_hide_the_change__STO_153(
@@ -612,15 +549,16 @@ def test_open_failure_at_new_path_raises_then_retries__STO_155(
 
 
 @pytest.mark.process
-def test_vector_file_holder_plugs_into_the_watch__STO_153(
-    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The engine's wiring of Task 18's holder: `on_epoch_change` marks the corpus for a
-    recheck at each change; `forget_corpus` drops its mappings on relocation."""
-    marked: list[str] = []
-    forgotten: list[str] = []
-    monkeypatch.setattr(vecfile.CACHE, "mark_recheck", marked.append)
-    monkeypatch.setattr(vecfile.CACHE, "forget", lambda uid, fp=None: forgotten.append(uid))
+def test_vector_file_holder_plugs_into_the_watch__STO_153(env: Env, tmp_path: Path) -> None:
+    """The engine's wiring of Task 18's holder, through the real `CorpusHandles`, `EpochWatch`
+    and `VectorFileCache`: an epoch change marks the corpus's mappings for a recheck (and only
+    that corpus's); relocation drops them. The mappings are stand-ins with the one field the
+    cache's own `mark_recheck` and `forget` touch; the mapping and remap behaviour is
+    `test_vecfile.py`'s."""
+    mine = SimpleNamespace(recheck=False)
+    theirs = SimpleNamespace(recheck=False)
+    vecfile.CACHE._entries[(env.uid, FP)] = mine  # type: ignore[assignment]
+    vecfile.CACHE._entries[("another-corpus", FP)] = theirs  # type: ignore[assignment]
     b = tmp_path / "elsewhere" / "alpha"
     _copy_with_extra_source(env, b)
     watch = EpochWatch()
@@ -631,16 +569,18 @@ def test_vector_file_holder_plugs_into_the_watch__STO_153(
     try:
         with handles.reading(env.uid):
             pass
-        assert marked == [] and forgotten == []
+        assert mine.recheck is False  # the first sight of a corpus changes nothing
         _bump(writer, "embeddings")
         with handles.reading(env.uid):
             pass
-        assert marked == [env.uid] and forgotten == []
+        assert mine.recheck is True and theirs.recheck is False
+        assert vecfile.CACHE.peek(env.uid, FP) is mine
         _, token = env.lease()
         env.registry.set_corpus_path(env.uid, b, lease=token)  # type: ignore[arg-type]
         with handles.reading(env.uid):
             pass
-        assert forgotten == [env.uid] and marked == [env.uid, env.uid]
+        assert vecfile.CACHE.peek(env.uid, FP) is None  # relocation dropped the mapping
+        assert vecfile.CACHE.peek("another-corpus", FP) is theirs
     finally:
         handles.close()
 

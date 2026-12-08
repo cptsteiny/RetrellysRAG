@@ -13,7 +13,7 @@ from retrellysrag.model.records import CorpusRecord
 from retrellysrag.storage.corpus import SqliteCorpusStore, WriteTxn
 from retrellysrag.storage.registry import SqliteRegistry
 from retrellysrag.storage.texts import compress_text
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 NOW = "2026-11-20T10:00:00.000Z"
 TEXT = "alpha beta gamma delta"
@@ -31,9 +31,10 @@ class Token:
 def make_env(
     data_home: Path, corpus_id: str = "alpha"
 ) -> tuple[SqliteRegistry, ConfigService, CorpusRecord, SqliteCorpusStore]:
-    """A registry, one corpus and its write store on `data_home`."""
+    """A registry, one corpus and its write store on `data_home`; the databases are copies of
+    the templates (I1 plan choice 6), so no migration script runs."""
     registry, cfg = make_registry(data_home)
-    record = registry.create_corpus(corpus_id)
+    record = make_corpus(registry, corpus_id)
     return registry, cfg, record, SqliteCorpusStore.open(record, "write", cfg)
 
 

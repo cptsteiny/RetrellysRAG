@@ -266,6 +266,7 @@ def test_migration_lock_space_backup_and_failure__STO_253(
     two.open_for_write(path, cfg, backup_dir=backups).close()
     first = backups / "corpus.db.v1.bak"
     assert first.exists() and _version(first) == 1
+    assert _rows(first, "SELECT name FROM sqlite_master WHERE name = 'u'") == []  # before 0002
     # 2 -> 3 adds v2; keep_backups = 1 leaves only the newest copy.
     Migrator("corpus", folder).open_for_write(path, cfg, backup_dir=backups).close()
     assert sorted(p.name for p in backups.iterdir()) == ["corpus.db.v2.bak"]

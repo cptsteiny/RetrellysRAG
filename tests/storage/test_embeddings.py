@@ -8,7 +8,6 @@ build and decode the expected bytes (the Global Constraints allow it in this mod
 from __future__ import annotations
 
 import hashlib
-import inspect
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -25,11 +24,10 @@ from retrellysrag.storage.corpus import (
     LeaseLost,
     SqliteCorpusStore,
     WriteTxn,
-    set_lease_lost_handler,
     set_lease_verifier,
 )
 from retrellysrag.storage.embeddings import INDEXABLE_ARTIFACT_KINDS, SqliteVectorIndex
-from retrellysrag.storage.protocols import StoredVector, VectorIndex, VectorRow
+from retrellysrag.storage.protocols import StoredVector, VectorRow
 from retrellysrag.storage.registry import SqliteRegistry
 from tests.storage.test_keyword import seed_artifact, seed_version
 from tests.support.maint_fixtures import NOW, Token, make_env
@@ -47,15 +45,6 @@ class Env:
     record: CorpusRecord
     store: SqliteCorpusStore
     index: SqliteVectorIndex
-
-
-@pytest.fixture(autouse=True)
-def _no_verifier() -> Iterator[None]:
-    set_lease_verifier(None)
-    set_lease_lost_handler(None)
-    yield
-    set_lease_verifier(None)
-    set_lease_lost_handler(None)
 
 
 @pytest.fixture
@@ -528,16 +517,6 @@ def test_add_replaces_and_old_vector_serves_until_commit__STO_109(env: Env) -> N
 
 
 # --- review R6 (fix batch FB-3) --------------------------------------------------------------
-
-
-def test_protocol_add_and_ensure_space_keywords__STO_100__STO_101() -> None:
-    """`rejected` (R6-F1) and `created` (R6-F5) are on the protocol, keyword-only, default None,
-    so a caller holding a `VectorIndex` can use them (STO-004, MST-040)."""
-    for cls in (VectorIndex, SqliteVectorIndex):
-        for method, keyword in (("add", "rejected"), ("ensure_space", "created")):
-            parameter = inspect.signature(getattr(cls, method)).parameters[keyword]
-            assert parameter.kind is inspect.Parameter.KEYWORD_ONLY, (cls, method)
-            assert parameter.default is None, (cls, method)
 
 
 def test_rejected_reembed_orphans_the_old_row__STO_100__STO_109(env: Env) -> None:

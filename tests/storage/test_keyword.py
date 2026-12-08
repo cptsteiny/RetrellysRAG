@@ -271,6 +271,18 @@ def index() -> SqliteKeywordIndex:
     return SqliteKeywordIndex()
 
 
+@pytest.fixture(scope="module")
+def shared_store(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SqliteCorpusStore]:
+    """One corpus with one indexed chunk for the parametrized cases that only read it (the
+    malformed expressions and the error messages): one corpus for the module, not one per case."""
+    _, _, _, opened = make_env(tmp_path_factory.mktemp("keyword") / "data home é")
+    _, (seq,) = seed_version(opened, ["alpha"])
+    with write(opened, "index") as txn:
+        SqliteKeywordIndex().add(txn, seq, body("alpha"))
+    yield opened
+    opened.close()
+
+
 # --- STO-090 to STO-092 -------------------------------------------------------------------------
 
 
@@ -658,6 +670,7 @@ def test_artifact_rows_under_index_ids__STO_096__STO_108(store, index) -> None: 
         assert index.count(txn) == 0
 
 
+MARKER = "zqmarkerx"  # query text that no message or repr may carry
 MALFORMED_EXPRESSIONS = [
     '"unterminated',
     "(",
@@ -667,6 +680,9 @@ MALFORMED_EXPRESSIONS = [
     "*",
     "NEAR(a b, -1)",
     "NEAR(a b, x)",  # "expected integer", with text from the expression
+    f"NEAR(a b, {MARKER})",
+    f"{MARKER}: a",
+    f'"{MARKER}',
     " NOT ".join(["a"] * 2000),  # deeper than FTS5's 256 levels of tree
     "(" * 5000,  # parser stack overflow
 ]
@@ -674,21 +690,15 @@ MALFORMED_EXPRESSIONS = [
 
 @pytest.mark.parametrize("expression", MALFORMED_EXPRESSIONS, ids=lambda e: e[:14])
 def test_every_malformed_expression_is_a_value_error_without_its_text__STO_095(  # type: ignore[no-untyped-def]
-    store, index, expression
+    shared_store, index, expression
 ) -> None:
-    with store.read() as txn:
+    secret = MARKER if MARKER in expression else expression[:6]
+    shown = (lambda e: str(e) + repr(e)) if MARKER in expression else str  # a repr has `(`
+    with shared_store.read() as txn:
         with pytest.raises(ValueError) as caught:
             index.search(txn, expression, weights=WEIGHTS, limit=5)
-    assert len(str(caught.value)) < 100 and expression[:6] not in str(caught.value)
-
-
-def test_expression_message_carries_no_query_text__STO_095(store, index) -> None:  # type: ignore[no-untyped-def]
-    marker = "zqmarkerx"
-    for expression in (f"NEAR(a b, {marker})", f"{marker}: a", f'"{marker}'):
-        with store.read() as txn:
-            with pytest.raises(ValueError) as caught:
-                index.search(txn, expression, weights=WEIGHTS, limit=5)
-        assert marker not in str(caught.value) and marker not in repr(caught.value)
+    assert len(str(caught.value)) < 100
+    assert secret not in shown(caught.value)
 
 
 def test_a_missing_table_is_not_a_value_error__STO_095(store, index) -> None:  # type: ignore[no-untyped-def]
@@ -737,13 +747,10 @@ def test_a_damaged_fts5_format_row_is_a_database_error_not_a_value_error__STO_09
     ],
 )
 def test_sqlite_error_messages_outside_the_parser_allow_list_are_database_errors__STO_095(
-    store, index, message
+    shared_store, index, message
 ) -> None:  # type: ignore[no-untyped-def]
     """FB4-F1. The expression rule is an allow-list of the FTS5 parser's messages: any other
     primary `SQLITE_ERROR` message is a database error, and is re-raised as it came."""
-    _, (seq,) = seed_version(store, ["alpha"])
-    with write(store, "index") as txn:
-        index.add(txn, seq, body("alpha"))
 
     class FailingTxn:
         def query(self, sql: str, params: object = ()) -> list[tuple]:
@@ -751,7 +758,7 @@ def test_sqlite_error_messages_outside_the_parser_allow_list_are_database_errors
                 error = sqlite3.OperationalError(message)
                 error.sqlite_errorcode = sqlite3.SQLITE_ERROR
                 raise error
-            with store.read() as txn:
+            with shared_store.read() as txn:
                 return txn.query(sql, params)  # type: ignore[arg-type]
 
     with pytest.raises(sqlite3.OperationalError):

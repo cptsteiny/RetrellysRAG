@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -28,7 +28,7 @@ from retrellysrag.model.records import CorpusRecord
 from retrellysrag.storage.chunks import ChunkRepo, IndexedChange, line_count_of
 from retrellysrag.storage.corpus import SqliteCorpusStore, WriteTxn
 from retrellysrag.storage.texts import placement_mismatches
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 NOW = "2026-11-30T10:00:00.000Z"
 URI = "file:chunks-a"
@@ -37,7 +37,7 @@ URI = "file:chunks-a"
 @pytest.fixture
 def setup(data_home: Path) -> Iterator[tuple[SqliteCorpusStore, CorpusRecord]]:
     reg, cfg = make_registry(data_home)
-    record = reg.create_corpus("alpha")
+    record = make_corpus(reg, "alpha")
     store = SqliteCorpusStore.open(record, "write", cfg)
     try:
         yield store, record
@@ -755,51 +755,6 @@ def test_text_chunk_and_placement_writes_need_the_epoch__STO_151(setup) -> None:
 
 
 # --- STO-051 -----------------------------------------------------------------------------------
-
-
-def test_write_with_read_txn_refused__STO_051(setup) -> None:  # type: ignore[no-untyped-def]
-    store, record = setup
-    with store.write(name="seed") as txn:
-        sid = add_source(txn, record)
-        svid = add_version(txn, sid, "v1")
-        repo = ChunkRepo(txn)
-        text = "read only"
-        (chunk,) = place_text(repo, sid, svid, text, [(0, 9)])
-        table, cells = _table(svid)
-        repo.put_tables([table], cells)
-        store.bump_epoch(txn, "document")
-    p = placement(chunk, svid, 1, 0, 9, text=text)
-    region = ChunkRegion(
-        chunk.chunk_id, svid, 0, 1, 0.0, 0.0, 1.0, 1.0, "top-left", "pt", 1.0, 1.0, None, None, 0
-    )
-    calls: list[Callable[[ChunkRepo], object]] = [
-        lambda r: r.put_text(text_record(svid, text)),
-        lambda r: r.delete_text(svid),
-        lambda r: r.upsert_chunk(chunk_record(sid, "other", occurrence=4)),
-        lambda r: r.put_placements([p]),
-        lambda r: r.delete_placements(svid),
-        lambda r: r.put_regions([region]),
-        lambda r: r.put_tables([table], cells),
-        lambda r: r.delete_tables(svid),
-        lambda r: r.refresh_indexed([1]),
-        lambda r: r.delete_chunks([1]),
-    ]
-    with store.read() as rtxn:
-        repo = ChunkRepo(rtxn)
-        for call in calls:
-            with pytest.raises(TypeError):
-                call(repo)
-        # Reads work on a read transaction.
-        assert repo.get_text(svid) == text_record(svid, text)
-        assert [c.chunk_id for c in map(repo.get_chunk, [chunk.chunk_id]) if c] == [chunk.chunk_id]
-        assert len(repo.placements(svid)) == 1 and len(repo.tables(svid)) == 1
-        assert repo.chunks_of_version(svid) == [repo.chunk_seqs([chunk.chunk_id])[chunk.chunk_id]]
-        assert repo.live([1]) == {1} and repo.lost([1]) == [] and repo.unplaced([1]) == []
-    # Nothing was written by the refused calls.
-    with store.read() as rtxn:
-        assert rtxn.query("SELECT COUNT(*) FROM chunks") == [(1,)]
-        assert rtxn.query("SELECT COUNT(*) FROM chunk_placements") == [(1,)]
-        assert rtxn.query("SELECT COUNT(*) FROM tables") == [(1,)]
 
 
 def test_repository_never_commits_or_opens_a_transaction__STO_051(setup) -> None:  # type: ignore[no-untyped-def]

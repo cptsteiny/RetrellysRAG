@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import importlib
 import inspect
 import subprocess
 import sys
@@ -340,23 +341,31 @@ def _public_methods(protocol: type) -> Iterator[tuple[str, typing.Callable]]:
             yield name, member
 
 
-def test_protocol_returns_are_model_dataclasses__MST_041() -> None:
-    checked = 0
-    for protocol_name in PROTOCOL_NAMES:
-        protocol = getattr(protocols, protocol_name)
-        for name, method in _public_methods(protocol):
-            hints = typing.get_type_hints(method)
-            assert "return" in hints, f"{protocol_name}.{name} has no return annotation"
-            assert _allowed(hints["return"]), f"{protocol_name}.{name} returns {hints['return']}"
-            checked += 1
-    assert checked > 40
-    # the check itself refuses what it should
-    import sqlite3
+def _protocol_methods() -> list[tuple[str, str]]:
+    return [
+        (protocol_name, name)
+        for protocol_name in PROTOCOL_NAMES
+        for name, _ in _public_methods(getattr(protocols, protocol_name))
+    ]
 
-    assert not _allowed(sqlite3.Row)
-    assert not _allowed(sqlite3.Connection)
-    assert not _allowed(list[sqlite3.Row])
-    assert not _allowed(typing.Any)
+
+def test_every_protocol_method_is_checked__MST_041() -> None:
+    assert len(_protocol_methods()) > 60
+    assert {"KeywordIndex", "VectorIndex"} <= set(PROTOCOL_NAMES)
+
+
+@pytest.mark.parametrize(("protocol_name", "name"), _protocol_methods())
+def test_protocol_returns_are_model_dataclasses__MST_041(protocol_name: str, name: str) -> None:
+    """Every annotation resolves; every parameter is annotated; the return is a model or storage
+    dataclass or a standard type; and none names a NumPy or `sqlite3` type."""
+    method = vars(getattr(protocols, protocol_name))[name]
+    hints = typing.get_type_hints(method)
+    parameters = set(inspect.signature(method).parameters) - {"self"}
+    assert parameters <= set(hints), f"{protocol_name}.{name} has an unannotated parameter"
+    assert "return" in hints, f"{protocol_name}.{name} has no return annotation"
+    assert _allowed(hints["return"]), f"{protocol_name}.{name} returns {hints['return']}"
+    for label, hint in hints.items():
+        assert _forbidden_types(hint) == [], f"{protocol_name}.{name} {label}: {hint}"
 
 
 def test_protocols_live_in_storage_with_contract_suites__STO_320() -> None:
@@ -365,9 +374,9 @@ def test_protocols_live_in_storage_with_contract_suites__STO_320() -> None:
         protocol = getattr(storage, name)
         assert protocol.__module__ == "retrellysrag.storage.protocols"
         assert getattr(protocol, "_is_runtime_protocol", False), f"{name} is not runtime_checkable"
-        module = CONTRACTS / f"{_snake(name)}_contract.py"
-        assert module.is_file(), f"no contract suite for {name}"
-        assert f"class {name}Contract" in module.read_text(encoding="utf-8")
+        module = importlib.import_module(f"tests.storage.contracts.{_snake(name)}_contract")
+        suite = getattr(module, f"{name}Contract")
+        assert [n for n in vars(suite) if n.startswith("test_")], f"{name}Contract has no tests"
     # every name in `__all__` resolves (the lazy table has no typo)
     for exported in storage.__all__:
         assert getattr(storage, exported) is not None
@@ -489,20 +498,7 @@ def _forbidden_types(tp: object) -> list[str]:
     return found
 
 
-def test_protocol_annotations_name_no_numpy_or_sqlite3_type__MST_041__STO_320() -> None:
-    checked = 0
-    for protocol_name in dict.fromkeys((*PROTOCOL_NAMES, *M1_INDEX_PROTOCOLS)):
-        protocol = getattr(protocols, protocol_name)
-        for name, method in _public_methods(protocol):
-            hints = typing.get_type_hints(method)  # every annotation resolves
-            parameters = set(inspect.signature(method).parameters) - {"self"}
-            assert parameters <= set(hints), f"{protocol_name}.{name} has an unannotated parameter"
-            assert "return" in hints, f"{protocol_name}.{name} has no return annotation"
-            for label, hint in hints.items():
-                assert _forbidden_types(hint) == [], f"{protocol_name}.{name} {label}: {hint}"
-            checked += 1
-    assert checked > 60
-    # the module imports neither
+def test_the_protocol_module_imports_neither_numpy_nor_sqlite3__MST_041() -> None:
     tree = ast.parse(Path(protocols.__file__).read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -512,7 +508,10 @@ def test_protocol_annotations_name_no_numpy_or_sqlite3_type__MST_041__STO_320() 
         else:
             continue
         assert not roots & set(FORBIDDEN_TYPE_MODULES), roots
-    # the checker refuses what it should
+
+
+def test_the_signature_checks_refuse_what_they_should__MST_041() -> None:
+    """Planted types: a check that passes for any type would let every protocol test pass."""
     import sqlite3
 
     planted = type("ndarray", (), {"__module__": "numpy"})
@@ -523,22 +522,13 @@ def test_protocol_annotations_name_no_numpy_or_sqlite3_type__MST_041__STO_320() 
     assert _forbidden_types(dict[str, sqlite3.Connection])
     assert _forbidden_types(typing.Literal["numpy"]) == []
     assert _forbidden_types(bytes) == []
-
-
-def test_index_protocol_returns_are_allowed_types__MST_041() -> None:
-    checked = 0
-    for protocol_name in M1_INDEX_PROTOCOLS:
-        protocol = getattr(protocols, protocol_name)
-        for name, method in _public_methods(protocol):
-            hints = typing.get_type_hints(method)
-            assert "return" in hints, f"{protocol_name}.{name} has no return annotation"
-            assert _allowed(hints["return"]), f"{protocol_name}.{name} returns {hints['return']}"
-            checked += 1
-    assert checked == len(KEYWORD_INDEX_METHODS) + len(VECTOR_INDEX_M1_METHODS)
-    # a storage dataclass not named in STORAGE_RESULT_TYPES is refused
-    planted = dataclasses.make_dataclass("Unlisted", [("x", int)], frozen=True)
-    planted.__module__ = "retrellysrag.storage.protocols"
-    assert not _allowed(planted)
+    assert not _allowed(sqlite3.Row)
+    assert not _allowed(sqlite3.Connection)
+    assert not _allowed(list[sqlite3.Row])
+    assert not _allowed(typing.Any)
+    unlisted = dataclasses.make_dataclass("Unlisted", [("x", int)], frozen=True)
+    unlisted.__module__ = "retrellysrag.storage.protocols"
+    assert not _allowed(unlisted)  # a storage dataclass must be named in STORAGE_RESULT_TYPES
     assert _allowed(protocols.Coverage)
 
 
@@ -551,23 +541,9 @@ def _snake(name: str) -> str:
 
 @pytest.mark.process
 def test_importing_storage_is_cheap_and_cycle_free__MST_040() -> None:
-    """Nothing opens or loads until a name is used, and any submodule imports first."""
-    cheap = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, retrellysrag.storage as s;"
-            "assert 'sqlite3' not in sys.modules, 'sqlite3 loaded';"
-            "assert 'retrellysrag.storage.registry' not in sys.modules;"
-            "s.Registry; assert 'retrellysrag.storage.protocols' in sys.modules",
-        ],
-        capture_output=True,
-        text=True,
-        cwd=REPO_ROOT,
-        timeout=60,
-    )
-    assert cheap.returncode == 0, cheap.stderr
-    for module in (
+    """Nothing opens or loads until a name is used, and any submodule imports first. The
+    interpreters start together: each is a fresh process, so the order cannot matter."""
+    modules = (
         "protocols",
         "registry",
         "corpus",
@@ -581,15 +557,36 @@ def test_importing_storage_is_cheap_and_cycle_free__MST_040() -> None:
         "codes",
         "keyword",
         "embeddings",
-    ):
-        first = subprocess.run(
-            [sys.executable, "-c", f"import retrellysrag.storage.{module}"],
-            capture_output=True,
+    )
+    cheap = (
+        "import sys, retrellysrag.storage as s;"
+        "assert 'sqlite3' not in sys.modules, 'sqlite3 loaded';"
+        "assert 'retrellysrag.storage.registry' not in sys.modules;"
+        "s.Registry; assert 'retrellysrag.storage.protocols' in sys.modules"
+    )
+    scripts = {"cheap": cheap, **{m: f"import retrellysrag.storage.{m}" for m in modules}}
+    started = {
+        name: subprocess.Popen(
+            [sys.executable, "-c", code],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             cwd=REPO_ROOT,
-            timeout=60,
         )
-        assert first.returncode == 0, f"{module}: {first.stderr}"
+        for name, code in scripts.items()
+    }
+    failures: list[str] = []
+    try:
+        for name, proc in started.items():
+            _, stderr = proc.communicate(timeout=120)
+            if proc.returncode != 0:
+                failures.append(f"{name}: {stderr}")
+    finally:
+        for proc in started.values():
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+    assert failures == []
 
 
 # --- only storage opens databases (STO-004) ----------------------------------------------------

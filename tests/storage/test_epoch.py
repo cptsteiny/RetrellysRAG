@@ -12,7 +12,7 @@ from retrellysrag.model.ids import source_id, source_version_id
 from retrellysrag.model.records import CorpusRecord
 from retrellysrag.storage.corpus import SqliteCorpusStore
 from tests.support.procs import read_line, run_py
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 NOW = "2026-11-20T10:00:00.000Z"
 HASH = "a" * 64
@@ -21,7 +21,7 @@ HASH = "a" * 64
 @pytest.fixture
 def setup(data_home: Path) -> Iterator[tuple[SqliteCorpusStore, CorpusRecord]]:
     reg, cfg = make_registry(data_home)
-    record = reg.create_corpus("alpha")
+    record = make_corpus(reg, "alpha")
     store = SqliteCorpusStore.open(record, "write", cfg)
     try:
         yield store, record

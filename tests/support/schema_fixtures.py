@@ -23,7 +23,7 @@ from pathlib import Path
 from retrellysrag.model.ids import new_id, sha256_hex, source_id, source_version_id
 from retrellysrag.storage.migrate import Migrator
 from retrellysrag.storage.sqlite import DbKind
-from tests.support.db_fixtures import snapshot
+from tests.support.db_fixtures import seed_database, snapshot
 
 CORPUS_UID = "0192a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b"
 OTHER_CORPUS_UID = "0192a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6c"
@@ -47,9 +47,15 @@ def open_db(
     **overrides: object,
 ) -> sqlite3.Connection:
     """The database of `kind`, created and migrated with the package's scripts (or with the
-    scripts in `scripts_dir`), at `db_path(kind, data_home)` unless `path` is given."""
+    scripts in `scripts_dir`), at `db_path(kind, data_home)` unless `path` is given.
+
+    With the package's scripts and no file at the target, the file is a copy of the template
+    (I1 plan choice 6): the migrator then finds a current database and runs no script. A
+    `scripts_dir` always migrates from scratch."""
     target = path if path is not None else db_path(kind, data_home)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if scripts_dir is None:
+        seed_database(kind, target)
     cfg = snapshot(data_home, **overrides)
     return Migrator(kind, scripts_dir).open_for_write(
         target, cfg, backup_dir=target.parent / "backups"

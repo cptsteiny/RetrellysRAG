@@ -23,13 +23,11 @@ from retrellysrag.storage.texts import (
     ref_count,
 )
 from tests.support.db_fixtures import snapshot
+from tests.support.maint_fixtures import make_env, seed_document
 from tests.support.schema_fixtures import (
-    CORPUS_UID,
-    M1_CORPUS_TABLES,
     M1_REGISTRY_CORPORA_COLUMNS,
     MIGRATION_TESTS,
     NOW,
-    OTHER_CORPUS_UID,
     ROW_INSERTERS,
     add_source,
     assert_migration_tested,
@@ -44,36 +42,6 @@ from tests.support.schema_fixtures import (
 )
 
 KINDS: tuple[DbKind, ...] = ("corpus", "registry", "querylog")
-
-CORPUS_TABLES = {
-    "schema_migrations",
-    "corpus_meta",
-    "index_epoch",
-    "sources",
-    "source_versions",
-    "extracted_texts",
-    "originals",
-    "ledger_events",
-    "origin_records",
-    "date_candidates",
-    "chunks",
-    "chunk_placements",
-    "chunk_regions",
-    "derived_artifacts",
-    "derivation_links",
-    "jobs",
-    "job_checkpoints",
-    "run_reports",
-    "dead_letters",
-}
-REGISTRY_TABLES = {
-    "schema_migrations",
-    "registry_meta",
-    "corpora",
-    "worker_leases",
-    "pending_approvals",
-}
-QUERYLOG_TABLES = {"schema_migrations", "querylog_meta"}
 
 
 def _check_base(kind: DbKind):
@@ -106,50 +74,13 @@ def test_each_migration_has_upgrade_test__STO_257(kind: DbKind, data_home: Path)
     known = Migrator(kind).known()
     assert [m.version for m in known] == list(range(1, len(known) + 1))
     assert known, f"no {kind} migration is shipped"
+    shipped = Path(str(resources.files("retrellysrag.storage") / "migrations" / kind))
     for migration in known:
+        # STO-251: the scripts are read from the package, and each one declares `-- additive:`.
+        assert migration.path.parent == shipped
+        assert migration.path.read_text(encoding="utf-8").startswith("-- additive:")
         assert_migration_tested(kind, migration.version)(data_home)
     assert {v for (k, v) in MIGRATION_TESTS if k == kind} == {m.version for m in known}
-
-
-def test_untested_migration_is_reported__STO_257() -> None:
-    with pytest.raises(AssertionError, match="has no upgrade test"):
-        assert_migration_tested("corpus", 99)
-
-
-def test_scripts_ship_in_the_package__STO_251() -> None:
-    root = resources.files("retrellysrag.storage") / "migrations"
-    for kind in KINDS:
-        script = root / kind / "0001_base.sql"
-        assert script.is_file()
-        assert script.read_text(encoding="utf-8").startswith("-- additive:")
-    for kind in ("corpus", "registry"):  # the M1 scripts (M1 P1 Task 4)
-        script = root / kind / "0002_m1.sql"
-        assert script.is_file()
-        assert script.read_text(encoding="utf-8").startswith("-- additive: true")
-    assert [m.version for m in Migrator("corpus").known()] == [1, 2]
-    assert [m.version for m in Migrator("registry").known()] == [1, 2]
-    assert [m.version for m in Migrator("querylog").known()] == [1]
-
-
-def test_table_sets_are_the_m0_sets_of_spec_02_section_21__STO_257(
-    data_home: Path, tmp_path: Path
-) -> None:
-    for kind, expected in (
-        ("corpus", CORPUS_TABLES),
-        ("registry", REGISTRY_TABLES),
-        ("querylog", QUERYLOG_TABLES),
-    ):
-        # Version 1 is built from the shipped `0001_base.sql` alone.
-        conn = open_db(kind, data_home, scripts_dir=m0_scripts(kind, tmp_path))  # type: ignore[arg-type]
-        try:
-            names = {t for t in tables(conn)}
-            assert names == expected
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
-            assert version == 1
-            recorded = conn.execute("SELECT version, name FROM schema_migrations").fetchall()
-            assert recorded == [(1, "base")]
-        finally:
-            conn.close()
 
 
 def test_base_migration_inserts_the_fence_at_zero__STO_197(data_home: Path) -> None:
@@ -373,25 +304,34 @@ def test_compression_level_is_the_configured_one__STO_075(data_home: Path) -> No
 # --- DAT-002 --------------------------------------------------------------------------------
 
 
-def test_rows_reach_one_corpus_uid__DAT_002(data_home: Path) -> None:
-    conn = open_db("corpus", data_home)
-    try:
-        for table in tables(conn):
-            assert "corpus_uid" not in column_names(conn, table), table
-            for fk in conn.execute(f"PRAGMA foreign_key_list({table})").fetchall():
-                # Every reference stays inside the corpus database (M0 and M1 tables).
-                assert fk[2] in CORPUS_TABLES | M1_CORPUS_TABLES, f"{table} references {fk[2]}"
-        insert(conn, "corpus_meta", key="corpus_uid", value=CORPUS_UID)
-        assert conn.execute(
-            "SELECT value FROM corpus_meta WHERE key = 'corpus_uid'"
-        ).fetchone() == (CORPUS_UID,)
-        uri = "file:docs/a.md"
-        sid, _ = add_source(conn, uri, CORPUS_UID)
+def test_rows_reach_one_corpus_uid__DAT_002(tmp_path: Path) -> None:
+    """Two corpora holding the same document: each database names its own `corpus_uid` once,
+    and every identifier of its rows is derived from it, so no row of one corpus is the row of
+    the other."""
+    uri = "file:docs/a.md"
+    seen: dict[str, str] = {}
+    for corpus_id in ("alpha", "beta"):
+        _, _, record, store = make_env(tmp_path / "home", corpus_id)
+        sid, _ = seed_document(store, record.corpus_uid, uri)
+        with store.read() as txn:
+            assert txn.query("SELECT value FROM corpus_meta WHERE key = 'corpus_uid'") == [
+                (record.corpus_uid,)
+            ]
+            assert txn.query("SELECT source_id, canonical_uri FROM sources") == [(sid, uri)]
+            assert txn.query("SELECT DISTINCT source_id FROM chunks") == [(sid,)]
+            no_uid_column = [
+                name
+                for (name,) in txn.query(
+                    "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c"
+                    " WHERE m.type = 'table' AND c.name = 'corpus_uid'"
+                )
+            ]
+        assert no_uid_column == []  # the uid lives once, in `corpus_meta`
+        store.close()
         assert ID_PATTERNS["source_id"].fullmatch(sid)
-        assert sid == source_id(CORPUS_UID, uri)
-        assert sid != source_id(OTHER_CORPUS_UID, uri)
-    finally:
-        conn.close()
+        assert sid == source_id(record.corpus_uid, uri)
+        seen[corpus_id] = sid
+    assert seen["alpha"] != seen["beta"]
 
 
 # --- DAT-003 --------------------------------------------------------------------------------
@@ -758,20 +698,3 @@ def test_artifact_seq_unique_and_links_checked__STO_257(data_home: Path) -> None
             )
     finally:
         conn.close()
-
-
-def test_query_log_base_created_incremental_vacuum__STO_270(data_home: Path) -> None:
-    conn = open_db("querylog", data_home)
-    try:
-        assert conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2  # INCREMENTAL
-        assert conn.execute("PRAGMA application_id").fetchone()[0] == 0x5254524C
-        assert conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
-        for table in tables(conn):
-            assert conn.execute(f"PRAGMA foreign_key_list({table})").fetchall() == []
-    finally:
-        conn.close()
-    other = open_db("corpus", data_home)
-    try:
-        assert other.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
-    finally:
-        other.close()

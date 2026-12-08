@@ -12,7 +12,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -29,13 +29,9 @@ from retrellysrag.model.ids import new_id, sha256_hex, source_id, source_version
 from retrellysrag.model.records import CorpusRecord
 from retrellysrag.storage.corpus import SqliteCorpusStore, WriteTxn
 from retrellysrag.storage.documents import (
-    SOURCE_MUTABLE,
-    VERSION_ALWAYS,
-    VERSION_REPROCESS,
-    VERSION_TOUCH,
     DocumentRepo,
 )
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 NOW = "2026-11-30T10:00:00.000Z"
 LATER = "2026-11-30T11:00:00.000Z"
@@ -45,7 +41,7 @@ URI = "file:docs-a"
 @pytest.fixture
 def setup(data_home: Path) -> Iterator[tuple[SqliteCorpusStore, CorpusRecord]]:
     reg, cfg = make_registry(data_home)
-    record = reg.create_corpus("alpha")
+    record = make_corpus(reg, "alpha")
     store = SqliteCorpusStore.open(record, "write", cfg)
     try:
         yield store, record
@@ -237,24 +233,15 @@ REPROCESS_VALUES: dict[str, object] = {
     "secret_scan_mode": "mask",
     "secret_rules_version": "r2",
 }
-NEVER = ("content_sha256", "size_bytes", "ingested_at", "source_id", "source_version_id")
-
-
-def test_field_sets_are_the_dat_071_lists__DAT_071() -> None:
-    assert VERSION_ALWAYS == frozenset(STATUS_VALUES)
-    assert VERSION_TOUCH == frozenset(TOUCH_VALUES)
-    assert VERSION_REPROCESS == frozenset(REPROCESS_VALUES)
-    assert SOURCE_MUTABLE == frozenset(
-        {
-            "title",
-            "mimetype",
-            "authority_class",
-            "tags",
-            "status",
-            "current_version_id",
-            "removed_by_user",
-        }
-    )
+# Not in DAT-071's lists, so never changed after creation (the spec names four as "never").
+NEVER = (
+    "content_sha256",
+    "size_bytes",
+    "ingested_at",
+    "source_id",
+    "source_version_id",
+    "source_modified_at",
+)
 
 
 def test_update_version_allows_only_dat_071_fields__DAT_071(setup) -> None:  # type: ignore[no-untyped-def]
@@ -272,6 +259,11 @@ def test_update_version_allows_only_dat_071_fields__DAT_071(setup) -> None:  # t
             False,
             "failed",
         )
+        # Every column is changeable in some context or fixed (a new column must be sorted).
+        columns = [str(r[1]) for r in txn.query("PRAGMA table_info(source_versions)")]
+        changeable = {*STATUS_VALUES, *TOUCH_VALUES, *REPROCESS_VALUES}
+        assert {c for c in columns if c not in changeable} == set(NEVER)
+        assert changeable <= set(columns)
         # Fields of the other contexts, and the fixed ones, are refused in "status", and the
         # row is the same afterwards.
         refused = [*TOUCH_VALUES, *REPROCESS_VALUES, *NEVER]
@@ -685,41 +677,6 @@ def test_secret_findings_keyed_by_offset_and_rule__STO_257(setup) -> None:  # ty
 
 
 # --- STO-051 -----------------------------------------------------------------------------------
-
-
-def test_write_with_read_txn_refused__STO_051(setup) -> None:  # type: ignore[no-untyped-def]
-    store, record = setup
-    with store.write(name="seed") as txn:
-        repo, sid, svid = seed(txn, record)
-        repo.append_event(make_event(sid, svid, "added"))
-        repo.add_origin(make_origin(sid, svid))
-        repo.add_date_candidates([make_candidate(svid, "fm")])
-        repo.replace_secret_findings(svid, [finding(svid, "aws", 1)])
-        store.bump_epoch(txn, "document")
-    source = make_source(record, "file:docs-c")
-    version = make_version(sid, "v9")
-    calls: list[Callable[[DocumentRepo], object]] = [
-        lambda r: r.add_source(source),
-        lambda r: r.update_source(sid, {"title": "x"}),
-        lambda r: r.add_version(version),
-        lambda r: r.update_version(svid, {"status": "removed"}),
-        lambda r: r.append_event(make_event(sid, svid, "removed")),
-        lambda r: r.add_origin(make_origin(sid, svid)),
-        lambda r: r.add_date_candidates([make_candidate(svid, "other")]),
-        lambda r: r.replace_secret_findings(svid, []),
-        lambda r: r.delete_secret_findings(svid),
-    ]
-    with store.read() as rtxn:
-        repo = DocumentRepo(rtxn)
-        for call in calls:
-            with pytest.raises(TypeError):
-                call(repo)
-        # Reads work, and nothing was written.
-        assert repo.get_source(sid) is not None
-        assert len(repo.events(sid)) == 1
-        assert len(repo.secret_findings(svid)) == 1
-        assert rtxn.query("SELECT COUNT(*) FROM sources") == [(1,)]
-        assert rtxn.query("SELECT COUNT(*) FROM source_versions") == [(1,)]
 
 
 def test_repository_never_commits_replaces_or_hashes_records__STO_051(setup) -> None:  # type: ignore[no-untyped-def]

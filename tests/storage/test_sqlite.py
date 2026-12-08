@@ -49,8 +49,11 @@ def _pragma(conn: sqlite3.Connection, name: str) -> Any:
     return conn.execute(f"PRAGMA {name}").fetchone()[0]
 
 
-def test_sqlite_version_and_features_checked__STO_002(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sqlite_version_and_features_checked__STO_002(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     check_sqlite()
+    cfg = snapshot(data_home)
     monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 40, 0))
     with pytest.raises(RagError) as info:
         check_sqlite()
@@ -59,6 +62,11 @@ def test_sqlite_version_and_features_checked__STO_002(monkeypatch: pytest.Monkey
     assert "3.40.0" in err.message
     assert err.retryable is False
     assert err.hint == "Use the uv-managed Python (STO-002)"  # the MST-051 hint of the spec
+    # The same refusal stops a connection before any file is made.
+    with pytest.raises(RagError) as refused:
+        connect(_db(data_home), "corpus", mode="write", cfg=cfg)
+    assert refused.value.code == "STO_SQLITE_UNSUITABLE"
+    assert not _db(data_home).exists()
 
 
 class _ProbeConn:
@@ -105,16 +113,6 @@ def test_sqlite_features_checked_not_only_version__STO_002(
     assert "3.50.0" in info.value.message
 
 
-def test_connect_refuses_unsuitable_sqlite__STO_002(
-    data_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg = snapshot(data_home)
-    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 42, 9))
-    with pytest.raises(RagError) as info:
-        connect(_db(data_home), "corpus", mode="write", cfg=cfg)
-    assert info.value.code == "STO_SQLITE_UNSUITABLE"
-
-
 @pytest.mark.parametrize("kind", KINDS)
 def test_connection_settings_applied__STO_050(data_home: Path, kind: DbKind) -> None:
     cfg = snapshot(data_home)
@@ -140,16 +138,16 @@ def test_connection_settings_applied__STO_050(data_home: Path, kind: DbKind) -> 
     finally:
         reader.close()
         writer.close()
-
-
-def test_synchronous_follows_configuration__STO_050(data_home: Path) -> None:
-    cfg = snapshot(data_home, data__sqlite__synchronous="FULL", data__sqlite__busy_timeout_ms=77)
-    conn = connect(_db(data_home), "corpus", mode="write", cfg=cfg)
-    try:
-        assert _pragma(conn, "synchronous") == 2
-        assert _pragma(conn, "busy_timeout") == 77
-    finally:
-        conn.close()
+    if kind == "corpus":  # the configurable settings follow the configuration
+        custom = snapshot(
+            data_home, data__sqlite__synchronous="FULL", data__sqlite__busy_timeout_ms=77
+        )
+        conn = connect(_db(data_home, "custom.db"), kind, mode="write", cfg=custom)
+        try:
+            assert _pragma(conn, "synchronous") == 2  # FULL
+            assert _pragma(conn, "busy_timeout") == 77
+        finally:
+            conn.close()
 
 
 def test_read_connection_does_not_create_file__STO_050(data_home: Path) -> None:

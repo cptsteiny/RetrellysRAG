@@ -50,7 +50,6 @@ from tests.support.schema_fixtures import (
     M1_REGISTRY_TABLES,
     NOW,
     add_source,
-    assert_migration_tested,
     insert,
     insert_corpus_rows_m0,
     insert_corpus_rows_m1,
@@ -60,6 +59,7 @@ from tests.support.schema_fixtures import (
     user_tables,
 )
 from tests.support.store_fixtures import (
+    make_corpus,
     make_registry,
     read_only_file,
     settings_for,
@@ -785,12 +785,6 @@ def test_m1_registry_tables_and_columns__STO_257__STO_342(data_home: Path) -> No
             insert(conn, "audit_events", event_id="a2", at=NOW, action="x", body_json="x")
     finally:
         conn.close()
-    # An M0 registry with rows migrates (the registered STO-257 check of `0002`).
-    assert_migration_tested("registry", 2)(data_home)
-
-
-def test_m0_corpus_with_rows_upgrades__STO_257(data_home: Path) -> None:
-    assert_migration_tested("corpus", 2)(data_home)
 
 
 def test_m1_script_headers__STO_251__STO_252__STO_255(data_home: Path, tmp_path: Path) -> None:
@@ -962,7 +956,7 @@ def test_m1_visible_set__STO_151(data_home: Path) -> None:
     assert corpus_module.VISIBLE_TABLES == frozenset(M0_VISIBLE | M1_VISIBLE)
     assert "corpus_settings" not in corpus_module.VISIBLE_TABLES
     reg, cfg = make_registry(data_home)
-    record = reg.create_corpus("alpha")
+    record = make_corpus(reg, "alpha")
     store = SqliteCorpusStore.open(record, "write", cfg)
     try:
         with store.write(name="setup") as txn:

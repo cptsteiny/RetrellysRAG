@@ -20,7 +20,8 @@ from retrellysrag.storage import migrate, paths
 from retrellysrag.storage import registry as registry_module
 from retrellysrag.storage import sqlite as sqlite_module
 from retrellysrag.storage.registry import SqliteRegistry, check_body_json
-from tests.support.store_fixtures import make_registry, read_only_file, tree_digest
+from tests.support.db_fixtures import config_service
+from tests.support.store_fixtures import make_registry, read_only_file, settings_for, tree_digest
 
 
 def _rows(db: Path, sql: str, params: tuple[object, ...] = ()) -> list[tuple]:
@@ -139,28 +140,18 @@ def test_delete_retries_a_locked_file__STO_017(
     assert reg.get_corpus("gamma").state == "deleting"
 
 
-@pytest.mark.parametrize("bad", ["", "A", "-a", "a_b", "a" * 49, "all", "default", "none", "é"])
-def test_corpus_id_form_and_reserved_words__STO_017(data_home: Path, bad: str) -> None:
+BAD_IDS = ["", "A", "-a", "a_b", "a" * 49, "all", "default", "none", "é"]
+
+
+def test_corpus_id_form_and_reserved_words__STO_017(data_home: Path) -> None:
+    """A refused id never touches the database, so one registry serves every case."""
     reg, _ = make_registry(data_home)
-    with pytest.raises(RagError) as exc_info:
-        reg.create_corpus(bad)
-    assert _code(exc_info) == "COR_ID_INVALID"
+    for bad in BAD_IDS:
+        with pytest.raises(RagError) as exc_info:
+            reg.create_corpus(bad)
+        assert _code(exc_info) == "COR_ID_INVALID", bad
     assert not (data_home / "corpora").exists() or not any((data_home / "corpora").iterdir())
-
-
-def test_taken_id_is_refused__STO_017(data_home: Path) -> None:
-    reg, _ = make_registry(data_home)
-    reg.create_corpus("alpha")
-    with pytest.raises(RagError) as exc_info:
-        reg.create_corpus("alpha")
-    assert _code(exc_info) == "COR_ID_EXISTS"
-
-
-def test_unknown_corpus_not_found__STO_016(data_home: Path) -> None:
-    reg, _ = make_registry(data_home)
-    with pytest.raises(RagError) as exc_info:
-        reg.get_corpus("nothing")
-    assert _code(exc_info) == "COR_CORPUS_NOT_FOUND"
+    assert reg.list_corpora() == []
 
 
 def test_register_external_corpus__STO_015(data_home: Path, tmp_path: Path) -> None:
@@ -397,22 +388,26 @@ def test_record_pending_approval_inserts_a_row__D_102(data_home: Path) -> None:
     assert row[7].endswith("Z")
 
 
-def test_registry_checks_the_data_home_path__STO_234(
-    data_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_registry_refuses_a_synced_or_network_path__STO_234(
+    data_home: Path, tmp_path: Path
 ) -> None:
-    seen: list[tuple[Path, bool]] = []
-    real = paths.ensure_data_home
+    """The data home at open and an external corpus at registration are checked (STO-013):
+    a synced folder is refused unless `data.allow_unsafe_paths` says otherwise, and nothing is
+    created in a refused folder."""
+    synced = tmp_path / "Dropbox" / "home"
+    cfg = config_service(synced)
+    with pytest.raises(RagError) as refused:
+        SqliteRegistry(settings_for(synced), cfg)
+    assert refused.value.code == "STO_PATH_SYNCED"
+    assert not (synced / "registry.db").exists()
+    allowed, _ = make_registry(synced, data__allow_unsafe_paths=True)
+    assert allowed.list_corpora() == []
 
-    def spy(path: Path, *, allow_unsafe: bool):  # type: ignore[no-untyped-def]
-        seen.append((Path(path), allow_unsafe))
-        return real(path, allow_unsafe=allow_unsafe)
-
-    monkeypatch.setattr(registry_module, "ensure_data_home", spy)
-    reg, _ = make_registry(data_home, data__allow_unsafe_paths=True)
+    reg, _ = make_registry(data_home)
     record = reg.create_corpus("alpha")
-    external = _copy_corpus(record, tmp_path / "ext é")
-    reg2, _ = make_registry(tmp_path / "home two é")
-    reg2.register(external)
-    assert (data_home, True) in seen
-    assert (record.path, True) in seen
-    assert any(p == external for p, _ in seen)
+    external = _copy_corpus(record, tmp_path / "OneDrive" / "ext é")
+    with pytest.raises(RagError) as register_refused:
+        reg.register(external)
+    assert register_refused.value.code == "STO_PATH_SYNCED"
+    assert reg.list_corpora() == [record]
+    assert make_registry(tmp_path / "home two", data__allow_unsafe_paths=True)[0].register(external)

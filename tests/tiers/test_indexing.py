@@ -767,7 +767,16 @@ def test_dual_writes_while_keyword_rebuild_runs__STO_283(env: Env) -> None:
     with write(env.store) as txn:
         index_changes(txn, env.ctx(dense=False), [AddedChunk(by_seq[2], None)], [], [], [])
         first_call(txn)
-        make_artifact(txn, "context_prefix", [by_seq[3]], "yakprefix context", item_key="2")
+        # Generated earlier than the zebra prefix, so it wins whatever the artifact ids are
+        # (the earliest `generated_at` first, MST-064).
+        make_artifact(
+            txn,
+            "context_prefix",
+            [by_seq[3]],
+            "yakprefix context",
+            item_key="2",
+            generated_at="2026-11-20T09:00:00.000Z",
+        )
         index_changes(txn, env.ctx(dense=False), [AddedChunk(by_seq[3], None)], [], [], [])
     assert rowids(env.store, "chunk_fts_new") == {3, 12}
     assert matches(env.store, "prefix : yakprefix", "chunk_fts_new") == set()

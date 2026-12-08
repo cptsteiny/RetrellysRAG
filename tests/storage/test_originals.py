@@ -20,7 +20,7 @@ from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, set_lease_
 from retrellysrag.storage.originals import DirOriginalsStore, PutResult
 from retrellysrag.storage.texts import ref_count
 from tests.support.originals_fixtures import add_text_chunk_origin, add_version
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
@@ -50,7 +50,7 @@ def _set_fence(store: SqliteCorpusStore, generation: int) -> None:
 @pytest.fixture
 def env(data_home: Path) -> Iterator[tuple[SqliteCorpusStore, DirOriginalsStore, CorpusRecord]]:
     reg, cfg = make_registry(data_home)
-    record = reg.create_corpus("alpha")
+    record = make_corpus(reg, "alpha")
     store = SqliteCorpusStore.open(record, "write", cfg)
     _set_fence(store, Token.generation)  # `Token` is the holder
     try:

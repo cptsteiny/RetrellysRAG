@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import os
+import stat
 import sys
 import unicodedata
 from dataclasses import dataclass
@@ -21,9 +22,6 @@ from retrellysrag.security.files import private_dir, private_file
 from retrellysrag.storage import paths
 from retrellysrag.storage.paths import (
     KNOWN_LOCAL_FS,
-    NETWORK_FS_MARKERS,
-    SYNC_FOLDER_NAMES,
-    SYNC_FOLDER_PREFIXES,
     PathCheck,
     cache_dir,
     check_path,
@@ -72,10 +70,6 @@ def test_network_fs_types_refused__STO_013(
     assert result.fs_type == name
 
 
-def test_marker_list_matches_spec__STO_013() -> None:
-    assert set(NETWORK_FS_MARKERS) >= {"nfs", "cifs", "smbfs", "afpfs", "webdav", "sshfs", "9p"}
-
-
 def test_network_refusal_not_lifted_by_allow_unsafe__STO_013(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -105,7 +99,11 @@ def test_remote_drive_refused_on_windows__STO_013(
     assert check_path(tmp_path, allow_unsafe=False, platform="linux").ok
 
 
-@pytest.mark.parametrize("folder", sorted(SYNC_FOLDER_NAMES | set(SYNC_FOLDER_PREFIXES)))
+# The names STO-013 lists, written out: a name dropped from the module's constants fails here.
+@pytest.mark.parametrize(
+    "folder",
+    ["OneDrive", "Dropbox", "Google Drive", "iCloudDrive", "Mobile Documents", "Box", "Box Sync"],
+)
 def test_sync_folder_component_refused__STO_013(
     folder: str, tmp_path: Path, local_fs: None
 ) -> None:
@@ -114,13 +112,6 @@ def test_sync_folder_component_refused__STO_013(
     assert result.error_code == "STO_PATH_SYNCED"
     assert not result.ok
     assert check_path(target, allow_unsafe=True).ok
-
-
-def test_sync_folder_names_match_spec__STO_013() -> None:
-    # STO-013: a component that starts with these is refused ...
-    assert SYNC_FOLDER_PREFIXES == ("OneDrive", "Dropbox", "Google Drive")
-    # ... and a component that equals one of these.
-    assert SYNC_FOLDER_NAMES == {"iCloudDrive", "Mobile Documents", "Box", "Box Sync"}
 
 
 @pytest.mark.parametrize(
@@ -272,10 +263,15 @@ def test_unknown_fs_type_gives_notice_everywhere__STO_012(
         assert silent.notices == ()
 
 
-def test_known_local_list_matches_spec__STO_012() -> None:
-    assert KNOWN_LOCAL_FS >= {
-        "apfs", "hfs", "ntfs", "refs", "ext4", "xfs", "btrfs", "zfs", "tmpfs"
-    }  # fmt: skip
+@pytest.mark.parametrize(
+    "name", ["apfs", "hfs", "ntfs", "refs", "ext4", "xfs", "btrfs", "zfs", "tmpfs"]
+)
+def test_known_local_fs_types_pass_without_a_notice__STO_012(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _force_fs(monkeypatch, name)
+    result = check_path(tmp_path, allow_unsafe=False)
+    assert result.ok and result.notices == ()
 
 
 @pytest.mark.probe
@@ -385,17 +381,19 @@ def test_unsupported_folders_refused_or_warned__STO_234(
 
 
 def test_nfd_path_on_macos__STO_013(tmp_path: Path) -> None:
+    """A decomposed name is checked and created as given: the stored name is not normalised."""
     name = unicodedata.normalize("NFD", "caf\u00e9 data \u00fc")
-    assert name != unicodedata.normalize("NFC", name)
+    sub = unicodedata.normalize("NFD", "sub \u00e9")
+    assert name != unicodedata.normalize("NFC", name) and sub != unicodedata.normalize("NFC", sub)
     target = tmp_path / name
     target.mkdir()
     result = check_path(target, allow_unsafe=False)
     assert result.ok
     assert result.error_code is None
-    assert target.resolve().exists()
-    home = ensure_data_home(tmp_path / name / "sub é", allow_unsafe=False)
-    assert home.ok
-    assert (tmp_path / name / "sub é").is_dir()
+    assert ensure_data_home(target / sub, allow_unsafe=False).ok
+    assert [p.name for p in tmp_path.iterdir()] == [name]
+    assert [p.name for p in target.iterdir()] == [sub]
+    assert (target / sub).is_dir()
 
 
 # --- STO-019 ---------------------------------------------------------------------------
@@ -428,45 +426,71 @@ _WRITE_CALLS = {
 _CACHE_WRITERS_ALLOWED: frozenset[str] = frozenset()  # none in M0 (spec 02 STO-019)
 
 
+def _cache_writers(source: str, label: str) -> tuple[int, list[str]]:
+    """The functions of `source` that call `cache_dir`, and those that also write (STO-019)."""
+    callers = 0
+    offenders: list[str] = []
+    for func in ast.walk(ast.parse(source)):
+        if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if func.name == "cache_dir":
+            continue
+        calls = [n for n in ast.walk(func) if isinstance(n, ast.Call)]
+        names = {
+            c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, "attr", "")
+            for c in calls
+        }
+        if "cache_dir" not in names:
+            continue
+        callers += 1
+        if names & _WRITE_CALLS and func.name not in _CACHE_WRITERS_ALLOWED:
+            offenders.append(f"{label}:{func.name}")
+    return callers, offenders
+
+
 def test_cache_dir_holds_caches_only__STO_019() -> None:
     offenders: list[str] = []
     callers = 0
     for package in ("storage", "config"):
         for source in sorted((SRC / package).rglob("*.py")):
-            tree = ast.parse(source.read_text(encoding="utf-8"))
-            for func in ast.walk(tree):
-                if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
-                    continue
-                if func.name == "cache_dir":
-                    continue
-                calls = [n for n in ast.walk(func) if isinstance(n, ast.Call)]
-                names = {
-                    c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, "attr", "")
-                    for c in calls
-                }
-                if "cache_dir" not in names:
-                    continue
-                callers += 1
-                if names & _WRITE_CALLS and func.name not in _CACHE_WRITERS_ALLOWED:
-                    offenders.append(f"{source.name}:{func.name}")
+            found, bad = _cache_writers(source.read_text(encoding="utf-8"), source.name)
+            callers += found
+            offenders += bad
     assert offenders == []
     print(f"functions calling cache_dir in storage/ and config/: {callers}")
 
 
 def test_cache_scan_detects_a_writer__STO_019() -> None:
-    """The scan itself works: a function calling cache_dir and mkdir is an offender."""
-    tree = ast.parse("def bad(s):\n    d = cache_dir(s)\n    (d / 'x').mkdir()\n")
-    func = tree.body[0]
-    assert isinstance(func, ast.FunctionDef)
-    names = {
-        c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, "attr", "")
-        for c in ast.walk(func)
-        if isinstance(c, ast.Call)
-    }
-    assert "cache_dir" in names and names & _WRITE_CALLS
+    """The scan that `test_cache_dir_holds_caches_only` runs, on planted sources."""
+    writer = "def bad(s):\n    d = cache_dir(s)\n    (d / 'x').mkdir()\n"
+    assert _cache_writers(writer, "planted.py") == (1, ["planted.py:bad"])
+    assert _cache_writers("def ok(s):\n    return cache_dir(s) / 'x'\n", "planted.py") == (1, [])
+    assert _cache_writers("def other(s):\n    s.mkdir()\n", "planted.py") == (0, [])
 
 
 # --- SEC-220 seam ----------------------------------------------------------------------
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
+def test_private_dir_creates_parents_with_mode_0700__SEC_220(tmp_path: Path) -> None:
+    old = os.umask(0)  # a permissive umask must not widen the mode
+    try:
+        target = tmp_path / "data home é" / "a" / "b"
+        assert private_dir(target) == target
+    finally:
+        os.umask(old)
+    for created in (target, target.parent, target.parent.parent):
+        assert _mode(created) == 0o700, created
+    assert private_dir(target) == target  # exist_ok
+    existing = tmp_path / "shared"
+    existing.mkdir()
+    existing.chmod(0o755)
+    assert private_dir(existing) == existing
+    assert _mode(existing) == 0o755  # an existing directory keeps its mode
 
 
 def test_private_dir_creates_parents_and_is_idempotent__SEC_220(tmp_path: Path) -> None:
@@ -474,6 +498,9 @@ def test_private_dir_creates_parents_and_is_idempotent__SEC_220(tmp_path: Path) 
     assert private_dir(target) == target
     assert target.is_dir()
     assert private_dir(target) == target  # exist_ok
+    (tmp_path / "file").write_bytes(b"x")
+    with pytest.raises(FileExistsError):
+        private_dir(tmp_path / "file")
 
 
 def test_private_file_creates_empty_once_and_keeps_content__SEC_220(tmp_path: Path) -> None:
@@ -481,9 +508,15 @@ def test_private_file_creates_empty_once_and_keeps_content__SEC_220(tmp_path: Pa
     target.parent.mkdir()
     assert private_file(target) == target
     assert target.read_bytes() == b""
+    if os.name == "posix":
+        assert _mode(target) == 0o600
     target.write_bytes(b"keep")
+    if os.name == "posix":
+        target.chmod(0o644)
     assert private_file(target) == target  # present: left alone
     assert target.read_bytes() == b"keep"
+    if os.name == "posix":
+        assert _mode(target) == 0o644
 
 
 def test_private_file_needs_its_parent__SEC_220(tmp_path: Path) -> None:

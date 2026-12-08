@@ -183,3 +183,39 @@ project that sleeps past the budget on purpose), has been marked `slow` since; t
 49 are in `storage-process` and 2 in `storage-core` (`test_vecfile.py::test_matrix_float32_never_converted_per_query__STO_122`,
 `test_rebuild.py::test_keyword_rebuild_unit_reads_inside_its_transaction__STO_283`); the
 lists of Tasks 8 to 12 cover their files.
+
+## After Task 11
+
+Task 11 added per-worker template databases behind `make_registry`, `make_env` and `open_db`
+(`tests/support/db_fixtures.py`, `tests/storage/conftest.py`) and dropped the per-file process
+state resets. Measured on the same machine, one run at a time, with
+`uv run pytest --suite storage-core --durations=25 -q -p no:cacheprovider` (8 workers,
+`--dist worksteal`), before and after the task.
+
+| Run | Tests | Wall time (s) |
+|---|---|---|
+| `storage-core` before Task 11 | 709 | 29.86 |
+| `storage-core` after Task 11 | 794 | 21.34 |
+
+The count rose by 85: the 11 template tests, the three-case write-guard test, new
+parametrized cases and the contract-suite and boundary tests Task 11 added. The wall time
+fell by 8.5 s (28 percent) although the suite is 12 percent larger. The `storage-core` count
+also includes the lease files Task 8 was changing at the time, so the two counts differ by
+more than Task 11's own tests.
+
+Slowest `storage-core` calls after the task (before in brackets):
+
+| Seconds | Test |
+|---|---|
+| 2.45 (2.53) | `tests/storage/test_rebuild.py::test_keyword_rebuild_unit_reads_inside_its_transaction__STO_283` |
+| 1.65 (1.80) | `tests/storage/test_rebuild.py::test_keyword_rebuild_rows_round_trip__STO_283__STO_097` |
+| 1.64 (1.93) | `tests/storage/test_vecfile.py::test_exact_search_equals_brute_force__STO_121` |
+| 1.50 (1.78) | `tests/storage/test_rebuild.py::test_keyword_rebuild_keeps_changes_between_units__STO_283__STO_093` |
+| 1.44 (1.70) | `tests/storage/test_rebuild.py::test_rebuild_keyword_index_job__STO_283` |
+| 1.12 (1.36) | `tests/storage/test_registry.py::test_rediscover_corpora__STO_033` |
+| 1.00 (6.22) | `tests/storage/test_vecfile.py::test_matrix_float32_never_converted_per_query__STO_122` |
+
+`test_vecfile.py` and `test_rebuild.py` belong to Task 12; their change comes from the shared
+helpers and from noise between runs, not from edits to them. Of Task 11's own files only
+`test_registry.py::test_rediscover_corpora__STO_033` (1.12 s) is above 1 s. The 2.5 s
+`test_rebuild.py` test is the only `storage-core` call above 2 s.
