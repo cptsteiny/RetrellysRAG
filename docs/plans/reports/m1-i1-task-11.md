@@ -221,16 +221,18 @@ full runs after the fix passed. An earlier full run failed RDM-203 (see Deviatio
 
 ### Declined or deferred (with reason)
 
-- Class-scoped or looped `store` for the keyword malformed, error-message, options and
-  rebuild-row cases (audit COST items for `test_keyword.py`, `test_registry.py`): not needed. The
-  audit's cost was a registry and migrated corpus per case; with the template a corpus costs a
-  file copy, so the cases keep their function-scoped store and independence.
+- Shared `store` for the keyword cases (audit COST items for `test_keyword.py`,
+  `test_registry.py`): the malformed and error-message cases share a module-scoped
+  `shared_store` (`test_keyword.py`); the options and rebuild-row cases keep a function-scoped
+  store, since with the template a corpus costs a file copy. (Corrected after review U4a-F3.)
 - Moving `seed_version`, `seed_artifact` (`test_keyword.py`) and `make_artifact`
   (`tests/tiers/test_indexing.py`) to `tests/support/`, and the shared `seed_everything`: not
   done; audit "cheapest first" item 3. They save no run time. The coordinator may defer them
   with an ID.
-- The `run_py_pool` helper in `tests/support/procs.py` (audit item 6): not added. It serves the
-  import-check and multi-holder slot tests, whose owners are other tasks.
+- The `run_py_pool` helper in `tests/support/procs.py` (audit item 6): not added. The import
+  check (`test_importing_storage_is_cheap_and_cycle_free__MST_040`, `test_protocols.py`) already
+  starts its interpreters together inline; the multi-holder slot tests that remain are Task 12's.
+  (Corrected after review U4a-F3.)
 - The `older` fixture (`test_m1_schema.py`, a v1 corpus with its own registry per test, 7 tests)
   is left as it is: it builds a deliberately old database, which the head-migration template
   cannot stand in for.

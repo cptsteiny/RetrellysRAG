@@ -768,7 +768,7 @@ def test_dual_writes_while_keyword_rebuild_runs__STO_283(env: Env) -> None:
         index_changes(txn, env.ctx(dense=False), [AddedChunk(by_seq[2], None)], [], [], [])
         first_call(txn)
         # Generated earlier than the zebra prefix, so it wins whatever the artifact ids are
-        # (the earliest `generated_at` first, MST-064).
+        # (the earliest `generated_at` first, then the lowest `artifact_id`, TIR-027).
         make_artifact(
             txn,
             "context_prefix",

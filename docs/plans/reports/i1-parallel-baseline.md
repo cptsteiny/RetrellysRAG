@@ -201,7 +201,10 @@ The count rose by 85: the 11 template tests, the three-case write-guard test, ne
 parametrized cases and the contract-suite and boundary tests Task 11 added. The wall time
 fell by 8.5 s (28 percent) although the suite is 12 percent larger. The `storage-core` count
 also includes the lease files Task 8 was changing at the time, so the two counts differ by
-more than Task 11's own tests.
+more than Task 11's own tests. The two runs are therefore not like for like (different
+selections, on a machine other agents were using), and the 28 percent is an indication only;
+the budget tool's report at check-in C3 gives the comparable figures (corrected after review
+U4a-F4).
 
 Slowest `storage-core` calls after the task (before in brackets):
 

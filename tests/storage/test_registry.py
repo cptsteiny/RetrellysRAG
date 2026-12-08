@@ -388,6 +388,27 @@ def test_record_pending_approval_inserts_a_row__D_102(data_home: Path) -> None:
     assert row[7].endswith("Z")
 
 
+def test_create_corpus_refuses_a_corpus_directory_in_a_synced_folder__STO_234(
+    data_home: Path, tmp_path: Path
+) -> None:
+    """A new corpus directory is checked at creation (STO-013): when `corpora` resolves into a
+    synced folder, `create_corpus` refuses, though the data home itself passed its check."""
+    reg, _ = make_registry(data_home)
+    synced = tmp_path / "Dropbox" / "corpora"
+    synced.mkdir(parents=True)
+    corpora = data_home / "corpora"
+    if corpora.exists():
+        corpora.rmdir()
+    try:
+        corpora.symlink_to(synced, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating a directory symbolic link needs a privilege this account lacks")
+    with pytest.raises(RagError) as refused:
+        reg.create_corpus("alpha")
+    assert refused.value.code == "STO_PATH_SYNCED"
+    assert reg.list_corpora() == []
+
+
 def test_registry_refuses_a_synced_or_network_path__STO_234(
     data_home: Path, tmp_path: Path
 ) -> None:

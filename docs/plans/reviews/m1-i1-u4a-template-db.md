@@ -151,3 +151,21 @@ identity, the planted fault fails, and the value fixes I mutated all fail on the
   non-function fixtures are the session templates and `test_keyword.py`'s read-only `shared_store`).
 - Lint and format: `ruff check tests` and `ruff format --check tests` pass at 267bf0d.
 - No local user path or personal name in the commit's added lines.
+
+## Audit
+
+The coordinator re-checked each finding against the code and the spec.
+
+| ID | Decision | Outcome |
+|---|---|---|
+| U4a-F1 | Fix now, directly | Confirmed. New `test_create_corpus_refuses_a_corpus_directory_in_a_synced_folder__STO_234` (`corpora` symlinked into a `Dropbox` folder; skipped only when the account cannot create a directory link). Red on the mutant `self._check_dir(directory)` to `ensure_data_home(directory, allow_unsafe=True)` in `create_corpus` (scratch worktree), green on the real code |
+| U4a-F2 | Accepted | No requirement compares `changed_at` or `applied_at` with a copy's `created_at`; the copy's own identity and `created_at` are rewritten, which is what U4a's focus asks |
+| U4a-F3 | Fix now, directly | The two lines of `docs/plans/reports/m1-i1-task-11.md` corrected in place (a record's error) |
+| U4a-F4 | Fix now, directly | The baseline report's "After Task 11" paragraph now says the two runs are not like for like; the comparable figures come with the budget report at C3 |
+| U4a-F5 | Accepted | The write-method list is explicit; a new write method arrives with its own requirement and test. Not worth an introspection guard now |
+| U4a-F6 | Accepted | The STO-153 holder test's wiring is its point; the private `CACHE._entries` write is a test seam already used elsewhere |
+| U4a-F7 | Fix now, directly | The comment in `tests/tiers/test_indexing.py` cites TIR-027 (earliest `generated_at`, then lowest `artifact_id`) |
+| U4a-F8 | Accepted | Unverified; at most one 500 KB file per killed worker in the system temp directory, which the OS clears |
+| U4a-F9 | Accepted | The conftest reset applies to every storage test by design; the coupling is documented in `tests/storage/conftest.py` |
+
+Counts: 4 fixed, 5 accepted. U4a is closed; Tasks 12 and 13 may start once U3a is audited.
