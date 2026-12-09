@@ -170,3 +170,16 @@ removed. Each task's twice-the-interval mutant is marked (2x).
 - **Interfaces and documents.** `worker_kit.py` and `rebuild_kit.py` reach product internals only
   where the tests did before (`_Runner._step`, `store._connection()`). No living document was
   changed by appending in these commits. The baseline report addition in `97f3f85` is a record.
+
+## Audit
+
+| ID or item | Decision | How or why |
+|---|---|---|
+| U3b-F1 | Fix now, by sub-agent (FB-U3b) | A STO-155 test that fails when `_acquire`'s relocation guard is removed |
+| U3b-F2 | Fix now (FB-U3b) | The stalled-holder test probes both databases after suspending and re-suspends when one is busy; a hang fails fast and says why |
+| U3b-F3 | Fix now (FB-U3b) | Assert `busy_timeout` is 0 when the no-wait statement runs |
+| U3b-F4 | Accepted | Margin of 0.33 s measured under load; the sibling test that failed has its own cap. Watched in Task 16's CI runs |
+| U3b-F5 | Fix now (FB-U3b) | The STO-001 test compares `corpus_meta` too, apart from the keys the rebuild is documented to write |
+| `LeaseEnv` on `create_corpus` | Accepted | Cost only: every lease test passes and the fault results were measured this way; no requirement is affected |
+| The six lease-start tests | Accepted | All under 2 s at `-n 4` on a quiet machine (highest 1.75 s); Task 16's CI budget run decides |
+| The other report open items | Accepted | For the reasons the review gives |
