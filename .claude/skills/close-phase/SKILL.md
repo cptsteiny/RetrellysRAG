@@ -42,9 +42,15 @@ kickoff's "Resume here" line, and tell the owner "Check-in reached: safe to comp
 3. Every deferred finding in the kickoff is fixed, or placed with a requirement ID, a
    milestone and an exit test. Reword minutiae, fix in-scope material gaps, roll the rest
    forward with IDs (gap closure, not perfection).
-4. CI. The full matrix (Windows, macOS, Linux; Python 3.12 and 3.13) is green on the
-   closing commit. The time-budget report (`tools/test_budget.py`, RDM-224) for the
-   closing run is filed with the phase's reports.
+4. CI, read after the closing push (section 6, step 2), not before it. The full matrix
+   (Windows, macOS, Linux; Python 3.12 and 3.13) is green on the closing commit. A close
+   commits documents, so `ci.yml` is skipped by its `paths-ignore` when the push changes
+   only documents (RDM-225), and GitHub may skip it for a push of more than 300 changed
+   files. Whenever `ci.yml` did not run on the closing commit
+   (`gh run list --workflow ci.yml --commit <closing commit>` shows no run), start it by
+   hand (`gh workflow run ci.yml --ref main`), confirm the run is on the closing commit
+   and wait for it. The time-budget report (`tools/test_budget.py`, RDM-224) for that run
+   is filed with the phase's reports.
 
 A failing check is fixed test first, or brought to the owner; the close stops there.
 
@@ -133,10 +139,11 @@ inventory goes to `docs/plans/reviews/m<N>-p<K>-open-questions.md` (or
 ## 6. Commit, tell the owner, stop
 
 1. Run `uv run python tools/spec_check.py`, `uv run python tools/doc_check.py decisions`
-   and `uv run pytest -q --suite docs`; each exits 0.
+   and `uv run pytest -q --suite docs --suite config --suite pipeline`; each exits 0.
 2. Commit locally: the lessons file, the changes carried into their targets, the status
-   lines, the kickoff and the CH rows. Push at the close's last check-in (rule 9), and
-   read the hosted matrix's result on that commit (step 1, check 4).
+   lines, the kickoff and the CH rows. Push at the close's last check-in (rule 9). Then
+   meet step 1, check 4: confirm that `ci.yml` ran on the closing commit, start it by hand
+   if it did not, and read the matrix's result.
 3. Tell the owner, in a few lines:
    - what closed, and the hosted matrix's result on the closing commit;
    - each lesson and where it went, and how many were dropped for having no target;

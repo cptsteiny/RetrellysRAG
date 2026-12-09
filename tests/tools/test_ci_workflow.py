@@ -19,8 +19,9 @@ from typing import Any
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-DOCS_WORKFLOW = ROOT / ".github" / "workflows" / "docs.yml"
+WORKFLOWS = ROOT / ".github" / "workflows"
+WORKFLOW = WORKFLOWS / "ci.yml"
+DOCS_WORKFLOW = WORKFLOWS / "docs.yml"
 ROADMAP = ROOT / "docs" / "specs" / "16-roadmap.md"
 
 SYNC = "uv sync --locked --no-build"
@@ -31,7 +32,7 @@ SYNC = "uv sync --locked --no-build"
 DOCUMENTS = ["docs/**", ".claude/**", "*.md"]
 TIMEOUT_MINUTES = 30  # [CAL] RDM-225 (4)
 CONCURRENCY = {
-    "group": "${{ github.workflow }}-${{ github.ref }}",
+    "group": "${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}",
     "cancel-in-progress": True,
 }
 # RDM-225 (6): the cache of uv's downloads, keyed on the lock file.
@@ -67,11 +68,13 @@ SUPPLY_CHAIN_JOB_RUNS = [
     SPEC_CHECK,
     TRACE_CHECK,
 ]
+# RDM-225 (2): tests under `config` and `pipeline` read spec tables too (U5-F1).
+DOCS_SUITES = "uv run pytest --suite docs --suite config --suite pipeline"
 DOCS_JOB_RUNS = [
     "uv python install 3.13",
     SYNC,
     "uv run ruff check",
-    "uv run pytest --suite docs",
+    DOCS_SUITES,
     SPEC_CHECK,
     "uv run python tools/doc_check.py decisions",
     TRACE_CHECK,
@@ -400,6 +403,61 @@ def docs_workflow_problems(text: str) -> list[str]:
     return _problems(text, DOCS_SPEC)
 
 
+def _read_only(permissions: Any) -> bool:
+    """`read-all`, `{}` or a mapping whose every value is `read` or `none`; never `write-all`."""
+    if permissions == "read-all" or permissions == {}:
+        return True
+    return isinstance(permissions, dict) and all(
+        v in ("read", "none") for v in permissions.values()
+    )
+
+
+def token_rule_problems(text: str, label: str) -> list[str]:
+    """RDM-225 (7) for any workflow file: read-only `permissions` at the top and in every job,
+    every action pinned by a 40-character commit hash, and no `pull_request_target`."""
+    try:
+        workflow = parse_yaml(text)
+    except AssertionError as error:
+        return [f"{label} cannot be read: {error}"]
+    if not isinstance(workflow, dict):
+        return [f"{label} is not a mapping"]
+    problems = []
+    events = workflow.get("on")
+    names = set(events) if isinstance(events, dict | list) else {events}
+    if "pull_request_target" in names:
+        problems.append(f"{label} uses pull_request_target")
+    if "permissions" not in workflow:
+        problems.append(f"{label} sets no top-level permissions, which must be read-only")
+    elif not _read_only(workflow["permissions"]):
+        problems.append(f"{label} permissions are {workflow['permissions']}, expected read-only")
+    for name, job in (workflow.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            problems.append(f"{label}: job {name} is not a mapping")
+            continue
+        if "permissions" in job and not _read_only(job["permissions"]):
+            problems.append(f"{label}: job {name} widens permissions to {job['permissions']}")
+        uses = [job["uses"]] if "uses" in job else []
+        uses += [step["uses"] for step in job.get("steps") or [] if "uses" in step]
+        for action in uses:
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}", str(action)):
+                problems.append(f"{label}: job {name}: {action} is not pinned by a commit hash")
+    return problems
+
+
+def workflow_dir_problems(directory: Path) -> list[str]:
+    """RDM-225 (7) for every workflow file in `directory`, whatever its name (U5-F2). `ci.yml`
+    and `docs.yml` are also compared with their own checkers, which hold every clause."""
+    problems: list[str] = []
+    for path in sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")]):
+        text = path.read_text(encoding="utf-8")
+        problems += token_rule_problems(text, path.name)
+        if path.name == "ci.yml":
+            problems += workflow_problems(text)
+        elif path.name == "docs.yml":
+            problems += docs_workflow_problems(text)
+    return problems
+
+
 def shared_documents_problems(ci_text: str, docs_text: str) -> list[str]:
     """RDM-225: `ci.yml` ignores exactly the documents `docs.yml` runs on, on both events."""
     try:
@@ -661,7 +719,7 @@ _CI_PATHS = '    paths-ignore:\n      - "docs/**"\n      - ".claude/**"\n      -
 _DOCS_PATHS = '    paths:\n      - "docs/**"\n      - ".claude/**"\n      - "*.md"\n'
 _UV_WITH = "        with:\n          enable-cache: true\n          cache-dependency-glob: uv.lock\n"
 _TIMEOUT = "    timeout-minutes: 30\n"
-_GROUP = "  group: ${{ github.workflow }}-${{ github.ref }}\n"
+_GROUP = "  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}\n"
 _BUDGET = (
     "      - name: Test time budget (RDM-224)\n"
     "        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'\n"
@@ -889,6 +947,15 @@ _CLAUSES: list[tuple[str, str, str, str, str, int | None, str]] = [
         "concurrency",
     ),
     (
+        "ci group without the event name",
+        "ci",
+        "3",
+        _GROUP,
+        "  group: ${{ github.workflow }}-${{ github.ref }}\n",
+        None,
+        "concurrency",
+    ),
+    (
         "ci group without the workflow",
         "ci",
         "3",
@@ -1051,7 +1118,34 @@ _CLAUSES: list[tuple[str, str, str, str, str, int | None, str]] = [
         "docs without the docs suite",
         "docs",
         "2",
-        _run_line("uv run pytest --suite docs"),
+        _run_line(DOCS_SUITES),
+        _run_line("uv run pytest --suite config --suite pipeline"),
+        None,
+        "--suite docs",
+    ),
+    (
+        "docs without the config suite",
+        "docs",
+        "2",
+        _run_line(DOCS_SUITES),
+        _run_line("uv run pytest --suite docs --suite pipeline"),
+        None,
+        "--suite config",
+    ),
+    (
+        "docs without the pipeline suite",
+        "docs",
+        "2",
+        _run_line(DOCS_SUITES),
+        _run_line("uv run pytest --suite docs --suite config"),
+        None,
+        "--suite pipeline",
+    ),
+    (
+        "docs runs every suite",
+        "docs",
+        "2",
+        _run_line(DOCS_SUITES),
         _run_line("uv run pytest"),
         None,
         "--suite docs",
@@ -1110,6 +1204,15 @@ _CLAUSES: list[tuple[str, str, str, str, str, int | None, str]] = [
         "3",
         _GROUP,
         "  group: ${{ github.workflow }}\n",
+        None,
+        "concurrency",
+    ),
+    (
+        "docs group without the event name",
+        "docs",
+        "3",
+        _GROUP,
+        "  group: ${{ github.workflow }}-${{ github.ref }}\n",
         None,
         "concurrency",
     ),
@@ -1186,3 +1289,87 @@ def test_ci_and_docs_document_lists_must_match__RDM_225():
     assert shared_documents_problems(shorter, docs)
     longer = _edit(docs, '      - "*.md"\n', '      - "*.md"\n      - "src/**"\n', 1)
     assert shared_documents_problems(ci, longer)
+
+
+# --- RDM-225 (7) for every file in .github/workflows/ (U5-F2) ----------------------------------
+
+_THIRD = """name: Release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build
+        run: echo build
+"""
+
+
+def _third_faults() -> dict[str, tuple[str, str]]:
+    """label -> (text of a third workflow, a fragment the problem list must contain)."""
+    unpinned = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1"
+    assert unpinned in _THIRD
+    return {
+        "pull_request_target": (
+            _THIRD.replace("  push:\n    branches: [main]\n", "  pull_request_target:\n"),
+            "pull_request_target",
+        ),
+        "pull_request_target in a flow list": (
+            _THIRD.replace(
+                "on:\n  push:\n    branches: [main]\n", "on: [push, pull_request_target]\n"
+            ),
+            "pull_request_target",
+        ),
+        "no permissions": (_THIRD.replace("permissions:\n  contents: read\n", ""), "permissions"),
+        "write-all": (
+            _THIRD.replace("permissions:\n  contents: read\n", "permissions: write-all\n"),
+            "permissions",
+        ),
+        "contents write": (_THIRD.replace("contents: read", "contents: write"), "permissions"),
+        "a job widens permissions": (
+            _THIRD.replace(
+                "    runs-on: ubuntu-latest\n",
+                "    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n",
+            ),
+            "job release",
+        ),
+        "a job widens to write-all": (
+            _THIRD.replace(
+                "    runs-on: ubuntu-latest\n",
+                "    runs-on: ubuntu-latest\n    permissions: write-all\n",
+            ),
+            "job release",
+        ),
+        "unpinned action": (_THIRD.replace(unpinned, "actions/checkout@v4"), "not pinned"),
+        "short hash": (_THIRD.replace(unpinned, "actions/checkout@3d3c42e"), "not pinned"),
+        "unreadable": (_THIRD + "  bad: [unclosed\n  - x\n", "cannot be read"),
+    }
+
+
+def test_the_workflows_directory_holds_only_checked_files__RDM_225():
+    """Every workflow in the directory passes the clause (7) checks, and so do the two named
+    files in full."""
+    assert workflow_dir_problems(WORKFLOWS) == []
+    names = {p.name for p in WORKFLOWS.iterdir()}
+    assert {"ci.yml", "docs.yml"} <= names
+
+
+@pytest.mark.parametrize("fault", sorted(_third_faults()))
+@pytest.mark.parametrize("extension", ["yml", "yaml"])
+def test_a_third_workflow_with_a_token_fault_is_refused__RDM_225(tmp_path, fault, extension):
+    """U5-F2: a workflow other than ci.yml and docs.yml, with `pull_request_target`, a
+    permission wider than read, or an action not pinned by a 40-character hash, is refused."""
+    for source in (WORKFLOW, DOCS_WORKFLOW):
+        (tmp_path / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / f"release.{extension}").write_text(_THIRD, encoding="utf-8")
+    assert workflow_dir_problems(tmp_path) == [], "the unplanted third workflow must be sound"
+    text, fragment = _third_faults()[fault]
+    assert text != _THIRD
+    (tmp_path / f"release.{extension}").write_text(text, encoding="utf-8")
+    problems = workflow_dir_problems(tmp_path)
+    assert any(fragment in p and f"release.{extension}" in p for p in problems), (fault, problems)

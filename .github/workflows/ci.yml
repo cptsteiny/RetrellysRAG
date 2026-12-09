@@ -19,9 +19,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same ref cancels a run still in progress (RDM-225 (3)).
+# A newer push to the same ref cancels a run still in progress (RDM-225 (3)). The event name is in
+# the group so that a hand start and a push on the same branch do not cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 defaults:

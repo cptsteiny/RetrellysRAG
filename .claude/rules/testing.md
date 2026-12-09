@@ -35,7 +35,7 @@ code (D-112); a local run on one Mac is not evidence for the others.
 | A Windows path in TOML text breaks on backslashes | Write test TOML paths as literal strings (single quotes) |
 | An absolute XDG path is a POSIX notion | Check it with `PurePosixPath` |
 | A process has one console on Windows; signals differ (`SIGBREAK`) | Branch by platform inside the test; never skip under `tests/cli`, `tests/api/conformance` or `tests/support` (RDM-102 fails on a skip there) |
-| Python 3.12 and 3.13 differ in small ways (`communicate()` after closing stdin) | Run both before calling a task done: `uv run pytest` and `uv run --isolated --python 3.12 pytest` |
+| Python 3.12 and 3.13 differ in small ways (`communicate()` after closing stdin) | CI runs both; an implementer runs 3.13 before hand-back, and the coordinator runs 3.12 and the serial pass at each review unit and check-in (D-112) |
 
 ## Speed and parallel safety
 

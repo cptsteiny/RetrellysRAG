@@ -665,12 +665,12 @@ and `test_slots.py`.
   of RDM-225, a matrix of three systems by two versions running lint, format, licence scan,
   `uv run pytest -m "not manual"`, `--serial`, the probes at `-n 0`, and the supply-chain
   and trace job; (2) `docs.yml` with `paths` for the same documents and one Linux job with
-  lint, `--suite docs`, spec check, `doc_check.py decisions` and the trace check; (3) a
-  `concurrency` group per workflow and branch with `cancel-in-progress: true`; (4)
+  lint, `--suite docs --suite config --suite pipeline`, spec check, `doc_check.py decisions`
+  and the trace check; (3) a `concurrency` group per workflow, branch and event with `cancel-in-progress: true`; (4)
   `timeout-minutes` 30 `[CAL]` on every job; (5) `workflow_dispatch` on `ci.yml`; (6)
   `setup-uv` with `enable-cache: true` and `cache-dependency-glob: uv.lock`; (7)
   `permissions: contents: read` at the top, every `uses:` pinned by a 40-character SHA, no
-  `pull_request_target`. Also the budget step on Linux 3.13 reading `junit.xml` and
+  `pull_request_target`, checked for every file in `.github/workflows/`. Also the budget step on Linux 3.13 reading `junit.xml` and
   `junit-serial.xml` with `--total-limit 300`. Planted copies missing each clause fail.
   Extend the file's YAML-subset parser for `paths-ignore` lists and `concurrency`
   expressions, and the per-action `with:` allow-list (M0 carry-forward R-25) for
