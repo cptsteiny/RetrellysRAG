@@ -45,5 +45,10 @@ def test_counter_write_visible_atomically_probe__STO_111(
     assert result["last"] == ROUNDS, "the reader never saw the final counter value"
     assert result["word_regressions"] == 0, f"an 8-byte counter was seen half done: {result}"
     assert result["out_of_range"] == 0, f"a garbled counter was seen: {result}"
+    # The measurement is consistent with itself: the reader read, and a spread was seen exactly
+    # when a read was torn. (The seq protocol that makes a torn block harmless to a vector-file
+    # reader is tested by `tests/storage/test_vecfile.py`, STO-111.)
+    assert result["reads"] > 0, f"the reader read nothing: {result}"
+    assert (result["torn"] == 0) == (result["max_spread"] == 0), result
     # `result["torn"]` (the four counters differing in one read) is recorded, not asserted: a
     # 32-byte write is not atomic to a concurrent mapped reader (see the report of Task 7).

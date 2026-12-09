@@ -15,7 +15,7 @@ from pathlib import Path
 from retrellysrag.config.registry import KeyRegistry, default_registry
 from retrellysrag.mcp.catalog import PRODUCTION_CATALOG
 from retrellysrag.mcp.toolspec import Catalog, ToolSpec
-from tests.support.spec_tables import SPECS, section_lines
+from tests.support.spec_tables import M0_KEYS, M1_KEYS, SPECS, section_lines
 
 API_SPEC = SPECS / "10-mcp-api.md"
 _ROW = re.compile(r"^\| `([a-z_]+)` \|(?:[^|]*\|){5}\s*(M\d)\s*\|$")
@@ -35,58 +35,6 @@ EXTRA_PACKAGES = (
     "openvino",
 )
 
-# Keys of the M0 registry: the `data.*` keys of spec 02's M0 parts (spec 12 section 13). An
-# explicit list, not a prefix: the other `data.*` keys (`data.keyword.*`, `data.vectors.*`,
-# `data.ann.*` and the rest) belong to M1 or later and must not enter the registry in M0.
-M0_KEYS = frozenset(
-    {
-        "data.home",
-        "data.allow_unsafe_paths",
-        "data.sqlite.synchronous",
-        "data.sqlite.busy_timeout_ms",
-        "data.sqlite.read_txn_max_s",
-        "data.sqlite.wal_truncate_bytes",
-        "data.text.compression_level",
-        "data.tmp.max_age_hours",
-        "data.worker.heartbeat_s",
-        "data.worker.lapse_s",
-        "data.worker.election_poll_s",
-        "data.worker.max_running_jobs",
-        "data.worker.max_cpu_heavy_jobs",
-        "data.worker.max_crash_resumes",
-        "data.jobs.retention_days",
-        "data.migrations.keep_backups",
-        "data.check.sample_pct",
-        "data.querylog.busy_timeout_ms",
-    }
-)
-
-
-# Keys of milestone M1 registered so far: the keys M1 phase P1 reads (P1 plan, Task 5), each
-# placed in M1 by spec 12 section 13 (`ingest.*`, the other `data.*`, `hardware.*`). An explicit
-# list, like `M0_KEYS`, not read from `keys_m1`: a key of a later milestone added there must
-# fail this check. A later M1 task adds its keys here on purpose.
-M1_KEYS = frozenset(
-    {
-        "ingest.history.searchable",
-        "ingest.history.retention_versions",
-        "ingest.history.retention_days",
-        "data.keyword.split_identifiers",
-        "data.keyword.trigram",
-        "data.keyword.rebuild_batch_ids",
-        "data.vectors.db_dtype",
-        "data.vectors.headroom_pct",
-        "data.vectors.compact_tombstone_pct",
-        "data.vectors.search_block_rows",
-        "data.vectors.delta_max_rows",
-        "data.vectors.rebuild_batch_rows",
-        "data.vectors.reuse_grace_hours",
-        "data.vectors.sqlite_scan_rows",
-        "hardware.search_threads",
-        "hardware.max_open_vector_files",
-        "data.worker.max_busy_s",  # STO-347 (D-110), read by the P1 worker loop
-    }
-)
 ALLOWED_KEYS = M0_KEYS | M1_KEYS
 
 
@@ -122,7 +70,7 @@ def installed_extra_packages(names: tuple[str, ...] = EXTRA_PACKAGES) -> list[st
 
 def test_no_capability_of_a_later_milestone__RDM_101() -> None:
     milestones = tool_milestones()
-    assert len(milestones) == 44  # API-110: every tool of the index is read
+    assert {"search", "corpus_list", "work_next"} <= set(milestones)  # the index is read
     assert PRODUCTION_CATALOG.all() == []
     assert later_tools(PRODUCTION_CATALOG, milestones) == []
     assert later_keys(default_registry()) == []

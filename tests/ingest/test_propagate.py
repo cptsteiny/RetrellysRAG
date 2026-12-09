@@ -51,6 +51,7 @@ from retrellysrag.storage.documents import DocumentRepo
 from retrellysrag.storage.jobs import SqliteJobQueue
 from retrellysrag.storage.originals import DirOriginalsStore, PurgeReport
 from retrellysrag.storage.worker import JobContext, JobOutcome, JobStopped, run_worker
+from tests.support import repo_parse, timing
 from tests.support.maint_fixtures import make_env
 from tests.support.procs import read_line, run_py, stop, wait_for
 from tests.support.records import (
@@ -195,7 +196,12 @@ def _run(env: Env, kinds: Mapping[str, object]) -> None:
     timer = threading.Timer(120, stop_event.set)
     timer.start()
     try:
-        run_worker(settings_for(env.data_home), kinds=kinds, idle_exit_s=1, stop=stop_event)  # type: ignore[arg-type]
+        run_worker(
+            settings_for(env.data_home),
+            kinds=kinds,
+            idle_exit_s=timing.IDLE_EXIT_S,
+            stop=stop_event,
+        )  # type: ignore[arg-type]
     finally:
         timer.cancel()
     assert not stop_event.is_set(), "the worker loop did not go idle"
@@ -329,13 +335,6 @@ def _assert_handler_propagates(
     assert caught.value is error
 
 
-FAST_LEASE = {
-    "data.worker.heartbeat_s": 1,
-    "data.worker.lapse_s": 3,
-    "data.worker.election_poll_s": 2,
-}
-
-
 def _settled(env: Env, job_id: str) -> bool:
     """The job row is readable (the first read after a killed writer may fail on Windows)."""
     try:
@@ -356,8 +355,7 @@ def test_history_job_skips_done_unit_after_real_crash__DAT_074(
     is still listed when the job resumes: only the done-unit record can make the successor skip
     it. Without that seam a done unit is never listed again (its versions are no longer
     searchable), and the skip could not be seen."""
-    for key, value in FAST_LEASE.items():
-        env.cfg.write_user(key, value, actor="test")  # type: ignore[attr-defined]
+    timing.apply_timings(env.cfg)  # type: ignore[arg-type]
     on = commit_ctx(env.store, history=True)
     a1 = seed_source(env, on, "file:a.txt", "alpha kept", "alphaword only")
     run_commit(env.store, on, doc(env.uid, "file:a.txt", [((), "alpha kept")]))
@@ -701,8 +699,11 @@ def test_expiry_release_resumed_after_crash__DAT_077(env: Env) -> None:
     )
     assert purge.purged == (v1.version.content_sha256,)
     assert env.version(id1).original_state == "purged"
+    # Not an order: the `expired` event was written by the killed child, whose ids come from its
+    # own clock state and sort apart from this process's (`uuid7` is increasing within one
+    # process only), so `ORDER BY event_id` is not the order of events across the two.
     kinds = _kinds(env, id1)
-    assert kinds == ["added", "superseded", "expired", "original_purged"]
+    assert sorted(kinds) == sorted(["added", "superseded", "expired", "original_purged"]), kinds
 
 
 # --- DAT-160, DAT-072 ----------------------------------------------------------------------------
@@ -1495,8 +1496,8 @@ def test_ingest_reaches_storage_through_its_interfaces__MST_040() -> None:
 
     root = Path(ingest_package.__file__).parent
     found: list[str] = []
-    for path in sorted(root.glob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for path in repo_parse.python_files(root, recursive=False):
+        for node in ast.walk(repo_parse.parsed(path)):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if node.func.attr in ("query", "execute", "executemany", "executescript"):
                     found.append(f"{path.name}:{node.lineno} .{node.func.attr}(")
@@ -1507,12 +1508,24 @@ def test_ingest_reaches_storage_through_its_interfaces__MST_040() -> None:
     assert found == []
 
 
-def test_regeneration_result_exported__DAT_165() -> None:
-    """Review RF12-N3: `Regeneration`, the result of `regenerate_artifact`, is public."""
+def test_regeneration_result_exported__DAT_165(env: Env) -> None:
+    """Review RF12-N3: `regenerate_artifact` returns a `Regeneration`, a public name, and its
+    fields describe what the call did: the artifact's id and status, the one index delta."""
     import retrellysrag.ingest as ingest_package
 
+    ctx = commit_ctx(env.store)
+    a, b, _ = _two_source_artifacts(env, ctx)
+    art, links = artifact(
+        "table_summary", [chunk_input(a, 0), chunk_input(b, 0)], roles=["support"] * 2,
+        text="exported word",
+    )  # fmt: skip
+    made = regen_result(env, ctx, art, links)
     assert "Regeneration" in ingest_package.__all__
-    assert ingest_package.Regeneration is propagate_module.Regeneration
+    assert isinstance(made, ingest_package.Regeneration)
+    assert (made.artifact_id, made.status) == (art.artifact_id, "valid")
+    assert made.artifact_id == env.art(made.artifact_id).artifact_id
+    assert env.search("exported", ctx) == [_artifact_index(env, made.artifact_id)]
+    assert isinstance(made.delta.jobs, tuple) and made.delta.jobs != ()  # the embed job to enqueue
 
 
 # --- FB-13a: rewrites and `_status_of_links` (reviews RF12-N1, RF12-N2) -------------------------

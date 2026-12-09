@@ -114,16 +114,21 @@ def _run_main(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_unknown_toolset_exits_2__API_111(data_home: Path) -> None:
+def test_unknown_toolset_exits_2__API_111(
+    data_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One real launch of `python -m retrellysrag.mcp` for the exit code; the other two ways to
+    name an unknown toolset run `main` in this process on the same argument and environment."""
     by_argument = _run_main("--toolsets", "bogus", "--data-home", str(data_home))
     assert by_argument.returncode == 2
     assert "PLG_USAGE" in by_argument.stderr and by_argument.stdout == ""
-    by_variable = _run_main("--data-home", str(data_home), RETRELLYSRAG_TOOLSETS="bogus")
-    assert by_variable.returncode == 2
-    assert "PLG_USAGE" in by_variable.stderr and by_variable.stdout == ""
-    unknown_flag = _run_main("--no-such-flag")
-    assert unknown_flag.returncode == 2
-    assert "PLG_USAGE" in unknown_flag.stderr and unknown_flag.stdout == ""
+    capsys.readouterr()
+    assert main(["--data-home", str(data_home)], env={"RETRELLYSRAG_TOOLSETS": "bogus"}) == 2
+    by_variable = capsys.readouterr()
+    assert "PLG_USAGE" in by_variable.err and by_variable.out == ""
+    assert main(["--no-such-flag"], env={}) == 2
+    unknown_flag = capsys.readouterr()
+    assert "PLG_USAGE" in unknown_flag.err and unknown_flag.out == ""
 
 
 def test_main_reports_usage_error_in_process__API_111(

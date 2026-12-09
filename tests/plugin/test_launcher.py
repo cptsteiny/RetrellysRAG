@@ -8,6 +8,7 @@ Every path that reaches a process holds a space and a non-ASCII character (macOS
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -133,46 +134,16 @@ def test_launcher_command_line__PLG_032(tmp_path: Path) -> None:
     assert argv[6:] == ["retrellys", "mcp", "--toolsets", "query", "with space", "é c", ""]
 
 
-def test_launcher_clears_conflicting_python_preference__PLG_032(tmp_path: Path) -> None:
-    # uv refuses --managed-python together with UV_PYTHON_PREFERENCE from the environment.
-    box = Sandbox(tmp_path)
-    result = box.run(
-        "doctor",
-        RETRELLYSRAG_PLUGIN_DATA=str(tmp_path / "p"),
-        UV_PYTHON_PREFERENCE="system",
-    )
-    assert result.returncode == 0, result.stderr
-    assert box.final_call()["preference"] is None
-
-
-def test_launcher_data_home_path_clears_python_preference__PLG_032__PLG_033(
-    tmp_path: Path, data_home: Path
-) -> None:
-    # R4-F1: a command run through the Bash tool has neither plugin variable, so the launcher
-    # asks uv for the data home first, with --managed-python. uv refuses that flag together
-    # with UV_PYTHON_PREFERENCE (CI sets it for every job), so it must be cleared before that
-    # call, not only before the final one.
-    box = Sandbox(tmp_path)
-    result = box.run(
-        "doctor",
-        RETRELLYSRAG_HOME=str(data_home),
-        UV_PYTHON_PREFERENCE="only-managed",
-        UV_NO_MANAGED_PYTHON="1",
-    )
-    assert result.returncode == 0, result.stderr
-    assert _venv_of(box) == data_home / "cache" / "venv"
-    for call in box.calls():
-        assert call["preference"] is None, call
-        assert "UV_NO_MANAGED_PYTHON" not in call["uv_env"], call  # type: ignore[operator]
-
-
 @pytest.mark.parametrize("branch", ["plugin_variable", "data_home"])
 def test_launcher_clears_uv_variables_it_decides_itself__PLG_032(
     tmp_path: Path, data_home: Path, branch: str
 ) -> None:
-    # R4-F2 and R4-F13: the launcher picks the interpreter (managed only) and the sync mode
-    # (--locked) itself, so a user's UV_PYTHON (a system interpreter), UV_NO_SYNC or UV_FROZEN
-    # must reach neither uv call.
+    # R4-F1, R4-F2 and R4-F13: the launcher picks the interpreter (managed only) and the sync
+    # mode (--locked) itself, so a user's UV_PYTHON (a system interpreter), UV_PYTHON_PREFERENCE
+    # (uv refuses --managed-python beside it; CI sets it for every job), UV_NO_MANAGED_PYTHON,
+    # UV_NO_SYNC or UV_FROZEN must reach neither uv call. A command run through the Bash tool
+    # has neither plugin variable, so the `data_home` branch asks uv for the data home first,
+    # with --managed-python: the variable must be cleared before that call too.
     box = Sandbox(tmp_path)
     where = (
         {"RETRELLYSRAG_PLUGIN_DATA": str(tmp_path / "p")}
@@ -190,11 +161,14 @@ def test_launcher_clears_uv_variables_it_decides_itself__PLG_032(
     )
     assert result.returncode == 0, result.stderr
     calls = box.calls()
-    assert calls
+    assert len(calls) == (2 if branch == "data_home" else 1)  # the data-home question, then run
     for call in calls:
         uv_env = call["uv_env"]
         assert isinstance(uv_env, dict)
         assert set(uv_env) <= {"UV_PROJECT_ENVIRONMENT"}, call
+        assert call["preference"] is None, call
+    if branch == "data_home":
+        assert _venv_of(box) == data_home / "cache" / "venv"
 
 
 def test_launcher_exit_code_is_uv_exit_code__PLG_032(tmp_path: Path) -> None:
@@ -228,36 +202,6 @@ def test_runtime_pyproject_pins_package_version_and_extras__PLG_032() -> None:
     # M0 fallback: the package is a wheel found in plugin/runtime/wheels (uv refuses a path
     # source under --no-build). M1 drops this for the PyPI release (D-047).
     assert runtime["tool"]["uv"]["find-links"] == ["wheels"]
-
-
-def test_runtime_lock_third_party_hashed_first_party_wheel_is_the_named_exception__PLG_032() -> (
-    None
-):
-    # R4-F5: uv records the find-links wheel of the package by path, with no hash, so `--locked`
-    # does not pin its content in M0 (owner decision; M1 installs the PyPI release, D-047). Every
-    # other package carries hashes, and that wheel is the only package that is not from PyPI.
-    lock = tomllib.loads((RUNTIME / "uv.lock").read_text(encoding="utf-8"))
-    packages = {p["name"]: p for p in lock["package"]}
-    local = [n for n, p in packages.items() if p.get("source", {}).get("registry") == "wheels"]
-    assert local == ["retrellysrag"]
-    assert all("hash" not in w for w in packages["retrellysrag"]["wheels"])
-    assert "retrellysrag-runtime" in packages
-    assert "retrellysrag" in packages
-    runtime_deps = {d["name"] for d in packages["retrellysrag-runtime"]["dependencies"]}
-    assert "retrellysrag" in runtime_deps
-    # Every locked third-party package carries a SHA-256 hash (SEC-300).
-    third_party = [
-        p
-        for name, p in packages.items()
-        if name not in {"retrellysrag", "retrellysrag-runtime"}
-        and "registry" in p.get("source", {})
-    ]
-    assert third_party
-    for package in third_party:
-        files = [*package.get("wheels", []), *([package["sdist"]] if "sdist" in package else [])]
-        assert files, package["name"]
-        assert all(f["hash"].startswith("sha256:") for f in files), package["name"]
-        assert package.get("wheels"), package["name"]
 
 
 # --- PLG-032, audit T4: finding uv ------------------------------------------------------
@@ -544,8 +488,6 @@ def test_data_home_script_agrees_with_process_settings__STO_010__STO_011(
 
 
 def test_data_home_script_is_stdlib_only__STO_011() -> None:
-    import ast
-
     tree = ast.parse(DATA_HOME_SCRIPT.read_text(encoding="utf-8"))
     imported = set()
     for node in ast.walk(tree):
@@ -605,12 +547,53 @@ def test_launcher_end_to_end__PLG_032__PLG_033(tmp_path: Path) -> None:
     assert (plugin_data / "venv" / "pyvenv.cfg").is_file()
 
 
-def test_end_to_end_test_has_a_timeout_for_ci__PLG_032() -> None:
-    # R4-F14: CI runs `pytest -m "not manual"`, which replaces the -m of addopts, so the
-    # end-to-end test runs on every leg. It builds a wheel and a whole environment; the default
-    # 120 s of pytest-timeout would fire before its own subprocess limits (600 s and 1800 s).
-    marks = [
-        m for m in test_launcher_end_to_end__PLG_032__PLG_033.pytestmark if m.name == "timeout"
+def _subprocess_limits(function: ast.AsyncFunctionDef | ast.FunctionDef) -> list[float]:
+    """The literal `timeout=` seconds of every call in the function."""
+    return [
+        float(keyword.value.value)
+        for call in ast.walk(function)
+        if isinstance(call, ast.Call)
+        for keyword in call.keywords
+        if keyword.arg == "timeout"
+        and isinstance(keyword.value, ast.Constant)
+        and isinstance(keyword.value.value, int | float)
     ]
-    assert marks, "the end-to-end launcher test needs its own @pytest.mark.timeout"
-    assert marks[0].args[0] >= 1800 + 600
+
+
+def timeout_problems(source: str, name: str) -> list[str]:
+    """R4-F14: pytest-timeout must outlast the sum of the test's own subprocess limits, or it
+    fires before them (the 120 s default would, and CI's `-m "not manual"` runs the test)."""
+    tree = ast.parse(source)
+    function = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
+    marks = [
+        d
+        for d in function.decorator_list
+        if isinstance(d, ast.Call)
+        and isinstance(d.func, ast.Attribute)
+        and d.func.attr == "timeout"
+        and d.args
+        and isinstance(d.args[0], ast.Constant)
+    ]
+    limits = _subprocess_limits(function)
+    if not marks:
+        return [f"{name} has no @pytest.mark.timeout"]
+    if not limits:
+        return [f"{name} has no subprocess limit to compare"]
+    if marks[0].args[0].value < sum(limits):  # type: ignore[attr-defined]
+        return [f"{name}: the mark outlasts only {marks[0].args[0].value} s of {sum(limits)} s"]  # type: ignore[attr-defined]
+    return []
+
+
+def test_end_to_end_test_outlasts_its_subprocess_limits__PLG_032() -> None:
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert timeout_problems(source, "test_launcher_end_to_end__PLG_032__PLG_033") == []
+    # The check fails on each way the guard can be lost.
+    planted = (
+        "def t():\n    run(timeout=600)\n    run(timeout=1800)\n",  # no mark
+        "@pytest.mark.timeout(120)\ndef t():\n    run(timeout=600)\n    run(timeout=1800)\n",
+        "@pytest.mark.timeout(3600)\ndef t():\n    run()\n",  # no limit to compare with
+    )
+    for text in planted:
+        assert timeout_problems(text, "t"), text
+    ok = "@pytest.mark.timeout(2400)\ndef t():\n    run(timeout=600)\n    run(timeout=1800)\n"
+    assert timeout_problems(ok, "t") == []

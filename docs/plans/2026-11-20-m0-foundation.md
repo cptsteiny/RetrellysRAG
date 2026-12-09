@@ -1314,7 +1314,7 @@ Every ID the map of spec 16 section 11 places in M0, with the task that implemen
 | CFG-031 | 9 | config/test_userfile.py::test_server_rewrites_only_on_write__CFG_031 |
 | CFG-032 | 9 | config/test_userfile.py::test_no_credential_written__CFG_032 |
 | CFG-040 | 8 | config/test_keys.py::test_key_quoting__CFG_040 |
-| CFG-041 | 8 | config/test_keys.py::test_switch_keys_form__CFG_041 |
+| CFG-041 | 8 | config/test_keys.py::test_switch_names_round_trip__CFG_904__CFG_041 |
 | CFG-042 | 8 | config/test_registry.py::test_value_types__CFG_042 |
 | CFG-043 | 8 | config/test_registry.py::test_case_and_placeholders__CFG_043 |
 | CFG-045 | 9 | config/test_userfile.py::test_write_locks_and_replaces_atomically__CFG_045 |
@@ -1347,7 +1347,7 @@ Every ID the map of spec 16 section 11 places in M0, with the task that implemen
 | CFG-900 | 9 | config/test_resolver.py::test_default_and_user_layer_order__CFG_900 |
 | CFG-901 | 9 | config/test_resolver.py::test_merge_rules__CFG_901 |
 | CFG-903 | 10 | config/test_process.py::test_arguments_and_variables__CFG_903 |
-| CFG-904 | 8 | config/test_keys.py::test_switch_names_round_trip__CFG_904 |
+| CFG-904 | 8 | config/test_keys.py::test_switch_names_round_trip__CFG_904__CFG_041 |
 | CFG-905 | 8 | config/test_registry.py::test_registry_matches_spec_12__CFG_905 |
 | CFG-906 | 8 | config/test_registry.py::test_validation_table__CFG_906 |
 | CFG-911 | 9 | config/test_userfile.py::test_file_writes_conformance__CFG_911 |

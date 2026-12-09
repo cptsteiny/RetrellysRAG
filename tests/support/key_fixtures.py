@@ -2,8 +2,8 @@
 
 They exercise registry mechanisms that no M0 production key needs: derived defaults,
 cross-key rules, restrictive keys, placeholders and narrower layer sets. They are
-never part of ``default_registry()``. The module defines no ``test_*`` callables, so
-pytest collects nothing from it.
+never part of ``default_registry()``. The module is not named ``test_*`` (it was
+``test_keys.py``), so pytest and the trace check do not take it for a test file.
 """
 
 from __future__ import annotations

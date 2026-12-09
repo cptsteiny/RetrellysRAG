@@ -53,11 +53,14 @@ def test_takes_effect_restart_worker__CFG_919(data_home: Path) -> None:
     from retrellysrag.storage.corpus import SqliteCorpusStore
     from retrellysrag.storage.jobs import SqliteJobQueue
     from retrellysrag.storage.worker import run_worker
+    from tests.support import timing
     from tests.support.job_kinds import make_kinds
+    from tests.support.procs import wait_for
     from tests.support.store_fixtures import make_registry, settings_for
 
-    # A lapse time of 180 lets the heartbeat be raised to 60 under STO-199 (lapse >= 3 x beat).
-    registry, cfg = make_registry(data_home, data__worker__heartbeat_s=1, data__worker__lapse_s=180)
+    # A lapse of RACE_LAPSE_S lets the heartbeat be raised to `slow_beat` under STO-199.
+    slow_beat = timing.RACE_LAPSE_S // timing.LAPSE_FACTOR
+    registry, cfg = make_registry(data_home, **timing.worker_overrides(lapse_s=timing.RACE_LAPSE_S))
     record = registry.create_corpus("alpha")
     with SqliteCorpusStore.open(record, "write", cfg) as store:
         SqliteJobQueue(store, cfg).enqueue("count_units", {"units": 1, "sleep_s": 0}, "free")
@@ -88,15 +91,21 @@ def test_takes_effect_restart_worker__CFG_919(data_home: Path) -> None:
         while beat() is None:
             assert time.monotonic() < deadline, "the worker never took the lease"
             time.sleep(0.1)
-        cfg.write_user("data.worker.heartbeat_s", 60, actor="t")  # while the loop runs
-        assert cfg.snapshot().get("data.worker.heartbeat_s") == 60
+        cfg.write_user("data.worker.heartbeat_s", slow_beat, actor="t")  # while the loop runs
+        assert cfg.snapshot().get("data.worker.heartbeat_s") == slow_beat
         seen = {beat()}
-        end = time.monotonic() + 4.5
-        while time.monotonic() < end:
+        # With the old value (1 s) the lease beats three more times within a few seconds; a loop
+        # that had taken `slow_beat` would beat at most once in the time allowed here.
+
+        def three_new_beats() -> bool:
             seen.add(beat())
-            time.sleep(0.1)
-        # With the old value (1 s) the lease beats about four times in 4.5 s; with 60 s, never.
-        assert len(seen) >= 3
+            return len(seen) >= 4
+
+        wait_for(
+            three_new_beats,
+            timeout=slow_beat * 0.75,
+            what="three beats at the old interval after the write",
+        )
     finally:
         stop.set()
         thread.join(30)

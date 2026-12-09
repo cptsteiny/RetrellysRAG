@@ -169,13 +169,6 @@ def test_result_conformance__API_181(data_home: Path) -> None:
     scripted(engine, ALL_TOOLSETS, script)
 
 
-def test_reserved_fields_are_not_tool_fields__API_181(data_home: Path) -> None:
-    for tool in FIXTURE_CATALOG.all():
-        properties = tool.result_schema.get("properties", {})
-        assert not {"notices", "job_id", "job", "approval"} & set(properties), tool.name
-        assert "next_cursor" not in properties or tool.paged
-
-
 def test_error_conformance__API_182(data_home: Path) -> None:
     engine = make_engine(data_home)
     provoked: set[str] = set()

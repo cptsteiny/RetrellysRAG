@@ -1,6 +1,6 @@
 """Shared pieces of the configuration tests (M0 plan Task 9).
 
-Extra test-only keys beyond ``tests/support/test_keys.py``: a table key with a default of two
+Extra test-only keys beyond ``tests/support/key_fixtures.py``: a table key with a default of two
 leaves (CFG-012), a list key with a non-empty default (CFG-011), a key that the user layer
 may not hold (CFG-110, wrong layer), and two more restrictive shapes (CFG-116, CFG-118): a
 restrictive table key whose default leaves are the strict values, and a restrictive key whose
@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from retrellysrag.config.registry import Derived, KeyRegistry, KeySpec
-from tests.support.test_keys import registry_with_test_keys
+from tests.support.key_fixtures import registry_with_test_keys
 
 _OWNER = "tests (Task 9 test-only key)"
 

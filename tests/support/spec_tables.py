@@ -6,6 +6,7 @@ Tests that compare code with a spec parse the spec file itself, so the two canno
 from __future__ import annotations
 
 import re
+from functools import cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -16,10 +17,9 @@ STORAGE_SPEC = SPECS / "02-storage.md"
 CONFIG_SPEC = SPECS / "12-configuration.md"
 
 
-def section_lines(path: Path, heading_prefix: str) -> list[str]:
-    """Lines of the section whose heading starts with ``heading_prefix`` (for example
-    ``"### 5.1 "``), up to the next heading of the same or a higher level."""
-    lines = path.read_text(encoding="utf-8").splitlines()
+@cache
+def _section(text: str, heading_prefix: str) -> tuple[str, ...]:
+    lines = text.splitlines()
     level = len(heading_prefix) - len(heading_prefix.lstrip("#"))
     start = next(i for i, line in enumerate(lines) if line.startswith(heading_prefix))
     out: list[str] = []
@@ -28,7 +28,16 @@ def section_lines(path: Path, heading_prefix: str) -> list[str]:
         if m and len(m.group(1)) <= level:
             break
         out.append(line)
-    return out
+    return tuple(out)
+
+
+def section_lines(path: Path, heading_prefix: str) -> list[str]:
+    """Lines of the section whose heading starts with ``heading_prefix`` (for example
+    ``"### 5.1 "``), up to the next heading of the same or a higher level.
+
+    The file is read on every call and the section is cut once per text (a cache keyed on the
+    text, so a file a test rewrites is never served from an old parse; I1 Task 13)."""
+    return list(_section(path.read_text(encoding="utf-8"), heading_prefix))
 
 
 def table_rows(lines: list[str]) -> list[list[str]]:
@@ -67,3 +76,58 @@ def master_conflict_types() -> list[str]:
         if r[0] == "Conflict type":
             return code_names(r[1])
     raise AssertionError("conflict type row not found")
+
+
+# Keys of the M0 registry: the `data.*` keys of spec 02's M0 parts (spec 12 section 13). An
+# explicit list, not a prefix: the other `data.*` keys (`data.keyword.*`, `data.vectors.*`,
+# `data.ann.*` and the rest) belong to M1 or later and must not enter the registry in M0. The
+# one copy of the list: `test_milestone_scope.py`, `config/test_registry.py` and
+# `config/test_keys_m1.py` import it.
+M0_KEYS = frozenset(
+    {
+        "data.home",
+        "data.allow_unsafe_paths",
+        "data.sqlite.synchronous",
+        "data.sqlite.busy_timeout_ms",
+        "data.sqlite.read_txn_max_s",
+        "data.sqlite.wal_truncate_bytes",
+        "data.text.compression_level",
+        "data.tmp.max_age_hours",
+        "data.worker.heartbeat_s",
+        "data.worker.lapse_s",
+        "data.worker.election_poll_s",
+        "data.worker.max_running_jobs",
+        "data.worker.max_cpu_heavy_jobs",
+        "data.worker.max_crash_resumes",
+        "data.jobs.retention_days",
+        "data.migrations.keep_backups",
+        "data.check.sample_pct",
+        "data.querylog.busy_timeout_ms",
+    }
+)
+
+# Keys of milestone M1 registered so far: the keys M1 phase P1 reads (P1 plan, Task 5), each
+# placed in M1 by spec 12 section 13 (`ingest.*`, the other `data.*`, `hardware.*`). An
+# explicit list, like `M0_KEYS`, not read from `keys_m1`: a key of a later milestone added
+# there must fail the checks that use it. A later M1 task adds its keys here on purpose.
+M1_KEYS = frozenset(
+    {
+        "ingest.history.searchable",
+        "ingest.history.retention_versions",
+        "ingest.history.retention_days",
+        "data.keyword.split_identifiers",
+        "data.keyword.trigram",
+        "data.keyword.rebuild_batch_ids",
+        "data.vectors.db_dtype",
+        "data.vectors.headroom_pct",
+        "data.vectors.compact_tombstone_pct",
+        "data.vectors.search_block_rows",
+        "data.vectors.delta_max_rows",
+        "data.vectors.rebuild_batch_rows",
+        "data.vectors.reuse_grace_hours",
+        "data.vectors.sqlite_scan_rows",
+        "hardware.search_threads",
+        "hardware.max_open_vector_files",
+        "data.worker.max_busy_s",  # STO-347 (D-110), read by the P1 worker loop
+    }
+)

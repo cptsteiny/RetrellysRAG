@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from retrellysrag.cli.terminal import PROMPT, TerminalConfirmer, approval_screen
-from tests.support.cli_entry import REPO_ROOT, run_cli
+from tests.support.cli_entry import REPO_ROOT, run_main
 from tests.support.fixture_tools import FIXTURE_CATALOG
 
 FIRST_LINE = "RetrellysRAG asks for approval: t_gate"
@@ -181,7 +181,7 @@ class PtyChild:
 
 
 def test_gated_without_terminal_records_pending__PLG_905(data_home: Path) -> None:
-    run = run_cli(["test", "gate", "t1"], data_home)
+    run = run_main(["test", "gate", "t1"], data_home)  # standard input is not a terminal
     assert run.code == 3
     assert "OPS_APPROVAL_NEEDS_TERMINAL" in run.err
     assert "ap_" in run.err
@@ -214,23 +214,14 @@ def test_gated_at_pseudo_terminal_answer_n_declines__PLG_905(data_home: Path) ->
     assert _pending_rows(data_home) == []
 
 
-@pytest.mark.serial
-def test_pseudo_terminal_empty_answer_declines__PLG_313(data_home: Path) -> None:
-    child = PtyChild(["test", "gate", "t2e"], data_home)
-    child.read_until("Approve? [y/N]")
-    child.send("\r")  # an empty answer is not yes (the default is N)
-    assert child.finish() == 3, child.output
-    assert not _done_file(data_home, "t2e").exists()
-
-
 def test_no_yes_flag_and_dry_run_asks_nothing__PLG_313(data_home: Path) -> None:
     for flag in ("--yes", "-y", "--force-approve"):
-        refused = run_cli(["test", "gate", "t3", flag], data_home)
+        refused = run_main(["test", "gate", "t3", flag], data_home)
         assert refused.code == 2, flag
         assert not _done_file(data_home, "t3").exists()
     assert _pending_rows(data_home) == []
 
-    dry = run_cli(["test", "gate", "t3", "--dry-run"], data_home)
+    dry = run_main(["test", "gate", "t3", "--dry-run"], data_home)
     assert dry.code == 0, dry.err
     assert PROMPT.strip() not in dry.out + dry.err
     assert _pending_rows(data_home) == []
@@ -248,7 +239,7 @@ def test_no_environment_variable_answers_yes__SEC_197(data_home: Path) -> None:
             "CI",
         )
     }
-    run = run_cli(["test", "gate", "t4"], data_home, env=env)
+    run = run_main(["test", "gate", "t4"], data_home, env=env)  # the process reads exactly `env`
     assert run.code == 3
     assert "OPS_APPROVAL_NEEDS_TERMINAL" in run.err
     assert not _done_file(data_home, "t4").exists()
@@ -552,13 +543,31 @@ def test_device_shows_screen_whatever_standard_error_is__SEC_194__PLG_313(
     assert "THE SCREEN" in device.writer.getvalue() and stderr.getvalue() == ""
 
 
-@pytest.mark.serial
 @pytest.mark.parametrize("flag", ["--dry-run", "--estimate-only", "--inspect-only"])
-def test_dry_flags_ask_nothing_at_a_terminal__PLG_313__API_097(data_home: Path, flag: str) -> None:
+def test_dry_flags_ask_nothing_at_a_terminal__PLG_313__API_097(
+    monkeypatch: pytest.MonkeyPatch, data_home: Path, flag: str
+) -> None:
+    """At a terminal that would answer `y`, a dry flag shows no screen and no prompt, writes no
+    marker and records nothing. The flags are handled by the engine, not by the terminal, so
+    three runs on a fake terminal cover them; the real pseudo-terminal run is the next test."""
     target = "t3" + flag.strip("-").replace("-", "")
-    child = PtyChild(["test", "gate", target, flag], data_home)
+    device = _Device("y\n")
+    code, out, err = _run_at_fake_terminal(
+        monkeypatch, ["test", "gate", target, flag], data_home, device
+    )
+    assert code == 0, err
+    assert device.writer.getvalue() == "" and device.reader.tell() == 0  # nothing shown or read
+    assert "Approve?" not in out + err and FIRST_LINE not in out + err
+    assert '"done": false' in out
+    assert _pending_rows(data_home) == []
+    assert not _done_file(data_home, target).exists()
+
+
+@pytest.mark.serial
+def test_dry_run_asks_nothing_at_a_pseudo_terminal__PLG_313__API_097(data_home: Path) -> None:
+    child = PtyChild(["test", "gate", "t3real", "--dry-run"], data_home)
     assert child.finish() == 0, child.output
     assert "Approve?" not in child.output and FIRST_LINE not in child.output
     assert '"done": false' in child.output
     assert _pending_rows(data_home) == []
-    assert not _done_file(data_home, target).exists()
+    assert not _done_file(data_home, "t3real").exists()

@@ -12,10 +12,12 @@ import pytest
 
 from retrellysrag.config.keys_m0 import M0_SPECS
 from retrellysrag.config.keys_m1 import M1_SPECS
-from retrellysrag.config.registry import Derived, KeySpec, default_registry
+from retrellysrag.config.registry import Derived, default_registry
 from retrellysrag.model.errors import RagError
+from tests.support import repo_parse
 from tests.support.spec_tables import (
     CONFIG_SPEC,
+    M1_KEYS,
     SPECS,
     STORAGE_SPEC,
     code_names,
@@ -25,27 +27,7 @@ from tests.support.spec_tables import (
 DATA_SPEC = SPECS / "01-data-model-and-provenance.md"
 
 # The keys P1's tasks read that M0 does not register (plan Task 5's table).
-P1_KEYS = frozenset(
-    {
-        "ingest.history.searchable",
-        "ingest.history.retention_versions",
-        "ingest.history.retention_days",
-        "data.keyword.split_identifiers",
-        "data.keyword.trigram",
-        "data.keyword.rebuild_batch_ids",
-        "data.vectors.db_dtype",
-        "data.vectors.headroom_pct",
-        "data.vectors.compact_tombstone_pct",
-        "data.vectors.search_block_rows",
-        "data.vectors.delta_max_rows",
-        "data.vectors.rebuild_batch_rows",
-        "data.vectors.reuse_grace_hours",
-        "data.vectors.sqlite_scan_rows",
-        "hardware.search_threads",
-        "hardware.max_open_vector_files",
-        "data.worker.max_busy_s",  # STO-347, added 2026-12-05 (D-110)
-    }
-)
+P1_KEYS = M1_KEYS
 
 # Keys whose owner row states a floor above CFG-102's 0 (spec 02 section 20: "at least 1").
 OWNER_MINIMUM = {"data.worker.max_busy_s": 1}
@@ -92,6 +74,7 @@ def _default(token: str) -> dict[str, object]:
     return {"default": text, "lit": lit, "derived": derived}
 
 
+@repo_parse.cached_on(CONFIG_SPEC)
 def spec_12_rows() -> dict[str, dict[str, object]]:
     """Key rows of spec 12 sections 5.1 to 5.3 whose types and defaults are plain."""
     rows: dict[str, dict[str, object]] = {}
@@ -127,6 +110,7 @@ def spec_12_rows() -> dict[str, dict[str, object]]:
     return rows
 
 
+@repo_parse.cached_on(CONFIG_SPEC)
 def takes_effect_table() -> dict[str, list[str]]:
     """CFG-007's table: point -> key patterns (a `*` pattern matches by prefix)."""
     table: dict[str, list[str]] = {}
@@ -219,6 +203,16 @@ def test_m1_keys_match_spec_12_rows__CFG_100() -> None:
     assert set(names) == {s.key for s in M0_SPECS} | P1_KEYS
 
 
+def test_every_registered_key_takes_effect_as_spec_12_says__CFG_007() -> None:
+    """CFG-007's table, read from spec 12, against every registered key (M0 and M1): the old
+    check restated the implementation's prefix rules and read nothing from the spec."""
+    table = takes_effect_table()
+    keys = default_registry().keys()
+    assert len(keys) > len(M1_SPECS)  # the M0 keys are checked too
+    for spec in keys:
+        assert spec.takes_effect == expected_takes_effect(spec.key, table), spec.key
+
+
 def test_spec_12_parse_is_not_vacuous__CFG_100() -> None:
     rows = spec_12_rows()
     assert rows["data.vectors.sqlite_scan_rows"]["default"] == "20000"
@@ -300,7 +294,3 @@ def test_corpus_keys_allow_corpus_layer__CFG_001() -> None:
     with pytest.raises(RagError) as exc:
         registry.validate("data.vectors.headroom_pct", 10, "corpus")
     assert exc.value.code == "CFG_KEY_NOT_WRITABLE"
-
-
-def test_m1_specs_are_keyspecs__CFG_100() -> None:
-    assert all(isinstance(spec, KeySpec) for spec in M1_SPECS)

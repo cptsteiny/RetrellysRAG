@@ -16,8 +16,11 @@ from retrellysrag.config.registry import (
     default_registry,
 )
 from retrellysrag.model.errors import RagError
+from tests.support import repo_parse, timing
+from tests.support.key_fixtures import TEST_KEY_SPECS, registry_with_test_keys
 from tests.support.spec_tables import (
     CONFIG_SPEC,
+    M0_KEYS,
     SPECS,
     STORAGE_SPEC,
     code_names,
@@ -27,28 +30,6 @@ from tests.support.spec_tables import (
     section_lines,
     table_rows,
 )
-from tests.support.test_keys import TEST_KEY_SPECS, registry_with_test_keys
-
-M0_KEYS = {
-    "data.home",
-    "data.allow_unsafe_paths",
-    "data.sqlite.synchronous",
-    "data.sqlite.busy_timeout_ms",
-    "data.sqlite.read_txn_max_s",
-    "data.sqlite.wal_truncate_bytes",
-    "data.text.compression_level",
-    "data.tmp.max_age_hours",
-    "data.worker.heartbeat_s",
-    "data.worker.lapse_s",
-    "data.worker.election_poll_s",
-    "data.worker.max_running_jobs",
-    "data.worker.max_cpu_heavy_jobs",
-    "data.worker.max_crash_resumes",
-    "data.jobs.retention_days",
-    "data.migrations.keep_backups",
-    "data.check.sample_pct",
-    "data.querylog.busy_timeout_ms",
-}
 
 # The keys registered so far: M0's and those M1 P1 adds (`keys_m1`, spec 12 section 13).
 REGISTERED_KEYS = M0_KEYS | {s.key for s in M1_SPECS}
@@ -107,6 +88,7 @@ def _parse_default(token: str) -> tuple[str, bool]:
     return token.strip("`").strip(), lit
 
 
+@repo_parse.cached_on(CONFIG_SPEC)
 def _spec_12_rows() -> dict[str, dict[str, object]]:
     rows: dict[str, dict[str, object]] = {}
     lines = [
@@ -155,6 +137,7 @@ def _spec_12_rows() -> dict[str, dict[str, object]]:
     return rows
 
 
+@repo_parse.cached_on(STORAGE_SPEC)
 def _spec_02_rows() -> dict[str, tuple[str, str, bool]]:
     rows: dict[str, tuple[str, str, bool]] = {}
     for cells in table_rows(section_lines(STORAGE_SPEC, "## 20. ")):
@@ -295,7 +278,7 @@ def test_enum_values_are_exact__CFG_101() -> None:
 def test_default_ranges__CFG_102() -> None:
     reg = default_registry()
     for key, bad in [
-        ("data.worker.heartbeat_s", -1),
+        ("data.worker.heartbeat_s", timing.NEGATIVE_S),
         ("data.sqlite.busy_timeout_ms", -1),
         ("data.check.sample_pct", 101),
         ("data.check.sample_pct", -1),
@@ -367,7 +350,7 @@ def test_allowed_layers__CFG_002() -> None:
     assert _code(exc) == "CFG_VALUE_INVALID"
     # Keys of M0 are held at default and user only.
     with pytest.raises(RagError) as exc:
-        default_registry().validate("data.worker.lapse_s", 60, "corpus")
+        default_registry().validate("data.worker.lapse_s", timing.RACE_LAPSE_S, "corpus")
     assert _code(exc) == "CFG_KEY_NOT_WRITABLE"
 
 
@@ -462,20 +445,6 @@ def test_registry_rejects_inconsistent_specs__CFG_100() -> None:
         KeySpec(key="a.c", **{**base, "type": "enum", "default": "q", "basis": "none"})  # type: ignore[arg-type]
 
 
-def test_takes_effect_table__CFG_007() -> None:
-    reg = default_registry()
-    for s in reg.keys():
-        if s.key.startswith("data.sqlite.") or s.key == "data.querylog.busy_timeout_ms":
-            expected = "connection"
-        elif s.key.startswith(("data.text.", "data.keyword.", "data.vectors.", "ingest.")):
-            expected = "job"
-        elif s.key.startswith(("data.worker.", "hardware.")):
-            expected = "restart"
-        else:
-            expected = "call"
-        assert s.takes_effect == expected, s.key
-
-
 def test_registry_matches_spec_12__CFG_905() -> None:
     reg = default_registry()
     rows = _spec_12_rows()
@@ -527,6 +496,7 @@ def test_spec_02_keys_present_in_spec_12__CFG_060() -> None:
             assert key in in_registry
 
 
+@repo_parse.cached_on(DATA_SPEC)
 def _spec_01_rows() -> dict[str, tuple[str, str, bool]]:
     """Key rows of spec 01 section 14, with its `integer` written as `int`."""
     rows: dict[str, tuple[str, str, bool]] = {}

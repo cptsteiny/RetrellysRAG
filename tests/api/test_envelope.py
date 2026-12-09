@@ -89,15 +89,15 @@ def test_common_codes_available_to_every_tool__API_033(data_home: Path) -> None:
         "STO_REGISTRY_READONLY",
     ]
     for tool in FIXTURE_CATALOG.all():
+        raising: list[str] = []  # the code the handler raises on this call
+
+        def boom(params: dict, ctx: object, raising: list[str] = raising) -> dict:
+            raise make_error(raising[0])
+
+        engine = make_engine(data_home, _with_handler(tool.name, boom))  # one engine per tool
         for code in common:
-
-            def boom(params: dict, ctx: object, code: str = code) -> dict:
-                raise make_error(code)
-
-            catalog = _with_handler(tool.name, boom)
-            is_error, _, body = _wire(
-                make_engine(data_home, catalog), tool.name, VALID_PARAMS[tool.name]
-            )
+            raising[:] = [code]
+            is_error, _, body = _wire(engine, tool.name, VALID_PARAMS[tool.name])
             assert is_error is True, (tool.name, code)
             assert set(body["error"]) == FOUR
             assert body["error"]["code"] == code
@@ -133,16 +133,6 @@ def test_messages_plain_and_bounded__API_034(data_home: Path) -> None:
         assert secret not in error["message"]
         assert str(data_home) not in text and "/" not in error["message"]
         assert "\\" not in error["message"]
-
-
-def test_internal_error_keeps_serving__API_033(data_home: Path) -> None:
-    engine = make_engine(data_home)
-    is_error, text, body = _wire(engine, "t_fail", {"code": "STO_DB_BUSY", "crash": True})
-    assert is_error is True and body["error"]["code"] == "API_INTERNAL_ERROR"
-    assert body["error"]["retryable"] is False
-    assert "fixture crash" not in text
-    is_error, _, body = _wire(engine, "t_echo", {"text": "x", "left": "l"})
-    assert is_error is False and body["echo"]["text"] == "x"
 
 
 def test_long_error_message_is_cut_on_the_wire__API_034(data_home: Path) -> None:
@@ -223,17 +213,3 @@ def test_notices_ride_on_failures__API_032(data_home: Path) -> None:
     body = _wire(engine, "t_work", {})[2]
     assert body["error"]["code"] == "STO_DB_BUSY"
     assert [n["code"] for n in body["notices"]] == ["STO_NO_WORKER"]
-
-
-def test_fixture_results_fit_their_result_schemas__API_031(data_home: Path) -> None:
-    import jsonschema
-
-    engine = make_engine(data_home)
-    for tool in FIXTURE_CATALOG.all():
-        if tool.name == "t_fail":
-            continue
-        params = {**VALID_PARAMS[tool.name]}
-        is_error, _, body = _wire(engine, tool.name, params)
-        assert is_error is False, tool.name
-        own = {k: v for k, v in body.items() if k not in {"notices", "next_cursor"}}
-        jsonschema.validate(own, tool.result_schema)

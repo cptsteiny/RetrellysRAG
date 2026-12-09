@@ -73,11 +73,22 @@ def test_trace_check_all_named_exits_zero__RDM_105(tmp_path, capsys):
 
 
 def test_trace_check_lists_ids_in_sorted_order__RDM_100(tmp_path, capsys):
+    # Five untested IDs, defined in no sorted order and across three prefixes, so output in
+    # definition order, reverse order or set order differs from the sorted list.
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    ids = ["STO-020", "MST-300", "API-007", "MST-020", "STO-003"]
+    rows = "".join(f"| {i} | text |\n" for i in ids)
+    (specs / "01-a.md").write_text("# 01\n\n| ID | Requirement |\n|---|---|\n" + rows)
+    ranges = "".join(f"| {p} | 001 | 999 | M1 | x |\n" for p in ("API", "MST", "STO"))
+    (specs / "16-roadmap.md").write_text(
+        "# 16\n\n| Prefix | From | To | Milestone | What |\n|---|---|---|---|---|\n" + ranges
+    )
     (tmp_path / "tests").mkdir()
-    args = ["--milestone", "M1", "--spec-dir", str(FIXTURES / "specs_clean")]
-    args += ["--tests-dir", str(tmp_path / "tests")]
+    args = ["--milestone", "M1", "--spec-dir", str(specs), "--tests-dir", str(tmp_path / "tests")]
     assert trace_check.main(args) == 1
-    assert capsys.readouterr().out.splitlines() == ["MST-003", "untested: 1"]
+    assert capsys.readouterr().out.splitlines() == [*sorted(ids), "untested: 5"]
+    assert sorted(ids) != ids and sorted(ids) != ids[::-1]  # the planted order is not sorted
 
 
 # --- what counts as a passing test that names an ID (R4-F8, R3-F9; RDM-100, RDM-105) -----------

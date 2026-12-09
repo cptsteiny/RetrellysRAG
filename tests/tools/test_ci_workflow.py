@@ -8,6 +8,7 @@ parser drops comments, so a commented-out step is a missing step. The checks com
 
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 from typing import Any
@@ -284,22 +285,6 @@ def test_ci_runs_locked_install_and_supply_chain_gates__RDM_104():
     assert workflow_problems(_text()) == []
 
 
-def test_ci_trace_check_has_no_report_only__RDM_105():
-    # Completion check 6: the trace check runs for the milestone being completed and fails
-    # the job; `--report-only` is only for work in progress.
-    workflow = parse_yaml(_text())
-    runs = [s.get("run", "") for s in workflow["jobs"]["supply-chain"]["steps"]]
-    assert "uv run python tools/trace_check.py --milestone M0" in runs
-    assert not any("--report-only" in r for r in runs)
-
-
-def test_ci_install_is_locked_and_wheels_only__SEC_300():
-    workflow = parse_yaml(_text())
-    for job in workflow["jobs"].values():
-        syncs = [s["run"] for s in job["steps"] if s.get("run", "").startswith("uv sync")]
-        assert syncs == [SYNC]
-
-
 def test_ci_parser_reads_the_workflow_structure__RDM_104():
     workflow = parse_yaml(_text())
     matrix = workflow["jobs"]["test"]["strategy"]["matrix"]
@@ -380,7 +365,13 @@ def _key_mutations(text: str) -> dict[str, str]:
 
 
 def _mutations() -> dict[str, str]:
-    text = _text()
+    """The planted variants of the workflow, built once per text of it (I1 Task 13: every
+    parametrized case asked for all of them again). Callers do not change the result."""
+    return _mutations_of(_text())
+
+
+@functools.cache
+def _mutations_of(text: str) -> dict[str, str]:
     advisory = "        run: uv run python tools/supply_chain/advisory_audit.py\n"
     trace = "        run: uv run python tools/trace_check.py --milestone M0\n"
     lock = "      - name: Lock checks\n"

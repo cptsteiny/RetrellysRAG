@@ -17,9 +17,11 @@ from retrellysrag.model.errors import (
     make_error,
     raise_error,
 )
+from tests.support.spec_tables import section_lines
 
 REPO = Path(__file__).resolve().parents[2]
 SPEC_02 = REPO / "docs" / "specs" / "02-storage.md"
+API_SPEC = REPO / "docs" / "specs" / "10-mcp-api.md"
 
 M0_CODES = [
     "CFG_FILE_INVALID",
@@ -129,7 +131,7 @@ def test_code_with_unknown_prefix_is_an_import_error__MST_101() -> None:
 
 def test_storage_codes_match_spec_table__STO_287() -> None:
     table = _spec_storage_table()
-    assert len(table) == 24
+    assert "STO_DB_BUSY" in table  # the scan finds the table; a code added to it is checked below
     sto = {c: d for c, d in catalog().items() if c.startswith("STO_")}
     assert set(sto) == set(table)
     for code, (kind, retryable, hint) in table.items():
@@ -146,23 +148,41 @@ def test_catalog_messages_short_and_pathless__API_034() -> None:
         assert 0 < len(msg) <= 300, code
         assert not re.search(r"[/\\~]", msg), code
         assert not drive.search(msg), code
+        fields = {f for _, f, _, _ in string.Formatter().parse(d.message) if f}
+        if d.kind == "error" and fields:  # a long caller value is cut to the limit
+            long = make_error(code, **{f: "x" * 1000 for f in fields}).message
+            assert len(long) == 300, code
 
 
-def test_message_is_cut_to_300_characters__API_034() -> None:
-    err = make_error("API_INVALID_PARAMETER", parameter="x" * 1000)
-    assert len(err.message) <= 300
+def test_missing_format_value_reads_as_unspecified__API_034() -> None:
+    checked = 0
+    for code, d in catalog().items():
+        fields = {f for _, f, _, _ in string.Formatter().parse(d.message) if f}
+        if d.kind != "error" or not fields:
+            continue
+        message = make_error(code).message  # no value given for any field
+        assert "{" not in message and "}" not in message, code
+        assert "(unspecified)" in message, code
+        checked += 1
+    assert checked > 0
 
 
-def test_missing_format_value_does_not_crash__API_034() -> None:
-    assert make_error("API_INVALID_PARAMETER").message
+def _spec_tool_names() -> set[str]:
+    row = re.compile(r"^\| `([a-z_]+)` \|")
+    return {m[1] for line in section_lines(API_SPEC, "## 10. ") if (m := row.match(line))}
 
 
 def test_hints_name_the_next_step__API_034() -> None:
-    assert "retrellys doctor" in catalog()["API_INTERNAL_ERROR"].hint
-    assert "admin" in catalog()["API_TOOL_NOT_ENABLED"].hint
-    assert "RETRELLYSRAG_HOME" in catalog()["CFG_FILE_INVALID"].hint
+    tools = _spec_tool_names()
+    assert {"corpus_list", "job_status"} <= tools  # the scan finds the tool index
+    named = 0
     for code, d in catalog().items():
-        assert d.hint.strip(), code
+        hint = d.hint.strip()
+        assert hint and hint != d.message.strip() and code not in hint, code
+        for token in re.findall(r"`([a-z0-9]+(?:_[a-z0-9]+)+)`", hint):  # a tool call
+            assert token in tools, f"{code}: {token} is not a tool of spec 10"
+            named += 1
+    assert named >= 2  # the hints do name tools
 
 
 def test_api_and_cfg_retryable_flags__API_033() -> None:

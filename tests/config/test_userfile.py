@@ -17,12 +17,18 @@ from retrellysrag.model.notices import NoticeLog
 from tests.support.config_fixtures import config_test_registry, write_config
 from tests.support.procs import finish, read_line, run_py, send_line, stop
 
+_SECRET_NAME = re.compile(r"token|secret|password|passphrase|api_?key|credential", re.IGNORECASE)
+
 
 def _svc(data_home: Path, **kw: object) -> ConfigService:
     return ConfigService(data_home / "config.toml", config_test_registry(), NoticeLog(), **kw)  # type: ignore[arg-type]
 
 
 def test_file_read_never_executed__CFG_030(data_home: Path) -> None:
+    """Reading the user file is only reading: a missing file and its directory are not created,
+    and an existing file is left as it was (bytes and modification time), with no sibling file (a
+    lock, a temporary or a backup) beside it. TOML is data, so a value that looks like code comes
+    back as text."""
     registry = config_test_registry()
     path = data_home / "config.toml"
     layer = load_user_file(path, registry)
@@ -31,8 +37,19 @@ def test_file_read_never_executed__CFG_030(data_home: Path) -> None:
 
     code = "__import__('os').system('echo pwned')"
     write_config(data_home, f'[test]\nlist = ["{code}"]\n')
+    before = (
+        path.read_bytes(),
+        path.stat().st_mtime_ns,
+        sorted(p.name for p in data_home.iterdir()),
+    )
     layer = load_user_file(path, registry)
     assert layer.values == {"test.list": [code]}
+    after = (
+        path.read_bytes(),
+        path.stat().st_mtime_ns,
+        sorted(p.name for p in data_home.iterdir()),
+    )
+    assert after == before
 
 
 def test_server_rewrites_only_on_write__CFG_031(data_home: Path) -> None:
@@ -45,8 +62,13 @@ def test_server_rewrites_only_on_write__CFG_031(data_home: Path) -> None:
 
 
 def test_no_credential_written__CFG_032(data_home: Path) -> None:
+    from retrellysrag.config.registry import default_registry
+
+    # M0 has no reference type for a credential (`credential_ref` arrives with MOD-040), so no
+    # key whose name says it holds a credential may exist in either registry.
     registry = config_test_registry()
-    assert not [s.key for s in registry.keys() if "credential" in s.key or "api_key" in s.key]
+    for checked in (default_registry(), registry):
+        assert [s.key for s in checked.keys() if _SECRET_NAME.search(s.key)] == []
     svc = _svc(data_home)
     secret = "sk-ant-api03-abcdefghijklmnop"
     with pytest.raises(RagError) as exc:
@@ -128,14 +150,14 @@ def test_crlf_and_bom_file_round_trips__CFG_046(data_home: Path) -> None:
     svc = _svc(data_home)
     assert svc.snapshot().get("data.tmp.max_age_hours") == 3
     svc.write_user("data.tmp.max_age_hours", 5, actor="t")
-    svc.write_user("data.worker.lapse_s", 70, actor="t")
+    svc.write_user("data.worker.max_crash_resumes", 7, actor="t")
     out = path.read_bytes()
     assert out.startswith(b"\xef\xbb\xbf")
     assert re.search(rb"(?<!\r)\n", out) is None
     fresh = _svc(data_home).snapshot()
     assert fresh.get("data.tmp.max_age_hours") == 5
     assert fresh.get("data.jobs.retention_days") == 9
-    assert fresh.get("data.worker.lapse_s") == 70
+    assert fresh.get("data.worker.max_crash_resumes") == 7
 
 
 def test_unparseable_result_refused__CFG_047(
@@ -223,7 +245,7 @@ def test_write_notes_take_effect__CFG_008(data_home: Path) -> None:
     assert svc.write_user("data.text.compression_level", 3, actor="t").notes == (
         "takes effect at the next job",
     )
-    assert svc.write_user("data.worker.lapse_s", 90, actor="t").notes == (
+    assert svc.write_user("data.worker.max_crash_resumes", 5, actor="t").notes == (
         "takes effect at the next start of the server, worker or command",
     )
     assert svc.write_user("data.allow_unsafe_paths", True, actor="t").notes == ()
@@ -289,18 +311,6 @@ def test_file_writes_conformance__CFG_911(data_home: Path) -> None:
 
 
 # --- Review fixes (M0 review R2-F6, R3-F17) ------------------------------------------------------
-
-_SECRET_NAME = re.compile(r"token|secret|password|passphrase|api_?key|credential", re.IGNORECASE)
-
-
-def test_no_key_can_hold_a_credential_value__CFG_032() -> None:
-    from retrellysrag.config.registry import default_registry
-
-    # M0 has no reference type for a credential (`credential_ref` arrives with MOD-040), so no
-    # key whose name says it holds a credential may exist in either registry.
-    for registry in (default_registry(), config_test_registry()):
-        named = [s.key for s in registry.keys() if _SECRET_NAME.search(s.key)]
-        assert named == []
 
 
 def test_data_home_not_writable_in_redirected_home__CFG_053__CFG_251(data_home: Path) -> None:

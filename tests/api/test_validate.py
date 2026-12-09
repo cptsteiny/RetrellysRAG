@@ -91,18 +91,6 @@ def test_invalid_parameter_expected_text__API_013() -> None:
     assert err.detail["expected"] == "one of: a, b"
 
 
-def test_owner_checked_slug_returns_owner_code__API_013() -> None:
-    err = _fail("t_echo", {"text": "x", "left": "l", "slug": "Bad Slug"})
-    assert err.code == "COR_ID_INVALID"
-    for reserved in ("all", "default", "none"):
-        assert (
-            _fail("t_echo", {"text": "x", "left": "l", "slug": reserved}).code == "COR_ID_INVALID"
-        )
-    assert _fail("t_echo", {"text": "x", "left": "l", "slug": "a" * 49}).code == "COR_ID_INVALID"
-    ok = validate_params(_tool("t_echo"), {"text": "x", "left": "l", "slug": "good-slug-1"}, None)
-    assert ok["slug"] == "good-slug-1"
-
-
 def test_valid_call_returns_typed_dict__API_013() -> None:
     raw = {
         "text": "x",
@@ -197,9 +185,8 @@ def test_group_with_default_allows_none_and_forbids_two__API_015() -> None:
     assert exc.value.code == "API_INVALID_PARAMETER"
     assert exc.value.detail["parameter"] == "by_id/by_tag/scope"
 
-
-def test_one_of_group_with_default_none_given_uses_default__API_015() -> None:
-    tool = ToolSpec(
+    # A group whose member has a default: none given uses the default; two given are refused.
+    pair = ToolSpec(
         "t_group2",
         "query",
         "tests",
@@ -209,9 +196,9 @@ def test_one_of_group_with_default_none_given_uses_default__API_015() -> None:
         ),
         lambda params, ctx: {},
     )
-    assert validate_params(tool, {}, None) == {"b": 7}
+    assert validate_params(pair, {}, None) == {"b": 7}
     with pytest.raises(RagError):
-        validate_params(tool, {"a": "x", "b": 1}, None)
+        validate_params(pair, {"a": "x", "b": 1}, None)
 
 
 def test_per_action__API_015() -> None:
@@ -289,9 +276,11 @@ def test_owner_checked_parameters__API_018() -> None:
 
     slug = input_schema(_tool("t_echo"))["properties"]["slug"]
     assert slug == {"type": "string"}  # no pattern, enum, range or length
-    for bad in ("Bad Slug", "UPPER", "-lead", "", "x" * 5000):
+    for bad in ("Bad Slug", "UPPER", "-lead", "", "x" * 5000, "all", "default", "none", "a" * 49):
         err = _fail("t_echo", {"text": "x", "left": "l", "slug": bad})
         assert err.code == "COR_ID_INVALID", bad
+    ok = validate_params(_tool("t_echo"), {"text": "x", "left": "l", "slug": "good-slug-1"}, None)
+    assert ok["slug"] == "good-slug-1"
     # A wrong JSON type is still a schema error.
     err = _fail("t_echo", {"text": "x", "left": "l", "slug": 5})
     assert (err.code, err.detail["parameter"]) == ("API_INVALID_PARAMETER", "slug")

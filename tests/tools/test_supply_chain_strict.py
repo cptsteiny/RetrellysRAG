@@ -32,7 +32,7 @@ if str(SC_DIR) not in sys.path:
 import _sc_markers  # noqa: E402
 import advisory_audit  # noqa: E402
 import licence_scan  # noqa: E402
-import lock_checks  # noqa: E402
+from _sc_common import PolicyError  # noqa: E402
 
 TODAY = datetime.date(2026, 11, 21)
 MIT_CLASSIFIER = "License :: OSI Approved :: MIT License"
@@ -389,13 +389,15 @@ def test_ci_installed_fails_closed_on_an_unreadable_marker__SEC_301():
     assert unreadable == ["sys_platform ~~ 1"]
 
 
-def test_real_locks_install_everything_but_the_emscripten_package__SEC_301():
+def test_real_locks_install_everything_but_the_reviewed_packages__SEC_301():
+    policy = tomllib.loads(POLICY.read_text(encoding="utf-8"))
+    unscanned = {_sc_markers.normalize_name(n) for n in policy.get("licence_unscanned", {})}
     for path in (REPO / "uv.lock", RUNTIME_LOCK):
         lock = tomllib.loads(path.read_text(encoding="utf-8"))
         installed, unreadable = _sc_markers.ci_installed(lock)
         assert unreadable == []
         names = {_sc_markers.normalize_name(p["name"]) for p in lock["package"]}
-        assert names - installed == {"httpx2-jsfetch"}, path
+        assert names - installed == unscanned, path  # what no system installs is what is reviewed
         assert {"pywin32", "colorama", "pytest", "mcp"} & names <= installed
 
 
@@ -486,18 +488,21 @@ def test_a_package_reached_on_another_system_is_listed_not_failed__SEC_301(tmp_p
     assert "installed by no CI system" not in out
 
 
-def test_repository_policy_lists_the_emscripten_package__SEC_301():
+def test_repository_policy_entries_are_reviewed_and_not_stale__SEC_301(licence_run):
+    """Every `[licence_unscanned]` entry of the repository names a package that no CI system
+    installs (the scan prints a stale one), carries a reason and a review date, and the scan
+    of the repository names each. The package names are read, not listed here."""
     policy = tomllib.loads(POLICY.read_text(encoding="utf-8"))
-    entry = policy["licence_unscanned"]["httpx2-jsfetch"]
-    assert "emscripten" in entry["reason"]
-    assert isinstance(entry["reviewed"], datetime.date)
-    assert set(policy["licence_unscanned"]) == {"httpx2-jsfetch"}
-
-
-def test_repository_locks_pass_the_licence_scan__SEC_301(capsys):
-    assert licence_scan.main([]) == 0
-    out = capsys.readouterr().out
-    assert "installed by no CI system" in out and "httpx2-jsfetch" in out
+    entries = policy.get("licence_unscanned", {})
+    assert entries, "the repository has a package that no CI system installs"
+    for name, entry in entries.items():
+        assert entry["reason"].strip(), name
+        assert isinstance(entry["reviewed"], datetime.date), name
+        assert entry["reviewed"] <= datetime.date.today(), name
+        assert name in licence_run.out, name
+    assert licence_run.code == 0
+    assert "installed by no CI system" in licence_run.out
+    assert "stale" not in licence_run.out
 
 
 # --- contradicting licence text ----------------------------------------------------------------
@@ -572,23 +577,34 @@ def test_scan_environment_fails_gpl_text_with_an_mit_classifier__SEC_301(policy,
 # --- first-party wheel exception (PLG-168) -----------------------------------------------------
 
 
-def test_first_party_exception_cites_plg_168__SEC_300__PLG_168(capsys):
-    argv = [
-        "--lock",
-        str(RUNTIME_LOCK),
-        "--pyproject",
-        str(REPO / "plugin" / "runtime" / "pyproject.toml"),
-    ]
-    assert lock_checks.main(argv) == 0
-    notes = [line for line in capsys.readouterr().out.splitlines() if "first-party wheel" in line]
+def test_first_party_exception_cites_plg_168__SEC_300__PLG_168(runtime_lock_run):
+    assert runtime_lock_run.code == 0
+    notes = [line for line in runtime_lock_run.out.splitlines() if "first-party wheel" in line]
     assert notes and all("PLG-168" in line for line in notes)
 
 
-def test_readme_names_plg_168_and_the_new_lists__SEC_300__PLG_168():
+def _readme_policy_example() -> str:
+    """The fenced `toml` block under "Adding a reviewed entry" in `supply-chain/README.md`."""
     text = README.read_text(encoding="utf-8")
-    assert "PLG-168" in text
-    for needle in ("[advisory_ignore]", "[licence_unscanned]", "expires", "reviewed"):
-        assert needle in text
+    section = text[text.index("### Adding a reviewed entry") :]
+    return re.search(r"```toml\n(.*?)```", section, re.S).group(1)  # type: ignore[union-attr]
+
+
+def test_readme_example_entries_are_accepted_by_the_loaders__SEC_301__SEC_304(tmp_path):
+    """The README shows how to add a reviewed entry; the entries it shows must load. A field the
+    loaders need and the README leaves out (or a renamed table) makes the loaders refuse it."""
+    policy = _write_policy(tmp_path / "policy.toml", _readme_policy_example())
+    scan = licence_scan.load_policy(policy)
+    assert "some-package" in scan.unscanned
+    ignores = advisory_audit.load_ignores(policy)
+    assert ignores["PYSEC-2026-1"].package == "some-package"
+    # And each field of the first entry is needed: without one the loader refuses the entry.
+    example = _readme_policy_example().splitlines()
+    for field in ("reason", "reviewed"):
+        first = next(i for i, line in enumerate(example) if line.startswith(f"{field} ="))
+        broken = "\n".join(example[:first] + example[first + 1 :]) + "\n"
+        with pytest.raises(PolicyError):
+            licence_scan.load_policy(_write_policy(tmp_path / f"no-{field}.toml", broken))
 
 
 # --- review strict-F1 to F3 (coordinator, 2026-11-21) -------------------------------------------

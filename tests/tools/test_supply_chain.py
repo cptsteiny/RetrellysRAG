@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support import repo_parse
+
 REPO = Path(__file__).resolve().parents[2]
 SC_DIR = REPO / "tools" / "supply_chain"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -117,8 +119,8 @@ def test_policy_lists_match_the_specs__SEC_301__ING_122__TIR_282__SEC_302(policy
         assert "unmodified" in condition and "not vendored" in condition, name
 
 
-def test_environment_passes_licence_scan__MST_022(policy):
-    findings = licence_scan.scan_environment(policy)
+def test_environment_passes_licence_scan__MST_022(environment_findings):
+    findings = environment_findings
     assert findings, "the environment scan found no distribution at all"
     failures = [f for f in findings if not f.ok]
     assert failures == [], [(f.name, f.reason) for f in failures]
@@ -140,15 +142,18 @@ def test_environment_scan_fails_a_denied_distribution__SEC_301(policy, monkeypat
     assert [f.ok for f in findings] == [False]
 
 
-def test_licence_scan_main_exit_codes__SEC_301(capsys):
-    assert licence_scan.main([]) == 0
-    out = capsys.readouterr().out
+def test_licence_scan_main_exit_codes__SEC_301(licence_run, policy):
+    assert licence_run.code == 0
+    out = licence_run.out
     assert "licence scan: 0 failures" in out
     # A lock package no CI system installs is listed with its review (SEC-301, strict list).
     assert "installed by no CI system" in out
     if sys.platform != "win32":
         # Lock packages another CI system installs (pywin32) are named; Windows installs all.
         assert "not installed on this system" in out
+    # Every package of the policy's reviewed list is named in the run (the lists agree).
+    for name in policy.unscanned:
+        assert name in out, name
 
 
 def test_licence_source_order__SEC_301():
@@ -166,9 +171,14 @@ def test_licence_source_order__SEC_301():
 # --- review register (SEC-302) ---------------------------------------------------------------
 
 
-def test_register_covers_direct_dependencies__SEC_302(capsys):
-    assert register_check.main([]) == 0
-    assert "register: 0 problems" in capsys.readouterr().out
+def test_register_covers_direct_dependencies__SEC_302(register_run):
+    assert register_run.code == 0
+    assert "register: 0 problems" in register_run.out
+    assert "unreviewed release history" not in register_run.out
+    registered = tomllib.loads(
+        (REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8")
+    )
+    assert all(entry["release_history_checked"] is True for entry in registered.values())
 
 
 def test_register_fails_for_a_dependency_without_entry__SEC_302(capsys):
@@ -408,7 +418,7 @@ TRAIN_CALLS = {"train", "build_vocab", "Word2Vec"}
 
 
 def python_files(root: Path) -> list[Path]:
-    return sorted(p for p in root.rglob("*.py") if "__pycache__" not in p.parts)
+    return repo_parse.python_files(root)
 
 
 def imported_modules(tree: ast.AST) -> set[str]:
@@ -433,7 +443,7 @@ def called_name(call: ast.Call) -> str | None:
 def scan_word_vector_training(root: Path) -> list[str]:
     problems = []
     for path in python_files(root):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = repo_parse.parsed(path)
         for module in sorted(imported_modules(tree) & WORD_VECTOR_LIBS):
             problems.append(f"{path.name}: imports {module}")
         for node in ast.walk(tree):
@@ -445,7 +455,7 @@ def scan_word_vector_training(root: Path) -> list[str]:
 def scan_llama_imports(root: Path) -> list[str]:
     problems = []
     for path in python_files(root):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = repo_parse.parsed(path)
         if "llama_cpp" in imported_modules(tree):
             problems.append(f"{path.name}: imports llama_cpp")
     return problems
@@ -530,7 +540,7 @@ def scan_runtime_code_loading(root: Path) -> list[str]:
     problems = []
     for path in python_files(root):
         in_engine = "engine" in path.relative_to(root).parts[:1]
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = repo_parse.parsed(path)
         aliases = import_aliases(tree)
         for node in ast.walk(tree):
             where = f"{path.name}:{getattr(node, 'lineno', 0)}"
@@ -790,7 +800,6 @@ def test_licence_scan_locked_names_cover_both_locks__SEC_301():
     assert names
     runtime = licence_scan.locked_names(RUNTIME_LOCK)
     assert runtime and "retrellysrag" not in runtime
-    assert licence_scan.main([]) == 0
 
 
 def test_register_fails_on_an_unreviewed_release_history__SEC_302(tmp_path, capsys):
@@ -809,16 +818,6 @@ def test_register_fails_on_an_unreviewed_release_history__SEC_302(tmp_path, caps
     out = capsys.readouterr().out
     assert "unreviewed release history: foo" in out
     assert code == 1
-
-
-def test_register_on_the_repository_is_fully_reviewed__SEC_302(capsys):
-    assert register_check.main([]) == 0
-    out = capsys.readouterr().out
-    assert "unreviewed release history" not in out
-    registered = tomllib.loads(
-        (REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8")
-    )
-    assert all(entry["release_history_checked"] is True for entry in registered.values())
 
 
 def test_register_holds_the_packages_sec_302_names__SEC_302(tmp_path, capsys):

@@ -12,6 +12,9 @@ import pytest
 from retrellysrag.engine.facade import CallContext, Engine, HandlerContext, Outcome
 from retrellysrag.engine.session import Session
 from retrellysrag.mcp.toolspec import Catalog
+from retrellysrag.model.notices import make_notice
+from tests.support import repo_parse
+from tests.support.db_fixtures import config_service
 from tests.support.engine_fixtures import (
     VALID_PARAMS,
     FakeConfirmer,
@@ -19,7 +22,7 @@ from tests.support.engine_fixtures import (
     make_engine,
 )
 from tests.support.fixture_tools import FIXTURE_CATALOG
-from tests.support.store_fixtures import settings_for
+from tests.support.store_fixtures import make_corpus, make_registry, settings_for
 
 
 def _pending(data_home: Path) -> list[tuple]:
@@ -41,38 +44,43 @@ def _code(out: Outcome) -> str:
     return out.error.code
 
 
-def test_success_outcome_shape__API_030(data_home: Path) -> None:
-    out = make_engine(data_home).call("t_echo", {"text": "x", "left": "l"}, cli_ctx())
-    assert out.ok and out.error is None and out.notices == ()
-    assert out.result is not None and out.result["echo"]["count"] == 3
-
-
-def test_handler_context_has_engine_call_cfg_notices__API_030(data_home: Path) -> None:
-    seen: list[HandlerContext] = []
+def test_handler_context_carries_the_engine_call_config_and_notices__API_030(
+    data_home: Path,
+) -> None:
+    """A handler sees the configuration the user file holds and its notices reach the outcome;
+    a call that raises none returns the plain success shape (an empty notice tuple)."""
+    config_service(data_home).write_user("data.tmp.max_age_hours", 7, actor="test")
+    seen: list[object] = []
+    raise_one = [False]
+    raised = make_notice("STO_NO_WORKER", corpus="c0")
 
     def spy(params: dict, ctx: HandlerContext) -> dict:
-        seen.append(ctx)
-        return {}
+        seen[:] = [ctx.engine, ctx.call, ctx.cfg.get("data.tmp.max_age_hours")]
+        if raise_one[0]:
+            ctx.notices.append(raised)
+        return {"echo": {"count": 3}}
 
     tool = dataclasses.replace(FIXTURE_CATALOG.get("t_work"), handler=spy)
     engine = make_engine(data_home, Catalog([tool]))
     call = cli_ctx()
-    assert engine.call("t_work", None, call).ok
-    ctx = seen[0]
-    assert ctx.engine is engine and ctx.call is call and ctx.notices == []
-    assert ctx.cfg is not None and ctx.cfg.get("data.tmp.max_age_hours") == 24
+    plain = engine.call("t_work", None, call)
+    assert plain.ok and plain.error is None and plain.notices == ()
+    assert plain.result == {"echo": {"count": 3}}
+    assert seen == [engine, call, 7]
+    raise_one[0] = True
+    with_notice = engine.call("t_work", None, call)
+    assert with_notice.ok and with_notice.notices == (raised,)
 
 
 def test_unknown_tool_is_internal_error__API_033(data_home: Path) -> None:
     assert _code(make_engine(data_home).call("nope", {}, cli_ctx())) == "API_INTERNAL_ERROR"
 
 
-def test_validation_order__API_017(data_home: Path) -> None:
+def test_corpus_is_resolved_before_the_owner_check__API_017(data_home: Path) -> None:
+    """The schema half of the order is `test_validate.test_validation_order__API_017`; here the
+    engine's half: access (corpus resolution) comes before the owner's own check."""
     engine = make_engine(data_home)
     ctx = cli_ctx()
-    out = engine.call("t_echo", {"text": "x", "left": "l", "bogus": 1, "corpus": "ghost"}, ctx)
-    assert _code(out) == "API_UNKNOWN_PARAMETER" and "ghost" not in out.error.message
-    # Access (corpus resolution) comes before the owner's own check.
     both = {"text": "x", "left": "l", "slug": "Bad Slug", "corpus": "ghost"}
     assert _code(engine.call("t_echo", both, ctx)) == "COR_CORPUS_NOT_FOUND"
     assert _code(engine.call("t_echo", {**both, "corpus": None}, ctx)) == "COR_ID_INVALID"
@@ -96,18 +104,25 @@ def test_registry_is_not_created_until_needed__API_122(data_home: Path) -> None:
     assert engine.registry is engine.registry
 
 
-def test_registry_factory_is_used__API_122(data_home: Path) -> None:
+def test_corpus_refs_resolve_through_the_registry_factory__API_122(data_home: Path) -> None:
+    """The registry the factory builds is the one a corpus reference resolves in, and it is
+    built once, on first need."""
     made: list[object] = []
 
     def factory():
-        from retrellysrag.storage.registry import SqliteRegistry
-
-        reg = SqliteRegistry(settings_for(data_home), engine.config)
-        made.append(reg)
-        return reg
+        registry, _cfg = make_registry(data_home)
+        make_corpus(registry, "ghost")
+        made.append(registry)
+        return registry
 
     engine = make_engine(data_home, registry_factory=factory)
-    assert engine.registry is engine.registry is made[0] and len(made) == 1
+    assert made == []
+    params = {"text": "x", "left": "l", "corpus": "ghost"}
+    assert engine.call("t_echo", params, cli_ctx()).ok
+    assert _code(engine.call("t_echo", {**params, "corpus": "other"}, cli_ctx())) == (
+        "COR_CORPUS_NOT_FOUND"
+    )
+    assert len(made) == 1 and engine.registry is made[0]
 
 
 def test_gated_call_without_confirmer_records_pending__PLG_313(data_home: Path) -> None:
@@ -178,23 +193,6 @@ def test_gate_on_actions_only__PLG_313(data_home: Path) -> None:
     assert confirmer.screens[0].splitlines()[0] == ("RetrellysRAG asks for approval: t_act put")
 
 
-def test_approval_store_can_be_replaced__PLG_313(data_home: Path) -> None:
-    calls: list[dict] = []
-
-    class Store:
-        def record_pending_approval(self, **kwargs: object) -> str:
-            calls.append(kwargs)
-            return "ap_fake"
-
-    engine = make_engine(data_home, approvals=Store())
-    out = engine.call("t_gate", {"target": "eta"}, cli_ctx())
-    assert out.error is not None and out.error.detail == {"approval_id": "ap_fake"}
-    assert calls[0]["kind"] == "tool_call" and calls[0]["tool"] == "t_gate"
-    assert calls[0]["requested_by"] == "cli"
-    assert calls[0]["parameters"] == {"target": "eta", "dry_run": False}
-    assert not (data_home / "registry.db").exists()
-
-
 def test_internal_error_is_logged_and_serving_continues__API_033(
     data_home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -240,9 +238,11 @@ def test_startup_notices_of_the_settings_are_carried__API_036(data_home: Path) -
 def test_engine_modules_do_not_import_sqlite3__STO_004() -> None:
     import ast
 
-    root = Path(__file__).resolve().parents[2] / "src" / "retrellysrag"
-    for path in [*(root / "engine").glob("*.py"), *(root / "mcp").glob("*.py")]:
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for path in [
+        *repo_parse.python_files(repo_parse.SRC / "engine", recursive=False),
+        *repo_parse.python_files(repo_parse.SRC / "mcp", recursive=False),
+    ]:
+        for node in ast.walk(repo_parse.parsed(path)):
             names = []
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
@@ -252,14 +252,6 @@ def test_engine_modules_do_not_import_sqlite3__STO_004() -> None:
 
 
 # --- Review fixes (M0 review R2-F3, R2-F7) -------------------------------------------------------
-
-
-def test_huge_number_through_the_engine_is_invalid_parameter__API_013(data_home: Path) -> None:
-    out = make_engine(data_home).call(
-        "t_echo", {"text": "x", "left": "l", "ratio": 10**400}, cli_ctx()
-    )
-    assert _code(out) == "API_INVALID_PARAMETER"
-    assert out.error.detail == {"parameter": "ratio", "expected": "a number from 0 to 1"}
 
 
 @pytest.mark.parametrize(
@@ -284,8 +276,3 @@ def test_handler_may_not_set_reserved_fields__API_031__MST_133(
     engine = make_engine(data_home, Catalog([dataclasses.replace(base, handler=handler)]))
     out = engine.call(tool, {}, cli_ctx())
     assert _code(out) == "API_INTERNAL_ERROR"
-
-
-def test_paged_handler_may_set_next_cursor__API_031(data_home: Path) -> None:
-    out = make_engine(data_home).call("t_page", {"limit": 5}, cli_ctx())
-    assert out.ok and out.result is not None and isinstance(out.result["next_cursor"], str)

@@ -14,9 +14,19 @@ import pytest
 
 from retrellysrag.storage import oslock
 from retrellysrag.storage.oslock import OsLock, lock_for, long_path
-from tests.support.procs import close_stdin, finish, read_line, run_py, send_line, stop
+from tests.support.procs import (
+    close_stdin,
+    finish,
+    read_line,
+    run_py,
+    send_line,
+    stop,
+    wait_for,
+)
 
 WINDOWS = sys.platform == "win32"
+WAIT_S = 30.0  # [CAL] the bound of a condition wait: hosted runners have 2 to 4 cores
+HANG_S = 30.0  # [CAL] a wait that should end in a fraction of a second has hung past this
 
 
 def _lock_path(data_home: Path) -> Path:
@@ -146,7 +156,9 @@ def test_acquire_times_out_and_try_acquire_is_idempotent__STO_193(data_home: Pat
         lock = lock_for(path)
         start = time.monotonic()
         assert lock.acquire(0.2) is False
-        assert 0.15 <= time.monotonic() - start < 5
+        # It waited for the timeout it was given (the lower bound is the behaviour); the upper
+        # bound only catches a wait that never ends.
+        assert 0.15 <= time.monotonic() - start < HANG_S
         close_stdin(holder)
         finish(holder)
     finally:
@@ -165,14 +177,13 @@ def test_lock_released_when_holder_dies__STO_193(data_home: Path) -> None:
         assert read_line(holder) == "held"
         assert lock_for(path).try_acquire() is False
         stop(holder)  # the whole tree: on Windows the venv launcher's child holds the lock
-        start = time.monotonic()
-        acquired = False
-        while time.monotonic() - start < 1.0:
-            if lock_for(path).try_acquire():
-                acquired = True
-                break
-            time.sleep(0.02)
-        assert acquired, "the lock was not freed within 1 s of the holder's death"
+        # The operating system frees the lock when its holder dies; how soon is the platform's
+        # (a lock file is never taken as the holder's word, STO-193), so wait for the condition.
+        wait_for(
+            lambda: lock_for(path).try_acquire(),
+            timeout=WAIT_S,
+            what="the lock to be freed after its holder died",
+        )
         lock_for(path).release()
     finally:
         stop(holder)
@@ -192,16 +203,17 @@ def test_extended_length_path_formatting__STO_014() -> None:
 
 
 def test_extended_length_path__STO_014(tmp_path: Path) -> None:
-    base = tmp_path / "data home é"
-    if not WINDOWS:
-        assert long_path(base / "x.db") == str(base / "x.db")
-        return
-    deep = base
+    """SQLite and the lock open a path over 260 characters through `long_path`, on every system:
+    on Windows `long_path` adds the extended-length prefix, elsewhere it must leave a path that
+    still opens (a prefix on a POSIX path would not)."""
+    deep = tmp_path / "data home é"
     while len(str(deep)) < 300:
         deep = deep / ("d" * 50)
     os.makedirs(long_path(deep))
     db_path = long_path(deep / "x.db")
     assert len(db_path) > 260
+    if not WINDOWS:
+        assert db_path == str(deep / "x.db")  # no prefix off Windows
     con = sqlite3.connect(db_path)
     try:
         con.execute("create table t (a integer)")

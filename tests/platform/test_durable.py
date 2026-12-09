@@ -93,31 +93,64 @@ def test_full_fsync_other_errors_propagate__STO_140(monkeypatch: pytest.MonkeyPa
     assert info.value.errno == errno.EIO
 
 
-def test_fsync_dir_syncs_directory_on_posix__STO_140(
+def _recording_fsync_file(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Wrap `fsync_file`: record the inode of each descriptor it is given, then flush for real."""
+    inodes: list[int] = []
+    real = durable.fsync_file
+
+    def record(fd: int) -> None:
+        inodes.append(os.fstat(fd).st_ino)
+        real(fd)
+
+    monkeypatch.setattr(durable, "fsync_file", record)
+    return inodes
+
+
+def test_fsync_dir_syncs_the_directory_itself__STO_140(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     directory = tmp_path / "data home é" / "ab"
     directory.mkdir(parents=True)
-    durable.fsync_dir(directory)  # real directory: no error on any system
-    if WINDOWS:
-        return
-    synced: list[int] = []
-    monkeypatch.setattr(durable, "fsync_file", synced.append)
-    durable.fsync_dir(directory)
-    assert len(synced) == 1
+    opened: list[object] = []
+    real_open = os.open
+    monkeypatch.setattr(os, "open", lambda *a, **k: (opened.append(a[0]), real_open(*a, **k))[1])
+    inodes = _recording_fsync_file(monkeypatch)
+    durable.fsync_dir(directory)  # a real directory: no error on any system
+    if WINDOWS:  # a no-op: nothing is opened or flushed
+        assert opened == [] and inodes == []
+    else:  # the descriptor flushed is the directory's own, not its parent's
+        assert inodes == [directory.stat().st_ino]
+        assert inodes != [directory.parent.stat().st_ino]
 
 
-def test_fsync_dir_ignores_unsupported_filesystems__STO_140(
+def test_fsync_dir_ignores_only_unsupported_filesystems__STO_140(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if WINDOWS:
-        pytest.skip("directory fsync is a no-op on Windows")
+    fds: list[int] = []
 
-    def unsupported(fd: int) -> None:
-        raise OSError(errno.EINVAL, "directory fsync not supported")
+    def refuse(code: int):  # type: ignore[no-untyped-def]
+        def raiser(fd: int) -> None:
+            fds.append(fd)
+            raise OSError(code, "refused")
 
-    monkeypatch.setattr(durable, "fsync_file", unsupported)
-    durable.fsync_dir(tmp_path)
+        return raiser
+
+    if WINDOWS:  # a no-op whatever the filesystem says
+        monkeypatch.setattr(durable, "fsync_file", refuse(errno.EIO))
+        durable.fsync_dir(tmp_path)
+        assert fds == []
+        return
+    for code in sorted(durable._UNSUPPORTED):  # an unsupported filesystem is not an error
+        monkeypatch.setattr(durable, "fsync_file", refuse(code))
+        durable.fsync_dir(tmp_path)
+    assert len(fds) == len(durable._UNSUPPORTED) >= 3
+    monkeypatch.setattr(durable, "fsync_file", refuse(errno.EIO))  # any other error propagates
+    with pytest.raises(OSError) as info:
+        durable.fsync_dir(tmp_path)
+    assert info.value.errno == errno.EIO
+    for fd in fds:  # and no descriptor is left open on either path
+        with pytest.raises(OSError):
+            os.fstat(fd)
 
 
 def test_replace_retries_sharing_errors__STO_140(
@@ -203,7 +236,7 @@ def test_replace_delays_are_random_within_range__STO_140(
     delays: list[float] = []
     monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError()))
     monkeypatch.setattr(durable, "_sleep", delays.append)
-    random.seed(1)
+    monkeypatch.setattr(durable, "random", random.Random(1))  # a local generator, not the global
     with pytest.raises(PermissionError):
         durable.replace_with_retry(tmp_path / "a", tmp_path / "b")
     assert len(set(delays)) > 1

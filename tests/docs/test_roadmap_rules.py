@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +26,8 @@ from trace_check import (  # noqa: E402
     phase_totals,
     pytest_files,
 )
+
+from tests.support import repo_parse  # noqa: E402
 
 _MILESTONE_HEADING = re.compile(r"^## (\d+)\. (M\d) - ", re.M)
 
@@ -171,9 +174,51 @@ def test_user_can_and_exit_criteria_match_snapshot__RDM_201():
     assert snapshot_of(_roadmap()) == expected
 
 
+DECISION_LOG = ROOT / "docs/decisions/decision-log.md"
+
+
+def milestone_set_problems(headings: list[str], log_text: str) -> list[str]:
+    """The roadmap's milestone headings against the set the decision log fixes (RDM-202).
+
+    D-041 names the milestones; a milestone split, merged or added needs a later entry that
+    supersedes D-041, and the newest such entry then names the set."""
+    rows = [ln for ln in log_text.splitlines() if re.match(r"^\| D-\d{3} \|", ln)]
+    base = next(ln for ln in rows if ln.startswith("| D-041 |"))
+    later = [ln for ln in rows if re.search(r"supersedes D-041\b", ln, re.I)]
+    row = (later or [base])[-1]
+    named = list(dict.fromkeys(re.findall(r"\bM\d\b", row.split("|")[3])))
+    if headings != named:
+        return [f"the roadmap has {headings}; the decision log fixes {named}"]
+    return []
+
+
 def test_milestones_are_m0_to_m7__RDM_202():
     headings = [m[2] for m in _MILESTONE_HEADING.finditer(_roadmap())]
-    assert headings == [f"M{i}" for i in range(8)]
+    assert len(headings) >= 2  # the scan finds the headings
+    assert milestone_set_problems(headings, DECISION_LOG.read_text(encoding="utf-8")) == []
+
+
+def test_milestone_set_check_finds_planted_changes__RDM_202():
+    log = "| D-041 | 2026-11-14 | **Roadmap approved:** M0 foundation; M1 tier 1; M2 more. | x | y |\n"
+    three = ["M0", "M1", "M2"]
+    assert milestone_set_problems(three, log) == []
+    assert milestone_set_problems(["M0", "M1"], log)  # a milestone dropped
+    assert milestone_set_problems([*three, "M3"], log)  # one added, no decision for it
+    assert milestone_set_problems(["M0", "M2", "M1"], log)  # reordered
+    split = log + "| D-120 | 2027-01-01 | **Milestones re-cut** (supersedes D-041): M0; M1; M2; M3. | x | y |\n"
+    assert milestone_set_problems([*three, "M3"], split) == []  # the superseding entry names it
+    assert milestone_set_problems(three, split)  # and the old set no longer matches
+
+
+SPECS_DIR = ROOT / "docs/specs"
+
+
+def _m0_ids(root: Path) -> set[str]:
+    return spec_check.milestone_ids(root, "M0")
+
+
+def _m1_ids(root: Path) -> set[str]:
+    return spec_check.milestone_ids(root, "M1")
 
 
 def test_m0_plan_maps_exactly_the_m0_ids__RDM_203():
@@ -188,11 +233,23 @@ def test_m0_plan_maps_exactly_the_m0_ids__RDM_203():
             assert cells[1].isdigit(), ln
             assert cells[0] not in ids, f"{cells[0]} mapped twice"
             ids.add(cells[0])
-    assert ids == spec_check.milestone_ids(ROOT / "docs/specs", "M0")
+    assert ids == repo_parse.of_tree(_m0_ids, SPECS_DIR)
+
+
+@lru_cache(maxsize=None)
+def _collectable(digest: str, path: str) -> tuple[tuple[str, bool], ...]:
+    return tuple(collectable_tests(Path(path)))
+
+
+def collectable_now(path: Path) -> list[tuple[str, bool]]:
+    """`collectable_tests` of the file as it is now, parsed once per text (I1 Task 13): a map
+    check meets one file many times, and a file a test rewrites is read again."""
+    return list(_collectable(hashlib.sha256(path.read_bytes()).hexdigest(), str(path)))
 
 
 def map_row_problems(plan_text: str, tests_root: Path) -> list[str]:
     """Rows of the plan's Requirement map whose test is not a real test carrying the row's ID."""
+    collected = set(pytest_files(tests_root))  # listed once per check, never kept
     start = plan_text.index("\n## Requirement map")
     end = plan_text.index("\n## ", start + 1)
     problems = []
@@ -209,7 +266,7 @@ def map_row_problems(plan_text: str, tests_root: Path) -> list[str]:
         if not path.is_file():
             problems.append(f"{requirement}: no file {relative}")
             continue
-        tests = collectable_tests(path) if path in pytest_files(tests_root) else []
+        tests = collectable_now(path) if path in collected else []
         matching = [skipped for test, skipped in tests if test == name]
         if not matching:
             problems.append(f"{requirement}: no collectable test {name} in {relative}")
@@ -325,14 +382,14 @@ def _phase_plans() -> list[tuple[str, Path]]:
 
 def test_m1_phase_map_gives_every_m1_id_one_phase__RDM_203():
     text = _phase_map_path().read_text(encoding="utf-8")
-    ids = spec_check.milestone_ids(ROOT / "docs/specs", "M1")
+    ids = repo_parse.of_tree(_m1_ids, SPECS_DIR)
     assert phase_map_problems(text, ids) == []
     assert phase_totals(text)["Total"] == len(ids)
 
 
 def test_phase_plans_map_exactly_their_phase_ids__RDM_203():
     text = _phase_map_path().read_text(encoding="utf-8")
-    ids = spec_check.milestone_ids(ROOT / "docs/specs", "M1")
+    ids = repo_parse.of_tree(_m1_ids, SPECS_DIR)
     plans = _phase_plans()
     assert plans, "no phase plan found: was a plan file renamed?"
     for phase, path in plans:
@@ -384,15 +441,61 @@ def test_phase_plan_map_check_finds_planted_errors__RDM_203(tmp_path):
     assert phase_plan_problems(draft, ids) == []
 
 
+SPEC_STATUSES = {"not started", "draft", "in review", "approved"}
+
+
+def order_of_work_problems(
+    spec_readme: str, plans: dict[str, str], kickoffs: set[str]
+) -> list[str]:
+    """The order of D-043 (RDM-210): specs approved, then a plan written and approved, then a
+    kickoff prompt, then implementation. ``plans`` maps a plan's file name to its text and
+    ``kickoffs`` holds the file names under `docs/prompts/`."""
+    problems = []
+    statuses = dict(re.findall(r"^\| `(\d\d-[^`]+\.md)` \|.*\| (\S[^|]*?) \|$", spec_readme, re.M))
+    if not statuses:
+        problems.append("the spec index lists no spec file")
+    for name, status in statuses.items():
+        if status not in SPEC_STATUSES:
+            problems.append(f"{name}: status {status!r} is not one of {sorted(SPEC_STATUSES)}")
+    for name, text in plans.items():
+        milestone = re.search(r"-(m\d)-", name)
+        status = next((ln for ln in text.splitlines() if ln.startswith("| Status |")), "")
+        if not re.search(r"approved|complete", status, re.I):
+            problems.append(f"{name}: the plan is not approved ({status!r})")
+        for spec, spec_status in statuses.items():
+            if spec_status != "approved":
+                problems.append(f"{name}: a plan exists while {spec} is {spec_status}")
+        if milestone and not any(k.startswith(f"kickoff-{milestone[1]}-") for k in kickoffs):
+            problems.append(f"{name}: no kickoff prompt for {milestone[1]}")
+    return problems
+
+
 def test_m0_order_of_work__RDM_210():
+    plans_dir = ROOT / "docs/plans"
+    plans = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in sorted(plans_dir.glob("2*-m[0-9]-*.md"))
+        if not p.name.endswith("-m1-phases.md")
+    }
+    assert plans, "no milestone plan found: was a plan file renamed?"
+    kickoffs = {p.name for p in (ROOT / "docs/prompts").glob("kickoff-*.md")}
     readme = (ROOT / "docs/specs/README.md").read_text(encoding="utf-8")
-    statuses = re.findall(r"^\| `\d\d-[^`]+\.md` \|.*\| (\S[^|]*?) \|$", readme, re.M)
-    assert len(statuses) == 17
-    assert set(statuses) == {"approved"}
-    plan = next((ROOT / "docs/plans").glob("*-m0-foundation.md"))
-    header = "\n".join(plan.read_text(encoding="utf-8").splitlines()[:12])
-    assert re.search(r"\| Status \| approved", header)
-    assert (ROOT / "docs/prompts/kickoff-m0-foundation.md").is_file()
+    assert order_of_work_problems(readme, plans, kickoffs) == []
+
+
+def test_order_of_work_check_finds_each_planted_break__RDM_210():
+    readme = "| `00-a.md` | A | `MST` | approved |\n| `01-b.md` | B | `DAT` | approved |\n"
+    plan = {"2026-01-01-m0-foundation.md": "| Status | approved by the owner |\n"}
+    kickoff = {"kickoff-m0-foundation.md"}
+    assert order_of_work_problems(readme, plan, kickoff) == []
+    draft = readme.replace("| `DAT` | approved", "| `DAT` | draft")
+    assert order_of_work_problems(draft, plan, kickoff)  # a plan while a spec is a draft
+    assert order_of_work_problems(readme, plan, set())  # a plan with no kickoff prompt
+    unapproved = {"2026-01-01-m0-foundation.md": "| Status | draft |\n"}
+    assert order_of_work_problems(readme, unapproved, kickoff)
+    assert order_of_work_problems(readme.replace("approved", "finished"), plan, kickoff)
+    assert order_of_work_problems("", plan, kickoff)  # the scan finds the spec rows
+    assert order_of_work_problems(draft, {}, kickoff) == []  # no plan yet: drafts are in order
 
 
 if __name__ == "__main__":

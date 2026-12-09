@@ -39,13 +39,6 @@ def test_key_parser_follows_toml__CFG_040() -> None:
         canonical_key(())
 
 
-@pytest.mark.parametrize("switch", [s for s in master_switches() if s != "conflicts.detection"])
-def test_switch_keys_form__CFG_041(switch: str) -> None:
-    key = canonical_key(("tiers", "switches", switch))
-    assert key == f'tiers.switches."{switch}"'
-    assert parse_key(key) == ("tiers", "switches", switch)
-
-
 def test_conflicts_detection_is_not_a_tiers_switch_key__CFG_041() -> None:
     assert "conflicts.detection" in master_switches()
     assert canonical_key(("conflicts", "detection")) == "conflicts.detection"
@@ -114,11 +107,13 @@ def test_toml_get_and_set_walk_segments__CFG_040() -> None:
 
 
 @pytest.mark.parametrize("switch", master_switches())
-def test_switch_names_round_trip__CFG_904(switch: str) -> None:
-    # TOML text -> segments -> JSON key -> canonical form, unchanged.
+def test_switch_names_round_trip__CFG_904__CFG_041(switch: str) -> None:
+    # TOML text -> segments -> JSON key -> canonical form, unchanged. A switch is quoted in its key
+    # (CFG-041) except `conflicts.detection`, which is not a `tiers.switches` key.
     import tomllib
 
     key = canonical_key(("tiers", "switches", switch))
+    assert key == f'tiers.switches."{switch}"'
     doc = tomllib.loads(f"[tiers.switches]\n{canonical_key((switch,))} = true\n")
     assert toml_get(doc, ("tiers", "switches", switch)) is True
     segments = parse_key(key)

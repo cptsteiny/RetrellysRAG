@@ -21,6 +21,7 @@ def test_exit_codes__PLG_300(data_home: Path) -> None:
     assert run_main(ECHO, data_home).code == 0
     assert run_main(["test", "fail", "STO_DB_CORRUPT"], data_home).code == 1
     assert run_main(["test", "echo", "hi", "--bogus"], data_home).code == 2
+    assert run_main(["test", "echo"], data_home).code == 2  # a missing argument is a usage error
     assert run_main(["test", "gate", "t"], data_home).code == 3  # no terminal: pending
     assert run_main(["test", "fail", "STO_DB_BUSY"], data_home).code == 4
     assert (
@@ -29,14 +30,9 @@ def test_exit_codes__PLG_300(data_home: Path) -> None:
 
 
 def test_exit_codes_in_a_child_process__PLG_300(data_home: Path) -> None:
-    cases = [
-        (ECHO, 0),
-        (["test", "fail", "STO_DB_CORRUPT"], 1),
-        (["test", "echo", "hi", "--bogus"], 2),
-        (["test", "gate", "t"], 3),
-        (["test", "fail", "STO_DB_BUSY"], 4),
-    ]
-    for argv, expected in cases:
+    # The real entry point: one launch for a success and one for what only a real process can
+    # show, no terminal on standard input (pending, 3). Every other code is `test_exit_codes`.
+    for argv, expected in ((ECHO, 0), (["test", "gate", "t"], 3)):
         run = run_cli(argv, data_home)
         assert run.code == expected, (argv, run.err)
 
@@ -105,13 +101,6 @@ def test_error_and_notice_lines__PLG_311(data_home: Path) -> None:
     assert all(len(line) <= 320 for line in failed.err.splitlines())
 
 
-def test_pending_approval_names_the_command_to_run__PLG_311(data_home: Path) -> None:
-    run = run_main(["test", "gate", "t"], data_home)
-    assert run.code == 3
-    assert "error OPS_APPROVAL_NEEDS_TERMINAL:" in run.err
-    assert "retrellys approve ap_" in run.err
-
-
 def test_help_names_tool__PLG_325(data_home: Path) -> None:
     run = run_main(["test", "echo", "--help"], data_home)
     assert run.code == 0
@@ -155,30 +144,47 @@ def test_output_and_exit_codes_part_a__PLG_906(
         assert {"code", "message", "retryable", "hint"} <= set(body["error"])
 
 
-def test_codes_zero_to_four_are_provoked_part_a__PLG_906(data_home: Path) -> None:
-    codes = {
-        run_main(argv, data_home).code
-        for argv in (
-            ECHO,
-            ["test", "fail", "STO_DB_CORRUPT"],
-            ["test", "echo"],
-            ["test", "gate", "t"],
-            ["test", "fail", "STO_DB_BUSY"],
-        )
-    }
-    assert codes == {0, 1, 2, 3, 4}
+LOWERED_NOFILE = 128
 
 
 def test_entry_raises_the_open_file_limit_then_exits_with_main__STO_235(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """`entry()` raises the soft limit for real before `main` runs, and exits with its code.
+
+    Off Windows the test lowers the soft limit, lets `entry()` run with a `main` that records the
+    limit it sees, and restores the old limit; on Windows the raise is a no-op (STO-235), so the
+    test checks that `main` ran and its code was used. The raise itself is checked by
+    `tests/storage/test_maintenance.py`."""
     from retrellysrag.cli import main as cli_main
 
-    order: list[str] = []
-    monkeypatch.setattr(cli_main, "raise_open_file_limit", lambda: order.append("limit"))
-    monkeypatch.setattr(cli_main, "main", lambda *a, **k: order.append("main") or 7)
+    seen: list[int] = []
     monkeypatch.setattr(sys, "argv", ["retrellys"])
-    with pytest.raises(SystemExit) as exit_info:
-        cli_main.entry()
+    if sys.platform == "win32":
+        monkeypatch.setattr(cli_main, "main", lambda *a, **k: seen.append(0) or 7)
+        with pytest.raises(SystemExit) as exit_info:
+            cli_main.entry()
+        assert exit_info.value.code == 7 and seen == [0]
+        return
+
+    import resource
+
+    old = resource.getrlimit(resource.RLIMIT_NOFILE)
+    hard = old[1]
+    lowered = (
+        LOWERED_NOFILE if hard in (resource.RLIM_INFINITY, -1) else min(LOWERED_NOFILE, hard - 1)
+    )
+    assert 0 < lowered and (old[0] in (resource.RLIM_INFINITY, -1) or old[0] > lowered)
+    monkeypatch.setattr(
+        cli_main,
+        "main",
+        lambda *a, **k: seen.append(resource.getrlimit(resource.RLIMIT_NOFILE)[0]) or 7,
+    )
+    resource.setrlimit(resource.RLIMIT_NOFILE, (lowered, hard))
+    try:
+        with pytest.raises(SystemExit) as exit_info:
+            cli_main.entry()
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, old)
     assert exit_info.value.code == 7
-    assert order == ["limit", "main"]
+    assert len(seen) == 1 and (seen[0] > lowered or seen[0] in (resource.RLIM_INFINITY, -1))

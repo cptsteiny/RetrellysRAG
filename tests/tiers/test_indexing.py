@@ -70,6 +70,7 @@ from retrellysrag.tiers.indexing import (
     artifact_index_text,
     keyword_fields,
 )
+from tests.support import repo_parse
 from tests.support.maint_fixtures import NOW, make_env
 
 FP = "a" * 64
@@ -358,7 +359,7 @@ def added(doc: Doc, *indexes: int) -> list[AddedChunk]:
 
 
 def source_ast() -> ast.Module:
-    return ast.parse(Path(indexing_module.__file__).read_text(encoding="utf-8"))
+    return repo_parse.parsed(Path(indexing_module.__file__))
 
 
 # --- recording fakes -----------------------------------------------------------------------------
@@ -693,7 +694,7 @@ def test_delta_jobs_embed_and_eager_only__TIR_026(env: Env) -> None:
     assert delta.jobs == ()
 
 
-def test_wanting_reads_vectors_through_the_protocol__TIR_026(env: Env) -> None:
+def test_wanting_is_what_the_vector_index_lacks__TIR_026(env: Env) -> None:
     keyword = RecordingKeyword()
     with write(env.store) as txn:
         doc = seed_doc(txn, [Piece("nu"), Piece("xi"), Piece("omicron")])
@@ -701,7 +702,9 @@ def test_wanting_reads_vectors_through_the_protocol__TIR_026(env: Env) -> None:
         delta = index_changes(
             txn, fake_ctx(keyword, vectors), list(reversed(added(doc))), [], [], []
         )
-    assert ("get_vectors", FP, sorted(doc.seqs)) in vectors.calls
+    # The corpus database holds no embedding at all: the answer can only come from the vector
+    # index the context names. A vector of another fingerprint (FP2) does not count.
+    assert embedding_rows(env.store) == []
     assert delta.wanting_vector == (doc.seqs[0], doc.seqs[2])  # id order, FP2's vector ignored
     assert delta.jobs == ("embed",)
 

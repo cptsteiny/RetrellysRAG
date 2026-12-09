@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from retrellysrag.config.service import ConfigService
 from retrellysrag.model.errors import RagError
 from retrellysrag.model.notices import NoticeLog
 from retrellysrag.storage.paths import CacheSettings, cache_dir
+from tests.support import repo_parse
 from tests.support.spec_tables import CONFIG_SPEC, code_names, section_lines, table_rows
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -215,7 +217,11 @@ def _literal(node: ast.AST | None) -> str | None:
 def scan_environment_reads(source: str) -> list[str]:
     """Problems found in ``source``: a non-literal read, a name outside the closed set, or a
     string literal that is a configuration variable name but not an allowed one."""
-    tree = ast.parse(source)
+    return scan_environment_tree(ast.parse(source))
+
+
+def scan_environment_tree(tree: ast.Module) -> list[str]:
+    """`scan_environment_reads` of a parsed module."""
     problems: list[str] = []
     allowed = ALLOWED_VARIABLES | _CREDENTIAL_VARIABLES
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
@@ -262,8 +268,8 @@ def scan_environment_reads(source: str) -> list[str]:
 
 def test_variable_set_is_closed__CFG_050() -> None:
     problems: dict[str, list[str]] = {}
-    for path in sorted(SRC.rglob("*.py")):
-        found = scan_environment_reads(path.read_text(encoding="utf-8"))
+    for path, tree in repo_parse.src_trees(SRC).items():  # parsed once for every scan of `src`
+        found = scan_environment_tree(tree)
         if found:
             problems[str(path.relative_to(SRC))] = found
     assert not problems, problems
@@ -423,11 +429,6 @@ def test_server_ignores_cli_only_settings__CFG_055() -> None:
     assert s.output is None
 
 
-def test_cli_ignores_toolsets_argument__CFG_055() -> None:
-    s = _resolve({"toolsets": "bogus"}, {}, role="cli")
-    assert s.toolsets == frozenset({"query", "admin", "work"})
-
-
 def test_output_default_argument_and_variable__CFG_055() -> None:
     assert _resolve({}, {}, role="cli").output == "human"
     assert _resolve({"output": "json"}, {"RETRELLYSRAG_FORMAT": "human"}, role="cli").output == (
@@ -465,10 +466,18 @@ def test_invalid_process_settings__CFG_057() -> None:
         _resolve({"output": "xml"}, {}, role="cli")
 
 
-def test_default_provider_passed_through_in_m0__CFG_057() -> None:
-    # `models.default_provider` enters the registry in M1, so M0 cannot judge its values.
-    s = _resolve({}, {"RETRELLYSRAG_DEFAULT_PROVIDER": "anything"})
-    assert s.default_provider == "anything" and s.notices == ()
+def test_default_provider_follows_the_registry__CFG_057() -> None:
+    """Until `models.default_provider` is registered (M4, PLG-056) the process cannot judge the
+    variable's values and passes it through; once it is registered, a value outside its values
+    is ignored with `CFG_ENV_INVALID`. The test reads the registry, so it changes meaning with
+    the key, not with the date."""
+    s = _resolve({}, {"RETRELLYSRAG_DEFAULT_PROVIDER": "no-such-provider"})
+    if "models.default_provider" in {spec.key for spec in default_registry().keys()}:
+        assert _codes(s) == ["CFG_ENV_INVALID"]
+        assert s.default_provider != "no-such-provider"
+        assert "no-such-provider" not in s.notices[0].message  # a notice never names the value
+    else:
+        assert s.default_provider == "no-such-provider" and s.notices == ()
 
 
 # --- Arguments and variables table (CFG-903) ----------------------------------------------
@@ -588,19 +597,19 @@ def test_process_settings_satisfy_cache_settings__STO_019(tmp_path: Path) -> Non
     assert cache_dir(s) == plugin
 
 
-# --- Usage error --------------------------------------------------------------------------
+# --- Platform defaults -------------------------------------------------------------------
 
 
-def test_usage_error_is_the_plg_usage_error__CFG_057() -> None:
-    err = UsageError()
-    assert err.code == "PLG_USAGE" and not err.retryable
-    assert err.hint and len(err.message) <= 300
-    wire = err.to_wire()
-    assert set(wire) >= {"code", "message", "retryable", "hint"}
-
-
-def test_real_platform_defaults_are_used_when_not_passed(tmp_path: Path) -> None:
-    # `platform` and `home` default to the running system; passing them is for tests. An
-    # explicit data home keeps this test away from the real data home.
-    s = resolve_process_settings({"data_home": str(tmp_path / "x")}, {}, role="cli")
-    assert s.data_home == tmp_path / "x"
+def test_real_platform_defaults_are_used_when_not_passed__STO_010(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`platform` and `home` default to the running system. The home directory is a temporary
+    one (`Path.home` is patched), so the real data home is never read; the expected default is
+    this system's own rule applied to that home, so a hard-coded platform or home fails."""
+    home = tmp_path / "user home é"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    s = resolve_process_settings({}, {}, role="cli")  # no platform, no home, an empty environment
+    expected = default_data_home(sys.platform, {}, home)
+    assert s.data_home == expected and s.data_home_source == "default"
+    assert cache_dir(s) == expected / "cache"

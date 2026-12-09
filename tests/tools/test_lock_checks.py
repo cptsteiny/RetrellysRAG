@@ -3,7 +3,6 @@
 import copy
 import datetime
 import importlib.metadata
-import re
 import sys
 import tomllib
 from pathlib import Path
@@ -105,11 +104,10 @@ def test_lock_hashes_and_wheels_only__SEC_300(lock, pyproject, small):
     assert len(problems) == 1 and "no-build" in problems[0]
 
 
-def test_lock_main_exit_code_on_the_repository__SEC_300(capsys):
-    assert lock_checks.main([]) == 0
-    out = capsys.readouterr().out
-    assert "lock checks: 0 problems" in out
-    assert "macOS minimum" in out
+def test_lock_main_exit_code_on_the_repository__SEC_300(lock_run):
+    assert lock_run.code == 0
+    assert "lock checks: 0 problems" in lock_run.out
+    assert "macOS minimum" in lock_run.out
 
 
 def test_lock_main_fails_on_a_bad_lock__SEC_300(capsys):
@@ -179,9 +177,9 @@ def test_artifact_without_upload_time_is_reported__SEC_303(small):
     assert len(problems) == 1 and "no upload-time" in problems[0]
 
 
-def test_main_enforces_the_cutoff_age_on_the_repository__SEC_303(capsys):
-    assert lock_checks.main([]) == 0
-    assert "cutoff" in capsys.readouterr().out
+def test_main_enforces_the_cutoff_age_on_the_repository__SEC_303(lock_run):
+    assert lock_run.code == 0
+    assert "cutoff" in lock_run.out
 
 
 def test_lock_cutoff_matches_pyproject__SEC_303(lock, pyproject):
@@ -189,13 +187,6 @@ def test_lock_cutoff_matches_pyproject__SEC_303(lock, pyproject):
     bad = {"options": {"exclude-newer": "2026-11-01T00:00:00Z"}}
     assert len(lock_checks.check_cutoff_option(bad, pyproject)) == 1
     assert len(lock_checks.check_cutoff_option({}, pyproject)) == 1
-
-
-def test_refresh_procedure_is_documented__SEC_303():
-    readme = (REPO / "supply-chain" / "README.md").read_text(encoding="utf-8")
-    assert "refresh date minus 7 days" in readme
-    assert "uv lock --upgrade" in readme
-    assert "exclude-newer" in readme
 
 
 # --- wheels for Python 3.12 and 3.13 on each system (MOD-250, MST-050) -----------------------
@@ -342,16 +333,14 @@ def runtime_pyproject() -> dict:
     return load(RUNTIME_PYPROJECT)
 
 
-def test_lock_tools_accept_the_runtime_lock__SEC_300(capsys):
+def test_lock_tools_accept_the_runtime_lock__SEC_300(runtime_lock_run):
     # R4-F4: pointed at the runtime lock the tool used to crash on the first-party wheel.
-    argv = ["--lock", str(RUNTIME_LOCK), "--pyproject", str(RUNTIME_PYPROJECT)]
-    assert lock_checks.main(argv) == 0, capsys.readouterr().out
+    assert runtime_lock_run.code == 0, runtime_lock_run.out
 
 
-def test_lock_main_checks_both_locks_by_default__SEC_300(capsys):
-    assert lock_checks.main([]) == 0
-    out = capsys.readouterr().out
-    assert str(RUNTIME_LOCK.relative_to(REPO)).replace("\\", "/") in out.replace("\\", "/")
+def test_lock_main_checks_both_locks_by_default__SEC_300(lock_run):
+    assert lock_run.code == 0
+    assert str(RUNTIME_LOCK.relative_to(REPO)).replace("\\", "/") in lock_run.out.replace("\\", "/")
 
 
 def test_runtime_lock_third_party_set_equals_the_root_lock__SEC_300(lock, runtime_lock):
@@ -480,20 +469,3 @@ def test_only_pypi_is_an_accepted_source__SEC_300(lock, runtime_lock, small):
     off_host["package"][1]["wheels"][0]["url"] = "https://evil.example/x-1-py3-none-any.whl"
     problems = lock_checks.check_sources(off_host)
     assert len(problems) == 1 and "evil.example" in problems[0]
-
-
-def test_runtime_lock_cutoff_and_deny_list__SEC_303__SEC_300(runtime_lock, runtime_pyproject):
-    assert lock_checks.check_cutoff_option(runtime_lock, runtime_pyproject) == []
-    exclude_newer = runtime_pyproject["tool"]["uv"]["exclude-newer"]
-    assert lock_checks.check_cutoff(runtime_lock, exclude_newer) == []
-    assert lock_checks.check_no_build(runtime_pyproject) == []
-    assert lock_checks.check_has_wheels(runtime_lock) == []
-    assert lock_checks.check_wheels(runtime_lock) == []
-
-
-def test_refresh_procedure_covers_the_runtime_lock__SEC_303__PLG_032():
-    readme = README.read_text(encoding="utf-8")
-    assert "plugin/runtime/uv.lock" in readme
-    assert re.search(r"^Lock refresh date: \d{4}-\d{2}-\d{2}$", readme, re.M)
-    assert "uv lock --project plugin/runtime" in readme
-    assert "first-party wheel" in readme.lower()

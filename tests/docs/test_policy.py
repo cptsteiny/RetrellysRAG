@@ -12,10 +12,9 @@ import sys
 import tempfile
 import types
 from collections.abc import Iterable, Mapping
+from functools import cache
 from pathlib import Path
 from typing import Protocol
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -87,7 +86,9 @@ def protocol_names(module: types.ModuleType) -> list[str]:
     ]
 
 
+@cache
 def _real_names() -> dict[str, list[str]]:
+    """The registered names of every kind, read once per process (a test must not change them)."""
     from retrellysrag.config.registry import default_registry
     from retrellysrag.model.errors import catalog
     from retrellysrag.storage import protocols
@@ -107,6 +108,10 @@ def _real_names() -> dict[str, list[str]]:
 
 
 def test_ip_notice_present__MST_140() -> None:
+    """MST-140 is a requirement on the text of two documents (the screening and a user-facing
+    notice), so a check that the text names the screened claims is the test the requirement
+    allows: a reworded notice that keeps these phrases keeps its intent, and a notice that
+    loses one fails here. It is a document check and does not run code."""
     assert SCREENING.is_file()
     text = NOTICE.read_text(encoding="utf-8")
     for needle in (
@@ -201,8 +206,7 @@ def test_protocol_scan_finds_the_storage_protocols__TIR_280() -> None:
         assert name in found
 
 
-@pytest.mark.parametrize("name", FORBIDDEN)
-def test_forbidden_list_matches_spec_row__TIR_280(name: str) -> None:
+def test_forbidden_list_matches_spec_row__TIR_280() -> None:
     text = (ROOT / "docs/specs/04-retrieval-tiers.md").read_text(encoding="utf-8")
     row = next(line for line in text.splitlines() if line.startswith("| TIR-280 "))
-    assert name in row
+    assert [name for name in FORBIDDEN if name not in row] == []

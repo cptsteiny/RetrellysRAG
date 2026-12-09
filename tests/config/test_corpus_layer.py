@@ -2,7 +2,7 @@
 
 Requirements: CFG-003, CFG-006, CFG-035 to CFG-038, CFG-352, and STO-053's M1 part (an
 `index.lexical` settings write discards a keyword rebuild, STO-283, RR-7). Test-only keys are
-declared here, as `tests/support/test_keys.py` does in M0: P1 registers neither
+declared here, as `tests/support/key_fixtures.py` does in M0: P1 registers neither
 `ingest.chunk.tokenizer`, the embed assignment keys nor the switch keys (P3 does).
 
 `CorpusSettings` never opens or commits a transaction: each test writes inside
@@ -42,7 +42,7 @@ from retrellysrag.storage import corpus as corpus_module
 from retrellysrag.storage.copy import CopyOptions, copy_consistent
 from retrellysrag.storage.corpus import SqliteCorpusStore
 from retrellysrag.storage.settings import CorpusSettings
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 _UC = frozenset({"default", "user", "corpus"})
 _OWNER = "tests (M1 P1 Task 6 test-only key)"
@@ -120,7 +120,7 @@ class Boom(Exception):
 @pytest.fixture
 def env(data_home: Path) -> Iterator[tuple[SqliteCorpusStore, CorpusRecord, object]]:
     reg, cfg = make_registry(data_home)
-    record = reg.create_corpus("alpha")
+    record = make_corpus(reg, "alpha")  # a copy of the corpus template
     store = SqliteCorpusStore.open(record, "write", cfg)
     try:
         yield store, record, (reg, cfg)
@@ -379,21 +379,18 @@ def test_settings_write_raises_epoch_for_affecting_keys__CFG_038(env) -> None:  
     state = store.epoch()
     assert (state.epoch, state.last_reason) == (start + 3, f"settings:{LEXICAL}")
 
-
-def test_default_registry_history_keys__CFG_038(env) -> None:  # type: ignore[no-untyped-def]
-    store, _record, _ = env
-    settings = CorpusSettings(store)
-    start = store.epoch().epoch
+    # The default registry's history keys: a flagged one raises the epoch, an unflagged one
+    # (`corpus_settings` is outside the visible set) commits with no raise.
+    defaults = CorpusSettings(store)
     with store.write(name="settings") as txn:
-        settings.set(txn, "ingest.history.searchable", "true")
+        defaults.set(txn, "ingest.history.searchable", "true")
     state = store.epoch()
-    assert (state.epoch, state.last_reason) == (start + 1, "settings:ingest.history.searchable")
-    # `corpus_settings` is outside the visible set: an unflagged write commits with no raise.
+    assert (state.epoch, state.last_reason) == (start + 4, "settings:ingest.history.searchable")
     with store.write(name="settings") as txn:
-        settings.set(txn, "ingest.history.retention_days", "30")
-    assert store.epoch().epoch == start + 1
+        defaults.set(txn, "ingest.history.retention_days", "30")
+    assert store.epoch().epoch == start + 4
     with store.read() as txn:
-        assert ("ingest.history.retention_days", "30") in settings.rows(txn)
+        assert ("ingest.history.retention_days", "30") in defaults.rows(txn)
 
 
 def test_refused_writes_name_their_codes__CFG_038() -> None:
@@ -510,8 +507,8 @@ def test_user_held_key_with_valid_corpus_value__CFG_352__CFG_118() -> None:
 
 def test_corpus_layer_read_failure_fails_that_corpus_only__CFG_352(data_home: Path) -> None:
     reg, cfg = make_registry(data_home)
-    store_a = SqliteCorpusStore.open(reg.create_corpus("alpha"), "write", cfg)
-    store_b = SqliteCorpusStore.open(reg.create_corpus("beta"), "write", cfg)
+    store_a = SqliteCorpusStore.open(make_corpus(reg, "alpha"), "write", cfg)
+    store_b = SqliteCorpusStore.open(make_corpus(reg, "beta"), "write", cfg)
     try:
         _set(store_b, "t6.query", "9")
 
