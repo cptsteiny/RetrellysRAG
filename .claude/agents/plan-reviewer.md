@@ -34,6 +34,7 @@ it, so look for what would make implementation go wrong, not for style.
 | Derived data | A stored value derived from another (an index row, a vector, a fingerprint, a flag) has no named task that refreshes or invalidates it on every change of its input, changes in place included; or an audit of it reads the stored value instead of recomputing it from the source |
 | Error boundaries | A task adds a boundary that catches errors without saying which error means retry, pause, fail or halt |
 | Dependencies | A new dependency lacks its licence, its register entry, or the release-history review SEC-302 requires; a licence outside SEC-301 is not sent to the owner |
+| Suites and timings | A task adding process or lease tests does not name its suite and the timing fixture (`tests/support/timing.py`); a task does not name the suites its inner loop runs |
 | Machine and owner | A download, benchmark, install outside uv, public repository change or release step is not marked "ask the owner first" |
 | Carry-forward | An item of any earlier `docs/plans/m*-lessons.md` (its carry-forward sections, and the sections of earlier phases) that belongs to this plan is missing |
 | In place | The plan, phase map or kickoff was changed by appending (a dated update, a status cell piling up dated sentences, a settled open point kept as history) instead of being edited in place |

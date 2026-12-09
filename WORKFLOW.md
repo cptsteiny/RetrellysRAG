@@ -34,10 +34,11 @@ flowchart TD
         H --> I(["CHECK-IN<br/>safe to /compact or start a new session"])
         I -->|more segments| H
         I -->|all tasks done| J["CLOSE session<br/>/close-phase"]
-        J --> K["Checks, CI or 'complete locally'<br/>lessons, then check-in"]
+        J --> K["Checks, hosted matrix green<br/>lessons, then check-in"]
         K --> L["/sweep-open-questions<br/>your questions in groups, then check-in"]
         L --> N[Next kickoff written. Session stops]
         N -->|next phase| B
+        N -.->|"M1: interim phase I1, test and CI foundation, between P1 and P2"| B
     end
     N -->|last phase of the milestone| O[Milestone recorded complete in spec 16]
     O -->|next milestone| B
@@ -84,7 +85,18 @@ If a session stops by surprise (a usage limit), start a new chat. Paste the kick
 and add: "We hit the session limit. Resume, including any sub-agents." The work on disk
 and the kickoff are enough to continue.
 
-## 5. What needs you
+## 5. Tests, CI and pushes
+
+| Question | Answer (D-112) |
+|---|---|
+| Run the whole suite | `uv run pytest` (parallel; leaves out `serial` tests), then `uv run pytest --serial` |
+| Run one part while working | `uv run pytest --suite docs` (also `config`, `storage-core`, `storage-process`, `interfaces`, `pipeline`) |
+| Run on Python 3.12 | `uv run --isolated --python 3.12 pytest` |
+| Debug one test | `uv run pytest -n 0 tests/path/test_file.py::test_name` |
+| When CI runs | On every push that changes code: the full matrix (Windows, macOS, Linux; Python 3.12 and 3.13). When only documents change: one short Linux job. It can also be started by hand |
+| When work is pushed | At check-ins, not after every commit |
+
+## 6. What needs you
 
 | You decide | When it comes up |
 |---|---|
@@ -92,10 +104,10 @@ and the kickoff are enough to continue.
 | The phase map and each milestone's first plan | At the end of a planning session |
 | Open questions only you can answer | In groups of up to four, during `/sweep-open-questions` |
 | Downloads, benchmarks, installs outside uv | The coordinator asks first and states the time and disk needed |
-| Pushing, CI runs, making the repository public, a release | Only when you say go. CI is paused at the moment |
+| A release, a change to the repository's settings, any push other than main at a check-in | Only when you say go |
 | A spec change that is not already a decision you made | Its status goes to "in review" until you approve it |
 
-## 6. Commands you can type
+## 7. Commands you can type
 
 | Command | Use it to |
 |---|---|
@@ -105,7 +117,7 @@ and the kickoff are enough to continue.
 | `/change-decision` | Change or add a design decision |
 | `/compact` | Shrink the chat's context, best done at a check-in |
 
-## 7. Where things live
+## 8. Where things live
 
 | Looking for | Open |
 |---|---|

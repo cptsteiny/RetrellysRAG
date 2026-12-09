@@ -33,9 +33,8 @@ docs/
 ├── plans/                     how to build it (a plan per milestone, or a phase map and phase plans)
 ├── prompts/                   kickoff prompts for sessions and sub-agents
 ├── research/                  research reports (inputs to the specs)
-├── decisions/
-│   └── decision-log.md        every settled decision, append-only
-└── reference/                 material supplied by the project owner
+└── decisions/
+    └── decision-log.md        every settled decision, append-only
 ```
 
 ## What each directory is for
@@ -48,7 +47,6 @@ docs/
 | `research/` | Sourced research reports. Specs cite these for evidence. | Before or during design. Not edited afterwards except to correct errors. |
 | `decisions/` | The decision log. | Each time a design decision is settled. |
 | `changes.md` | The changes log: one `CH-NNN` row per change to a living document. | With every such change. |
-| `reference/` | Outside material such as earlier designs. Informative only, never binding. | When supplied. |
 
 ## Conventions
 
@@ -98,6 +96,12 @@ the reason. No dates, reviewer names or narrative inside the text.
 | Settling | The answer goes into the body (requirements or design) and the point is removed from "Open points". The CH row records the question and how it was settled |
 | Numbering | Open points keep their numbers. A removed number is never reused; a gap is normal |
 | Citations | A living document or code comment that cites a removed point is changed to cite the requirement or section that now holds the answer. Records keep their old citations; the CH row resolves them |
+
+**Test runs name a suite.** The test suite is split into six capability suites
+(`docs`, `config`, `storage-core`, `storage-process`, `interfaces`, `pipeline`; spec 16,
+RDM-222). A document that tells an agent or a person to run tests names the suite
+(`uv run pytest --suite docs`) or the full parallel run (`uv run pytest`), and the
+`serial` pass (`uv run pytest --serial`) where the whole suite is meant (D-112).
 
 **Requirement IDs never change**, even when a requirement moves to the section of its
 topic.

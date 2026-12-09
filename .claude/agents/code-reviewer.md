@@ -40,6 +40,15 @@ there are defects until you have looked hard for them.
 - **Test quality:** tests that mirror the implementation instead of the spec,
   assert too little, depend on timing in a fragile way, or are skipped on a system
   the exit criteria require.
+- **Test value:** for each new or changed test, name the planted fault (a one-line
+  change to `src/`) it fails on, and run it in a scratch worktree when the fault is not
+  obvious; a test that passes with its requirement broken is a `major` finding (D-112).
+  Check that the report holds a planted-fault record for every changed test.
+- **Test cost:** fixed sleeps used to prove a negative (count ticks instead), a test
+  over 2 s without the `slow` marker, a process or lease test without `process`, a
+  literal lease or worker timing outside `tests/support/timing.py`, and process-wide
+  state (a fixed port, a fixed file name outside `tmp_path`, an environment or
+  working-directory change that outlives the test) that breaks parallel workers.
 - **Interface drift:** public signatures that differ from the plan without reason,
   or reach into another subpackage's internals.
 - **Documents:** a living document (spec, plan, kickoff, rule, agent file, skill)

@@ -65,7 +65,8 @@ approval.
      concurrency, crash safety, security and public interfaces; Sonnet for clear,
      contained work; Haiku for mechanical edits). These are suggestions: the
      coordinator decides at dispatch (CLAUDE.md, sub-agents);
-   - put the test before the code in every task;
+   - put the test before the code in every task, and name the capability suites each
+     task's inner loop runs (`uv run pytest --suite <name>`; D-112);
    - state, for every boundary that catches errors, which error means retry,
      pause, fail or halt;
    - name every new dependency with its licence and its register entry (the
@@ -115,8 +116,11 @@ ends a phase by updating the kickoff, and the next phase starts in a new session
    effort to fit the task. A fix batch in flight owns its files like a wave task: a
    task that needs one of them waits for the batch's commit, or takes the batch's
    work into its own dispatch.
-2. After each task (or each wave of parallel tasks): run the full test suite and lint
-   yourself, then commit each task's files locally with its own message.
+2. After each task (or each wave of parallel tasks): run lint and one parallel full
+   run (`uv run pytest`) yourself, not one per task, then commit each task's files
+   locally with its own message. At each review unit and check-in also run
+   `uv run pytest --serial` and the full run on Python 3.12
+   (`uv run --isolated --python 3.12 pytest`) (D-112).
 3. **Review each unit before the next connected unit starts.** When every task of
    a review unit is committed, dispatch the `code-reviewer` agent on it. Choose its
    model and effort to fit the review (Opus at high effort for concurrency, crash
@@ -151,8 +155,8 @@ ends a phase by updating the kickoff, and the next phase starts in a new session
    commit.
 6. **At each check-in** (section 3; CH-011):
    - dispatch nothing new; let every agent in flight finish and handle its report;
-   - commit, and update the kickoff's state and its "Resume here" line (the next
-     segment and its first step);
+   - commit, push (pushes happen at check-ins, D-112) and update the kickoff's state and
+     its "Resume here" line (the next segment and its first step);
    - tell the owner in a few lines: "Check-in C<n> reached: <what the segment
      delivered>; next: <segment>. Safe to compact now (`/compact`), or to start a new
      session from the kickoff." Then carry on unless the owner says otherwise.

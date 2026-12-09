@@ -169,10 +169,10 @@ decision changes, add a new entry that supersedes the old one rather than editin
   owner is told. Any other change in substance sets the spec to `in review` until the
   owner approves it. Wording-only edits need neither. Procedure: the `change-decision`
   skill, step 5.3.
-- From 2026-12-05 (owner): while hosted CI is unavailable or paused by the owner, work
-  is committed locally, nothing is pushed and no CI runs until the owner says go. A
-  phase or milestone close is then recorded "complete locally", and the CI check stays
-  open in the kickoff until it runs.
+- From 2026-12-06 (owner): CI runs on every push that changes code, and pushes happen at
+  check-ins, not after every commit; a phase or milestone close needs the full matrix green
+  on its closing commit. Practice, with the suites that make it affordable: D-111, D-112 and
+  the `start-milestone` and `close-phase` skills.
 - From 2026-12-06 (owner): every phase plan (or single plan) groups its waves into segments
   ending at numbered check-ins, about two waves apart `[CAL]`, where no sub-agent is in flight,
   everything is committed and the kickoff is current. The coordinator stops at each check-in and

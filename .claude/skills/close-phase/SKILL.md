@@ -34,18 +34,17 @@ kickoff's "Resume here" line, and tell the owner "Check-in reached: safe to comp
 ## 1. Completion checks
 
 1. Run every check in the plan's "Completion checks" section, including both Pythons
-   (`uv run pytest`, `uv run --isolated --python 3.12 pytest`) and `uv run ruff check`.
-   Print each exit status.
+   (`uv run pytest`, `uv run pytest --serial`, `uv run --isolated --python 3.12 pytest`)
+   and `uv run ruff check`. Print each exit status.
 2. Phase trace: `uv run python tools/trace_check.py --milestone M<N> --phase P<K>
    --phase-map <phase map>` reports `untested: 0`. At a milestone close, run it without
    `--phase` and `--phase-map`, and run the milestone's exit criteria from spec 16.
 3. Every deferred finding in the kickoff is fixed, or placed with a requirement ID, a
    milestone and an exit test. Reword minutiae, fix in-scope material gaps, roll the rest
    forward with IDs (gap closure, not perfection).
-4. CI. If it is available, the full matrix (Windows, macOS, Linux; Python 3.12 and 3.13)
-   is green. If CI is unavailable or paused by the owner, record the close as **complete
-   locally** and carry the CI check as an open item in the kickoff until it runs. While CI
-   is paused, never push or start a CI run without the owner's go-ahead.
+4. CI. The full matrix (Windows, macOS, Linux; Python 3.12 and 3.13) is green on the
+   closing commit. The time-budget report (`tools/test_budget.py`, RDM-224) for the
+   closing run is filed with the phase's reports.
 
 A failing check is fixed test first, or brought to the owner; the close stops there.
 
@@ -55,6 +54,8 @@ A failing check is fixed test first, or brought to the owner; the close stops th
    - review files `docs/plans/reviews/m<N>-p<K>-*.md` and their audits;
    - agent reports `docs/plans/reports/m<N>-p<K>-*.md`: deviations, red runs, fix rounds;
    - failed runs and flakes, including those only CI showed;
+   - the suite-time trend: the parallel and serial run times from the budget report,
+     against the previous phase's;
    - session-limit or process trouble (stopped agents, permission waits, shared-tree races);
    - corrections the owner made during the phase.
 2. **Write** them into `docs/plans/m<N>-lessons.md`, edited in place, one section per
@@ -93,11 +94,13 @@ inventory goes to `docs/plans/reviews/m<N>-p<K>-open-questions.md` (or
 ## 4. Status, in place
 
 1. The plan's status line and the phase map's row for the phase: one current line each,
-   such as `complete locally; CI check open (CH-NNN)`, with no dated history. A finished
+   such as `complete (CH-NNN)`, with no dated history. A finished
    plan is frozen: its task text is not reworded; one line under the status says it is
    finished and the specs govern.
-2. At a milestone close: record the milestone complete (or complete locally) in
-   `docs/specs/16-roadmap.md`, with its header's "Last changed" set to `<date> (CH-NNN)`.
+2. Update the README's roadmap to match (RDM-227): a milestone's status there is
+   `complete` only when its section in `docs/specs/16-roadmap.md` says so. At a
+   milestone close: record the milestone complete in `docs/specs/16-roadmap.md`, with
+   its header's "Last changed" set to `<date> (CH-NNN)`.
 3. Add the CH row.
 
 ## 5. The next kickoff
@@ -117,7 +120,7 @@ inventory goes to `docs/plans/reviews/m<N>-p<K>-open-questions.md` (or
    - how to start (files to read, `git status`, the skill to run);
    - the state: what is done, what is next, what is open;
    - the next step;
-   - the open items: the CI check if still open, placed deferrals, open questions with
+   - the open items: a hosted run still to come, placed deferrals, open questions with
      their IDs and milestones, questions waiting for the owner;
    - the check-ins of the next phase plan, with a "Resume here" line (none yet for a
      planning session: the plan sets them).
@@ -130,12 +133,12 @@ inventory goes to `docs/plans/reviews/m<N>-p<K>-open-questions.md` (or
 ## 6. Commit, tell the owner, stop
 
 1. Run `uv run python tools/spec_check.py`, `uv run python tools/doc_check.py decisions`
-   and `uv run pytest -q tests/docs`; each exits 0.
+   and `uv run pytest -q --suite docs`; each exits 0.
 2. Commit locally: the lessons file, the changes carried into their targets, the status
-   lines, the kickoff and the CH rows. Push nothing unless the owner asks (rule 9), and
-   never while CI is paused.
+   lines, the kickoff and the CH rows. Push at the close's last check-in (rule 9), and
+   read the hosted matrix's result on that commit (step 1, check 4).
 3. Tell the owner, in a few lines:
-   - what closed: complete, or complete locally with the CI check open;
+   - what closed, and the hosted matrix's result on the closing commit;
    - each lesson and where it went, and how many were dropped for having no target;
    - the open questions brought to them, the answers, and what stays open (IDs, milestones);
    - that the next step starts in a new session from the kickoff (its path), at the

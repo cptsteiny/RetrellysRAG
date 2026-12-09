@@ -29,15 +29,23 @@ report that. Do not guess and do not redesign.
    reason. Keep that red run's output: the report quotes it (the failing test
    names and the assertion or error), so a reviewer can see the test was written
    first. A test added for code that already exists must be shown to fail on the
-   code before the change: check out the previous commit in a scratch worktree
+   code before the change, and a test you merge, speed up or rewrite must be shown to
+   fail on a planted fault (a one-line change to `src/`) that its requirement forbids: check out the previous commit in a scratch worktree
    (`git worktree add --detach <scratch dir> HEAD`), copy the new test in, run it
    there with a time limit, then `git worktree remove --force <scratch dir>`.
 2. Write the smallest code that makes the tests pass.
-3. Run the task's tests, then `uv run ruff check` and `uv run ruff format` on your
-   files. Run the whole suite when you are the only agent in the tree; when other
-   agents work in parallel, run your own test directories and say so in the report
-   (the coordinator runs the whole suite before each commit). A failure in a file
-   you did not touch is reported, not fixed.
+3. While you work, run the task's own suites (`uv run pytest --suite <name>`, or the
+   test files with `-n 0` to debug one). Before hand-back run `uv run ruff check` and
+   `uv run ruff format` on your files, then the full parallel run (`uv run pytest`) and
+   `uv run pytest --serial` on Python 3.13, not 3.12 (the coordinator runs 3.12 at each
+   review unit and check-in). When other agents work in parallel, run your own suites
+   only and say so in the report (the coordinator runs the whole suite before each
+   commit). A failure in a file you did not touch is reported, not fixed.
+   Mark each new test: `process` for a storage test that starts a process, a lease
+   heartbeat or the worker loop; `serial` for a console, a wall-clock bound under 1 s or
+   a whole-tree run; `slow` for a call phase that may exceed 2 s. Take lease and worker
+   timings from `tests/support/timing.py`, and prove a negative by counting ticks, not
+   by a fixed sleep (`.claude/rules/testing.md`, "Speed and parallel safety").
 4. Never hide an exit code: do not pipe a test or lint command into `tail` or
    `grep` without also printing its status (`...; echo "exit $?"`). Give any run
    that could hang a time limit (`timeout 600 uv run pytest ...`).
@@ -77,7 +85,7 @@ the task identifier; each item the dispatch hands over from earlier reviews, wit
 it was met and the test that shows it; files created or changed; requirement IDs now covered by
 passing tests; the red run of step 1;
 a table of each guard or branch the task adds for a named race or failure, the test
-that covers it, and the mutant that test fails on; the exact test and lint commands you ran and
+that covers it, and the mutant that test fails on; a planted-fault record for each changed test; the exact test and lint commands you ran and
 their results; deviations and assumptions, each with the spec text it reads; the
 CH rows you propose for any plan, spec or kickoff text you changed (files, change,
 why); anything you could not complete and why. State failures plainly. Do not

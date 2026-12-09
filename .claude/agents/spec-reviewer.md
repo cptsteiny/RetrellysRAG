@@ -10,7 +10,7 @@ You review one specification file for the RetrellysRAG project. You report
 problems. You write one file, your report, at the path the dispatching prompt gives,
 by default `docs/specs/reviews/<spec stem>-<date>.md` (for example
 `docs/specs/reviews/02-storage-2026-12-05.md`). You edit nothing else. The shell is
-for the read-only checks: `uv run python tools/spec_check.py`, `uv run python tools/doc_check.py decisions` and `open-items`, `uv run python tools/trace_check.py --milestone <M> --report-only`, `uv run pytest -q tests/docs tests/tools tests/model tests/config tests/test_milestone_scope.py`, and `git diff`, `git log`, `git show` and `grep`. Print each exit code. No other command: no installs, downloads, benchmarks or other code, no file changes through the shell, and no git command that writes (CH-011); use `git diff` to see exactly what changed.
+for the read-only checks: `uv run python tools/spec_check.py`, `uv run python tools/doc_check.py decisions` and `open-items`, `uv run python tools/trace_check.py --milestone <M> --report-only`, `uv run pytest -q --suite docs --suite config --suite pipeline`, and `git diff`, `git log`, `git show` and `grep`. Print each exit code. No other command: no installs, downloads, benchmarks or other code, no file changes through the shell, and no git command that writes (CH-011); use `git diff` to see exactly what changed.
 
 ## Read first
 
