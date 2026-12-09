@@ -189,15 +189,28 @@ def test_yield_makes_holder_release_and_stay_away__STO_191(
     env = make_env()
     queue = env.queues["alpha"]
     uid = env.records["alpha"].corpus_uid
-    # The holder thread's yields and its tries to acquire, on the monotonic clock.
+    # The holder thread's yield (when its release returns), its tries to acquire and its loop
+    # passes (start, end), on the monotonic clock.
     yielded: list[float] = []
     tries: list[float] = []
+    passes: list[tuple[float, float]] = []
     real_release, real_try = WorkerLease.release, WorkerLease.try_acquire
+    real_step = worker_module._Runner._step
 
     def spy_release(self: WorkerLease, token, **kwargs):  # type: ignore[no-untyped-def]
+        result = real_release(self, token, **kwargs)
         if threading.current_thread().name == "test-worker" and kwargs.get("yielded"):
             yielded.append(time.monotonic())
-        return real_release(self, token, **kwargs)
+        return result
+
+    def spy_step(runner, state):  # type: ignore[no-untyped-def]
+        if threading.current_thread().name != "test-worker":
+            return real_step(runner, state)
+        start = time.monotonic()
+        try:
+            return real_step(runner, state)
+        finally:
+            passes.append((start, time.monotonic()))
 
     def spy_try(self: WorkerLease, corpus_uid: str, **kwargs):  # type: ignore[no-untyped-def]
         if threading.current_thread().name == "test-worker":
@@ -206,6 +219,7 @@ def test_yield_makes_holder_release_and_stay_away__STO_191(
 
     monkeypatch.setattr(WorkerLease, "release", spy_release)
     monkeypatch.setattr(WorkerLease, "try_acquire", spy_try)
+    monkeypatch.setattr(worker_module._Runner, "_step", spy_step)
     job = queue.enqueue("count_units", {"units": 40, "sleep_s": 0.2}, "free")
     holder = loop(env, corpora=["alpha"], idle_exit_s=None)
     wait_for(lambda: len(queue.done_units(job.job_id)) >= 2, 60, "the holder at work")
@@ -223,13 +237,21 @@ def test_yield_makes_holder_release_and_stay_away__STO_191(
     holder.finish()
     committed = env.rows("alpha", "SELECT canonical_uri FROM sources")
     assert len(committed) == 40 == len({r[0] for r in committed})
-    # STO-191: after yielding it stays away for 2 * election_poll_s, measured from the yield
-    # (the release it makes) to its next try; the try comes at the first pass after that.
+    # STO-191: after yielding it does not re-acquire for 2 * election_poll_s, measured from
+    # the yield (its release) to its next try, in seconds: the spec's bound.
     assert len(yielded) == 1, yielded
     after = [t - yielded[0] for t in tries if t > yielded[0]]
     assert after, "the holder never tried to take the lease back"
     stay_s = 2 * timing.ELECTION_POLL_S
-    assert stay_s <= after[0] < stay_s + timing.ELECTION_POLL_S, after[:3]
+    assert after[0] >= stay_s, after[:3]
+    # And it tries at the first pass once the stay is over, counted in passes rather than
+    # seconds so a loaded runner's slow passes cannot fail it (choice 5): no whole pass starts
+    # after the stay (less a quarter poll for the clock reads around the release) and ends
+    # before the try. A stay twice as long fails here (C3 CI, Windows).
+    stay_end = yielded[0] + stay_s + timing.ELECTION_POLL_S / 4
+    first_try = yielded[0] + after[0]
+    idle = [(a - yielded[0], b - yielded[0]) for a, b in passes if a >= stay_end and b <= first_try]
+    assert idle == [], f"passes after the stay that did not try: {idle}; try at {after[0]:.2f} s"
 
 
 @pytest.mark.process
