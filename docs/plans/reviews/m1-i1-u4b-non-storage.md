@@ -175,3 +175,16 @@ was copied into the worktree it is said so. Counts: 2 must-fix, 3 should-fix, 4 
 - `ruff check` and `ruff format --check` pass; the new and changed files I ran
   (`tests/support/test_repo_parse.py`, `tests/model/test_ids.py`, `tests/cli/test_placement.py`,
   `tests/cli/test_output.py`) pass. I did not run the whole suite.
+
+## Audit
+
+The coordinator accepts the reviewer's probes as evidence: each was run against c23ed37, and for F1 and F2 the old test fails the same probe.
+
+| ID | Decision | How |
+|---|---|---|
+| U4b-F1 | Fix now, by sub-agent (FB-U4b) | A behaviour test that the API_INTERNAL_ERROR wire message carries no exception text; the probe fails it |
+| U4b-F2 | Fix now (FB-U4b) | A test that the engine checks the schema before the corpus lookup (API-017) |
+| U4b-F3 | Fix now (FB-U4b) | The argument half of CFG-055 |
+| U4b-F4 | Fix now (FB-U4b) | Each of the four items done with a planted fault, or given a specific reason; frozen map names kept |
+| U4b-F5 | Fix now (FB-U4b) | The restore test fails on a leak whichever worker it runs on |
+| U4b-F6 to F9 | Fix now where cheap (FB-U4b) | Otherwise accepted with the reason in the fix report |
