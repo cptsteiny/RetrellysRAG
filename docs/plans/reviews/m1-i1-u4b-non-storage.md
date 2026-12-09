@@ -223,3 +223,7 @@ tests/api` at `-n 4`: 230 passed, and the PLG/terminal tests of `tests/cli/test_
 ### New findings
 
 None. U4bB: 0 blockers, 0 major, 0 minor. One residual: the `_run_inline` case is unverified on Windows.
+
+## Audit of the re-review
+
+No new findings. The two F4 declines and the F9 `_run_inline` decline stand. The new Windows-console test and `_run_inline` stay open in the kickoff until a Windows CI run. U4b is closed after one fix round.
