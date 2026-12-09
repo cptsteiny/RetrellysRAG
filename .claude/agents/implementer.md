@@ -39,7 +39,8 @@ report that. Do not guess and do not redesign.
    `uv run ruff format` on your files, then the full parallel run (`uv run pytest`) and
    `uv run pytest --serial` on Python 3.13, not 3.12 (the coordinator runs 3.12 at each
    review unit and check-in). When other agents work in parallel, run your own suites
-   only and say so in the report (the coordinator runs the full suite once per wave). A failure in a file you did not touch is reported, not fixed.
+   only and say so in the report (the coordinator runs the full suite once per wave).
+   A failure in a file you did not touch is reported, not fixed.
    Mark each new test: `process` for a storage test that starts a process, a lease
    heartbeat or the worker loop; `serial` for a console, a wall-clock bound under 1 s or
    a whole-tree run; `slow` for a call phase that may exceed 2 s. Take lease and worker

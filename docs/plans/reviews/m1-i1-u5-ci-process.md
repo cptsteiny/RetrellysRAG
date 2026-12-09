@@ -251,3 +251,13 @@ the real directory passes (`test_the_workflows_directory_holds_only_checked_file
 | U5B-F1 | nit | verified | `tests/tools/test_ci_workflow.py` (`token_rule_problems`, the `job["uses"]` line) | A job-level `uses:` (a reusable workflow) is collected for the pin check, but no planted case covers it. With that line replaced by `uses = []` all 144 tests still pass. A third workflow calling `uses: owner/repo/.github/workflows/x.yml@v1` at job level is therefore refused only by code no test pins. Add a fault "job-level uses tag-pinned" to `_third_faults`. |
 | U5B-F2 | nit | verified | `docs/specs/16-roadmap.md` RDM-225 (2); decision log, working agreement of 2026-12-05 | The edit adds content to a requirement of an approved spec, and the agreement asks for a `spec-reviewer` pass with no must-fix finding left (wording-only edits are exempt; this is not). The report says no pass was run. This re-review read the clause against D-112 (5), RDM-222 and the other documents (above) and found no conflict, but it is not a `spec-reviewer` run; the coordinator should run one or record that this check stands in, and tell the owner. |
 | U5B-F3 | nit | verified | `.github/workflows/docs.yml:37`; `.claude/agents/implementer.md:42` | The job name still reads "documents (lint, docs suite, spec, decisions, trace)" though it runs three suites. `implementer.md` line 42 is now over 100 characters (the edit joined two lines); the file wraps at about 90. Neither is tested. |
+
+## Audit (re-review)
+
+| Finding | Outcome | Reason |
+|---|---|---|
+| U5B-F1 | Fixed directly | Planted third-file case "unpinned reusable workflow" (a job-level `uses:` on a branch); it fails on the mutant that ignores job-level `uses:` (2 failed), passes on the checker |
+| U5B-F2 | Fixed | A `spec-reviewer` pass on RDM-225 (2) runs under the 2026-12-05 working agreement; the owner is told its result |
+| U5B-F3 | Fixed directly | `docs.yml` job name names the three suites; the long line in `implementer.md` split |
+
+U5 closes when the spec review of RDM-225 (2) has no must-fix finding.

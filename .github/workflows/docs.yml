@@ -34,7 +34,7 @@ env:
 
 jobs:
   docs:
-    name: documents (lint, docs suite, spec, decisions, trace)
+    name: documents (lint, docs, config and pipeline suites, spec, decisions, trace)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

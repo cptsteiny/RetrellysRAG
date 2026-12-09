@@ -1348,6 +1348,10 @@ def _third_faults() -> dict[str, tuple[str, str]]:
         "unpinned action": (_THIRD.replace(unpinned, "actions/checkout@v4"), "not pinned"),
         "short hash": (_THIRD.replace(unpinned, "actions/checkout@3d3c42e"), "not pinned"),
         "unreadable": (_THIRD + "  bad: [unclosed\n  - x\n", "cannot be read"),
+        "unpinned reusable workflow": (
+            _THIRD + "  call:\n    uses: some-org/some-repo/.github/workflows/x.yml@main\n",
+            "not pinned",
+        ),
     }
 
 
