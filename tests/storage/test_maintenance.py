@@ -355,7 +355,6 @@ _REBUILT = frozenset(
         "chunk_fts", "chunk_fts_config", "chunk_fts_data", "chunk_fts_docsize", "chunk_fts_idx",
         "chunk_trgm", "chunk_trgm_config", "chunk_trgm_data", "chunk_trgm_docsize",
         "chunk_trgm_idx",
-        "corpus_meta",  # the fence (STO-197) and `keyword_options` (STO-283 swap)
         "index_epoch",  # raised by each rebuild's last step (STO-113, STO-283)
         "jobs", "job_checkpoints", "run_reports",  # the rebuild jobs themselves (STO-162, STO-168)
         "sqlite_sequence",
@@ -363,6 +362,15 @@ _REBUILT = frozenset(
 )  # fmt: skip
 # `embedding_spaces` stays compared, without the columns STO-113 step 5 sets for a new file.
 _FILE_COLUMNS = ("file_name", "file_generation")
+# `corpus_meta` stays compared, without the rows the rebuild and the lease are specified to
+# write (U3b-F5); `corpus_uid`, `corpus_id`, `artifact_seq_high` (STO-108) and the schema rows
+# (STO-251) must come out unchanged.
+_REBUILT_META = (
+    "lease_generation",  # the fence, raised by a new holder at step 6 (STO-197)
+    "keyword_options",  # written in the keyword rebuild's swap transaction (STO-097, STO-283)
+    "keyword_rebuild",  # the keyword rebuild's progress row, written and deleted (STO-283)
+    "keyword_rebuild_pending",  # deleted by the rebuild's swap (STO-255, STO-283)
+)
 _WEIGHTS = (1.0, 1.0, 1.0, 1.0, 1.0)
 _WAIT_S = 60.0  # generous: hosted runners have 2 or 3 cores
 
@@ -381,7 +389,11 @@ def _source_tables(store: SqliteCorpusStore) -> dict[str, list[str]]:
             columns = [str(r[1]) for r in txn.query(f'PRAGMA table_info("{name}")')]
             kept = [c for c in columns if not (name == "embedding_spaces" and c in _FILE_COLUMNS)]
             listed = ", ".join(f'"{c}"' for c in kept)
-            out[name] = sorted(repr(tuple(r)) for r in txn.query(f'SELECT {listed} FROM "{name}"'))
+            sql, params = f'SELECT {listed} FROM "{name}"', ()
+            if name == "corpus_meta":
+                sql += f" WHERE key NOT IN ({', '.join('?' * len(_REBUILT_META))})"
+                params = _REBUILT_META
+            out[name] = sorted(repr(tuple(r)) for r in txn.query(sql, params))
         return out
 
 
@@ -470,6 +482,9 @@ def test_deleting_derived_files_loses_nothing__STO_001(data_home: Path) -> None:
         keyword_before, dense_before = keyword(), dense()
         assert all(keyword_before.values()) and all(dense_before)
         tables_before = _source_tables(store)
+        with store.read() as txn:
+            meta_keys = {str(r[0]) for r in txn.query("SELECT key FROM corpus_meta")}
+        assert {"corpus_uid", "corpus_id", "artifact_seq_high"} <= meta_keys - set(_REBUILT_META)
         maintenance = Maintenance(registry, cfg)
         assert maintenance.check_corpus(record.corpus_uid, "full").ok
 

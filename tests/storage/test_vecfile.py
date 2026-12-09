@@ -1361,15 +1361,41 @@ def raw_corpus(env: Env) -> sqlite3.Connection:
     return sqlite3.connect(env.record.path / "corpus.db", timeout=30, isolation_level=None)
 
 
+class BusyTimeoutSpy:
+    """A connection of the no-wait open (`vecfile._open_nowait`) that records the connection's
+    `busy_timeout` when the request's write statement runs (STO-055: 0 for its statement)."""
+
+    def __init__(self, conn: sqlite3.Connection, seen: list[int]) -> None:
+        self._conn = conn
+        self._seen = seen
+
+    def execute(self, sql: str, params: object = ()) -> sqlite3.Cursor:
+        if sql == vecfile._ENQUEUE_NOWAIT_SQL:  # noqa: SLF001 - the request's statement
+            self._seen.append(int(self._conn.execute("PRAGMA busy_timeout").fetchone()[0]))
+        return self._conn.execute(sql, params)  # type: ignore[arg-type]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._conn, name)
+
+
 def test_search_rebuild_request_never_waits_for_a_writer__STO_230__STO_055(
-    env: Env, caplog: pytest.LogCaptureFixture
+    env: Env, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R8-F2: with the holder inside a write transaction, a search that finds its file
     unusable answers at once; its rebuild request is a no-wait write, given up silently on
     `SQLITE_BUSY` and made again by the next search. The busy timeout is ten seconds and the
     bound two, so a request that waits the busy timeout fails by eight seconds under any load
-    (the bound was 0.5 s and the test `serial`)."""
+    (the bound was 0.5 s and the test `serial`). The bound alone lets a short wait through, so
+    the spec's own observable is checked too (U3b-F3): `busy_timeout` is 0 when the request's
+    statement runs."""
     env.set("data.sqlite.busy_timeout_ms", 10_000)
+    timeouts: list[int] = []
+    real_open = vecfile._open_nowait  # noqa: SLF001
+
+    def spied_open(record: CorpusRecord, snapshot: object) -> object:
+        return BusyTimeoutSpy(real_open(record, snapshot), timeouts)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(vecfile, "_open_nowait", spied_open)
     corrupt_file(env, 60, seed=110)
     q = unit_rows(1, seed=111)[0]
     want = brute(env, q, 10)
@@ -1392,6 +1418,7 @@ def test_search_rebuild_request_never_waits_for_a_writer__STO_230__STO_055(
     assert busy and all(r.levelno == logging.DEBUG for r in busy)
     assert_exact(search(env, q, 10), want)  # the next search asks again
     assert len(rebuild_jobs(env)) == 1
+    assert timeouts == [0, 0]  # both requests ran their statement without a busy wait
 
 
 @pytest.mark.parametrize("failure", ["corrupt", "migrating"])

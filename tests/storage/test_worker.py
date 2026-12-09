@@ -12,6 +12,8 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import sqlite3
+import subprocess
 import threading
 import time
 from collections import Counter
@@ -306,6 +308,76 @@ def test_higher_priority_job_preempts_at_a_checkpoint__STO_165(
 
 STALL_UNITS = 5
 STALL_UNIT_S = 0.5  # [CAL] the unit's sleep: the window in which the holder is suspended
+STALL_FIRST = 2  # the unit at whose start the holder is first suspended
+STALL_TRIES = 3  # suspends tried, at units 2, 3 and 4, before the test gives up (U3b-F2)
+TAKEOVER_S = 30.0  # [CAL] the successor holds the lease: a lapse (3 s) and a poll, many times
+FINISH_S = 30.0  # [CAL] the successor ends the job: at most three units of 0.5 s
+
+
+def busy_databases(env: Env, name: str) -> list[str]:
+    """The databases of `env` a writer holds now: one `BEGIN IMMEDIATE` at busy timeout 0 on
+    `registry.db` and on the corpus's `corpus.db`, rolled back at once. Only `SQLITE_BUSY`
+    counts as busy; any other error is raised."""
+    found: list[str] = []
+    paths = {
+        "registry.db": env.data_home / "registry.db",
+        "corpus.db": env.records[name].path / "corpus.db",
+    }
+    for label, path in paths.items():
+        conn = sqlite3.connect(path, timeout=0, isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("ROLLBACK")
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                raise
+            found.append(label)
+        finally:
+            conn.close()
+    return found
+
+
+def suspend_between_writes(env: Env, proc: subprocess.Popen[str], job_id: str) -> int:
+    """Suspend the holder `proc` at the start of a unit's sleep (the unit's key in the exec file)
+    with no write open in either database. A holder suspended inside a write transaction (its
+    unit's checkpoint, or the lease heartbeat's write to `registry.db`) would keep that
+    database's write lock, and no successor could finish the job. So after each suspend both
+    databases are probed; if one is busy the holder is resumed and suspended again at the next
+    unit, `STALL_TRIES` times at most. Returns the unit it stays suspended in."""
+    log = exec_file(env.data_home, job_id)
+    tried: list[tuple[int, list[str]]] = []
+    for number in range(STALL_FIRST, STALL_FIRST + STALL_TRIES):
+        wait_for(
+            lambda n=number: (
+                log.exists() and unit_key(n) in log.read_text(encoding="utf-8").split()
+            ),
+            60,
+            f"the holder to start unit {number}",
+        )
+        suspend_tree(proc.pid)
+        try:
+            busy = busy_databases(env, "alpha")
+        except BaseException:
+            resume_tree(proc.pid)
+            raise
+        if not busy:
+            return number
+        tried.append((number, busy))
+        resume_tree(proc.pid)
+    raise AssertionError(
+        "the holder was inside a write at every suspend (unit, busy databases): "
+        + ", ".join(f"{n}: {' and '.join(b)}" for n, b in tried)
+    )
+
+
+def wait_or_explain(
+    predicate: Callable[[], bool], timeout: float, what: str, explain: Callable[[], str]
+) -> None:
+    """`wait_for`, whose failure also says what the databases and the job show then."""
+    try:
+        wait_for(predicate, timeout, what)
+    except AssertionError as exc:
+        raise AssertionError(f"{exc}; {explain()}") from None
 
 
 @pytest.mark.process
@@ -320,19 +392,35 @@ def test_stalled_holder_stops_when_resumed__STO_195__MST_092(
     # The old holder may idle once it has stopped: it is busy with the job until it is
     # suspended, and after the resume it has nothing left to do.
     stalled = env.worker("--corpus", "alpha", "--idle-exit", IDLE)
-    # Suspend it at the start of a unit's sleep, which the unit's key in the exec file marks:
-    # a holder suspended inside a write transaction would keep the database's write lock, and
-    # no successor could finish the job.
-    log = exec_file(env.data_home, job.job_id)
-    wait_for(
-        lambda: log.exists() and unit_key(2) in log.read_text(encoding="utf-8").split(),
-        60,
-        "the holder at work",
-    )
-    suspend_tree(stalled.pid)
+    unit = suspend_between_writes(env, stalled, job.job_id)
+    old_holder = env.holder("alpha")
+
+    def explain() -> str:
+        try:
+            busy = ", ".join(busy_databases(env, "alpha")) or "none"
+        except sqlite3.Error as exc:
+            busy = f"not probed ({exc})"
+        return (
+            f"suspended at unit {unit}; busy databases: {busy};"
+            f" lease holder {env.holder('alpha')} (the stalled one: {old_holder});"
+            f" job {env.state('alpha', job.job_id)},"
+            f" units done {len(queue.done_units(job.job_id))} of {STALL_UNITS}"
+        )
+
     try:
         successor = loop(env, corpora=["alpha"], idle_exit_s=None)
-        wait_for(lambda: env.state("alpha", job.job_id) == "succeeded", 90, "the successor")
+        wait_or_explain(
+            lambda: env.holder("alpha") not in (None, old_holder),
+            TAKEOVER_S,
+            "the successor to take the lease the stalled holder let lapse",
+            explain,
+        )
+        wait_or_explain(
+            lambda: env.state("alpha", job.job_id) == "succeeded",
+            FINISH_S,
+            "the successor to finish the job",
+            explain,
+        )
     finally:
         resume_tree(stalled.pid)
     # The old holder finds the loss at its next checkpoint, stops the job and then ends by

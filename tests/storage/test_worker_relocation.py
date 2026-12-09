@@ -316,3 +316,58 @@ def test_halted_corpus_stays_halted_at_relocation__STO_155__STO_288(
         assert env.lease_rows()[record_b.corpus_uid][0] is None  # no holder
     finally:
         runner.close()
+
+
+@pytest.mark.process
+@pytest.mark.timeout(60)
+def test_acquire_follows_a_relocation_the_refresh_missed__STO_155(
+    make_env: Callable[..., Env],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """U3b-F1, R10-F1: a relocation that lands between the loop's refresh and its next acquire.
+    `_acquire` re-reads the registry row and follows the move instead of taking the lease for
+    the old database: no `try_acquire` while the corpus is still served at A, no claim refused
+    by a fence, and the next step takes the lease once and runs the due job at B. The loop is
+    driven by hand (`_refresh` once, then `_step`), so no refresh can follow the move first."""
+    caplog.set_level(logging.WARNING)
+    env = make_env()
+    ran: list[Path] = []
+    runner = worker_module._Runner(  # noqa: SLF001 - the loop's steps, no thread
+        settings_for(env.data_home), where_kinds(ran), None, None, False, threading.Event()
+    )
+    tried_at: list[Path] = []
+    real_try = runner.lease.try_acquire
+
+    def spy_try(corpus_uid: str, **kwargs: object) -> object:
+        tried_at.append(runner.corpora[corpus_uid].record.path)
+        return real_try(corpus_uid, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(runner.lease, "try_acquire", spy_try)
+    try:
+        runner._refresh(0.0)  # noqa: SLF001 - the corpus is served at A
+        uid = env.records["alpha"].corpus_uid
+        state = runner.corpora[uid]
+        a = state.record.path
+        job = env.queues["alpha"].enqueue("where", {}, "free")  # due at once, copied to B
+        b = env.data_home / "corpora" / "alpha.moved"
+        record_b, mover_generation = relocate(env, "alpha", b)
+
+        assert runner._step(state) == "none"  # noqa: SLF001 - follows the move, takes nothing
+        assert tried_at == []  # no lease taken for the database the registry no longer names
+        assert state.token is None and _same(state.record.path, b)
+        assert runner._step(state) == "ran"  # noqa: SLF001 - the lease at B, the job at B
+        assert [_same(p, b) for p in tried_at] == [True]
+        assert len(ran) == 1 and _same(ran[0], b)
+        assert lease_generation(env, uid) == mover_generation + 1  # one acquisition
+        refused = [r for r in caplog.records if "fenced write refused" in r.getMessage()]
+        assert refused == []
+        store_b = SqliteCorpusStore.open(record_b, "write", env.cfg)  # type: ignore[arg-type]
+        try:
+            assert SqliteJobQueue(store_b, env.cfg).get(job.job_id).state == "succeeded"  # type: ignore[arg-type]
+        finally:
+            store_b.close()
+        assert env.queues["alpha"].get(job.job_id).state == "queued"  # A was not written
+        assert not _same(a, b)
+    finally:
+        runner.close()
