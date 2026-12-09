@@ -11,9 +11,13 @@ below the cap it is a retry (requeue with a hold); at or past the cap it is a fa
 still wins (cancel or pause). The open failure of STO-341, preemption, release, recovery, a
 pause and a disk pause leave `busy_s` alone.
 
-The worker tests run the real loop at the default tick (1 s, `election_poll_s` = 30), so each
-busy requeue adds at least one tick: with `max_busy_s = 2` and an instant handler, the first
-busy requeue brings `busy_s` to about 1 and the second to about 2, at or past the cap.
+The worker tests run the real loop with the timings of `tests/support/timing.py` (election
+poll 1 s, so a tick of `TICK_S`, 0.25 s) and `data.worker.max_busy_s = MAX_BUSY_S` (1, the
+key's minimum). A handler that works `WORK_S` (0.2 s) before `STO_DB_BUSY` adds its run and a
+hold of one tick plus the run, `STEP_S` (0.65 s) and a little more: the first busy requeue
+stays below the cap and the second reaches it. A run that commits a unit writes inside the run,
+which can wait behind another write on a loaded machine, so the test of the reset uses a wider
+margin (`COMMIT_CAP_S`, `COMMIT_WORK_S`). The queue tests pass their own cap (`CAP`).
 """
 
 from __future__ import annotations
@@ -30,11 +34,27 @@ from retrellysrag.storage.corpus import SqliteCorpusStore, set_lease_verifier
 from retrellysrag.storage.jobs import JobRecord, LeaseToken, SqliteJobQueue
 from retrellysrag.storage.sqlite import storage_error
 from retrellysrag.storage.worker import JobContext, JobHandler, JobOutcome, JobStopped, run_worker
+from tests.support import timing
+from tests.support.lease_kit import WorkerSteps
 from tests.support.procs import wait_for
 from tests.support.schema_fixtures import open_db
-from tests.support.store_fixtures import make_registry, settings_for
+from tests.support.store_fixtures import make_corpus, make_registry, settings_for
+from tests.support.worker_kit import TICK_S
 
-CAP = 2  # data.worker.max_busy_s in these tests
+CAP = 2  # the `max_busy_s` the queue tests pass
+MAX_BUSY_S = 1  # data.worker.max_busy_s of the worker tests: the key's minimum
+WORK_S = 0.2  # how long a worker test's handler works before `STO_DB_BUSY`
+STEP_S = TICK_S + 2 * WORK_S  # what one busy requeue adds at least: the run and its hold
+assert STEP_S < MAX_BUSY_S <= 2 * STEP_S
+# The test of the reset: a cap of 2 s and runs of 0.4 s [CAL], so one step stays almost a second
+# below the cap and two would reach it.
+COMMIT_CAP_S = 2
+COMMIT_WORK_S = 0.4
+COMMIT_STEP_S = TICK_S + 2 * COMMIT_WORK_S
+assert COMMIT_STEP_S < COMMIT_CAP_S <= 2 * COMMIT_STEP_S
+# A timed wait on Windows can end up to one timer tick (about 15.6 ms) before its duration, so
+# each lower bound gives 50 ms [CAL].
+TIMER_SLACK_S = 0.05
 
 
 # --- shared set-up ----------------------------------------------------------------------------
@@ -43,8 +63,8 @@ CAP = 2  # data.worker.max_busy_s in these tests
 class Env:
     def __init__(self, data_home: Path, **overrides: object) -> None:
         self.data_home = data_home
-        self.registry, self.cfg = make_registry(data_home, **overrides)
-        self.record = self.registry.create_corpus("alpha")
+        self.registry, self.cfg = make_registry(data_home, **timing.worker_overrides(), **overrides)
+        self.record = make_corpus(self.registry, "alpha")
         self.store = SqliteCorpusStore.open(self.record, "write", self.cfg)
         self.queue = SqliteJobQueue(self.store, self.cfg)
 
@@ -74,7 +94,7 @@ class Env:
 
 @pytest.fixture
 def env(data_home: Path) -> Iterator[Env]:
-    opened = Env(data_home, data__worker__max_busy_s=CAP)
+    opened = Env(data_home, data__worker__max_busy_s=MAX_BUSY_S)
     try:
         yield opened
     finally:
@@ -114,14 +134,20 @@ def wait_state(env: Env, job_id: str, *states: str, timeout: float = 30) -> JobR
     return env.job(job_id)
 
 
-def busy_runs(seen: list[float], *, before: Callable[[JobContext, int], None] | None = None):  # type: ignore[no-untyped-def]
-    """A handler that records `busy_s` as each run sees it, runs `before(ctx, run)`, then
-    raises `STO_DB_BUSY` (a handler's busy, not the open failure of STO-341)."""
+def busy_runs(  # type: ignore[no-untyped-def]
+    seen: list[float],
+    *,
+    before: Callable[[JobContext, int], None] | None = None,
+    work_s: float = WORK_S,
+):
+    """A handler that records `busy_s` as each run sees it, runs `before(ctx, run)`, works
+    `work_s`, then raises `STO_DB_BUSY` (a handler's busy, not the open failure of STO-341)."""
 
     def handler(ctx: JobContext) -> JobOutcome:
         seen.append(ctx.job.busy_s)
         if before is not None:
             before(ctx, len(seen))
+        threading.Event().wait(work_s)  # the run's own work, a duration
         raise storage_error("STO_DB_BUSY")
 
     return handler
@@ -147,12 +173,12 @@ def test_job_busy_every_run_fails_at_the_first_requeue_reaching_the_cap__STO_347
     with worker(env, {"busy": busy_runs(seen, before=first_unit)}):
         done = wait_state(env, job.job_id, "failed")
     assert done.error_code == "STO_DB_BUSY"
-    # Run 1 starts at 0 and its requeue adds one tick and more (below the cap); run 2's
+    # Run 1 starts at 0 and its requeue adds one step and more (below the cap); run 2's
     # requeue reaches the cap: no third run.
     assert len(seen) == 2, seen
     assert seen[0] == 0
-    assert 1 <= seen[1] < CAP
-    assert done.busy_s >= CAP
+    assert STEP_S - TIMER_SLACK_S <= seen[1] < MAX_BUSY_S
+    assert done.busy_s >= MAX_BUSY_S
     message = env.error_message(job.job_id)
     assert message is not None and "busy" in message
     assert f"{int(done.busy_s)} s" in message  # the busy seconds
@@ -163,9 +189,12 @@ def test_job_busy_every_run_fails_at_the_first_requeue_reaching_the_cap__STO_347
 
 
 @pytest.mark.process
-def test_job_that_commits_a_unit_between_busy_runs_is_not_failed__STO_347(env: Env) -> None:
+# slow: two busy runs of `COMMIT_STEP_S` (about 1.05 s each), the margin a run that writes needs.
+@pytest.mark.slow
+def test_job_that_commits_a_unit_between_busy_runs_is_not_failed__STO_347(data_home: Path) -> None:
     """A committed unit sets `busy_s` back to 0: three busy runs that each commit a unit stay
     below the cap, where without the reset the second requeue would reach it."""
+    env = Env(data_home, data__worker__max_busy_s=COMMIT_CAP_S)
     seen: list[float] = []
 
     def handler(ctx: JobContext) -> JobOutcome:
@@ -175,20 +204,25 @@ def test_job_that_commits_a_unit_between_busy_runs_is_not_failed__STO_347(env: E
             return JobOutcome("succeeded", {"ok": True}, {})
         ctx.checkpoint(f"u{run}", {"unit": run}, lambda txn: None)
         assert ctx.queue.get(ctx.job.job_id).busy_s == 0  # the commit reset it
+        threading.Event().wait(COMMIT_WORK_S)
         raise storage_error("STO_DB_BUSY")
 
-    job = env.queue.enqueue("busy", {}, "free")
-    with worker(env, {"busy": handler}):
-        done = wait_state(env, job.job_id, "succeeded", "failed")
+    try:
+        job = env.queue.enqueue("busy", {}, "free")
+        with worker(env, {"busy": handler}):
+            done = wait_state(env, job.job_id, "succeeded", "failed")
+    finally:
+        env.close()
     assert done.state == "succeeded", (done.error_code, seen)
     assert len(seen) == 3
     assert seen[0] == 0
-    assert all(1 <= s < CAP for s in seen[1:]), seen  # one requeue's worth, never two
+    low = COMMIT_STEP_S - TIMER_SLACK_S
+    assert all(low <= s < COMMIT_CAP_S for s in seen[1:]), seen  # one step, never two
 
 
 @pytest.mark.process
 def test_pause_and_resume_between_busy_runs_adds_and_resets_nothing__STO_347(
-    env: Env,
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Run 1 ends busy; run 2 is paused by its handler; the job stays paused a while and is
     resumed; run 3 sees the same `busy_s` as run 2 and its busy requeue reaches the cap."""
@@ -199,43 +233,39 @@ def test_pause_and_resume_between_busy_runs_adds_and_resets_nothing__STO_347(
             ctx.queue.set_control(ctx.job.job_id, "pause")
             raise JobStopped("pause")
 
+    steps = WorkerSteps(monkeypatch)
     job = env.queue.enqueue("busy", {}, "free")
     with worker(env, {"busy": busy_runs(seen, before=pause_in_run_2)}):
         paused = wait_state(env, job.job_id, "paused")
         assert paused.busy_s == seen[1]  # the pause added nothing
-        # Time paused does not count: the job stays paused longer than the cap (a duration to
-        # let pass, not a synchronisation; the state is already settled).
-        threading.Event().wait(CAP + 0.5)
+        # Time paused does not count: the job stays paused through a pass of the loop (an
+        # exact equality, so any time added, per pass or by the clock, would show).
+        steps.wait(1)
         assert env.job(job.job_id).busy_s == seen[1]
         env.queue.resume(job.job_id)
         done = wait_state(env, job.job_id, "failed")
     assert len(seen) == 3, seen
-    assert seen[0] == 0 and 1 <= seen[1] < CAP
+    assert seen[0] == 0 and STEP_S - TIMER_SLACK_S <= seen[1] < MAX_BUSY_S
     assert seen[2] == seen[1]  # neither reset nor grown by the pause and resume
-    assert done.error_code == "STO_DB_BUSY" and done.busy_s >= CAP
+    assert done.error_code == "STO_DB_BUSY" and done.busy_s >= MAX_BUSY_S
 
 
 @pytest.mark.process
-@pytest.mark.parametrize("control", ["cancel", "pause"])
-def test_pending_control_wins_at_the_capping_requeue__STO_347__STO_164(
-    env: Env, control: str
-) -> None:
-    """Run 2's busy requeue would reach the cap; a control requested during run 2 wins."""
+def test_pending_control_wins_at_the_capping_requeue__STO_347__STO_164(env: Env) -> None:
+    """Run 2's busy requeue would reach the cap; a cancel requested during run 2 wins. (Both
+    controls at the capping write itself: the queue test below.)"""
     seen: list[float] = []
 
     def request(ctx: JobContext, run: int) -> None:
         if run == 2:
-            ctx.queue.set_control(ctx.job.job_id, control)  # type: ignore[arg-type]
+            ctx.queue.set_control(ctx.job.job_id, "cancel")
 
     job = env.queue.enqueue("busy", {}, "free")
-    expected = "cancelled" if control == "cancel" else "paused"
     with worker(env, {"busy": busy_runs(seen, before=request)}):
         done = wait_state(env, job.job_id, "cancelled", "paused", "failed")
-    assert len(seen) == 2 and 1 <= seen[1] < CAP, seen
-    assert done.state == expected
+    assert len(seen) == 2 and STEP_S - TIMER_SLACK_S <= seen[1] < MAX_BUSY_S, seen
+    assert done.state == "cancelled"
     assert done.error_code is None
-    if control == "pause":
-        assert done.busy_s == seen[1]  # a pause changes nothing; a resume would fail it next
 
 
 # --- the queue's fenced write (deterministic busy seconds) ----------------------------------
@@ -381,17 +411,12 @@ def test_jobs_busy_s_column__STO_347(data_home: Path) -> None:
 
 
 def test_max_busy_s_key_at_least_one__STO_347(data_home: Path) -> None:
+    """The key refuses 0 and takes 1 (its default and the rest of its row are the config
+    registry's own tests, from spec 12's table)."""
     from retrellysrag.config.registry import default_registry
     from retrellysrag.model.errors import RagError
 
     registry = default_registry()
-    spec = {s.key: s for s in registry.keys()}["data.worker.max_busy_s"]
-    assert (spec.type, spec.default, spec.minimum, spec.takes_effect) == (
-        "int",
-        3600,
-        1,
-        "restart",
-    )
     assert registry.validate("data.worker.max_busy_s", 1, "user") == 1
     with pytest.raises(RagError) as exc:
         registry.validate("data.worker.max_busy_s", 0, "user")
@@ -409,20 +434,14 @@ def _report(env: Env, job_id: str) -> dict:
     return json.loads(rows[0][0])
 
 
-WORK_S = 0.6  # how long a handler works before it raises STO_DB_BUSY
-TICK_S = 1.0  # the loop's tick at the default election_poll_s (30 s / 4, capped at 1 s)
-# A timed wait on Windows can end up to one timer tick (about 15.6 ms) before its duration, so
-# each lower bound gives 50 ms [CAL]. The mutants still fail: counting only the hold gives
-# about TICK_S + WORK_S, a missing run time gives 0 or None.
-TIMER_SLACK_S = 0.05
+RUN_WORK_S = 0.3  # how long the run of the R12-F1 test works before `STO_DB_BUSY`
 
 
 @pytest.mark.process
-@pytest.mark.slow
 def test_busy_seconds_add_the_run_and_the_hold__STO_347(data_home: Path) -> None:
-    """R12-F1: a run that works `WORK_S` before `STO_DB_BUSY` adds the run and the hold (one
-    tick plus the run): the next run sees at least `tick + 2 * WORK_S`. Counting only the hold
-    gives about `tick + WORK_S`, only the tick about `tick`."""
+    """R12-F1: a run that works `RUN_WORK_S` before `STO_DB_BUSY` adds the run and the hold
+    (one tick plus the run): the next run sees at least `tick + 2 * RUN_WORK_S`. Counting
+    only the hold gives about `tick + RUN_WORK_S`, only the tick about `tick`."""
     big = Env(data_home, data__worker__max_busy_s=100)
     seen: list[float] = []
 
@@ -430,7 +449,7 @@ def test_busy_seconds_add_the_run_and_the_hold__STO_347(data_home: Path) -> None
         seen.append(ctx.job.busy_s)
         if len(seen) == 2:
             return JobOutcome("succeeded", {"ok": True}, {})
-        threading.Event().wait(WORK_S)  # the run's own work, a duration
+        threading.Event().wait(RUN_WORK_S)  # the run's own work, a duration
         raise storage_error("STO_DB_BUSY")
 
     try:
@@ -441,14 +460,15 @@ def test_busy_seconds_add_the_run_and_the_hold__STO_347(data_home: Path) -> None
         assert seen[0] == 0
         # Lower bound: tick + run + run (as hold). Upper bound: up to 1 s of overhead per run
         # on a slow runner, counted twice.
-        assert TICK_S + 2 * WORK_S - TIMER_SLACK_S <= seen[1] < TICK_S + 2 * (WORK_S + 1.0), seen
+        low = TICK_S + 2 * RUN_WORK_S - TIMER_SLACK_S
+        assert low <= seen[1] < TICK_S + 2 * (RUN_WORK_S + 1.0), seen
     finally:
         big.close()
 
 
 @pytest.mark.process
 def test_cap_is_read_when_the_loop_starts__STO_347(env: Env) -> None:
-    """R12-F2: the cap (2) is raised to 100 in the user config during run 1; the loop keeps
+    """R12-F2: the cap (1) is raised to 100 in the user config during run 1; the loop keeps
     the cap it read at its start, so run 2's busy requeue still fails the job. With the new
     cap the job would reach run 3 and succeed."""
     seen: list[float] = []
@@ -460,6 +480,7 @@ def test_cap_is_read_when_the_loop_starts__STO_347(env: Env) -> None:
             assert env.cfg.snapshot().get("data.worker.max_busy_s") == 100
         if len(seen) == 3:
             return JobOutcome("succeeded", {"ok": True}, {})
+        threading.Event().wait(WORK_S)
         raise storage_error("STO_DB_BUSY")
 
     job = env.queue.enqueue("busy", {}, "free")
@@ -469,47 +490,32 @@ def test_cap_is_read_when_the_loop_starts__STO_347(env: Env) -> None:
     assert len(seen) == 2, seen
 
 
-SHORT_WORK_S = 0.3
-
-
 @pytest.mark.process
-def test_capping_requeue_report_has_the_last_run_time__STO_347__MST_093(env: Env) -> None:
-    """R12-F3: the run report written when the cap fails the job carries `timings.run_s` of
-    the last run, as a finished job's report does."""
-    seen: list[float] = []
-
-    def work_in_run_2(ctx: JobContext, run: int) -> None:
-        if run == 2:
-            threading.Event().wait(SHORT_WORK_S)
-
-    job = env.queue.enqueue("busy", {}, "free")
-    with worker(env, {"busy": busy_runs(seen, before=work_in_run_2)}):
-        done = wait_state(env, job.job_id, "failed")
-    assert done.error_code == "STO_DB_BUSY" and len(seen) == 2, seen
-    run_s = _report(env, job.job_id)["timings"].get("run_s")
-    assert run_s is not None, _report(env, job.job_id)
-    assert SHORT_WORK_S - TIMER_SLACK_S <= run_s < SHORT_WORK_S + 10
-
-
-@pytest.mark.process
-def test_cancel_at_busy_requeue_report_has_the_last_run_time__STO_164__MST_093(
-    env: Env,
+@pytest.mark.parametrize("end", ["cap", "cancel"])
+def test_busy_requeue_report_has_the_last_run_time__STO_347__STO_164__MST_093(
+    env: Env, end: str
 ) -> None:
-    """R12-F3: a cancel that wins at a busy requeue writes the run report with
-    `timings.run_s` of the run that ended busy."""
+    """R12-F3: the run report written when a busy requeue ends the job carries
+    `timings.run_s` of the run that ended busy, as a finished job's report does: when the cap
+    fails the job (at run 2) and when a pending cancel wins (at run 1)."""
     seen: list[float] = []
 
-    def cancel_in_run_1(ctx: JobContext, run: int) -> None:
-        ctx.queue.set_control(ctx.job.job_id, "cancel")
-        threading.Event().wait(SHORT_WORK_S)
+    def in_the_last_run(ctx: JobContext, run: int) -> None:
+        if end == "cancel":
+            ctx.queue.set_control(ctx.job.job_id, "cancel")
 
     job = env.queue.enqueue("busy", {}, "free")
-    with worker(env, {"busy": busy_runs(seen, before=cancel_in_run_1)}):
-        done = wait_state(env, job.job_id, "cancelled", "failed")
-    assert done.state == "cancelled" and len(seen) == 1, (done.state, seen)
+    handler = busy_runs(seen, before=in_the_last_run)
+    with worker(env, {"busy": handler}):
+        done = wait_state(env, job.job_id, "failed", "cancelled")
+    if end == "cap":
+        assert done.state == "failed" and done.error_code == "STO_DB_BUSY", (done, seen)
+        assert len(seen) == 2, seen
+    else:
+        assert done.state == "cancelled" and len(seen) == 1, (done.state, seen)
     run_s = _report(env, job.job_id)["timings"].get("run_s")
     assert run_s is not None, _report(env, job.job_id)
-    assert SHORT_WORK_S - TIMER_SLACK_S <= run_s < SHORT_WORK_S + 10
+    assert WORK_S - TIMER_SLACK_S <= run_s < WORK_S + 10
 
 
 @pytest.mark.parametrize("control", ["none", "cancel"])

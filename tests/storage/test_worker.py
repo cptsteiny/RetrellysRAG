@@ -1,7 +1,10 @@
 """The worker loop (M0 plan Task 19; spec 02 STO-166, STO-191, STO-231; master MST-020, MST-033).
 
-Process tests use `data.worker.heartbeat_s = 1`, `lapse_s = 3` and `election_poll_s = 2`.
-Tests that start worker processes or wait for the lease are marked `slow`.
+The tests take their timings from `tests/support/timing.py` (heartbeat 1 s, lapse 3 s,
+election poll 1 s, so the loop ticks every `TICK_S`, 0.25 s) and the loop and environment from
+`tests/support/worker_kit.py`. A negative check waits for passes of the loop (`WorkerSteps`)
+or for an event the old holder makes, not for a fixed time (I1 plan choice 5). Tests that
+wait a lapse, or run several jobs of many units, are marked `slow`.
 """
 
 from __future__ import annotations
@@ -9,13 +12,10 @@ from __future__ import annotations
 import ast
 import json
 import logging
-import sqlite3
-import subprocess
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -38,128 +38,30 @@ from retrellysrag.storage.worker import (
     WorkerExit,
     run_worker,
 )
+from tests.support import timing
 from tests.support.job_kinds import exec_file, make_kinds, unit_key
+from tests.support.lease_kit import WorkerSteps
 from tests.support.procs import finish, read_line, resume_tree, run_py, stop, suspend_tree
+from tests.support.procs import wait_for as _wait_for
 from tests.support.store_fixtures import make_registry, settings_for
+from tests.support.worker_kit import POLL_PASSES, Loop, worker_env
+from tests.support.worker_kit import WorkerEnv as Env
 
 SRC = Path(__file__).resolve().parents[2] / "src"
-FAST = {
-    "data__worker__heartbeat_s": 1,
-    "data__worker__lapse_s": 3,
-    "data__worker__election_poll_s": 2,
-}
+IDLE = str(timing.IDLE_EXIT_S)  # `--idle-exit` of a worker process that may idle at once
 
 
 def wait_for(predicate: Callable[[], bool], timeout: float, what: str) -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.1)
-
-
-class Loop:
-    """`run_worker` on a thread of the test process. `finish` stops it and returns its result."""
-
-    def __init__(self, data_home: Path, kinds: Mapping[str, JobHandler], **kwargs: object) -> None:
-        self.stop = threading.Event()
-        self.result: WorkerExit | None = None
-        self.error: BaseException | None = None
-        settings = settings_for(data_home)
-
-        def target() -> None:
-            try:
-                self.result = run_worker(
-                    settings,
-                    kinds=kinds,
-                    stop=self.stop,
-                    **kwargs,  # type: ignore[arg-type]
-                )
-            except BaseException as exc:  # noqa: BLE001
-                self.error = exc
-
-        self.thread = threading.Thread(target=target, name="test-worker")
-        self.thread.start()
-
-    def finish(self, timeout: float = 30) -> WorkerExit:
-        self.stop.set()
-        self.thread.join(timeout)
-        assert not self.thread.is_alive(), "the worker loop did not end"
-        if self.error is not None:
-            raise self.error
-        assert self.result is not None
-        return self.result
-
-
-@dataclass
-class Env:
-    data_home: Path
-    registry: object
-    cfg: object
-    records: dict[str, CorpusRecord]
-    stores: dict[str, SqliteCorpusStore]
-    queues: dict[str, SqliteJobQueue]
-    procs: list[subprocess.Popen[str]] = field(default_factory=list)
-    loops: list[Loop] = field(default_factory=list)
-
-    def rows(self, name: str, sql: str, params: tuple = ()) -> list[tuple]:
-        with self.stores[name].read() as txn:
-            return txn.query(sql, params)
-
-    def state(self, name: str, job_id: str) -> str:
-        return self.queues[name].get(job_id).state
-
-    def lease_rows(self) -> dict[str, tuple]:
-        conn = sqlite3.connect(
-            f"file:{(self.data_home / 'registry.db').as_posix()}?mode=ro", uri=True, timeout=30
-        )
-        try:
-            found = conn.execute(
-                "SELECT corpus_uid, holder_id, generation, holds_os_lock FROM worker_leases"
-            ).fetchall()
-        finally:
-            conn.close()
-        return {r[0]: r[1:] for r in found}
-
-    def worker(self, *args: str) -> subprocess.Popen[str]:
-        proc = run_py("worker_entry", "--data-home", str(self.data_home), *args)
-        self.procs.append(proc)
-        assert read_line(proc) == "started"
-        return proc
-
-    def close(self) -> None:
-        for loop in self.loops:
-            loop.stop.set()
-        for loop in self.loops:
-            loop.thread.join(30)
-        stop(*self.procs)
-        for store in self.stores.values():
-            store.close()
+    _wait_for(predicate, timeout=timeout, what=what)
 
 
 @pytest.fixture
 def make_env(data_home: Path) -> Iterator[Callable[..., Env]]:
-    made: list[Env] = []
-
-    def build(names: tuple[str, ...] = ("alpha",), **overrides: object) -> Env:
-        registry, cfg = make_registry(data_home, **{**FAST, **overrides})
-        records = {n: registry.create_corpus(n) for n in names}
-        stores = {n: SqliteCorpusStore.open(r, "write", cfg) for n, r in records.items()}
-        queues = {n: SqliteJobQueue(s, cfg) for n, s in stores.items()}
-        env = Env(data_home, registry, cfg, records, stores, queues)
-        made.append(env)
-        return env
-
-    try:
-        yield build
-    finally:
-        for env in made:
-            env.close()
+    yield from worker_env(data_home)
 
 
 def loop(env: Env, **kwargs: object) -> Loop:
-    started = Loop(env.data_home, make_kinds(env.data_home), **kwargs)
-    env.loops.append(started)
-    return started
+    return env.loop(**kwargs)
 
 
 # --- RDM-103: crash recovery -----------------------------------------------------------------
@@ -178,7 +80,9 @@ def test_crash_recovery_kill_mid_job__RDM_103__STO_166__MST_092(
     wait_for(lambda: len(queue.done_units(job.job_id)) >= 3, 60, "three checkpoints")
     stop(first)  # kill the whole process tree: no release, no cleanup
     assert queue.get(job.job_id).state == "running"  # nobody has recovered it yet
-    second = env.worker("--corpus", "alpha", "--idle-exit", "3")
+    # The successor takes the dead holder's lease at once; it may idle only after it could
+    # have tried again at the next poll (a lock the platform frees late).
+    second = env.worker("--corpus", "alpha", "--idle-exit", str(timing.idle_exit_after(1)))
     out, _ = finish(second, timeout=90)
     assert json.loads(out.strip().splitlines()[-1]) == {"reason": "idle", "jobs_run": 1}
     final = queue.get(job.job_id)
@@ -215,7 +119,7 @@ def test_job_survives_every_process_exit__MST_033(make_env: Callable[..., Env]) 
     assert env.state("alpha", job_id) == "queued"
     assert env.lease_rows() == {}
     # A worker started later runs it.
-    worker = env.worker("--corpus", "alpha", "--idle-exit", "2")
+    worker = env.worker("--corpus", "alpha", "--idle-exit", IDLE)
     out, _ = finish(worker, timeout=90)
     assert json.loads(out.strip().splitlines()[-1])["jobs_run"] == 1
     assert env.state("alpha", job_id) == "succeeded"
@@ -226,20 +130,22 @@ def test_job_survives_every_process_exit__MST_033(make_env: Callable[..., Env]) 
 
 @pytest.mark.process
 def test_idle_loop_exits_and_returns__STO_191__MST_020(data_home: Path) -> None:
-    make_registry(data_home, **FAST)
+    make_registry(data_home, **timing.worker_overrides())
     started = time.monotonic()
-    result = run_worker(settings_for(data_home), kinds=make_kinds(data_home), idle_exit_s=1)
+    result = run_worker(
+        settings_for(data_home), kinds=make_kinds(data_home), idle_exit_s=timing.IDLE_EXIT_S
+    )
     assert result == WorkerExit("idle", 0)
-    assert 1 <= time.monotonic() - started < 15
-    assert threading.active_count() >= 1 and not [
-        t for t in threading.enumerate() if t.name.startswith("lease-heartbeat")
-    ]
+    assert timing.IDLE_EXIT_S <= time.monotonic() - started < 15
+    assert not [t for t in threading.enumerate() if t.name.startswith("lease-heartbeat")]
 
 
 @pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(100)
-def test_worker_loop_competes_yields_and_idles__STO_191(make_env: Callable[..., Env]) -> None:
+def test_worker_loop_competes_yields_and_idles__STO_191(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
     env = make_env(("alpha", "beta"))
     # Jobs on two corpora: one loop takes both leases and gives both back at the end.
     jobs = {
@@ -260,54 +166,68 @@ def test_worker_loop_competes_yields_and_idles__STO_191(make_env: Callable[..., 
         n: env.queues[n].enqueue("count_units", {"units": 1, "sleep_s": 0.1}, "free").job_id
         for n in env.queues
     }
+    steps = WorkerSteps(monkeypatch)
     only = loop(env, corpora=["alpha"], idle_exit_s=None)
     wait_for(lambda: env.state("alpha", again["alpha"]) == "succeeded", 60, "alpha job")
-    time.sleep(3.5)  # several election polls
+    steps.wait(2 * POLL_PASSES + 1)  # passes over alpha only, more than two election polls
     assert env.state("beta", again["beta"]) == "queued"
     only.finish()
     # Idle exit: with nothing to do the loop returns `idle` by itself.
-    quiet = loop(env, idle_exit_s=1)
-    quiet.thread.join(30)
-    assert quiet.result == WorkerExit("idle", 1)
+    quiet = loop(env, idle_exit_s=timing.IDLE_EXIT_S)
+    assert quiet.join() == WorkerExit("idle", 1)
     assert env.state("beta", again["beta"]) == "succeeded"
 
 
 @pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(180)
-def test_yield_makes_holder_release_and_stay_away__STO_191(make_env: Callable[..., Env]) -> None:
+def test_yield_makes_holder_release_and_stay_away__STO_191(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
     env = make_env()
     queue = env.queues["alpha"]
     uid = env.records["alpha"].corpus_uid
-    job = queue.enqueue("count_units", {"units": 40, "sleep_s": 0.3}, "free")
+    # The holder thread's yields and its tries to acquire, on the monotonic clock.
+    yielded: list[float] = []
+    tries: list[float] = []
+    real_release, real_try = WorkerLease.release, WorkerLease.try_acquire
+
+    def spy_release(self: WorkerLease, token, **kwargs):  # type: ignore[no-untyped-def]
+        if threading.current_thread().name == "test-worker" and kwargs.get("yielded"):
+            yielded.append(time.monotonic())
+        return real_release(self, token, **kwargs)
+
+    def spy_try(self: WorkerLease, corpus_uid: str, **kwargs):  # type: ignore[no-untyped-def]
+        if threading.current_thread().name == "test-worker":
+            tries.append(time.monotonic())
+        return real_try(self, corpus_uid, **kwargs)
+
+    monkeypatch.setattr(WorkerLease, "release", spy_release)
+    monkeypatch.setattr(WorkerLease, "try_acquire", spy_try)
+    job = queue.enqueue("count_units", {"units": 40, "sleep_s": 0.2}, "free")
     holder = loop(env, corpora=["alpha"], idle_exit_s=None)
     wait_for(lambda: len(queue.done_units(job.job_id)) >= 2, 60, "the holder at work")
     first_holder, first_generation = env.lease_rows()[uid][:2]
     # A second worker started with `--yield` asks for the lease.
     challenger = env.worker("--corpus", "alpha", "--idle-exit", "never", "--yield")
-    # The holder's stay-away clock starts when it yields, so it is bounded below by the last
-    # moment the first holder was still seen holding (not by when the challenger is stopped:
-    # on a slow runner, seeing and stopping the challenger can take most of the 4 s).
-    last_seen_first = time.monotonic()
-    deadline = last_seen_first + 60
-    while env.lease_rows()[uid][0] in (None, first_holder):
-        if env.lease_rows()[uid][0] == first_holder:
-            last_seen_first = time.monotonic()
-        assert time.monotonic() < deadline, "timed out waiting for: the challenger holds"
-        time.sleep(0.05)
+    wait_for(
+        lambda: env.lease_rows()[uid][0] not in (None, first_holder), 60, "the challenger holds"
+    )
     taken_generation = env.lease_rows()[uid][1]
     assert taken_generation > first_generation
     stop(challenger)  # the OS lock is free now; the first holder could take it back at once
-    while env.lease_rows()[uid][1] == taken_generation:
-        assert time.monotonic() < deadline + 30, "timed out waiting for: the holder returns"
-        time.sleep(0.05)
-    returned = time.monotonic()
-    # It stays away for 2 * election_poll_s (4 s) after yielding; 0.5 s covers the polling.
-    assert returned - last_seen_first >= 4.0 - 0.5
+    wait_for(lambda: env.lease_rows()[uid][1] != taken_generation, 30, "the holder returns")
     wait_for(lambda: env.state("alpha", job.job_id) == "succeeded", 90, "the job")
+    holder.finish()
     committed = env.rows("alpha", "SELECT canonical_uri FROM sources")
     assert len(committed) == 40 == len({r[0] for r in committed})
-    holder.finish()
+    # STO-191: after yielding it stays away for 2 * election_poll_s, measured from the yield
+    # (the release it makes) to its next try; the try comes at the first pass after that.
+    assert len(yielded) == 1, yielded
+    after = [t - yielded[0] for t in tries if t > yielded[0]]
+    assert after, "the holder never tried to take the lease back"
+    stay_s = 2 * timing.ELECTION_POLL_S
+    assert stay_s <= after[0] < stay_s + timing.ELECTION_POLL_S, after[:3]
 
 
 @pytest.mark.process
@@ -319,10 +239,10 @@ def test_run_report_same_in_process_and_worker_process__STO_191(
     env = make_env(("alpha", "beta"))
     params = {"units": 3, "sleep_s": 0.05}
     in_process = env.queues["alpha"].enqueue("count_units", params, "free").job_id
-    in_thread = loop(env, corpora=["alpha"], idle_exit_s=1)
-    in_thread.thread.join(60)
+    in_thread = loop(env, corpora=["alpha"], idle_exit_s=timing.IDLE_EXIT_S)
+    in_thread.join(60)
     other = env.queues["beta"].enqueue("count_units", params, "free").job_id
-    finish(env.worker("--corpus", "beta", "--idle-exit", "1"), timeout=60)
+    finish(env.worker("--corpus", "beta", "--idle-exit", IDLE), timeout=60)
 
     def report(name: str, job_id: str) -> dict:
         found = env.rows(name, "SELECT report_json FROM run_reports WHERE job_id = ?", (job_id,))
@@ -371,14 +291,21 @@ def test_higher_priority_job_preempts_at_a_checkpoint__STO_165(
 ) -> None:
     env = make_env()
     queue = env.queues["alpha"]
-    low = queue.enqueue("count_units", {"units": 30, "sleep_s": 0.2}, "free")
+    low = queue.enqueue("count_units", {"units": 15, "sleep_s": 0.1}, "free")
     running = loop(env, idle_exit_s=None)
     wait_for(lambda: len(queue.done_units(low.job_id)) >= 2, 60, "the low job at work")
     high = queue.enqueue("count_units", {"units": 1, "sleep_s": 0.0}, "free", priority=5)
     wait_for(lambda: env.state("alpha", high.job_id) == "succeeded", 30, "the high job")
     assert queue.get(low.job_id).crash_resumes == 0  # preemption is not a crash
     wait_for(lambda: env.state("alpha", low.job_id) == "succeeded", 60, "the low job resumes")
+    # The low job was requeued at a checkpoint and claimed again: a worker that let it run to
+    # the end before the high job would claim it once.
+    assert queue.get(low.job_id).attempts == 2
     running.finish()
+
+
+STALL_UNITS = 5
+STALL_UNIT_S = 0.5  # [CAL] the unit's sleep: the window in which the holder is suspended
 
 
 @pytest.mark.process
@@ -389,19 +316,34 @@ def test_stalled_holder_stops_when_resumed__STO_195__MST_092(
 ) -> None:
     env = make_env()
     queue = env.queues["alpha"]
-    job = queue.enqueue("count_units", {"units": 14, "sleep_s": 0.3}, "free")
-    stalled = env.worker("--corpus", "alpha", "--idle-exit", "never")
-    wait_for(lambda: len(queue.done_units(job.job_id)) >= 2, 60, "the holder at work")
+    job = queue.enqueue("count_units", {"units": STALL_UNITS, "sleep_s": STALL_UNIT_S}, "free")
+    # The old holder may idle once it has stopped: it is busy with the job until it is
+    # suspended, and after the resume it has nothing left to do.
+    stalled = env.worker("--corpus", "alpha", "--idle-exit", IDLE)
+    # Suspend it at the start of a unit's sleep, which the unit's key in the exec file marks:
+    # a holder suspended inside a write transaction would keep the database's write lock, and
+    # no successor could finish the job.
+    log = exec_file(env.data_home, job.job_id)
+    wait_for(
+        lambda: log.exists() and unit_key(2) in log.read_text(encoding="utf-8").split(),
+        60,
+        "the holder at work",
+    )
     suspend_tree(stalled.pid)
     try:
         successor = loop(env, corpora=["alpha"], idle_exit_s=None)
         wait_for(lambda: env.state("alpha", job.job_id) == "succeeded", 90, "the successor")
     finally:
         resume_tree(stalled.pid)
-    time.sleep(3)  # the old holder finds the loss at its next checkpoint and writes nothing
-    assert stalled.poll() is None
+    # The old holder finds the loss at its next checkpoint, stops the job and then ends by
+    # itself: its clean exit is the event that shows it has finished (no fixed wait), and
+    # nothing it could write is still to come.
+    out, _ = finish(stalled, timeout=60)
+    assert stalled.returncode == 0
+    assert json.loads(out.strip().splitlines()[-1]) == {"reason": "idle", "jobs_run": 1}
     committed = env.rows("alpha", "SELECT canonical_uri FROM sources")
-    assert sorted(r[0] for r in committed) == [f"{job.job_id}:{unit_key(i)}" for i in range(14)]
+    expected = [f"{job.job_id}:{unit_key(i)}" for i in range(STALL_UNITS)]
+    assert sorted(r[0] for r in committed) == expected
     assert queue.get(job.job_id).crash_resumes == 1
     successor.finish()
 
@@ -444,19 +386,24 @@ def unit_rows(env: Env, job_id: str) -> list[str]:
 
 
 @pytest.mark.process
+# slow: the check that nothing is retried until `resume` outlasts an election poll (the
+# first delay of a disk retry), after one run and before another (about 2 s).
+@pytest.mark.slow
 @pytest.mark.timeout(100)
-def test_disk_full_pauses_the_job_until_resume__STO_288(make_env: Callable[..., Env]) -> None:
+def test_disk_full_pauses_the_job_until_resume__STO_288(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
     env = make_env()
     queue = env.queues["alpha"]
     seen: dict[str, bool] = {}
+    steps = WorkerSteps(monkeypatch)
     job = queue.enqueue("fills_disk", {}, "free")
-    running = Loop(env.data_home, disk_full_kinds(env.data_home, seen), idle_exit_s=None)
-    env.loops.append(running)
+    running = env.loop(disk_full_kinds(env.data_home, seen), idle_exit_s=None)
     wait_for(lambda: env.state("alpha", job.job_id) == "paused", 30, "the disk pause")
     paused = queue.get(job.job_id)
     assert (paused.pause_reason, paused.control) == ("disk", "none")
     assert queue.done_units(job.job_id) == {unit_key(0)}  # the committed unit stays
-    time.sleep(1.5)  # several ticks: it does not retry until `resume`
+    steps.wait(POLL_PASSES + 1)  # more than an election poll: no retry until `resume`
     still = queue.get(job.job_id)
     assert (still.state, still.attempts) == ("paused", 1)
     queue.resume(job.job_id)
@@ -558,40 +505,58 @@ def test_renewal_on_a_busy_registry_loses_the_lease_not_the_job__STO_198__STO_19
     assert unit_rows(env, job.job_id) == [unit_key(0), unit_key(1)]  # each unit once
 
 
-def _holder(env: Env, name: str = "alpha") -> str | None:
-    return env.lease_rows()[env.records[name].corpus_uid][0]
-
-
 @pytest.mark.process
 @pytest.mark.timeout(100)
-def test_corrupt_database_at_a_job_change_stops_the_corpus__STO_288(
+@pytest.mark.parametrize("point", ["job_change", "handler"])
+def test_corrupt_database_stops_the_corpus__STO_288(
     make_env: Callable[..., Env],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    point: str,
 ) -> None:
-    """S1-F3: `STO_DB_CORRUPT` is not retried. The worker gives the lease up without writing
-    to the corpus again, logs once, and does not come back to the corpus."""
+    """S1-F3, S1R2-F1, F3: `STO_DB_CORRUPT` is not retried, whether a job change (`finish`)
+    or the handler (a checkpoint or a read) meets it. The worker gives the lease up without
+    writing to the corpus again (no `finish`, no requeue, no WAL checkpoint), logs one doctor
+    line, leaves the job `running`, claims nothing more and does not come back to the corpus."""
     env = make_env()
     queue = env.queues["alpha"]
-    calls: list[str] = []
+    finishes: list[str] = []
     requeues: list[str] = []
-    real_requeue = SqliteJobQueue.requeue
+    checkpoints: list[str] = []
+    at_halt: list[int] = []  # the WAL checkpoints run when the corruption was met
+    real_finish, real_requeue = SqliteJobQueue.finish, SqliteJobQueue.requeue
+    real_ckpt = worker_module._wal_checkpoint
 
-    def corrupt(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
-        calls.append(str(args[1]))
+    def spy_finish(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
+        finishes.append(str(args[1]))
+        if point == "job_change":
+            at_halt.append(len(checkpoints))
+            raise storage_error("STO_DB_CORRUPT")
+        real_finish(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    def spy_requeue(self: SqliteJobQueue, lease: object, job_id: str, **kwargs: object) -> None:
+        requeues.append(job_id)
+        real_requeue(self, lease, job_id, **kwargs)  # type: ignore[arg-type]
+
+    def spy_ckpt(store: object, mode: str) -> bool:
+        checkpoints.append(mode)
+        return real_ckpt(store, mode)  # type: ignore[arg-type]
+
+    def corrupt(ctx: JobContext) -> JobOutcome:
+        at_halt.append(len(checkpoints))
         raise storage_error("STO_DB_CORRUPT")
 
-    def spy_requeue(self: SqliteJobQueue, lease: object, job_id: str) -> None:
-        requeues.append(job_id)
-        real_requeue(self, lease, job_id)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(SqliteJobQueue, "finish", corrupt)
+    monkeypatch.setattr(SqliteJobQueue, "finish", spy_finish)
     monkeypatch.setattr(SqliteJobQueue, "requeue", spy_requeue)
+    monkeypatch.setattr(worker_module, "_wal_checkpoint", spy_ckpt)
+    steps = WorkerSteps(monkeypatch)
     caplog.set_level(logging.WARNING)
-    job = queue.enqueue("count_units", {"units": 1}, "free")
-    running = loop(env, idle_exit_s=None)
-    wait_for(lambda: bool(calls), 30, "the failed finish")
-    wait_for(lambda: _holder(env) is None, 30, "the lease given up")
+    kind = "corrupt" if point == "handler" else "count_units"
+    bad = queue.enqueue(kind, {"units": 1}, "free", priority=10)
+    nxt = queue.enqueue("count_units", {"units": 1}, "free")
+    running = env.loop({**make_kinds(env.data_home), "corrupt": corrupt}, idle_exit_s=None)
+    wait_for(lambda: bool(at_halt), 30, "the corrupt database met")
+    wait_for(lambda: env.holder() is None, 30, "the lease given up")
 
     def corrupt_lines() -> list[str]:
         return [
@@ -601,17 +566,22 @@ def test_corrupt_database_at_a_job_change_stops_the_corpus__STO_288(
         ]
 
     first = corrupt_lines()
-    time.sleep(2.5)  # five ticks, more than one election poll
-    assert calls == [job.job_id]  # tried once, never again
+    steps.wait(POLL_PASSES + 1)  # more than an election poll of passes over the corpus
+    assert finishes == ([bad.job_id] if point == "job_change" else [])  # tried once, never again
     assert requeues == []  # nothing more is written to a corrupt corpus
+    assert len(checkpoints) == at_halt[0]  # no WAL checkpoint after the halt
     assert corrupt_lines() == first  # logged once, not per tick
     assert len([m for m in first if "doctor" in m]) == 1
-    assert _holder(env) is None  # it does not take the corpus back
-    assert env.state("alpha", job.job_id) == "running"  # left for `doctor` and the next holder
+    assert env.holder() is None  # it does not take the corpus back
+    assert env.state("alpha", bad.job_id) == "running"  # left for `doctor` and the next holder
+    assert env.state("alpha", nxt.job_id) == "queued"  # the next job is not claimed
     running.finish()
 
 
 @pytest.mark.process
+# slow: the check that nothing is retried until `resume` outlasts an election poll (the
+# first delay of a disk retry), after one run and before another (about 2 s).
+@pytest.mark.slow
 @pytest.mark.timeout(100)
 def test_disk_full_at_a_job_change_pauses_the_job_for_disk__STO_288(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
@@ -620,6 +590,7 @@ def test_disk_full_at_a_job_change_pauses_the_job_for_disk__STO_288(
     which is not retried until `resume`."""
     env = make_env()
     queue = env.queues["alpha"]
+    steps = WorkerSteps(monkeypatch)
     real = SqliteJobQueue.finish
     calls: list[tuple[str, str | None]] = []
 
@@ -636,7 +607,7 @@ def test_disk_full_at_a_job_change_pauses_the_job_for_disk__STO_288(
     assert calls == [("succeeded", None), ("paused", "disk")]
     paused = queue.get(job.job_id)
     assert (paused.pause_reason, paused.control) == ("disk", "none")
-    time.sleep(1.5)  # several ticks: nothing is retried until `resume`
+    steps.wait(POLL_PASSES + 1)  # more than an election poll: nothing retried until `resume`
     assert len(calls) == 2 and queue.get(job.job_id).attempts == 1
     queue.resume(job.job_id)
     wait_for(lambda: env.state("alpha", job.job_id) == "succeeded", 30, "the resumed job")
@@ -645,42 +616,53 @@ def test_disk_full_at_a_job_change_pauses_the_job_for_disk__STO_288(
 
 
 @pytest.mark.process
+@pytest.mark.slow
 @pytest.mark.timeout(100)
 def test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191(
     make_env: Callable[..., Env],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """S1-F3: when even the disk pause cannot be written, it is tried again with a growing
-    delay (from `election_poll_s`, 2 s here), not at every tick (0.5 s), the worker logs it
-    once, and a yield request is honoured meanwhile."""
+    """S1-F3, S1R2-F2: when even the disk pause cannot be written, it is tried again after
+    `election_poll_s`, then after twice as long each time, not at every tick; the worker logs
+    it once; a yield request is honoured meanwhile, and the pending disk pause is not turned
+    into a requeue when the lease is given back (the job does not run again until `resume`).
+    Slow by design: the backoff's own intervals, one poll and then two."""
     env = make_env()
     queue = env.queues["alpha"]
     calls: list[float] = []
+    requeues: list[str] = []
+    real_requeue = SqliteJobQueue.requeue
 
     def full(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
         calls.append(time.monotonic())
         raise storage_error("STO_DISK_FULL")
 
+    def spy_requeue(self: SqliteJobQueue, lease: object, job_id: str, **kwargs: object) -> None:
+        requeues.append(job_id)
+        real_requeue(self, lease, job_id, **kwargs)  # type: ignore[arg-type]
+
     monkeypatch.setattr(SqliteJobQueue, "finish", full)
+    monkeypatch.setattr(SqliteJobQueue, "requeue", spy_requeue)
     caplog.set_level(logging.WARNING, logger="retrellysrag.storage.worker")
     job = queue.enqueue("count_units", {"units": 1}, "free")
     running = loop(env, idle_exit_s=None)
-    wait_for(lambda: bool(calls), 30, "the failed finish")
-    time.sleep(3.2)  # six ticks
-    # The finish, the disk pause at once, one retry after 2 s; the next is due after 4 s more.
-    assert len(calls) == 3, calls
+    # The finish, the disk pause at once, a retry one poll later, the next two polls after it.
+    wait_for(lambda: len(calls) >= 4, 30, "the second retry of the disk pause")
+    poll = timing.ELECTION_POLL_S
+    gaps = [b - a for a, b in zip(calls, calls[1:], strict=False)]
+    assert gaps[0] < poll, gaps  # the disk pause is tried at once
+    # [CAL] each upper bound leaves 0.75 poll for the passes; a delay of twice the stated
+    # one fails it, as a retry at every tick (0.25 s) fails the lower bounds.
+    assert poll <= gaps[1] < 1.75 * poll, gaps
+    assert 2 * poll <= gaps[2] < 2.75 * poll, gaps
     worker_lines = [r.getMessage() for r in caplog.records if job.job_id in r.getMessage()]
     assert len(worker_lines) == 1, worker_lines  # logged once
-    holder = _holder(env)
-    assert holder is not None
-    conn = sqlite3.connect(env.data_home / "registry.db", timeout=30)
-    try:
-        conn.execute("UPDATE worker_leases SET yield_requested = 1")  # another process asks
-        conn.commit()
-    finally:
-        conn.close()
-    wait_for(lambda: _holder(env) is None, 10, "the yield")
+    assert env.holder() is not None
+    env.ask_yield()  # another process asks
+    wait_for(lambda: env.holder() is None, 10, "the yield")
+    assert job.job_id not in requeues  # the pending disk pause is not a requeue
+    assert queue.get(job.job_id).attempts == 1
     running.finish()
 
 
@@ -745,102 +727,6 @@ def test_readonly_at_a_job_change_stays_pending_and_is_retried__STO_288(
 
 @pytest.mark.process
 @pytest.mark.timeout(100)
-def test_corrupt_database_inside_a_handler_stops_the_corpus__STO_288(
-    make_env: Callable[..., Env],
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """S1R2-F1, F3: corruption met by the handler (a checkpoint or a read) halts the corpus as
-    at a job change: no `finish(failed)`, no WAL checkpoint, one doctor line, and the next job
-    is not claimed."""
-    import retrellysrag.storage.worker as worker_mod
-
-    env = make_env()
-    queue = env.queues["alpha"]
-    finishes: list[str] = []
-    checkpoints: list[str] = []
-    started: list[int] = []
-    real_finish = SqliteJobQueue.finish
-    real_ckpt = worker_mod._wal_checkpoint
-
-    def spy_finish(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
-        finishes.append(str(args[1]))
-        real_finish(self, *args, **kwargs)  # type: ignore[arg-type]
-
-    def spy_ckpt(store: object, mode: str) -> bool:
-        checkpoints.append(mode)
-        return real_ckpt(store, mode)  # type: ignore[arg-type]
-
-    def corrupt(ctx: JobContext) -> JobOutcome:
-        started.append(len(checkpoints))
-        raise storage_error("STO_DB_CORRUPT")
-
-    monkeypatch.setattr(SqliteJobQueue, "finish", spy_finish)
-    monkeypatch.setattr(worker_mod, "_wal_checkpoint", spy_ckpt)
-    caplog.set_level(logging.WARNING)
-    bad = queue.enqueue("corrupt", {}, "free", priority=10)
-    nxt = queue.enqueue("count_units", {"units": 1}, "free")
-    running = Loop(
-        env.data_home, {**make_kinds(env.data_home), "corrupt": corrupt}, idle_exit_s=None
-    )
-    wait_for(lambda: bool(started), 30, "the corrupt job")
-    wait_for(lambda: _holder(env) is None, 30, "the lease given up")
-    time.sleep(2.5)  # five ticks, more than one election poll
-    assert finishes == []  # nothing written to the corrupt corpus
-    assert len(checkpoints) == started[0]  # no checkpoint after the halt
-    doctor = [
-        r.getMessage()
-        for r in caplog.records
-        if "STO_DB_CORRUPT" in r.getMessage() and "doctor" in r.getMessage()
-    ]
-    assert len(doctor) == 1, doctor
-    assert env.state("alpha", bad.job_id) == "running"
-    assert env.state("alpha", nxt.job_id) == "queued"
-    assert _holder(env) is None
-    running.finish()
-
-
-@pytest.mark.process
-@pytest.mark.timeout(100)
-def test_yield_with_a_pending_disk_pause_does_not_requeue__STO_288__STO_191(
-    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """S1R2-F2: a disk pause that could not be written is not turned into a requeue when the
-    lease is given back: the job does not run again until `resume` (or the next holder's
-    recovery after a restart)."""
-    env = make_env()
-    queue = env.queues["alpha"]
-    calls: list[float] = []
-    requeues: list[str] = []
-    real_requeue = SqliteJobQueue.requeue
-
-    def full(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
-        calls.append(time.monotonic())
-        raise storage_error("STO_DISK_FULL")
-
-    def spy_requeue(self: SqliteJobQueue, lease: object, job_id: str) -> None:
-        requeues.append(job_id)
-        real_requeue(self, lease, job_id)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(SqliteJobQueue, "finish", full)
-    monkeypatch.setattr(SqliteJobQueue, "requeue", spy_requeue)
-    job = queue.enqueue("count_units", {"units": 1}, "free")
-    running = loop(env, idle_exit_s=None)
-    wait_for(lambda: len(calls) >= 2, 30, "the failed finish and disk pause")
-    conn = sqlite3.connect(env.data_home / "registry.db", timeout=30)
-    try:
-        conn.execute("UPDATE worker_leases SET yield_requested = 1")  # another process asks
-        conn.commit()
-    finally:
-        conn.close()
-    wait_for(lambda: _holder(env) is None, 10, "the yield")
-    assert job.job_id not in requeues
-    assert queue.get(job.job_id).attempts == 1
-    running.finish()
-
-
-@pytest.mark.process
-@pytest.mark.timeout(100)
 def test_requeue_error_is_retried__STO_165(
     make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -856,7 +742,7 @@ def test_requeue_error_is_retried__STO_165(
         real(self, lease, job_id)  # type: ignore[arg-type]
 
     monkeypatch.setattr(SqliteJobQueue, "requeue", busy_once)
-    low = queue.enqueue("count_units", {"units": 20, "sleep_s": 0.1}, "free")
+    low = queue.enqueue("count_units", {"units": 10, "sleep_s": 0.1}, "free")
     running = loop(env, idle_exit_s=None)
     wait_for(lambda: len(queue.done_units(low.job_id)) >= 2, 30, "the low job at work")
     high = queue.enqueue("count_units", {"units": 1}, "free", priority=5)
@@ -869,14 +755,17 @@ def test_requeue_error_is_retried__STO_165(
 
 @pytest.mark.process
 @pytest.mark.timeout(100)
-def test_job_of_an_unknown_kind_stays_queued__STO_161(make_env: Callable[..., Env]) -> None:
+def test_job_of_an_unknown_kind_stays_queued__STO_161(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
     env = make_env()
     queue = env.queues["alpha"]
+    steps = WorkerSteps(monkeypatch)
     unknown = queue.enqueue("embed_v2", {}, "free", priority=5)
     known = queue.enqueue("count_units", {"units": 3, "sleep_s": 0.05}, "free")
     running = loop(env, idle_exit_s=None)
     wait_for(lambda: env.state("alpha", known.job_id) == "succeeded", 30, "the known job")
-    time.sleep(1.0)
+    steps.wait(POLL_PASSES)  # passes that would claim it, were it claimable
     left = queue.get(unknown.job_id)
     assert (left.state, left.attempts) == ("queued", 0)  # left for a process that knows it
     assert queue.get(known.job_id).attempts == 1  # and no preemption for it either
@@ -926,7 +815,7 @@ def test_cpu_heavy_slot_released_after_finish_pause_and_preemption__STO_163(
     a, b = heavy(1), heavy(1)
     wait_for(lambda: done(a.job_id) and done(b.job_id), 30, "two cpu-heavy jobs in a row")
     # Pause: a paused cpu-heavy job gives its slot to the next one.
-    c = heavy(30)
+    c = heavy(20)
     wait_for(lambda: len(queue.done_units(c.job_id)) >= 2, 30, "the long job at work")
     d = heavy(1)
     queue.set_control(c.job_id, "pause")

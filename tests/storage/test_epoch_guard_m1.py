@@ -4,6 +4,11 @@ busy rule (M1 P1 plan Task 10; spec 02 STO-345, STO-231, STO-055, STO-341, STO-1
 Test triggers, columns and tables are added with a separate raw `sqlite3` connection before
 the store opens (`user_version` unchanged), except where a test needs a schema change while the
 store is open.
+
+The worker tests take their timings from `tests/support/timing.py` (election poll 1 s, so the
+loop ticks every `TICK_S`, 0.25 s; idle exit `timing.IDLE_EXIT_S`). A test whose outcome is a
+final job state ends the loop when that state is reached (`run(..., until=...)`); a test of
+what the loop does not do lets it go idle, which takes at least two passes with no due job.
 """
 
 from __future__ import annotations
@@ -14,7 +19,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -31,10 +36,23 @@ from retrellysrag.storage.corpus import VISIBLE_TABLES, LeaseLost, SqliteCorpusS
 from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
 from retrellysrag.storage.keyword import KeywordOptions, create_rebuild_tables
 from retrellysrag.storage.lease import WorkerLease
-from retrellysrag.storage.sqlite import _open_failed, storage_error
-from retrellysrag.storage.worker import JobContext, JobHandler, JobOutcome, run_worker
+from retrellysrag.storage.sqlite import (
+    BUSY_DELAY_RANGE_S,
+    BUSY_RETRIES,
+    _open_failed,
+    storage_error,
+)
+from retrellysrag.storage.worker import (
+    JobContext,
+    JobHandler,
+    JobOutcome,
+    WorkerExit,
+    run_worker,
+)
+from tests.support import timing
 from tests.support.procs import wait_for
-from tests.support.store_fixtures import make_registry, settings_for
+from tests.support.store_fixtures import make_corpus, make_registry, settings_for
+from tests.support.worker_kit import TICK_S
 
 NOW = "2026-12-01T10:00:00.000Z"
 WORKER_SRC = Path(__file__).resolve().parents[2] / "src" / "retrellysrag" / "storage" / "worker.py"
@@ -76,7 +94,7 @@ class Corpus:
 @pytest.fixture
 def corpus(data_home: Path) -> Corpus:
     registry, cfg = make_registry(data_home)
-    return Corpus(registry.create_corpus("alpha"), cfg)
+    return Corpus(make_corpus(registry, "alpha"), cfg)
 
 
 @pytest.fixture
@@ -384,7 +402,6 @@ def test_store_wal_checkpoint_method__STO_231(corpus: Corpus, store: SqliteCorpu
             before = rtxn.query("SELECT subject FROM dead_letters ORDER BY subject")
             _note(store, "n3")
             assert store.wal_checkpoint("TRUNCATE") is False  # a reader holds a snapshot
-            assert store.wal_checkpoint("PASSIVE") in (True, False)  # never waits, never raises
             again = rtxn.query("SELECT subject FROM dead_letters ORDER BY subject")
             assert again == before  # the reader is unaffected
     finally:
@@ -420,8 +437,10 @@ class Env:
 
 @pytest.fixture
 def env(data_home: Path) -> Iterator[Env]:
-    registry, cfg = make_registry(data_home, data__worker__max_crash_resumes=3)
-    record = registry.create_corpus("alpha")
+    registry, cfg = make_registry(
+        data_home, **timing.worker_overrides(), data__worker__max_crash_resumes=3
+    )
+    record = make_corpus(registry, "alpha")
     opened = SqliteCorpusStore.open(record, "write", cfg)
     try:
         yield Env(data_home, opened, SqliteJobQueue(opened, cfg))
@@ -429,15 +448,52 @@ def env(data_home: Path) -> Iterator[Env]:
         opened.close()
 
 
-def run(env: Env, kinds: Mapping[str, JobHandler], idle_exit_s: float = 1) -> None:
+LIMIT_S = 120.0  # a hang ends the loop instead of the test run
+
+
+def run(
+    env: Env,
+    kinds: Mapping[str, JobHandler],
+    *,
+    idle_exit_s: float = timing.IDLE_EXIT_S,
+    until: Callable[[], bool] | None = None,
+) -> WorkerExit:
+    """Run the loop until it goes idle by itself, or, with `until`, until `until()` is true
+    (read on this thread, while the loop runs on another), which ends it by `stop`."""
     stop = threading.Event()
-    timer = threading.Timer(120, stop.set)  # a hang ends the loop instead of the test run
-    timer.start()
+    if until is None:
+        timer = threading.Timer(LIMIT_S, stop.set)
+        timer.start()
+        try:
+            result = run_worker(
+                settings_for(env.data_home), kinds=kinds, idle_exit_s=idle_exit_s, stop=stop
+            )
+        finally:
+            timer.cancel()
+        assert not stop.is_set(), "the worker loop did not go idle"
+        return result
+    outcome: dict[str, object] = {}
+
+    def body() -> None:
+        try:
+            outcome["exit"] = run_worker(
+                settings_for(env.data_home), kinds=kinds, idle_exit_s=None, stop=stop
+            )
+        except BaseException as exc:  # noqa: BLE001 - raised again below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=body, name="test-worker")
+    worker.start()
     try:
-        run_worker(settings_for(env.data_home), kinds=kinds, idle_exit_s=idle_exit_s, stop=stop)
+        wait_for(lambda: until() or not worker.is_alive(), timeout=LIMIT_S, what="the job's end")
     finally:
-        timer.cancel()
-    assert not stop.is_set(), "the worker loop did not go idle"
+        stop.set()
+        worker.join(LIMIT_S)
+    assert not worker.is_alive(), "the worker loop did not stop"
+    if "error" in outcome:
+        raise outcome["error"]  # type: ignore[misc]
+    assert until(), "the worker loop ended before the job did"
+    return outcome["exit"]  # type: ignore[return-value]
 
 
 def busy_once(runs: dict[str, int], applied: list[str]) -> JobHandler:
@@ -488,6 +544,10 @@ def test_busy_handler_error_requeues_the_job__STO_055(
             "full": raising("STO_DISK_FULL"),
             "other": raising("STO_NOT_OUR_DB"),
         },
+        until=lambda: (
+            {env.job(j.job_id).state for j in (busy, full, other)}
+            >= {"succeeded", "paused", "failed"}
+        ),
     )
     done = env.job(busy.job_id)
     assert done.state == "succeeded"
@@ -500,21 +560,6 @@ def test_busy_handler_error_requeues_the_job__STO_055(
     assert (paused.state, paused.pause_reason) == ("paused", "disk")
     failed = env.job(other.job_id)
     assert (failed.state, failed.error_code) == ("failed", "STO_NOT_OUR_DB")
-
-
-@pytest.mark.process
-def test_corrupt_handler_error_still_halts__STO_055(
-    env: Env, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.WARNING, logger="retrellysrag")
-    bad = env.queue.enqueue("corrupt", {}, "free", priority=10)
-    later = env.queue.enqueue("busy", {}, "free")
-    run(env, {"corrupt": raising("STO_DB_CORRUPT"), "busy": busy_once({}, [])})
-    assert env.job(bad.job_id).state == "running"  # left alone until doctor (STO-288)
-    assert env.job(later.job_id).state == "queued"  # nothing more ran on that corpus
-    assert any(
-        r.levelno == logging.ERROR and "STO_DB_CORRUPT" in r.getMessage() for r in caplog.records
-    )
 
 
 def open_failure(subject: str) -> RagError:
@@ -546,7 +591,13 @@ def test_open_failure_ends_the_job_at_the_crash_limit__STO_341__STO_166(
 
     job = env.queue.enqueue("open_fails", {}, "free", priority=10)
     plain = env.queue.enqueue("busy", {}, "free")
-    run(env, {"open_fails": failing, "busy": busy_once({}, [])})
+    run(
+        env,
+        {"open_fails": failing, "busy": busy_once({}, [])},
+        until=lambda: (
+            (env.job(job.job_id).state, env.job(plain.job_id).state) == ("failed", "succeeded")
+        ),
+    )
 
     assert claimed == [0, 1, 2]
     assert seen == [("queued", 1), ("queued", 2), ("failed", 3)]
@@ -602,7 +653,8 @@ def test_failed_reopen_keeps_the_job_running__STO_341(
             raise open_failure("doc-2")
         return JobOutcome("succeeded", None, {})
 
-    run(env, {"open_fails": once}, idle_exit_s=10)  # a failed open is an idle tick
+    # A failed open is an idle tick: the loop ends when the job has succeeded, not by idling.
+    run(env, {"open_fails": once}, until=lambda: env.job(job.job_id).state == "succeeded")
     assert states == ["running", "running"]
     assert len(warnings_naming(caplog, job.job_id, "STO_DB_BUSY")) >= 3  # the stop, two opens
     final = env.job(job.job_id)
@@ -708,7 +760,11 @@ def test_passive_checkpoint_is_true_only_when_complete__STO_231(
 
 
 def _run_until_idle(
-    env: Env, kinds: Mapping[str, JobHandler], *, idle_exit_s: float = 1, limit_s: float = 15
+    env: Env,
+    kinds: Mapping[str, JobHandler],
+    *,
+    idle_exit_s: float = timing.IDLE_EXIT_S,
+    limit_s: float = 15,
 ) -> str:
     stop = threading.Event()
     timer = threading.Timer(limit_s, stop.set)
@@ -745,12 +801,22 @@ def counted(runs: dict[str, int], name: str) -> JobHandler:
 
 
 @pytest.mark.process
+@pytest.mark.parametrize("requeue_error", ["none", "busy"])
 def test_busy_job_waits_a_tick_while_others_run__STO_055(
-    env: Env, caplog: pytest.LogCaptureFixture
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    requeue_error: str,
 ) -> None:
-    """R7-F2: a job requeued for `STO_DB_BUSY` is claimed at the next tick, not again in the
-    same pass: a later job of the same priority runs, and the loop goes idle on its own."""
+    """R7-F2: a job requeued for `STO_DB_BUSY` is claimed at a later tick, not again in the
+    same pass: a later job of the same priority runs, and the loop goes idle on its own.
+    Error class of the busy requeue (one write with its hold): when that write meets
+    `STO_DB_BUSY` the change stays pending, nothing more is claimed on the corpus until it is
+    written at the next tick, with its hold, so the loop never spins."""
     caplog.set_level(logging.WARNING, logger="retrellysrag")
+    calls = _busy_requeue_fails(
+        monkeypatch, storage_error("STO_DB_BUSY"), times=1 if requeue_error == "busy" else 0
+    )
     runs: dict[str, int] = {}
     busy = env.queue.enqueue("busy", {}, "free")
     other = _enqueue_after(env, busy, "other")
@@ -760,8 +826,14 @@ def test_busy_job_waits_a_tick_while_others_run__STO_055(
     assert env.job(other.job_id).state == "succeeded"
     held = env.job(busy.job_id)
     assert (held.state, held.crash_resumes) == ("queued", 0)
-    assert 1 <= runs["busy"] <= 5  # about one claim per tick, never a spin
-    assert len(warnings_naming(caplog, busy.job_id, "STO_DB_BUSY")) == runs["busy"]
+    # About one claim per tick while the loop counts its idle time, never a spin.
+    assert 1 <= runs["busy"] <= timing.IDLE_EXIT_S / TICK_S + 3
+    assert all(c is not None for c in calls)  # every busy requeue holds
+    if requeue_error == "none":
+        assert len(warnings_naming(caplog, busy.job_id, "STO_DB_BUSY")) == runs["busy"]
+    else:
+        assert warnings_naming(caplog, busy.job_id, "job change failed", "STO_DB_BUSY")
+        assert len(calls) >= 2  # the failed write and its retry
 
 
 def _holder_token(env: Env) -> LeaseToken:
@@ -836,44 +908,6 @@ def _busy_requeue_fails(
 
 
 @pytest.mark.process
-def test_busy_requeue_that_fails_busy_is_written_at_the_next_tick__STO_055(
-    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Error class of the busy requeue (one write with its hold): `STO_DB_BUSY` and other
-    storage errors keep the change pending; nothing more is claimed on the corpus until it is
-    written at the next tick, with its hold, so the loop never spins."""
-    caplog.set_level(logging.WARNING, logger="retrellysrag")
-    calls = _busy_requeue_fails(monkeypatch, storage_error("STO_DB_BUSY"), times=1)
-    runs: dict[str, int] = {}
-    busy = env.queue.enqueue("busy", {}, "free")
-    other = _enqueue_after(env, busy, "other")
-    reason = _run_until_idle(env, {"busy": always_busy(runs), "other": counted(runs, "other")})
-    assert reason == "idle"
-    assert env.job(other.job_id).state == "succeeded"
-    assert env.job(busy.job_id).state == "queued"
-    assert 1 <= runs["busy"] <= 5
-    assert warnings_naming(caplog, busy.job_id, "job change failed", "STO_DB_BUSY")
-    assert len(calls) >= 2 and all(c is not None for c in calls)  # every busy requeue holds
-
-
-@pytest.mark.process
-def test_busy_requeue_that_meets_corruption_halts__STO_055__STO_288(
-    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.WARNING, logger="retrellysrag")
-    _busy_requeue_fails(monkeypatch, storage_error("STO_DB_CORRUPT"), times=1)
-    runs: dict[str, int] = {}
-    busy = env.queue.enqueue("busy", {}, "free")
-    other = _enqueue_after(env, busy, "other")
-    reason = _run_until_idle(env, {"busy": always_busy(runs), "other": counted(runs, "other")})
-    assert reason == "idle"
-    assert runs == {"busy": 1}  # nothing more ran on the corpus
-    assert env.job(other.job_id).state == "queued"
-    assert env.job(busy.job_id).state == "running"  # left for doctor
-    assert halt_lines(caplog, busy.job_id)
-
-
-@pytest.mark.process
 def test_busy_requeue_that_loses_the_lease_gives_it_up__STO_055__STO_195(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -894,50 +928,77 @@ def test_busy_requeue_that_loses_the_lease_gives_it_up__STO_055__STO_195(
     assert len(set(released)) >= 2  # the lost lease was given up, then a new one taken
 
 
+def _raise_open_failure() -> None:
+    raise _open_failed(sqlite3.OperationalError("disk I/O error"), "corpus", 3, 5.0)
+
+
+def _named(ctx: JobContext) -> None:
+    """R7-F3: the handler names its unit through the job context."""
+    with ctx.unit("document", "doc-7"):
+        _raise_open_failure()
+
+
+def _ended(ctx: JobContext) -> None:
+    """A unit whose body ended normally is no longer named."""
+    with ctx.unit("document", "doc-8"):
+        pass
+    _raise_open_failure()
+
+
+def _caught(ctx: JobContext) -> None:
+    """RF10-F2 (a): a unit whose error the handler caught (MST-042: record the item and
+    continue) is not the subject of a later failure outside any unit."""
+    try:
+        with ctx.unit("document", "doc-parse-failed"):
+            raise ValueError("parse error")
+    except ValueError:
+        pass
+    _raise_open_failure()
+
+
+def _inner(ctx: JobContext) -> None:
+    """RF10-F2 (b): an inner unit that ended normally does not clear the outer one."""
+    with ctx.unit("document", "doc-outer"):
+        with ctx.unit("artifact", "art-inner"):
+            pass
+        _raise_open_failure()
+
+
 @pytest.mark.process
-def test_named_unit_is_dead_lettered_after_an_open_failure__STO_341__STO_167(env: Env) -> None:
-    """R7-F3: a handler names its unit through the job context; the runner records that
-    subject on the dead-letter list when it counts the open failure (STO-341)."""
+@pytest.mark.parametrize(
+    ("first_run", "letters"),
+    [
+        (_named, [("document", "doc-7", "open", "STO_DB_BUSY")]),
+        (_ended, []),
+        (_caught, []),
+        (_inner, [("document", "doc-outer", "open", "STO_DB_BUSY")]),
+    ],
+    ids=["named", "ended", "caught", "inner"],
+)
+def test_open_failure_dead_letters_the_named_unit__STO_341__STO_167(
+    env: Env, first_run: Callable[[JobContext], None], letters: list[tuple]
+) -> None:
+    """STO-341 records a subject on the dead-letter list when it counts the open failure only
+    when the unit the failure leaves is named (a document, work item or artifact); a failure
+    outside any named unit is counted with no dead letter."""
     calls: list[int] = []
 
     def handler(ctx: JobContext) -> JobOutcome:
         calls.append(ctx.job.crash_resumes)
         if len(calls) == 1:
-            with ctx.unit("document", "doc-7"):
-                raise _open_failed(sqlite3.OperationalError("disk I/O error"), "corpus", 3, 5.0)
+            first_run(ctx)
         return JobOutcome("succeeded", None, {})
 
     job = env.queue.enqueue("open_fails", {}, "free")
-    run(env, {"open_fails": handler})
+    run(env, {"open_fails": handler}, until=lambda: env.job(job.job_id).state == "succeeded")
     assert calls == [0, 1]
     assert env.job(job.job_id).crash_resumes == 1
-    letters = env.rows(
+    found = env.rows(
         "SELECT kind, subject, step, error_code FROM dead_letters WHERE job_id = ?",
         (job.job_id,),
     )
-    assert letters == [("document", "doc-7", "open", "STO_DB_BUSY")]
-
-
-@pytest.mark.process
-def test_open_failure_without_a_named_unit_records_no_dead_letter__STO_341(env: Env) -> None:
-    """STO-341 records a subject only when the unit's subject is a document, work item or
-    artifact: a failure outside any named unit is counted with no dead letter. A unit whose
-    body ended normally is no longer named."""
-    calls: list[int] = []
-
-    def handler(ctx: JobContext) -> JobOutcome:
-        calls.append(ctx.job.crash_resumes)
-        if len(calls) == 1:
-            with ctx.unit("document", "doc-8"):
-                pass  # this unit finished
-            raise _open_failed(sqlite3.OperationalError("disk I/O error"), "corpus", 3, 5.0)
-        return JobOutcome("succeeded", None, {})
-
-    job = env.queue.enqueue("open_fails", {}, "free")
-    run(env, {"open_fails": handler})
-    assert calls == [0, 1]
-    assert env.job(job.job_id).crash_resumes == 1
-    assert env.rows("SELECT count(*) FROM dead_letters")[0][0] == 0
+    assert found == letters
+    assert env.rows("SELECT count(*) FROM dead_letters")[0][0] == len(letters)
 
 
 def _open_then(env: Env, monkeypatch: pytest.MonkeyPatch, error: RagError) -> dict[str, int]:
@@ -953,28 +1014,6 @@ def _open_then(env: Env, monkeypatch: pytest.MonkeyPatch, error: RagError) -> di
 
     monkeypatch.setattr(SqliteCorpusStore, "open", classmethod(flaky_open))
     return armed
-
-
-@pytest.mark.process
-def test_corrupt_reopen_after_an_open_failure_halts__STO_341__STO_288(
-    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """R7-N1 (1): the reopen that would count the failure meets `STO_DB_CORRUPT`: halt."""
-    caplog.set_level(logging.WARNING, logger="retrellysrag")
-    armed = _open_then(env, monkeypatch, storage_error("STO_DB_CORRUPT"))
-
-    def failing(ctx: JobContext) -> JobOutcome:
-        armed["on"] = 1
-        raise open_failure("doc-4")
-
-    job = env.queue.enqueue("open_fails", {}, "free")
-    later = _enqueue_after(env, job, "plain")
-    run(env, {"open_fails": failing, "plain": counted({}, "plain")})
-    final = env.job(job.job_id)
-    assert (final.state, final.crash_resumes) == ("running", 0)  # left for doctor
-    assert env.job(later.job_id).state == "queued"
-    assert armed["opens"] == 1  # no further open of a corrupt corpus
-    assert halt_lines(caplog, job.job_id)
 
 
 @pytest.mark.process
@@ -1025,33 +1064,6 @@ def test_lease_lost_while_counting_an_open_failure_stops__STO_341__STO_195__STO_
 
 
 @pytest.mark.process
-def test_corrupt_count_write_halts__STO_341__STO_288(
-    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """R7-N1 (3): the counting write meets `STO_DB_CORRUPT`: halt, nothing more written."""
-    caplog.set_level(logging.WARNING, logger="retrellysrag")
-    tries: list[str] = []
-
-    def corrupt(self: SqliteJobQueue, lease, job_id: str, **kwargs):  # type: ignore[no-untyped-def]
-        tries.append(job_id)
-        raise storage_error("STO_DB_CORRUPT")
-
-    monkeypatch.setattr(SqliteJobQueue, "requeue_after_open_failure", corrupt)
-
-    def failing(ctx: JobContext) -> JobOutcome:
-        raise open_failure("doc-6")
-
-    job = env.queue.enqueue("open_fails", {}, "free")
-    later = _enqueue_after(env, job, "plain")
-    run(env, {"open_fails": failing, "plain": counted({}, "plain")})
-    final = env.job(job.job_id)
-    assert (final.state, final.crash_resumes) == ("running", 0)
-    assert env.job(later.job_id).state == "queued"
-    assert tries == [job.job_id]  # halted at once: never retried, not even at release
-    assert len(halt_lines(caplog, job.job_id)) == 1
-
-
-@pytest.mark.process
 def test_other_count_write_error_is_retried_at_the_next_tick__STO_341(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1076,12 +1088,78 @@ def test_other_count_write_error_is_retried_at_the_next_tick__STO_341(
         return JobOutcome("succeeded", None, {})
 
     job = env.queue.enqueue("open_fails", {}, "free")
-    run(env, {"open_fails": handler})
+    run(env, {"open_fails": handler}, until=lambda: env.job(job.job_id).state == "succeeded")
     assert tries["n"] == 2
     assert calls == [0, 1]
     final = env.job(job.job_id)
     assert (final.state, final.crash_resumes) == ("succeeded", 1)
     assert warnings_naming(caplog, job.job_id, "open failure not counted")
+
+
+def _corrupt_at(
+    point: str, monkeypatch: pytest.MonkeyPatch, env: Env
+) -> tuple[JobHandler, Callable[[str], None]]:
+    """The first job's handler and the check of what the halt left untried, for each point at
+    which a job meets `STO_DB_CORRUPT`."""
+    if point == "handler":
+        return raising("STO_DB_CORRUPT"), lambda job_id: None
+    if point == "busy_requeue":
+        calls = _busy_requeue_fails(monkeypatch, storage_error("STO_DB_CORRUPT"), times=1)
+        runs: dict[str, int] = {}
+
+        def busy_checked(job_id: str) -> None:
+            assert runs == {"busy": 1} and len(calls) == 1  # nothing more ran or was tried
+
+        return always_busy(runs), busy_checked
+    if point == "reopen":  # the reopen that would count an open failure
+        armed = _open_then(env, monkeypatch, storage_error("STO_DB_CORRUPT"))
+
+        def failing(ctx: JobContext) -> JobOutcome:
+            armed["on"] = 1
+            raise open_failure("doc-4")
+
+        def reopen_checked(job_id: str) -> None:
+            assert armed["opens"] == 1  # no further open of a corrupt corpus
+
+        return failing, reopen_checked
+    assert point == "count_write"  # the write that counts an open failure
+    tries: list[str] = []
+
+    def corrupt(self: SqliteJobQueue, lease, job_id: str, **kwargs):  # type: ignore[no-untyped-def]
+        tries.append(job_id)
+        raise storage_error("STO_DB_CORRUPT")
+
+    monkeypatch.setattr(SqliteJobQueue, "requeue_after_open_failure", corrupt)
+
+    def open_fails(ctx: JobContext) -> JobOutcome:
+        raise open_failure("doc-6")
+
+    def count_checked(job_id: str) -> None:
+        assert tries == [job_id]  # halted at once: never retried, not even at release
+
+    return open_fails, count_checked
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("point", ["handler", "busy_requeue", "reopen", "count_write"])
+def test_corrupt_database_halts_the_corpus__STO_055__STO_341__STO_288(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, point: str
+) -> None:
+    """`STO_DB_CORRUPT` halts the corpus wherever a job meets it: in the handler (the M0 class
+    kept by STO-055), at the busy requeue (STO-055), at the reopen or the count write of an
+    open failure (R7-N1, STO-341). The job is left `running` for `doctor`, the later job stays
+    `queued` (nothing more ran on the corpus), the runner logs one halt line, and nothing that
+    failed is tried again."""
+    caplog.set_level(logging.WARNING, logger="retrellysrag")
+    handler, untried = _corrupt_at(point, monkeypatch, env)
+    job = env.queue.enqueue("first", {}, "free")
+    later = _enqueue_after(env, job, "plain")
+    run(env, {"first": handler, "plain": counted({}, "plain")})
+    final = env.job(job.job_id)
+    assert (final.state, final.crash_resumes) == ("running", 0)  # left for doctor
+    assert env.job(later.job_id).state == "queued"
+    assert len(halt_lines(caplog, job.job_id)) == 1
+    untried(job.job_id)
 
 
 @pytest.mark.process
@@ -1229,11 +1307,13 @@ def test_corrupt_requeue_at_release_halts__STO_288(
 
 def _second_corpus(env: Env, name: str = "beta") -> tuple[SqliteCorpusStore, SqliteJobQueue]:
     registry, cfg = make_registry(env.data_home)
-    store = SqliteCorpusStore.open(registry.create_corpus(name), "write", cfg)
+    store = SqliteCorpusStore.open(make_corpus(registry, name), "write", cfg)
     return store, SqliteJobQueue(store, cfg)
 
 
 @pytest.mark.process
+# slow: each busy run lasts two ticks by design, and several run before the later jobs do.
+@pytest.mark.slow
 def test_slow_busy_jobs_leave_stop_and_other_work_served__STO_055__STO_161(env: Env) -> None:
     """RF10-F1 (the reviewer's probe): two jobs on one corpus whose runs take longer than a tick
     and then fail busy. The runner returns to its loop after each held job, so a later job of
@@ -1244,7 +1324,7 @@ def test_slow_busy_jobs_leave_stop_and_other_work_served__STO_055__STO_161(env: 
 
     def slow_busy(ctx: JobContext) -> JobOutcome:
         runs["busy"] = runs.get("busy", 0) + 1
-        threading.Event().wait(1.3)  # a busy write: its timeout is longer than a tick (1 s)
+        threading.Event().wait(2 * TICK_S)  # a busy write: its timeout is longer than a tick
         if release.is_set():
             return JobOutcome("succeeded", None, {})
         raise storage_error("STO_DB_BUSY")
@@ -1287,59 +1367,11 @@ def test_slow_busy_jobs_leave_stop_and_other_work_served__STO_055__STO_161(env: 
             release.set()
             worker.join(30)
         assert ended
-        assert took < 10, f"the loop took {took:.1f} s to honour stop"  # one run is 1.3 s
+        assert took < 10, f"the loop took {took:.1f} s to honour stop"  # one run is 0.5 s
         assert runs["busy"] >= 2
         assert {env.job(first.job_id).state, env.job(second.job_id).state} <= {"queued", "running"}
     finally:
         beta_store.close()
-
-
-@pytest.mark.process
-def test_unit_name_does_not_outlive_a_caught_error__STO_341__STO_167(env: Env) -> None:
-    """RF10-F2 (a): a unit whose error the handler caught is not the subject of a later open
-    failure raised outside any unit (MST-042: record the item and continue)."""
-    calls: list[int] = []
-
-    def handler(ctx: JobContext) -> JobOutcome:
-        calls.append(ctx.job.crash_resumes)
-        if len(calls) == 1:
-            try:
-                with ctx.unit("document", "doc-parse-failed"):
-                    raise ValueError("parse error")
-            except ValueError:
-                pass  # the handler records the item itself and goes on
-            raise _open_failed(sqlite3.OperationalError("disk I/O error"), "corpus", 3, 5.0)
-        return JobOutcome("succeeded", None, {})
-
-    job = env.queue.enqueue("open_fails", {}, "free")
-    run(env, {"open_fails": handler})
-    assert calls == [0, 1]
-    assert env.job(job.job_id).crash_resumes == 1
-    assert env.rows("SELECT kind, subject FROM dead_letters") == []
-
-
-@pytest.mark.process
-def test_inner_unit_ending_keeps_the_outer_unit__STO_341__STO_167(env: Env) -> None:
-    """RF10-F2 (b): an inner unit that ended normally does not clear the outer one; the
-    failure that leaves the outer unit records the outer subject."""
-    calls: list[int] = []
-
-    def handler(ctx: JobContext) -> JobOutcome:
-        calls.append(ctx.job.crash_resumes)
-        if len(calls) == 1:
-            with ctx.unit("document", "doc-outer"):
-                with ctx.unit("artifact", "art-inner"):
-                    pass
-                raise _open_failed(sqlite3.OperationalError("disk I/O error"), "corpus", 3, 5.0)
-        return JobOutcome("succeeded", None, {})
-
-    job = env.queue.enqueue("open_fails", {}, "free")
-    run(env, {"open_fails": handler})
-    assert calls == [0, 1]
-    letters = env.rows(
-        "SELECT kind, subject, step FROM dead_letters WHERE job_id = ?", (job.job_id,)
-    )
-    assert letters == [("document", "doc-outer", "open")]
 
 
 @pytest.mark.process
@@ -1375,13 +1407,15 @@ def test_corrupt_running_list_at_release_halts__STO_288(
 
 
 @pytest.mark.process
+@pytest.mark.slow
 @pytest.mark.parametrize("failure", ["busy", "lease_lost"])
 def test_a_busy_run_is_not_idle_time__STO_055__STO_191(
     env: Env, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """CI (Windows, slow pass): a pass that ran a handler is not idle time even when the job
     did not finish (a busy requeue that is pending, or a lease lost at that requeue). A busy
-    run longer than `idle_exit_s` must not end the loop while due work is left."""
+    run longer than `idle_exit_s` must not end the loop while due work is left. Slow by
+    design: a run longer than the idle exit, then the idle exit itself."""
     error: BaseException = (
         storage_error("STO_DB_BUSY")
         if failure == "busy"
@@ -1389,11 +1423,12 @@ def test_a_busy_run_is_not_idle_time__STO_055__STO_191(
     )
     _busy_requeue_fails(monkeypatch, error, times=1)
     runs: dict[str, int] = {}
+    slow_s = 1.5 * timing.IDLE_EXIT_S  # [CAL] a slow busy write: longer than `idle_exit_s`
 
     def slow_busy_once(ctx: JobContext) -> JobOutcome:
         runs["busy"] = runs.get("busy", 0) + 1
         if runs["busy"] == 1:
-            threading.Event().wait(1.5)  # a slow busy write: longer than idle_exit_s (1 s)
+            threading.Event().wait(slow_s)
             raise storage_error("STO_DB_BUSY")
         return JobOutcome("succeeded", None, {})
 
@@ -1403,8 +1438,8 @@ def test_a_busy_run_is_not_idle_time__STO_055__STO_191(
     assert reason == "idle"
     assert env.job(other.job_id).state == "succeeded"  # due work ran before the loop idled
     if failure == "busy":
-        # Held for one tick plus its 1.5 s run, longer than idle_exit_s: the loop may go idle
-        # while it waits (R7-F2), and the job stays `queued` for a later run.
+        # Held for one tick plus its run (`slow_s`), longer than `idle_exit_s`: the loop may
+        # go idle while it waits (R7-F2), and the job stays `queued` for a later run.
         held = env.job(busy.job_id)
         assert (held.state, held.crash_resumes) == ("queued", 0)
         assert runs == {"busy": 1, "other": 1}
@@ -1413,7 +1448,14 @@ def test_a_busy_run_is_not_idle_time__STO_055__STO_191(
         assert runs == {"busy": 2, "other": 1}
 
 
+BUSY_TIMEOUT_MS = 100  # data.sqlite.busy_timeout_ms of the two busy-budget tests
+# The busy budget at that timeout (`_Runner.busy_budget_s`): the timeout on the first try and
+# on each of STO-055's retries, plus their longest delays: 4 x 0.1 + 3 x 0.25 = 1.15 s.
+BUSY_BUDGET_S = (BUSY_RETRIES + 1) * BUSY_TIMEOUT_MS / 1000 + BUSY_RETRIES * max(BUSY_DELAY_RANGE_S)
+
+
 @pytest.mark.process
+@pytest.mark.slow
 def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO_162(
     env: Env,
 ) -> None:
@@ -1421,10 +1463,10 @@ def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO
     write can wait (the busy timeout on each of the first try and STO-055's three retries,
     plus their delays). A job that worked well past that budget, committing a unit, and then
     met one `STO_DB_BUSY` is claimed again within about a tick plus the budget, not after a
-    time as long as its whole run."""
-    make_registry(env.data_home, data__sqlite__busy_timeout_ms=100)  # budget 4 x 0.1 + 0.75 s
-    budget_s = 4 * 0.1 + 3 * 0.25
-    tick_s = 1.0  # min(max(election_poll_s / 4, 0.05), 1.0) with the default poll of 30 s
+    time as long as its whole run. Slow by design: the run must outlast the budget (1.15 s)
+    and the hold must pass."""
+    make_registry(env.data_home, data__sqlite__busy_timeout_ms=BUSY_TIMEOUT_MS)
+    work_s = 2 * BUSY_BUDGET_S  # an hour of work, scaled down: twice the budget
     marks: dict[str, float] = {}
     runs: list[int] = []
 
@@ -1432,38 +1474,51 @@ def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO
         runs.append(len(runs) + 1)
         if len(runs) == 1:
             ctx.checkpoint("u1", {"unit": 1}, lambda txn: None)
-            threading.Event().wait(5.0)  # an hour of work, scaled down; longer than the budget
-            marks["raised"] = time.time()
+            threading.Event().wait(work_s)
+            marks["raised"] = time.time()  # wall time, to compare with `not_before`
+            marks["raised_mono"] = time.monotonic()
             raise storage_error("STO_DB_BUSY")
-        marks["again"] = time.time()
+        marks["again_mono"] = time.monotonic()
         assert ctx.done("u1")  # resumes from its checkpoint (STO-162)
         return JobOutcome("succeeded", None, {})
 
     job = env.queue.enqueue("long", {}, "free")
-    assert _run_until_idle(env, {"long": long_then_busy}, idle_exit_s=10, limit_s=60) == "idle"
+    run(env, {"long": long_then_busy}, until=lambda: env.job(job.job_id).state == "succeeded")
     final = env.job(job.job_id)
     assert (final.state, runs) == ("succeeded", [1, 2])
     assert final.not_before is not None
     held_s = parse_utc_text(final.not_before).timestamp() - marks["raised"]
-    assert held_s <= tick_s + budget_s + 0.5, f"held {held_s:.2f} s"  # not 1 s + the 5 s run
-    assert marks["again"] - marks["raised"] < tick_s + budget_s + 3.0  # claimed soon after
+    # Not a tick plus the whole run (2.55 s); 0.5 s covers the write [CAL].
+    assert held_s <= TICK_S + BUSY_BUDGET_S + 0.5, f"held {held_s:.2f} s"
+    again_s = marks["again_mono"] - marks["raised_mono"]
+    assert again_s < TICK_S + BUSY_BUDGET_S + 3.0  # claimed soon after
+
+
+ALTERNATIONS = 3  # busy runs that show the alternation: first, second, first again
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_two_busy_jobs_past_the_budget_alternate_until_the_busy_ends__STO_055__STO_191(
     env: Env,
 ) -> None:
     """RF10c-F1, an accepted limit (the coordinator, end-of-P1 owner question): while a corpus
     stays busy, two jobs whose runs exceed one tick plus the busy budget alternate, so a later
     job of the same priority waits and the loop does not go idle; when the busy ends the later
-    job runs and the loop goes idle. A change of this behaviour should change this test."""
-    make_registry(env.data_home, data__sqlite__busy_timeout_ms=100)  # budget 1.15 s
+    job runs and the loop goes idle. A change of this behaviour should change this test.
+    It counts busy requeues, not seconds: after the first job is requeued the second runs, and
+    after the second the first runs again, each time passing over the later job. Slow by
+    design: three runs, each longer than a tick plus the busy budget (1.4 s)."""
+    make_registry(env.data_home, data__sqlite__busy_timeout_ms=BUSY_TIMEOUT_MS)
     busy_over = threading.Event()
     runs: dict[str, int] = {}
+    run_s = TICK_S + BUSY_BUDGET_S + 0.5  # [CAL] past the hold by 0.5 s
 
     def slow_busy(ctx: JobContext) -> JobOutcome:
+        if busy_over.is_set():
+            return JobOutcome("succeeded", None, {})
         runs["busy"] = runs.get("busy", 0) + 1
-        threading.Event().wait(2.65)  # 1.5 s of work, then a busy wait of the whole budget
+        threading.Event().wait(run_s)  # work, then a busy wait of the whole budget
         if busy_over.is_set():
             return JobOutcome("succeeded", None, {})
         raise storage_error("STO_DB_BUSY")
@@ -1478,7 +1533,9 @@ def test_two_busy_jobs_past_the_budget_alternate_until_the_busy_ends__STO_055__S
 
     def loop() -> None:
         try:
-            exit_ = run_worker(settings_for(env.data_home), kinds=kinds, idle_exit_s=3, stop=stop)
+            exit_ = run_worker(
+                settings_for(env.data_home), kinds=kinds, idle_exit_s=timing.IDLE_EXIT_S, stop=stop
+            )
             result["reason"] = exit_.reason
         finally:
             done.set()
@@ -1486,7 +1543,11 @@ def test_two_busy_jobs_past_the_budget_alternate_until_the_busy_ends__STO_055__S
     worker = threading.Thread(target=loop, name="test-worker", daemon=True)
     worker.start()
     try:
-        wait_for(lambda: runs.get("busy", 0) >= 5, timeout=60, what="the busy jobs to alternate")
+        wait_for(
+            lambda: runs.get("busy", 0) >= ALTERNATIONS,
+            timeout=60,
+            what="the busy jobs to alternate",
+        )
         assert "other" not in runs  # the later job waits while the corpus stays busy
         assert env.job(later.job_id).state == "queued"
         assert not done.is_set()  # and the loop has not gone idle

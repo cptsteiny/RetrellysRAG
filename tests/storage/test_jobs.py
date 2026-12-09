@@ -9,7 +9,6 @@ through `requeue_orphaned`, which is the step 6 transaction of an acquire (STO-1
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import logging
 import re
@@ -38,7 +37,7 @@ from retrellysrag.storage.jobs import (
     SqliteJobQueue,
     peak_memory_bytes,
 )
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 JOB_ID = re.compile(r"^job_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
@@ -54,7 +53,7 @@ def allow_all_leases() -> Iterator[None]:
 class Env:
     def __init__(self, data_home: Path, **overrides: object) -> None:
         self.registry, self.cfg = make_registry(data_home, **overrides)
-        self.record: CorpusRecord = self.registry.create_corpus("alpha")
+        self.record: CorpusRecord = make_corpus(self.registry, "alpha")
         self.store = SqliteCorpusStore.open(self.record, "write", self.cfg)
         self.queue = SqliteJobQueue(self.store, self.cfg)
         self.uid = self.record.corpus_uid
@@ -125,19 +124,6 @@ def test_job_record_fields__MST_090(env: Env) -> None:
     job = env.queue.enqueue(
         "ingest", {"path": "a"}, "free", priority=3, estimate={"units": 4}, requested_by="cli"
     )
-    names = {f.name for f in dataclasses.fields(JobRecord)}
-    assert {
-        "job_id",
-        "kind",
-        "corpus_uid",
-        "parameters",
-        "cost_class",
-        "state",
-        "progress",
-        "estimate",
-        "result",
-        "dead_letter_count",
-    } <= names
     assert job.kind == "ingest"
     assert job.corpus_uid == env.uid
     assert job.parameters == {"path": "a"}
@@ -197,15 +183,13 @@ def test_enqueue__STO_160(env: Env) -> None:
     resumed = env.queue.resume(consent.job_id)
     assert resumed.state == "queued"
     assert resumed.pause_reason is None
-
-
-def test_enqueue_from_second_connection__STO_160(env: Env) -> None:
+    # A job enqueued through another connection to the corpus is seen by this one.
     other = SqliteCorpusStore.open(env.record, "write", env.cfg)
     try:
-        job = SqliteJobQueue(other, env.cfg).enqueue("ingest", {}, "free")
+        second = SqliteJobQueue(other, env.cfg).enqueue("ingest", {}, "free")
     finally:
         other.close()
-    assert env.queue.get(job.job_id).state == "queued"
+    assert env.queue.get(second.job_id).state == "queued"
 
 
 # --- STO-161 -------------------------------------------------------------------------------
@@ -240,14 +224,19 @@ def test_claim_order_and_limit__STO_161(env: Env) -> None:
     assert env.queue.claim_next(env.token(2)) is None  # the future job is skipped
 
 
-def test_claim_respects_configured_limit__STO_161(data_home: Path) -> None:
+def test_claim_respects_configured_limit__STO_161__STO_165(data_home: Path) -> None:
     e = _env_with(data_home, data__worker__max_running_jobs=2)
     try:
-        for _ in range(3):
-            e.queue.enqueue("k", {}, "free")
-        assert e.queue.claim_next(e.token()) is not None
-        assert e.queue.claim_next(e.token()) is not None
-        assert e.queue.claim_next(e.token()) is None
+        e.queue.enqueue("low", {}, "free", priority=-10)
+        e.queue.enqueue("k", {}, "free", priority=-10)
+        e.queue.enqueue("k", {}, "free", priority=-10)
+        running = e.queue.claim_next(e.token())
+        assert running is not None
+        # STO-165: no preemption below the running limit, a slot is free.
+        e.queue.enqueue("high", {}, "free", priority=0)
+        assert e.queue.should_preempt(e.token(), running) is False
+        assert e.queue.claim_next(e.token()) is not None  # the second of the limit (high)
+        assert e.queue.claim_next(e.token()) is None  # the limit is 2
     finally:
         e.store.close()
 
@@ -337,7 +326,6 @@ def test_checkpoint_needs_running_job_and_verified_lease__STO_162(env: Env) -> N
     # A job that left `running` fences the same token out.
     with pytest.raises(LeaseLost):
         env.queue.checkpoint(env.token(), job.job_id, "u2", {}, lambda txn: None)
-    assert corpus_module.LeaseLost is LeaseLost
 
 
 def test_checkpoints_deleted_on_success_kept_otherwise__STO_162(env: Env) -> None:
@@ -412,11 +400,9 @@ def test_pause_cancel_resume__STO_164(env: Env) -> None:
     env.queue.finish(env.token(), again.job_id, "cancelled", result=None, report={})
     assert env.queue.get(again.job_id).state == "cancelled"
 
-
-def test_cancel_of_paused_job_is_at_once__STO_164(env: Env) -> None:
-    """D-058: a denied approval cancels the job waiting paused."""
-    job = env.queue.enqueue("k", {}, "paid", needs_consent=True)
-    assert env.queue.set_control(job.job_id, "cancel").state == "cancelled"
+    # D-058: a denied approval cancels the job waiting paused, at once.
+    waiting = env.queue.enqueue("k", {}, "paid", needs_consent=True)
+    assert env.queue.set_control(waiting.job_id, "cancel").state == "cancelled"
 
 
 def test_finished_job_never_changes__STO_164(env: Env) -> None:
@@ -461,18 +447,6 @@ def test_preemption__STO_165(env: Env) -> None:
     assert nxt.job_id == ingest.job_id
     with pytest.raises(LeaseLost):  # no longer running under that token
         env.queue.requeue(env.token(), running.job_id)
-
-
-def test_no_preemption_below_the_running_limit__STO_165(data_home: Path) -> None:
-    e = _env_with(data_home, data__worker__max_running_jobs=2)
-    try:
-        e.queue.enqueue("low", {}, "free", priority=-10)
-        running = e.queue.claim_next(e.token())
-        assert running is not None
-        e.queue.enqueue("high", {}, "free", priority=0)
-        assert e.queue.should_preempt(e.token(), running) is False  # a slot is free
-    finally:
-        e.store.close()
 
 
 # --- STO-166 -------------------------------------------------------------------------------

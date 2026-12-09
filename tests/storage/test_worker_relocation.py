@@ -1,9 +1,11 @@
 """The worker loop follows a relocation and counts only claimable kinds (M1 P1 fix batch
 FB-14: review R10-F1 and R10-N1; spec 02 STO-155, STO-165, STO-191, STO-197).
 
-The fixtures are those of `test_worker.py` (`heartbeat_s = 1`, `lapse_s = 3`,
-`election_poll_s = 2`). The relocation copies the corpus database with `copy_consistent`
-while the worker keeps its own store of the old directory open, as P5's move does (OPS-161).
+The environment and loop are those of `tests/support/worker_kit.py`, with the timings of
+`tests/support/timing.py` (`heartbeat_s = 1`, `lapse_s = 3`, `election_poll_s = 1`). A negative
+check counts passes of the loop (`WorkerSteps`, I1 plan choice 5). The relocation copies the
+corpus database with `copy_consistent` while the worker keeps its own store of the old
+directory open, as P5's move does (OPS-161).
 """
 
 from __future__ import annotations
@@ -27,31 +29,26 @@ from retrellysrag.storage.jobs import PRIORITY_BACKGROUND, LeaseToken, SqliteJob
 from retrellysrag.storage.lease import WorkerLease
 from retrellysrag.storage.sqlite import storage_error
 from retrellysrag.storage.worker import JobContext, JobOutcome
-from tests.storage.test_worker import FAST, Env, Loop, wait_for
-from tests.support.store_fixtures import make_registry, settings_for
+from tests.support.lease_kit import WorkerSteps
+from tests.support.procs import wait_for as _wait_for
+from tests.support.store_fixtures import settings_for
+from tests.support.worker_kit import POLL_PASSES, Loop, worker_env
+from tests.support.worker_kit import WorkerEnv as Env
 
 WORKER_THREAD = "test-worker"
 
 
+DUE_S = 2.0  # [CAL] the copied job becomes due this long after it is enqueued, after the move
+
+
+def wait_for(predicate: Callable[[], bool], timeout: float, what: str) -> None:
+    _wait_for(predicate, timeout=timeout, what=what)
+
+
 @pytest.fixture
 def make_env(data_home: Path) -> Iterator[Callable[..., Env]]:
-    """`test_worker.py`'s environment: corpora with a write store and a queue each."""
-    made: list[Env] = []
-
-    def build(names: tuple[str, ...] = ("alpha",)) -> Env:
-        registry, cfg = make_registry(data_home, **FAST)
-        records = {n: registry.create_corpus(n) for n in names}
-        stores = {n: SqliteCorpusStore.open(r, "write", cfg) for n, r in records.items()}
-        queues = {n: SqliteJobQueue(s, cfg) for n, s in stores.items()}
-        env = Env(data_home, registry, cfg, records, stores, queues)
-        made.append(env)
-        return env
-
-    try:
-        yield build
-    finally:
-        for env in made:
-            env.close()
+    """The worker kit's environment: corpora with a write store and a queue each."""
+    yield from worker_env(data_home)
 
 
 class StoreSpy:
@@ -172,10 +169,11 @@ def test_worker_follows_relocation_without_lease_churn__STO_155__STO_197(
     spy = StoreSpy(monkeypatch)
     ran: list[Path] = []
     a = env.records["alpha"].path
+    steps = WorkerSteps(monkeypatch)
     running = Loop(env.data_home, where_kinds(ran), idle_exit_s=None)
     env.loops.append(running)
     wait_for(lambda: spy.open_at(a) != [], 30, "the worker to open A")
-    due = to_utc_text(datetime.now(UTC) + timedelta(seconds=5))
+    due = to_utc_text(datetime.now(UTC) + timedelta(seconds=DUE_S))
     job = env.queues["alpha"].enqueue("where", {}, "free", not_before=due)
 
     b = env.data_home / "corpora" / "alpha.moved"
@@ -189,7 +187,7 @@ def test_worker_follows_relocation_without_lease_churn__STO_155__STO_197(
         assert len(ran) == 1 and _same(ran[0], b)
         generation = lease_generation(env, record_b.corpus_uid)
         assert generation == mover_generation + 1  # one acquisition, at B
-        time.sleep(5)  # more than two election polls: a churning worker raises it again
+        steps.wait(2 * POLL_PASSES + 1)  # more than two election polls: a churn raises it
         assert lease_generation(env, record_b.corpus_uid) == generation
         assert env.queues["alpha"].get(job.job_id).state == "queued"  # A was not written
         refused = [r for r in caplog.records if "fenced write refused" in r.getMessage()]

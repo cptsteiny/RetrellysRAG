@@ -17,14 +17,9 @@ import pytest
 
 from retrellysrag.storage.corpus import SqliteCorpusStore
 from retrellysrag.storage.jobs import SqliteJobQueue
+from tests.support import timing
 from tests.support.procs import close_stdin, finish, read_line, run_py, stop
-from tests.support.store_fixtures import make_registry
-
-FAST = {
-    "data__worker__heartbeat_s": 1,
-    "data__worker__lapse_s": 3,
-    "data__worker__election_poll_s": 2,
-}
+from tests.support.store_fixtures import make_corpus, make_registry
 
 
 @pytest.fixture
@@ -47,8 +42,8 @@ def last_json(out: str) -> dict:
 def test_readers_not_blocked_by_holder__STO_230(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
-    registry, cfg = make_registry(data_home, **FAST)
-    record = registry.create_corpus("alpha")
+    registry, cfg = make_registry(data_home, **timing.worker_overrides())
+    record = make_corpus(registry, "alpha")
     store = SqliteCorpusStore.open(record, "write", cfg)
     try:
         queue = SqliteJobQueue(store, cfg)
@@ -82,8 +77,8 @@ def test_readers_not_blocked_by_holder__STO_230(
 def test_concurrent_registry_and_job_writers__STO_233(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
-    registry, cfg = make_registry(data_home, **FAST)
-    registry.create_corpus("alpha")
+    registry, cfg = make_registry(data_home, **timing.worker_overrides())
+    make_corpus(registry, "alpha")
     per_kind = 100  # 100 approvals, 100 job enqueues and 100 controls: 300 rows per writer
     readers = [run_py("mp_child", "read_mix", str(data_home), "alpha") for _ in range(3)]
     procs.extend(readers)
