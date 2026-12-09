@@ -195,3 +195,16 @@ tree. Counts: 0 must-fix, 4 should-fix, 4 nit.
   and the code-reviewer "test value" and "test cost" bullets.
 - Privacy: no local user path, email address or personal name in any added line of the diff
   (grep for `/Users/`, `/home/`, `C:\Users`, address patterns and the account name).
+
+## Audit
+
+| Finding | Outcome | Reason |
+|---|---|---|
+| U5-F1 | Fix now (FB-U5) | Confirmed: a spec-only push skips the `config` and `pipeline` suites that read spec tables. D-112 (5) asks only for "one short Linux job", so naming the three suites in RDM-225 (2) stays inside the decision; spec edit with a CH row, committed with the workflow and test |
+| U5-F2 | Fix now (FB-U5) | Confirmed: clause (7) must hold for every workflow file, not just the two named |
+| U5-F3 | Fix now (FB-U5) | Confirmed: a documents-only closing push skips `ci.yml`; `close-phase` starts it by hand whenever it did not run on the closing commit |
+| U5-F4 | Fix now (FB-U5) | Confirmed: two lines contradict D-112 (4) |
+| U5-F5 | Accepted, no change | The phase trace checks run at every `close-phase`; a per-phase trace in the workflows would need editing at every phase. M0's trace in CI guards the finished milestone |
+| U5-F6 | Fix now (FB-U5) | Task 16 starts the matrix by hand on `main`; adding the event name to the group keeps a hand start and a push from cancelling each other |
+| U5-F7 | Covered by U5-F3's fix | The hand start applies whenever `ci.yml` did not run on the closing commit, whatever the reason |
+| U5-F8 | Accepted, no change | The test guards the list against today's roadmap text; a change to RDM-225's document kinds edits both files under review |
