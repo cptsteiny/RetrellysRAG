@@ -222,3 +222,16 @@ Slowest `storage-core` calls after the task (before in brackets):
 helpers and from noise between runs, not from edits to them. Of Task 11's own files only
 `test_registry.py::test_rediscover_corpora__STO_033` (1.12 s) is above 1 s. The 2.5 s
 `test_rebuild.py` test is the only `storage-core` call above 2 s.
+
+## At wave 6's end (before check-in C3)
+
+Coordinator's machine, after Tasks 8 to 13 and the U4a, U3a and U4b fix rounds, with no other agent running. `PENDING` in the timing scan is empty.
+
+| Run | Result |
+|---|---|
+| `uv run pytest` (3.13) | 1,994 passed in 71.6 s (Task 7: 1,944 in about 108 s) |
+| `uv run --isolated --python 3.12 pytest` | 1,994 passed in 72.7 s |
+| `uv run pytest --serial` | 7 passed in 5.4 s |
+| `tools/test_budget.py` on the 3.13 run | 1 unmarked test over 2.0 s: `tests/tools/test_test_suites.py::test_process_helpers_need_the_process_marker__RDM_222`, 2.65 s (1.0 to 1.8 s alone; it starts child pytest runs), then marked `slow`. 60 `slow` tests reported (Task 7: 51 over budget, unmarked) |
+
+The slowest calls are all `slow` and `process` tests: the STO-193 three-process race at 20.2 s, the step-5 lock test at 18.4 s, the released-row takeover at 11.7 s and the STO-191 yield test at 10.7 s.

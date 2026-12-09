@@ -636,6 +636,7 @@ PROCESS_GUARD_REAL = """
     """
 
 
+@pytest.mark.slow  # starts child pytest runs: 1.0 to 1.8 s alone, 2.65 s under load
 def test_process_helpers_need_the_process_marker__RDM_222(tmp_path: Path) -> None:
     import multiprocessing
 

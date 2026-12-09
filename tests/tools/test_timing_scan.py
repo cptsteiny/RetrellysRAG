@@ -27,8 +27,8 @@ constant holding the number; arithmetic (`2 + 1`); a wrapper whose own parameter
 name (`def worker_run(env, idle=1.0)`); TOML text built by an f-string or `%` format, or with a
 quoted key (`"lapse_s" = 3`); any value built at run time; a dynamic import or a `getattr`.
 
-`PENDING` names the files not yet converted (Tasks 9 to 13; the coordinator empties it after
-wave 6). A task checks its own files with
+`PENDING` names the files not yet converted; it is empty since wave 6. A file can be checked
+on its own with
 
     uv run python tests/tools/test_timing_scan.py <file> [<file> ...]
 
@@ -72,24 +72,9 @@ TOML_LINE = re.compile(
 IDLE_FLAG_VALUE = re.compile(r"--idle-exit=[-+]?\d+(\.\d+)?")
 DIGITS = re.compile(r"[-+]?\d+(\.\d+)?")
 
-# Files not yet converted to `tests/support/timing.py`; each task of wave 6 converts its own
-# and checks them with `timing_offenders`. No task edits this set (I1 plan Task 8 step 2).
-PENDING = frozenset(
-    {
-        "tests/config/test_lapse_rule.py",
-        "tests/config/test_registry.py",
-        "tests/config/test_takes_effect.py",
-        "tests/config/test_userfile.py",
-        "tests/ingest/test_propagate.py",
-        "tests/storage/test_epoch_guard_m1.py",
-        "tests/storage/test_multiprocess.py",
-        "tests/storage/test_purge_superseded_holder.py",
-        "tests/storage/test_rebuild.py",
-        "tests/storage/test_slots.py",
-        "tests/storage/test_vecfile.py",
-        "tests/storage/test_worker.py",
-    }
-)
+# Files not yet converted to `tests/support/timing.py`. Wave 6 converted every file, so the set
+# is empty (I1 plan Task 8 step 2; completion check 1 requires it empty).
+PENDING: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
