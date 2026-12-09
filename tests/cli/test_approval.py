@@ -439,20 +439,50 @@ def test_null_device_is_not_a_terminal__PLG_313__SEC_197() -> None:
 
 
 def test_windows_needs_a_console_handle__PLG_313__SEC_197(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Windows a stream counts as a terminal only when `GetConsoleMode` succeeds on its handle
+    (the C runtime's `isatty` is true for NUL). The Windows calls are replaced by a fake that
+    answers as Windows does, so the real `_is_console` and `_is_tty` run on every platform: a
+    console handle passes, NUL (a handle with no console mode) and a descriptor with no handle
+    do not."""
+    import ctypes
+    import types
+
     from retrellysrag.cli import terminal
 
-    class _FdStream(_Stream):
-        def fileno(self) -> int:
-            return 0
+    console_handle, nul_handle = 100, 200
+    handles = {0: console_handle, 1: nul_handle}
 
+    def get_osfhandle(fd: int) -> int:
+        if fd not in handles:
+            raise OSError(9, "bad file descriptor")
+        return handles[fd]
+
+    def get_console_mode(handle: ctypes.c_void_p, mode: object) -> int:
+        return 1 if handle.value == console_handle else 0
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(get_osfhandle=get_osfhandle))
+    kernel32 = types.SimpleNamespace(GetConsoleMode=get_console_mode)
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=kernel32), raising=False)
     monkeypatch.setattr(terminal, "_open_device", _Device().open)  # the screen can be shown
     monkeypatch.setattr(terminal, "_WINDOWS", True)
-    monkeypatch.setattr(terminal, "_is_console", lambda fd: False)  # NUL: no console mode
-    assert not TerminalConfirmer(_FdStream(tty=True), _FdStream(tty=True)).available()
-    monkeypatch.setattr(terminal, "_is_console", lambda fd: True)  # a console
-    assert TerminalConfirmer(_FdStream(tty=True), _FdStream(tty=True)).available()
+
+    class _FdStream(_Stream):
+        def __init__(self, fd: int) -> None:
+            super().__init__(tty=True)  # the C runtime calls every one of them a terminal
+            self._fd = fd
+
+        def fileno(self) -> int:
+            return self._fd
+
+    console, nul, orphan = _FdStream(0), _FdStream(1), _FdStream(2)
+    assert terminal._is_console(0) is True
+    assert terminal._is_console(1) is False  # NUL: no console mode
+    assert terminal._is_console(2) is False  # no handle behind the descriptor
+    assert TerminalConfirmer(console, console).available()
+    assert not TerminalConfirmer(nul, console).available()
+    assert not TerminalConfirmer(console, nul).available()
+    assert not TerminalConfirmer(orphan, console).available()
     # A stream with no descriptor is trusted on its own answer.
-    monkeypatch.setattr(terminal, "_is_console", lambda fd: False)
     assert TerminalConfirmer(_Stream(tty=True), _Stream(tty=True)).available()
 
 

@@ -18,6 +18,8 @@ and `tests/support/worker_kit.py` in the tree belong to Tasks 9, 10 and 12 and a
   session through fixtures in the new `tests/tools/conftest.py`.
 - Every named WEAK item and every non-KEEP MERGE item of the non-storage audit is done, except the
   ones listed under "Declined or deferred".
+  (Corrected after review U4b-F4: four items were left as the audit found them; they are dealt with
+  in `docs/plans/reports/m1-i1-fb-u4b.md`.)
 - `tests/support/test_keys.py` is now `tests/support/key_fixtures.py` (pytest no longer collects
   it); the three copies of `M0_KEYS` are one, in `tests/support/spec_tables.py`.
 - The timing literals of the five config and ingest files are `tests/support/timing.py` values;
@@ -180,12 +182,15 @@ plainly that none was possible or that nothing changed. The faults of the rows t
 | Behaviour | Test | Planted fault, result |
 |---|---|---|
 | A file rewritten during the session is parsed again | `test_a_rewritten_file_is_parsed_again__RDM_224` | key on mtime and size (a rewrite of the same size within the clock's tick): red |
-| An unchanged file is parsed once | `test_an_unchanged_file_is_parsed_once__RDM_224` | no cache: red |
-| A file created during the session appears in the next listing | `test_a_file_written_during_the_session_is_listed__RDM_224` | listing cached: red |
-| `of_tree` sees a changed, added or removed file | `test_of_tree_follows_the_content_of_the_tree__RDM_224` | digest ignoring content: red |
-| `cached_on` follows its files | `test_cached_on_runs_again_when_a_file_changes__RDM_224` | key on the path: red |
-| `spec_tables.section_lines` follows the spec text | `test_a_rewritten_spec_is_read_again__RDM_224` | cache keyed on the path: red |
-| A caller may not change a shared result | `test_section_lines_returns_a_copy__RDM_100` | returning the cached list: red |
+| A file is parsed once for every caller | `test_the_package_is_parsed_once_for_every_caller__RDM_224` | no cache: red |
+| A file created during the session appears in the next listing and is parsed | `test_a_file_written_during_the_session_is_listed_and_parsed__RDM_224` | listing cached: red |
+| `of_tree` sees a changed, added or removed file | `test_a_tree_result_follows_the_files_under_it__RDM_224` | digest ignoring content: red |
+| `cached_on` follows its files | `test_a_function_cached_on_a_file_runs_again_when_the_file_changes__RDM_224` | key on the path: red |
+| `spec_tables.section_lines` follows the spec text, and a caller may not change a shared result (it returns a copy) | `test_a_rewritten_spec_is_cut_again__RDM_224` | cache keyed on the path: red; returning the cached list: red |
+
+The table above was corrected after review U4b-F8: it named five tests that do not exist. The
+fifth test of the file, `test_support_modules_named_like_tests_hold_tests__RDM_100`, is the
+rename check for `key_fixtures.py`, not a cache test.
 
 ## Red run (step 1)
 
@@ -299,7 +304,7 @@ Windows and Linux were not run; CI runs them.
   with a fresh state and real-clock ids, which sort before them. Whether the flake showed
   depended on which tests a worker had run. The fix is in `tests/model/test_ids.py` (the state
   is saved with `monkeypatch` and restored; `test_uuid7_state_is_restored_after_a_far_future_clock__MST_061`
-  fails without that, and the DAT-077 test asserts the order again). No product code changed.
+  fails without that, and the DAT-077 test asserts the order again; corrected after review U4b-F5: that separate test depended on the worker and the order, and is folded into `test_uuid7_version_and_order__MST_061`, see `docs/plans/reports/m1-i1-fb-u4b.md`). No product code changed.
 - DAT-077 and the ledger, read for the follow-up (`docs/specs/01-data-model-and-provenance.md`):
   DAT-077 says "an `original_purged` event follows the `expired` one", and section 2.2 gives the
   ledger event's `event_id` as a UUIDv7 and `at` as its timestamp, append-only. So the order

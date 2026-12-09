@@ -393,33 +393,22 @@ def test_unparseable_key_is_unknown__CFG_121() -> None:
 
 
 def test_registry_records_fields__CFG_100() -> None:
+    """What the registry holds for each key. The rules the constructor enforces (a `default`
+    layer, a held value on a restrictive key) are planted in
+    `test_registry_rejects_inconsistent_specs__CFG_100`; the fields that are only types are
+    checked here, on the real keys."""
     reg = registry_with_test_keys()
     specs = reg.keys()
     assert {s.key for s in specs} >= M0_KEYS
     for s in specs:
         assert s.type in {"bool", "int", "number", "text", "enum", "date", "list", "table"}
         assert s.default is not None or s.type == "date", s.key
-        assert "default" in s.layers, s.key
         assert s.klass in set("ABSTFLPV"), s.key
         assert s.takes_effect in {"connection", "job", "restart", "call"}, s.key
         assert isinstance(s.aq, bool)
         assert s.owner
-        if s.restrictive:
-            assert s.held_value is not None, s.key
     restrictive = reg.lookup("test.restrictive")
     assert restrictive is not None and restrictive.restrictive and restrictive.held_value is True
-    with pytest.raises(ValueError):
-        KeySpec(
-            key="x.y",
-            type="bool",
-            default=False,
-            basis="none",
-            layers=frozenset({"default", "user"}),
-            klass="S",
-            aq=False,
-            takes_effect="call",
-            restrictive=True,
-        )
 
 
 def test_registry_rejects_inconsistent_specs__CFG_100() -> None:
@@ -443,6 +432,11 @@ def test_registry_rejects_inconsistent_specs__CFG_100() -> None:
         KeyRegistry([good, good])
     with pytest.raises(ValueError):  # an enum without values
         KeySpec(key="a.c", **{**base, "type": "enum", "default": "q", "basis": "none"})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):  # a restrictive key with no held value (CFG-116)
+        KeySpec(
+            key="a.d",
+            **{**base, "type": "bool", "default": False, "basis": "none", "restrictive": True},
+        )  # type: ignore[arg-type]
 
 
 def test_registry_matches_spec_12__CFG_905() -> None:

@@ -11,6 +11,7 @@ import pytest
 
 from retrellysrag.engine.facade import CallContext, Engine, HandlerContext, Outcome
 from retrellysrag.engine.session import Session
+from retrellysrag.mcp.envelope import outcome_to_wire
 from retrellysrag.mcp.toolspec import Catalog
 from retrellysrag.model.notices import make_notice
 from tests.support import repo_parse
@@ -76,11 +77,14 @@ def test_unknown_tool_is_internal_error__API_033(data_home: Path) -> None:
     assert _code(make_engine(data_home).call("nope", {}, cli_ctx())) == "API_INTERNAL_ERROR"
 
 
-def test_corpus_is_resolved_before_the_owner_check__API_017(data_home: Path) -> None:
-    """The schema half of the order is `test_validate.test_validation_order__API_017`; here the
-    engine's half: access (corpus resolution) comes before the owner's own check."""
+def test_the_engine_checks_schema_then_access_then_the_owner__API_017(data_home: Path) -> None:
+    """The order the engine runs: schema, then access (corpus resolution), then the owner's own
+    check. A schema error reveals nothing about any corpus. (`test_validate` holds the order of
+    the schema checks among themselves.)"""
     engine = make_engine(data_home)
     ctx = cli_ctx()
+    out = engine.call("t_echo", {"text": "x", "left": "l", "bogus": 1, "corpus": "ghost"}, ctx)
+    assert _code(out) == "API_UNKNOWN_PARAMETER" and "ghost" not in out.error.message
     both = {"text": "x", "left": "l", "slug": "Bad Slug", "corpus": "ghost"}
     assert _code(engine.call("t_echo", both, ctx)) == "COR_CORPUS_NOT_FOUND"
     assert _code(engine.call("t_echo", {**both, "corpus": None}, ctx)) == "COR_ID_INVALID"
@@ -225,6 +229,12 @@ def test_internal_error_is_logged_and_serving_continues__API_033(
     assert _code(out) == "API_INTERNAL_ERROR" and out.error.retryable is False
     assert any(r.levelname == "ERROR" and "t_fail" in r.getMessage() for r in caplog.records)
     assert all("fixture crash" not in r.getMessage() for r in caplog.records)
+    # What goes over the wire carries no exception text either (STO-289, MST-100): an exception
+    # message may hold document text. The whole serialised failure is searched, not one field.
+    assert "fixture crash" not in repr(out.error)
+    is_error, text = outcome_to_wire(out, Session())
+    assert is_error is True and json.loads(text)["error"]["code"] == "API_INTERNAL_ERROR"
+    assert "fixture crash" not in text
     assert engine.call("t_fail", {"code": "STO_DISK_FULL"}, cli_ctx()).error.code == "STO_DISK_FULL"
 
 

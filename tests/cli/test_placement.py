@@ -19,20 +19,33 @@ CLI_SRC = REPO / "src" / "retrellysrag" / "cli"
 ALLOWED_PACKAGES = {"cli", "config", "engine", "mcp", "model", "storage"}  # the M0 skeleton
 
 
-_PART = re.compile(r"part_([abc])")
-# The part of PLG-905 and PLG-906 a command delivers: B needs `approve` (M1), C needs `privacy`
-# (M4); part A needs only the skeleton (spec 11 PLG-912).
-PART_COMMANDS = {"b": "approve", "c": "privacy"}
+# The command a part of PLG-905 or PLG-906 waits for (spec 11 PLG-905, PLG-906, PLG-912): part B
+# of PLG-905 needs `approve` (M1), part B of PLG-906 needs `search` (code 5 and the wrapping of
+# its output, M1), part C of PLG-905 needs `privacy` (M4); part A needs only the skeleton.
+PART_COMMANDS = {
+    ("PLG_905", "b"): "approve",
+    ("PLG_906", "b"): "search",
+    ("PLG_905", "c"): "privacy",
+}
+
+
+def _part_of(name: str) -> tuple[str, str] | None:
+    """The (requirement, part) a conformance test name carries, or None."""
+    part = re.search(r"part_([abc])", name)
+    requirement = re.search(r"PLG_90[56]", name)
+    if part is None or requirement is None:
+        return None
+    return requirement.group(0), part.group(1)
 
 
 def placement_problems(test_names: list[str], commands: set[str]) -> list[str]:
     """Tests of a part whose command does not exist yet: a part runs when its command arrives."""
     problems = []
     for name in test_names:
-        part = _PART.search(name)
-        needed = PART_COMMANDS.get(part.group(1)) if part else None
-        if needed and needed not in commands:
-            problems.append(f"{name} checks part {part.group(1)} but `{needed}` is not a command")  # type: ignore[union-attr]
+        key = _part_of(name)
+        needed = PART_COMMANDS.get(key) if key else None
+        if key and needed and needed not in commands:
+            problems.append(f"{name} checks part {key[1]} but `{needed}` is not a command")
     return problems
 
 
@@ -53,12 +66,21 @@ def test_conformance_parts_placed_by_milestone__PLG_912() -> None:
     commands = {command.name for command in PRODUCTION_COMMANDS}
     assert placement_problems(names, commands) == []
     # The check fails when a part runs before its command exists, and passes once it does.
-    planted = ["test_x_part_b__PLG_905", "test_y_part_c__PLG_906", "test_z_part_a__PLG_905"]
-    assert len(placement_problems(planted, set())) == 2
-    assert placement_problems(planted, {"approve"}) == [
-        "test_y_part_c__PLG_906 checks part c but `privacy` is not a command"
+    planted = [
+        "test_x_part_b__PLG_905",
+        "test_y_part_c__PLG_905",
+        "test_z_part_a__PLG_905",
+        "test_w_part_b__PLG_906",
     ]
-    assert placement_problems(planted, {"approve", "privacy"}) == []
+    assert len(placement_problems(planted, set())) == 3
+    assert placement_problems(planted, {"approve"}) == [
+        "test_y_part_c__PLG_905 checks part c but `privacy` is not a command",
+        "test_w_part_b__PLG_906 checks part b but `search` is not a command",
+    ]
+    assert placement_problems(planted, {"approve", "privacy"}) == [
+        "test_w_part_b__PLG_906 checks part b but `search` is not a command"
+    ]
+    assert placement_problems(planted, {"approve", "privacy", "search"}) == []
 
 
 def test_cli_skeleton_needs_nothing_from_a_later_milestone__PLG_912() -> None:

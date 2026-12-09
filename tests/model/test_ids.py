@@ -223,27 +223,27 @@ def test_timestamps_reject_bad_forms__DAT_004() -> None:
 
 
 def test_uuid7_version_and_order__MST_061(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The generator's state is process-wide: this test moves it to the year 2096, and every later
-    # `uuid7()` of the same pytest worker would stay there (ledger ids of another process sort
-    # before them, `ingest/test_propagate.py` DAT-077). Saving it here restores it afterwards.
-    monkeypatch.setattr(ids, "_last_ms", ids._last_ms)
-    monkeypatch.setattr(ids, "_last_rand", ids._last_rand)
-    # A fixed millisecond far ahead of the real clock, so earlier calls cannot have passed it.
-    base_ms = 4_000_000_000_000
-    values = [uuid7(base_ms) for _ in range(10_000)]
-    assert all(v.version == 7 and v.variant == uuid.RFC_4122 for v in values)
-    assert all(a < b for a, b in zip(values, values[1:], strict=False))
-    assert len(set(values)) == 10_000
-    # The timestamp field is the first 48 bits, milliseconds since the epoch.
-    assert values[0].int >> 80 == base_ms
-    # A clock that steps back does not break the order.
-    assert uuid7(base_ms - 1_000) > values[-1]
-    # Real clock calls are strictly increasing too.
-    real = [uuid7() for _ in range(2_000)]
-    assert all(a < b for a, b in zip(real, real[1:], strict=False))
-
-
-def test_uuid7_state_is_restored_after_a_far_future_clock__MST_061() -> None:
-    """The test above leaves the generator where it found it: a real-clock id made after it is
-    not in the year 2096."""
-    assert uuid7().int >> 80 < 4_000_000_000_000
+    # The generator's state is process-wide: a run at a far-future millisecond moves it to the
+    # year 2096, and every later `uuid7()` of the same pytest worker would stay there (ledger ids
+    # of another process sort before them, `ingest/test_propagate.py` DAT-077). The run is inside
+    # a context that saves the state and puts it back, and the check that it was put back is in
+    # this test too, so it holds whichever worker runs the test and in whatever order.
+    base_ms = (
+        4_000_000_000_000  # far ahead of the real clock, so earlier calls cannot have passed it
+    )
+    with monkeypatch.context() as scope:
+        scope.setattr(ids, "_last_ms", ids._last_ms)
+        scope.setattr(ids, "_last_rand", ids._last_rand)
+        values = [uuid7(base_ms) for _ in range(10_000)]
+        assert all(v.version == 7 and v.variant == uuid.RFC_4122 for v in values)
+        assert all(a < b for a, b in zip(values, values[1:], strict=False))
+        assert len(set(values)) == 10_000
+        # The timestamp field is the first 48 bits, milliseconds since the epoch.
+        assert values[0].int >> 80 == base_ms
+        # A clock that steps back does not break the order.
+        assert uuid7(base_ms - 1_000) > values[-1]
+        # Real clock calls are strictly increasing too.
+        real = [uuid7() for _ in range(2_000)]
+        assert all(a < b for a, b in zip(real, real[1:], strict=False))
+    # Left as found: an id made now is not in the year 2096.
+    assert uuid7().int >> 80 < base_ms

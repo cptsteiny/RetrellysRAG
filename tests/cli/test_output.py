@@ -18,6 +18,8 @@ ECHO = ["test", "echo", "hi", "--left", "x"]
 
 
 def test_exit_codes__PLG_300(data_home: Path) -> None:
+    """The codes 0 to 4 of PLG-300, each provoked against the test-only tools: this is the clause
+    of PLG-906 part A that says so (the real-process launch is the next test)."""
     assert run_main(ECHO, data_home).code == 0
     assert run_main(["test", "fail", "STO_DB_CORRUPT"], data_home).code == 1
     assert run_main(["test", "echo", "hi", "--bogus"], data_home).code == 2
@@ -171,10 +173,11 @@ def test_entry_raises_the_open_file_limit_then_exits_with_main__STO_235(
 
     old = resource.getrlimit(resource.RLIMIT_NOFILE)
     hard = old[1]
-    lowered = (
-        LOWERED_NOFILE if hard in (resource.RLIM_INFINITY, -1) else min(LOWERED_NOFILE, hard - 1)
-    )
-    assert 0 < lowered and (old[0] in (resource.RLIM_INFINITY, -1) or old[0] > lowered)
+    # Lower the soft limit below both what it is now and the hard limit, whatever this runner's
+    # limits are, so the raise to the hard limit has something to do.
+    finite = [limit - 1 for limit in (old[0], hard) if limit not in (resource.RLIM_INFINITY, -1)]
+    lowered = min([LOWERED_NOFILE, *finite])
+    assert lowered > 0
     monkeypatch.setattr(
         cli_main,
         "main",

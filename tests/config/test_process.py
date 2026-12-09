@@ -411,7 +411,8 @@ def test_cli_settings__CFG_055(tmp_path: Path) -> None:
         "RETRELLYSRAG_FORMAT": "json",
     }
     home, default_home = _isolated(tmp_path)
-    s = _resolve({}, env, role="cli", home=home)
+    # The argument half: the CLI takes no `--toolsets` either, and does not validate it.
+    s = _resolve({"toolsets": "bogus"}, env, role="cli", home=home)
     assert s.data_home == default_home and s.data_home_source == "default"
     assert s.profile is None
     assert s.output == "json"

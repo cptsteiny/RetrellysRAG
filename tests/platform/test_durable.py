@@ -6,6 +6,7 @@ import errno
 import os
 import random
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -127,6 +128,9 @@ def test_fsync_dir_ignores_only_unsupported_filesystems__STO_140(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fds: list[int] = []
+    closed: list[int] = []
+    real_close = os.close
+    monkeypatch.setattr(os, "close", lambda fd: (closed.append(fd), real_close(fd))[1])
 
     def refuse(code: int):  # type: ignore[no-untyped-def]
         def raiser(fd: int) -> None:
@@ -148,9 +152,9 @@ def test_fsync_dir_ignores_only_unsupported_filesystems__STO_140(
     with pytest.raises(OSError) as info:
         durable.fsync_dir(tmp_path)
     assert info.value.errno == errno.EIO
-    for fd in fds:  # and no descriptor is left open on either path
-        with pytest.raises(OSError):
-            os.fstat(fd)
+    # And no descriptor is left open on either path: each one `fsync_file` saw was closed. (The
+    # closes are counted, not probed with `fstat`: a closed number may already be reused.)
+    assert not Counter(fds) - Counter(closed)
 
 
 def test_replace_retries_sharing_errors__STO_140(
