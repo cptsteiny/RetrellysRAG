@@ -310,6 +310,10 @@ STALL_UNITS = 5
 STALL_UNIT_S = 0.5  # [CAL] the unit's sleep: the window in which the holder is suspended
 STALL_FIRST = 2  # the unit at whose start the holder is first suspended
 STALL_TRIES = 3  # suspends tried, at units 2, 3 and 4, before the test gives up (U3b-F2)
+# A suspend can return before every thread has stopped (SIGSTOP; `NtSuspendProcess`), so a write
+# may begin just after a clean probe: the probe is repeated after this settle and both must be
+# clean (U3bB-F1). Not an assertion's wait; it stays well inside the unit's 0.5 s sleep.
+STALL_SETTLE_S = 0.2  # [CAL]
 TAKEOVER_S = 30.0  # [CAL] the successor holds the lease: a lapse (3 s) and a poll, many times
 FINISH_S = 30.0  # [CAL] the successor ends the job: at most three units of 0.5 s
 
@@ -342,8 +346,9 @@ def suspend_between_writes(env: Env, proc: subprocess.Popen[str], job_id: str) -
     with no write open in either database. A holder suspended inside a write transaction (its
     unit's checkpoint, or the lease heartbeat's write to `registry.db`) would keep that
     database's write lock, and no successor could finish the job. So after each suspend both
-    databases are probed; if one is busy the holder is resumed and suspended again at the next
-    unit, `STALL_TRIES` times at most. Returns the unit it stays suspended in."""
+    databases are probed twice, `STALL_SETTLE_S` apart; if one is busy the holder is resumed
+    and suspended again at the next unit, `STALL_TRIES` times at most. Returns the unit it
+    stays suspended in."""
     log = exec_file(env.data_home, job_id)
     tried: list[tuple[int, list[str]]] = []
     for number in range(STALL_FIRST, STALL_FIRST + STALL_TRIES):
@@ -357,6 +362,9 @@ def suspend_between_writes(env: Env, proc: subprocess.Popen[str], job_id: str) -
         suspend_tree(proc.pid)
         try:
             busy = busy_databases(env, "alpha")
+            if not busy:
+                time.sleep(STALL_SETTLE_S)
+                busy = busy_databases(env, "alpha")
         except BaseException:
             resume_tree(proc.pid)
             raise

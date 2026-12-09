@@ -239,3 +239,11 @@ Counts: 4 of 4 audited findings fixed; 1 new finding (minor, unverified).
   once, `crash_resumes == 1`), and a re-suspend at unit 3 or 4 keeps them true: the earlier
   suspends last milliseconds, far below the 3 s lapse.
 - No product code, spec, plan or living document changed in `06be523`; the report is a record.
+
+## Audit of the re-review
+
+| ID | Decision | How |
+|---|---|---|
+| U3bB-F1 | Fix now, directly | `suspend_between_writes` probes both databases again `STALL_SETTLE_S` (0.2 s `[CAL]`) after a clean first probe, and accepts the suspend only when both probes are clean. The window it closes is a few milliseconds and could not be reproduced on demand, so there is no red run; the change only adds a probe and cannot weaken the test. The test passed three times alone and `test_worker.py` passed at `-n 4` |
+
+U3b is closed after one fix round.
