@@ -197,6 +197,29 @@ def test_wheels_for_312_313_each_system__MOD_250(lock, small):
     assert lock_checks.check_wheels(small) == []
 
 
+def test_a_locked_package_on_the_deny_list_is_a_problem__SEC_300(small, lock):
+    """The deny list of the policy (TIR-282, MOD-251, ING-122): a locked package whose name is
+    on it, in any spelling PEP 503 treats as one, is reported; the repository's lock has none."""
+    names = [p["name"] for p in small["package"]]
+    assert lock_checks.check_denied(small, ["not-locked"]) == []
+    problems = lock_checks.check_denied(small, [names[-1].upper().replace("-", "_")])
+    assert len(problems) == 1 and problems[0].startswith(f"{names[-1]}: on the deny list")
+    policy = tomllib.loads((REPO / "supply-chain" / "policy.toml").read_text(encoding="utf-8"))
+    assert policy["deny"] and lock_checks.check_denied(lock, policy["deny"]) == []
+
+
+def test_main_fails_a_locked_package_the_policy_denies__SEC_300(tmp_path, lock_run, capsys):
+    """The same through `main`: the repository's policy plus one locked package on its deny
+    list fails the run and names the package (the repository's own run, `lock_run`, passes)."""
+    assert lock_run.code == 0
+    text = (REPO / "supply-chain" / "policy.toml").read_text(encoding="utf-8")
+    assert "\ndeny = [\n" in text
+    policy = tmp_path / "policy.toml"
+    policy.write_text(text.replace("\ndeny = [\n", '\ndeny = [\n    "mcp",\n', 1), encoding="utf-8")
+    assert lock_checks.main(["--policy", str(policy)]) != 0
+    assert "mcp: on the deny list" in capsys.readouterr().out
+
+
 def test_check_wheels_reports_a_missing_combination__MOD_250(small):
     # b has no wheel for Windows on cp313 once that file is removed
     broken = copy.deepcopy(small)

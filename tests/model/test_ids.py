@@ -222,7 +222,12 @@ def test_timestamps_reject_bad_forms__DAT_004() -> None:
             timefmt.parse_utc_text(bad)
 
 
-def test_uuid7_version_and_order__MST_061() -> None:
+def test_uuid7_version_and_order__MST_061(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The generator's state is process-wide: this test moves it to the year 2096, and every later
+    # `uuid7()` of the same pytest worker would stay there (ledger ids of another process sort
+    # before them, `ingest/test_propagate.py` DAT-077). Saving it here restores it afterwards.
+    monkeypatch.setattr(ids, "_last_ms", ids._last_ms)
+    monkeypatch.setattr(ids, "_last_rand", ids._last_rand)
     # A fixed millisecond far ahead of the real clock, so earlier calls cannot have passed it.
     base_ms = 4_000_000_000_000
     values = [uuid7(base_ms) for _ in range(10_000)]
@@ -236,3 +241,9 @@ def test_uuid7_version_and_order__MST_061() -> None:
     # Real clock calls are strictly increasing too.
     real = [uuid7() for _ in range(2_000)]
     assert all(a < b for a, b in zip(real, real[1:], strict=False))
+
+
+def test_uuid7_state_is_restored_after_a_far_future_clock__MST_061() -> None:
+    """The test above leaves the generator where it found it: a real-clock id made after it is
+    not in the year 2096."""
+    assert uuid7().int >> 80 < 4_000_000_000_000

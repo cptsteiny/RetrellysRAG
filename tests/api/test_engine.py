@@ -193,6 +193,29 @@ def test_gate_on_actions_only__PLG_313(data_home: Path) -> None:
     assert confirmer.screens[0].splitlines()[0] == ("RetrellysRAG asks for approval: t_act put")
 
 
+def test_a_passed_approval_store_takes_the_pending_record__PLG_313(data_home: Path) -> None:
+    """D-102 a: the store the engine is given records the pending approval, and the registry is
+    never opened for it. It is the seam's only test (the real store is
+    `test_gated_call_without_confirmer_records_pending__PLG_313`): what the call returns is the
+    id the store made, in the error and in the hint that names the command to run."""
+    recorded: list[dict] = []
+
+    class Store:
+        def record_pending_approval(self, **kwargs: object) -> str:
+            recorded.append(kwargs)
+            return "ap_from_the_given_store"
+
+    engine = make_engine(data_home, approvals=Store())
+    out = engine.call("t_gate", {"target": "eta"}, cli_ctx())
+    assert _code(out) == "OPS_APPROVAL_NEEDS_TERMINAL"
+    assert out.error.detail == {"approval_id": "ap_from_the_given_store"}
+    assert "retrellys approve ap_from_the_given_store" in out.error.hint
+    assert [(r["kind"], r["tool"], r["requested_by"]) for r in recorded] == [
+        ("tool_call", "t_gate", "cli")
+    ]
+    assert not (data_home / "registry.db").exists()  # the registry was not needed
+
+
 def test_internal_error_is_logged_and_serving_continues__API_033(
     data_home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

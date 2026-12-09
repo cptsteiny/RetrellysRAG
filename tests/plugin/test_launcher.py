@@ -592,6 +592,8 @@ def test_end_to_end_test_outlasts_its_subprocess_limits__PLG_032() -> None:
         "def t():\n    run(timeout=600)\n    run(timeout=1800)\n",  # no mark
         "@pytest.mark.timeout(120)\ndef t():\n    run(timeout=600)\n    run(timeout=1800)\n",
         "@pytest.mark.timeout(3600)\ndef t():\n    run()\n",  # no limit to compare with
+        # Outlasts either limit but not both together (the test waits for both in turn).
+        "@pytest.mark.timeout(2000)\ndef t():\n    run(timeout=600)\n    run(timeout=1800)\n",
     )
     for text in planted:
         assert timeout_problems(text, "t"), text

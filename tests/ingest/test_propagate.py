@@ -699,11 +699,11 @@ def test_expiry_release_resumed_after_crash__DAT_077(env: Env) -> None:
     )
     assert purge.purged == (v1.version.content_sha256,)
     assert env.version(id1).original_state == "purged"
-    # Not an order: the `expired` event was written by the killed child, whose ids come from its
-    # own clock state and sort apart from this process's (`uuid7` is increasing within one
-    # process only), so `ORDER BY event_id` is not the order of events across the two.
+    # DAT-077: the `original_purged` event follows the `expired` one (event ids are UUIDv7, time
+    # ordered, so `ORDER BY event_id` is the order of events; the expiry was written by the killed
+    # child process and the release by this one).
     kinds = _kinds(env, id1)
-    assert sorted(kinds) == sorted(["added", "superseded", "expired", "original_purged"]), kinds
+    assert kinds == ["added", "superseded", "expired", "original_purged"], kinds
 
 
 # --- DAT-160, DAT-072 ----------------------------------------------------------------------------

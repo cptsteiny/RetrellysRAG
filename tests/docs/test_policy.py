@@ -8,6 +8,7 @@ nothing).
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import types
@@ -209,4 +210,7 @@ def test_protocol_scan_finds_the_storage_protocols__TIR_280() -> None:
 def test_forbidden_list_matches_spec_row__TIR_280() -> None:
     text = (ROOT / "docs/specs/04-retrieval-tiers.md").read_text(encoding="utf-8")
     row = next(line for line in text.splitlines() if line.startswith("| TIR-280 "))
-    assert [name for name in FORBIDDEN if name not in row] == []
+    listed = re.search(r"Published methods \(([^)]*)\)", row)
+    assert listed is not None
+    # The same list, both ways: a name the spec adds or reworded is a change here too.
+    assert tuple(listed[1].split(", ")) == FORBIDDEN
