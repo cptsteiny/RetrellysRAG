@@ -183,3 +183,59 @@ removed. Each task's twice-the-interval mutant is marked (2x).
 | `LeaseEnv` on `create_corpus` | Accepted | Cost only: every lease test passes and the fault results were measured this way; no requirement is affected |
 | The six lease-start tests | Accepted | All under 2 s at `-n 4` on a quiet machine (highest 1.75 s); Task 16's CI budget run decides |
 | The other report open items | Accepted | For the reasons the review gives |
+
+## Re-review of FB-U3b
+
+Commit `06be523` (tests only), read against the audit above and the fix report
+`docs/plans/reports/m1-i1-fb-u3b.md`. Mutants were planted one at a time in a scratch worktree at
+`06be523` (`git worktree add --detach`, run with `PYTHONPATH` at the worktree's `src`, removed
+afterwards).
+
+Counts: 4 of 4 audited findings fixed; 1 new finding (minor, unverified).
+
+| Finding | Fixed | Evidence |
+|---|---|---|
+| U3b-F1 | Yes | `tests/storage/test_worker_relocation.py::test_acquire_follows_a_relocation_the_refresh_missed__STO_155` drives `_refresh` once and then `_step`, so no refresh can follow the move first; it spies `runner.lease.try_acquire` (the instance attribute `_acquire` calls) with the path the corpus is served at. Mutant: `_acquire`'s `self._follow(state, record)` / `return False` replaced by `pass`. Result at `-n 4`: 1 failed, 5 passed; the new test fails at `assert tried_at == []` with the old path, and the captured log shows the very failure U3b-F1 describes (`fenced write refused ... write=job.claim generation=2 stored=1`, then `lease lost`). |
+| U3b-F2 | Yes, with U3bB-F1 left | See "U3b-F2 in detail" below. |
+| U3b-F3 | Yes | The spy wraps `vecfile._open_nowait` and reads `PRAGMA busy_timeout` on the same connection just before `_ENQUEUE_NOWAIT_SQL` runs, so it reads what `nowait_write` (`src/retrellysrag/storage/sqlite.py:691`) set for the statement. Mutant: `PRAGMA busy_timeout = 1000` in place of `0` in `nowait_write`. Result: fails with `assert [1000, 1000] == [0, 0]` in 1.7 s (it passed the 2 s bound before). A request made by any other route than the spied `execute` leaves the list empty and fails too. |
+| U3b-F5 | Yes | `corpus_meta` left `_REBUILT`; the four excluded keys match the product's own names (`FENCE_KEY = "lease_generation"` in `storage/corpus.py`, `keyword_options`, `REBUILD_STATE_KEY = "keyword_rebuild"` in `storage/keyword.py`, `REBUILD_PENDING_KEY = "keyword_rebuild_pending"` in `storage/migrate.py`), and a precondition asserts `corpus_uid`, `corpus_id` and `artifact_seq_high` stay compared. Mutant (different from the report's two): the keyword swap also raises `artifact_seq_high` by 7. Result: fails, `corpus_meta` differs (`'8'` against `'1'`). |
+
+### U3b-F2 in detail
+
+| Question | Answer |
+|---|---|
+| Can the probe's own `BEGIN IMMEDIATE` disturb the scenario? | No. It runs before the successor starts, in a data home of its own, while the only other writer is suspended; it holds the write lock for one statement and rolls back, so nothing is written and no lease or job row changes. If the holder is not yet stopped (U3bB-F1), a holder write that meets the probe waits on its own busy timeout for microseconds; SQLite takes a write lock without blocking (`F_SETLK`, `LockFileEx` fail-immediately), so the probe never waits either (`timeout=0`). Closing the probe's connection does not checkpoint or remove the WAL, because the suspended holder still has the database open. |
+| Is a non-busy probe error handled safely? | Yes. `busy_databases` re-raises anything whose primary code is not `SQLITE_BUSY` (`sqlite_errorcode & 0xFF`, so `SQLITE_BUSY_RECOVERY` and `SQLITE_BUSY_SNAPSHOT` count as busy); `suspend_between_writes` resumes the tree on any exception before re-raising, so no holder is left suspended. In `explain`, a probe error is caught and named, so the timeout message is not lost. |
+| Does the re-suspend loop hold on Windows? | Yes as far as reading shows: `suspend_tree` suspends the launcher and the real interpreter (`tests/support/procs.py:68`), the probe's busy result comes from `LockFileEx` the same way, and every path that suspends either returns (the test's `finally` resumes) or resumes before leaving. |
+| On a slow 3-core runner? | Yes. Each try waits up to 60 s for the next unit's key; a busy probe costs one resume and 0.5 s plus a commit. Three suspends in a row inside a write of milliseconds per second is negligible. |
+| Is each 30 s wait measured from the right event? | Yes. `TAKEOVER_S` starts after the successor is started, and the lapse it waits for (3 s) began at the stalled holder's last heartbeat, before the suspend, so the wait is never shorter than what it covers; the predicate is a different holder in the lease row. `FINISH_S` starts at that takeover, the event after which only the lease-start recovery and at most three units of 0.5 s remain. |
+
+### U3bB-F1
+
+| Field | Content |
+|---|---|
+| ID | U3bB-F1 |
+| Severity | minor |
+| Status | unverified (reasoning; not reproduced) |
+| Requirement | STO-195, MST-092; `.claude/rules/testing.md` (timing and processes); U3b-F2 ("removes the window instead of shrinking it") |
+| Where | `tests/storage/test_worker.py:356-362` (`suspend_between_writes`: `suspend_tree` and then one probe) |
+| Scenario | `psutil.Process.suspend` is `kill(SIGSTOP)` on Linux and macOS, which returns before the target stops: the kernel wakes one thread, which then stops the others. On Windows `NtSuspendProcess` is likewise not guaranteed to have stopped a thread running on another core when it returns. On a loaded runner, the holder's heartbeat thread can run for a scheduling delay after `suspend_tree` returns; if the probe completes in that delay and the heartbeat then opens its `registry.db` write, the holder stops inside the write that the probe reported free. The test then waits `TAKEOVER_S` and fails. |
+| Evidence | Reasoning from the documented semantics of `SIGSTOP` group stop and `SuspendThread`. The window is a scheduling delay (microseconds quiet, possibly milliseconds under load) multiplied by the chance the heartbeat starts a write in it, far smaller than the window U3b-F2 removed. When it happens the failure message now names `registry.db` as busy, so it is diagnosable, not silent. Not reproduced. |
+| Suggested fix | Accept only a second clean probe taken after the stop has surely landed: probe, wait about 0.2 s (or until `psutil` reports every thread of the tree stopped), probe again; if the second is busy, resume and try the next unit as now. |
+
+### Runs
+
+| Command | Result |
+|---|---|
+| The four changed files (`test_worker_relocation.py`, `test_worker.py`, `test_vecfile.py`, `test_maintenance.py`) at `-n 4`, twice | exit 0 both times, 107 passed in 32.3 s; the stalled-holder test 6.7 s |
+| F1, F3 and F5 mutants in the scratch worktree | each fails, as in the table above |
+
+### Checked and found sound
+
+- The F1 test does not depend on the guard's ordering beyond the spec: `_has_work` reads the
+  old store before the guard, and the job is copied to B by `relocate`, so the second step finds
+  it there; the job at A stays `queued`, which proves A was not written.
+- The F2 change keeps the original assertions after the resume (idle exit, every unit committed
+  once, `crash_resumes == 1`), and a re-suspend at unit 3 or 4 keeps them true: the earlier
+  suspends last milliseconds, far below the 3 s lapse.
+- No product code, spec, plan or living document changed in `06be523`; the report is a record.
