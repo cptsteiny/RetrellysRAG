@@ -1,15 +1,18 @@
-"""The CI workflow runs the locked install, the tests and every repository gate (Task 4).
+"""The CI workflows run the locked install, the tests and every repository gate (Tasks 4 and 14).
 
-The workflow is read with a small parser for the subset of YAML that `ci.yml` uses (block
+`ci.yml` and `docs.yml` are read with a small parser for the subset of YAML they use (block
 mappings, block lists, flow lists of scalars, comments). No YAML library is in the lock, and the
 parser drops comments, so a commented-out step is a missing step. The checks compare each gate's
 `run` line exactly and refuse a bypass: `||`, `--report-only`, `if:` or `continue-on-error`.
+The one `if:` allowed is the budget step's, which runs on Linux with Python 3.13 only (RDM-224).
+RDM-225 clauses (1) to (7) are checked against both files, each by a planted copy that misses it.
 """
 
 from __future__ import annotations
 
 import functools
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +20,27 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+DOCS_WORKFLOW = ROOT / ".github" / "workflows" / "docs.yml"
+ROADMAP = ROOT / "docs" / "specs" / "16-roadmap.md"
 
 SYNC = "uv sync --locked --no-build"
+
+# RDM-225: "documents" are the files under `docs/` and `.claude/` and the Markdown files at the
+# top of the repository (`*` does not cross a directory). `ci.yml` ignores a push that changes
+# only these; `docs.yml` runs on a push that changes any of them. One list serves both.
+DOCUMENTS = ["docs/**", ".claude/**", "*.md"]
+TIMEOUT_MINUTES = 30  # [CAL] RDM-225 (4)
+CONCURRENCY = {
+    "group": "${{ github.workflow }}-${{ github.ref }}",
+    "cancel-in-progress": True,
+}
+# RDM-225 (6): the cache of uv's downloads, keyed on the lock file.
+SETUP_UV_WITH = {"enable-cache": True, "cache-dependency-glob": "uv.lock"}
+# RDM-224 (4): the budget step reads both JUnit files; only the Linux, Python 3.13 leg runs it.
+BUDGET_RUN = "uv run python tools/test_budget.py junit.xml junit-serial.xml --total-limit 300"
+BUDGET_IF = "matrix.os == 'ubuntu-latest' && matrix.python == '3.13'"
+SPEC_CHECK = "uv run python tools/spec_check.py"
+TRACE_CHECK = "uv run python tools/trace_check.py --milestone M0"
 
 # The commands of each job, in order, exactly as the workflow must spell them (RDM-104).
 TEST_JOB_RUNS = [
@@ -32,6 +54,7 @@ TEST_JOB_RUNS = [
     "uv run python tools/supply_chain/licence_scan.py",
     'uv run pytest -m "not manual" --junitxml=junit.xml',
     'uv run pytest -m "not manual" --serial --junitxml=junit-serial.xml',
+    BUDGET_RUN,
     "uv run pytest -m probe -s -q -n 0",
 ]
 SUPPLY_CHAIN_JOB_RUNS = [
@@ -41,27 +64,69 @@ SUPPLY_CHAIN_JOB_RUNS = [
     "uv run python tools/supply_chain/register_check.py",
     "uv run python tools/supply_chain/lock_checks.py",
     "uv run python tools/supply_chain/advisory_audit.py",
-    "uv run python tools/spec_check.py",
-    "uv run python tools/trace_check.py --milestone M0",
+    SPEC_CHECK,
+    TRACE_CHECK,
+]
+DOCS_JOB_RUNS = [
+    "uv python install 3.13",
+    SYNC,
+    "uv run ruff check",
+    "uv run pytest --suite docs",
+    SPEC_CHECK,
+    "uv run python tools/doc_check.py decisions",
+    TRACE_CHECK,
 ]
 OPERATING_SYSTEMS = ["ubuntu-latest", "windows-latest", "macos-latest"]
 PYTHONS = ["3.12", "3.13"]
-# FT-F1: the only keys the workflow may hold. `shell`, `env`, `working-directory`, `needs`,
-# `container`, `timeout-minutes` and the trigger filters can each switch a gate off while the
-# `run` lines stay as they are, so any key outside these sets fails the check.
-TOP_KEYS = {"name", "on", "permissions", "defaults", "env", "jobs"}
-TRIGGERS = {"push", "pull_request", "workflow_dispatch"}
-JOB_KEYS = {"name", "runs-on", "strategy", "env", "steps"}
+# FT-F1: the only keys a workflow may hold. `shell`, `env`, `working-directory`, `needs`,
+# `container` and the trigger filters can each switch a gate off while the `run` lines stay as
+# they are, so any key outside these sets fails the check. `concurrency` and `timeout-minutes`
+# are here because RDM-225 requires them; each is compared with its exact value.
+TOP_KEYS = {"name", "on", "permissions", "concurrency", "defaults", "env", "jobs"}
+JOB_KEYS = {"name", "runs-on", "strategy", "env", "steps", "timeout-minutes"}
 STEP_KEYS = {"name", "uses", "run", "with"}
-# R-25: `with:` keys on `uses:` steps. An action may carry only the keys listed here; both are
-# empty today. Adding a key is a deliberate edit of this table, with the reason in a comment.
+# R-25: `with:` keys on `uses:` steps. An action may carry only the keys listed here. Adding a
+# key is a deliberate edit of this table, with the reason in a comment. `enable-cache` and
+# `cache-dependency-glob` are RDM-225 (6); `workflow_problems` also compares their values.
 WITH_KEYS: dict[str, frozenset[str]] = {
     "actions/checkout": frozenset(),
-    "astral-sh/setup-uv": frozenset(),
+    "astral-sh/setup-uv": frozenset({"enable-cache", "cache-dependency-glob"}),
 }
+USES_ORDER = ["actions/checkout", "astral-sh/setup-uv"]
 TOP_ENV = {"UV_PYTHON_PREFERENCE": "only-managed", "PYTHONUTF8": "1"}
-JOB_ENV = {"test": {"UV_PYTHON": "${{ matrix.python }}"}, "supply-chain": {"UV_PYTHON": "3.13"}}
 BYPASSES = ("||", "--report-only", "exit 0", "set +e", "continue-on-error", "; true")
+
+
+@dataclass(frozen=True)
+class JobSpec:
+    runs: list[str]
+    env: dict[str, str]
+    runs_on: str  # "${{ matrix.os }}" means the three-by-two matrix
+
+
+@dataclass(frozen=True)
+class WorkflowSpec:
+    label: str
+    triggers: frozenset[str]
+    filter_key: str  # `paths-ignore` for ci.yml, `paths` for docs.yml
+    jobs: dict[str, JobSpec]
+
+
+CI_SPEC = WorkflowSpec(
+    "ci.yml",
+    frozenset({"push", "pull_request", "workflow_dispatch"}),
+    "paths-ignore",
+    {
+        "test": JobSpec(TEST_JOB_RUNS, {"UV_PYTHON": "${{ matrix.python }}"}, "${{ matrix.os }}"),
+        "supply-chain": JobSpec(SUPPLY_CHAIN_JOB_RUNS, {"UV_PYTHON": "3.13"}, "ubuntu-latest"),
+    },
+)
+DOCS_SPEC = WorkflowSpec(
+    "docs.yml",
+    frozenset({"push", "pull_request"}),
+    "paths",
+    {"docs": JobSpec(DOCS_JOB_RUNS, {"UV_PYTHON": "3.13"}, "ubuntu-latest")},
+)
 
 
 # --- a parser for the subset of YAML that ci.yml uses -----------------------------------------
@@ -89,6 +154,8 @@ def _scalar(text: str) -> Any:
         return text[1:-1]
     if text in ("true", "false"):
         return text == "true"
+    if re.fullmatch(r"\d+", text):
+        return int(text)
     return text
 
 
@@ -170,7 +237,7 @@ def _sequence(lines: list[tuple[int, str]], start: int, indent: int) -> tuple[li
 # --- the checks ---------------------------------------------------------------------------------
 
 
-def _unknown_keys(where: str, mapping: Any, allowed: set[str]) -> list[str]:
+def _unknown_keys(where: str, mapping: Any, allowed: set[str] | frozenset[str]) -> list[str]:
     """Fail closed: a key outside the fixed set is a problem, whatever it does (FT-F1)."""
     if not isinstance(mapping, dict):
         return [f"{where} is not a mapping"]
@@ -179,7 +246,8 @@ def _unknown_keys(where: str, mapping: Any, allowed: set[str]) -> list[str]:
 
 def _with_problems(job: str, label: str, step: dict[str, Any]) -> list[str]:
     """`with` on a `uses` step is a mapping of scalars whose keys WITH_KEYS lists for the action
-    (R-25). An action not in WITH_KEYS may not carry `with`."""
+    (R-25). An action not in WITH_KEYS may not carry `with`. `setup-uv` must carry exactly
+    SETUP_UV_WITH (RDM-225 (6))."""
     where = f"job {job}, step {label!r}"
     action = str(step["uses"]).split("@")[0]
     given = step["with"]
@@ -196,89 +264,164 @@ def _with_problems(job: str, label: str, step: dict[str, Any]) -> list[str]:
     return problems
 
 
-def workflow_problems(text: str) -> list[str]:
-    """Every way `text` fails to be the CI workflow RDM-104 asks for; empty when it is sound."""
+def _trigger_problems(spec: WorkflowSpec, workflow: dict[str, Any]) -> list[str]:
+    """RDM-225 (1), (2), (5), (7): the events, the document filter and no `pull_request_target`."""
+    triggers = workflow.get("on")
+    if not isinstance(triggers, dict):
+        return [f"{spec.label}: `on` is not a mapping of events"]
+    problems = []
+    if "pull_request_target" in triggers:
+        problems.append(f"{spec.label} uses pull_request_target")
+    problems += _unknown_keys(f"{spec.label}: on", triggers, spec.triggers)
+    for event in sorted(spec.triggers - set(triggers)):
+        problems.append(f"{spec.label} must run on {event}")
+    for event in ("push", "pull_request"):
+        if event in triggers and triggers[event] != {spec.filter_key: DOCUMENTS}:
+            problems.append(
+                f"{spec.label}: on.{event} is {triggers[event]}, expected "
+                f"{spec.filter_key} {DOCUMENTS}"
+            )
+    if "workflow_dispatch" in triggers and triggers["workflow_dispatch"] is not None:
+        problems.append(
+            f"on.workflow_dispatch must be empty, it holds {triggers['workflow_dispatch']}"
+        )
+    return problems
+
+
+def _step_problems(
+    spec: WorkflowSpec, name: str, job: dict[str, Any], expected: list[str]
+) -> list[str]:
     problems: list[str] = []
+    runs, uses = [], []
+    for step in job.get("steps") or []:
+        label = step.get("name", step.get("uses", step.get("run", "?")))
+        problems += _unknown_keys(f"job {name}, step {label!r}", step, STEP_KEYS | {"if"})
+        if "continue-on-error" in step:
+            problems.append(f"job {name}, step {label!r} has continue-on-error")
+        if "if" in step and not (step.get("run") == BUDGET_RUN and step["if"] == BUDGET_IF):
+            problems.append(f"job {name}, step {label!r} has if: {step['if']}")
+        if step.get("run") == BUDGET_RUN and step.get("if") != BUDGET_IF:
+            problems.append(f"job {name}: the budget step must carry if: {BUDGET_IF}")
+        if "with" in step and "uses" not in step:
+            problems.append(f"job {name}, step {label!r} has `with` on a run step")
+        if "run" in step:
+            runs.append(step["run"])
+            for bypass in BYPASSES:
+                if bypass in step["run"]:
+                    problems.append(f"job {name}, step {label!r} contains {bypass!r}")
+        if "uses" in step:
+            uses.append(str(step["uses"]).split("@")[0])
+            if "with" in step:
+                problems += _with_problems(name, label, step)
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]):
+                problems.append(f"job {name}: {step['uses']} is not pinned by a commit hash")
+            if step["uses"].startswith("astral-sh/setup-uv@") and step.get("with") != SETUP_UV_WITH:
+                problems.append(
+                    f"job {name}: setup-uv has with {step.get('with')}, expected {SETUP_UV_WITH}"
+                )
+    if uses != USES_ORDER:
+        problems.append(f"job {name} uses {uses}, expected {USES_ORDER}")
+    for command in expected:
+        if command not in runs:
+            problems.append(f"job {name} lacks the step {command!r}")
+    if runs != expected:
+        problems.append(f"job {name} runs {runs}, expected {expected}")
+    return problems
+
+
+def _job_problems(spec: WorkflowSpec, name: str, job: Any, want: JobSpec) -> list[str]:
+    if not isinstance(job, dict):
+        return [f"job {name} is missing"]
+    problems = _unknown_keys(f"job {name}", job, JOB_KEYS)
+    for forbidden in ("if", "continue-on-error"):
+        if forbidden in job:
+            problems.append(f"job {name} has {forbidden}")
+    if job.get("timeout-minutes") != TIMEOUT_MINUTES:
+        problems.append(
+            f"job {name}: timeout-minutes is {job.get('timeout-minutes')}, "
+            f"expected {TIMEOUT_MINUTES}"
+        )
+    if job.get("env") != want.env:
+        problems.append(f"job {name} env is {job.get('env')}, expected {want.env}")
+    if job.get("runs-on") != want.runs_on:
+        problems.append(f"job {name} must run on {want.runs_on}, it runs on {job.get('runs-on')}")
+    if want.runs_on == "${{ matrix.os }}":
+        problems += _unknown_keys(
+            f"job {name} strategy", job.get("strategy"), {"fail-fast", "matrix"}
+        )
+        strategy = job.get("strategy") or {}
+        if strategy.get("fail-fast") is not False:
+            problems.append(f"job {name} must set strategy.fail-fast: false")
+        matrix = strategy.get("matrix") or {}
+        if matrix.get("os") != OPERATING_SYSTEMS:
+            problems.append(f"matrix os is {matrix.get('os')}, expected {OPERATING_SYSTEMS}")
+        if matrix.get("python") != PYTHONS:
+            problems.append(f"matrix python is {matrix.get('python')}, expected {PYTHONS}")
+        if set(matrix) != {"os", "python"}:
+            problems.append(f"matrix holds {sorted(matrix)}: include and exclude are not allowed")
+    elif "strategy" in job:
+        problems.append(f"job {name} has a strategy")
+    return problems + _step_problems(spec, name, job, want.runs)
+
+
+def _problems(text: str, spec: WorkflowSpec) -> list[str]:
     try:
         workflow = parse_yaml(text)
     except AssertionError as error:
-        return [f"ci.yml cannot be read: {error}"]
-    problems += _unknown_keys("the workflow", workflow, TOP_KEYS)
-    triggers = workflow.get("on")
-    if not isinstance(triggers, dict) or not {"push", "pull_request"} <= set(triggers):
-        problems.append("the workflow must run on push and pull_request")
-    else:
-        problems += _unknown_keys("on", triggers, TRIGGERS)
-        for trigger, value in triggers.items():
-            if value is not None:  # a filter (branches, types, paths, inputs) narrows the run
-                problems.append(f"on.{trigger} must be empty, it holds {value}")
+        return [f"{spec.label} cannot be read: {error}"]
+    if not isinstance(workflow, dict):
+        return [f"{spec.label} is not a mapping"]
+    problems = _unknown_keys(spec.label, workflow, TOP_KEYS)
+    problems += _trigger_problems(spec, workflow)
     if workflow.get("permissions") != {"contents": "read"}:
         problems.append(f"permissions are {workflow.get('permissions')}, expected contents: read")
+    if workflow.get("concurrency") != CONCURRENCY:
+        problems.append(f"concurrency is {workflow.get('concurrency')}, expected {CONCURRENCY}")
     if workflow.get("defaults") != {"run": {"shell": "bash"}}:
         problems.append(f"defaults are {workflow.get('defaults')}, expected run.shell: bash")
     if workflow.get("env") != TOP_ENV:
         problems.append(f"the workflow env is {workflow.get('env')}, expected {TOP_ENV}")
     jobs = workflow.get("jobs") or {}
-    if set(jobs) != {"test", "supply-chain"}:
-        problems.append(f"jobs are {sorted(jobs)}, expected test and supply-chain")
-
-    for name, expected in (("test", TEST_JOB_RUNS), ("supply-chain", SUPPLY_CHAIN_JOB_RUNS)):
-        job = jobs.get(name) or {}
-        problems += _unknown_keys(f"job {name}", job, JOB_KEYS)
-        for forbidden in ("if", "continue-on-error"):
-            if forbidden in job:
-                problems.append(f"job {name} has {forbidden}")
-        if "continue-on-error" in (job.get("strategy") or {}):
-            problems.append(f"job {name} has strategy.continue-on-error")
-        if job.get("env") != JOB_ENV[name]:
-            problems.append(f"job {name} env is {job.get('env')}, expected {JOB_ENV[name]}")
-        if name == "supply-chain":
-            if "strategy" in job:
-                problems.append("job supply-chain has a strategy")
-            if job.get("runs-on") != "ubuntu-latest":
-                problems.append("job supply-chain must run on ubuntu-latest")
-        else:
-            problems += _unknown_keys(
-                "job test strategy", job.get("strategy"), {"fail-fast", "matrix"}
-            )
-            if (job.get("strategy") or {}).get("fail-fast") is not False:
-                problems.append("job test must set strategy.fail-fast: false")
-        steps = job.get("steps") or []
-        runs = []
-        for step in steps:
-            label = step.get("name", step.get("uses", step.get("run", "?")))
-            problems += _unknown_keys(f"job {name}, step {label!r}", step, STEP_KEYS)
-            for forbidden in ("if", "continue-on-error"):
-                if forbidden in step:
-                    problems.append(f"job {name}, step {label!r} has {forbidden}")
-            if "with" in step and "uses" not in step:
-                problems.append(f"job {name}, step {label!r} has `with` on a run step")
-            if "run" in step:
-                runs.append(step["run"])
-                for bypass in BYPASSES:
-                    if bypass in step["run"]:
-                        problems.append(f"job {name}, step {label!r} contains {bypass!r}")
-            if "with" in step and "uses" in step:
-                problems += _with_problems(name, label, step)
-            if "uses" in step and not re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]):
-                problems.append(f"job {name}: {step['uses']} is not pinned by a commit hash")
-        if runs != expected:
-            problems.append(f"job {name} runs {runs}, expected {expected}")
-
-    matrix = ((jobs.get("test") or {}).get("strategy") or {}).get("matrix") or {}
-    if matrix.get("os") != OPERATING_SYSTEMS:
-        problems.append(f"matrix os is {matrix.get('os')}, expected {OPERATING_SYSTEMS}")
-    if matrix.get("python") != PYTHONS:
-        problems.append(f"matrix python is {matrix.get('python')}, expected {PYTHONS}")
-    if set(matrix) != {"os", "python"}:
-        problems.append(f"matrix holds {sorted(matrix)}: include and exclude are not allowed")
-    if (jobs.get("test") or {}).get("runs-on") != "${{ matrix.os }}":
-        problems.append("the test job must run on ${{ matrix.os }}")
+    if set(jobs) != set(spec.jobs):
+        problems.append(f"jobs are {sorted(jobs)}, expected {sorted(spec.jobs)}")
+    for name, want in spec.jobs.items():
+        problems += _job_problems(spec, name, jobs.get(name), want)
     return problems
+
+
+def workflow_problems(text: str) -> list[str]:
+    """Every way `text` fails to be the CI workflow RDM-104, RDM-224 and RDM-225 ask for; empty
+    when it is sound."""
+    return _problems(text, CI_SPEC)
+
+
+def docs_workflow_problems(text: str) -> list[str]:
+    """Every way `text` fails to be the documents-only workflow of RDM-225 (2)."""
+    return _problems(text, DOCS_SPEC)
+
+
+def shared_documents_problems(ci_text: str, docs_text: str) -> list[str]:
+    """RDM-225: `ci.yml` ignores exactly the documents `docs.yml` runs on, on both events."""
+    try:
+        ci, docs = parse_yaml(ci_text)["on"], parse_yaml(docs_text)["on"]
+        lists = {
+            "ci.yml " + event: ci[event]["paths-ignore"] for event in ("push", "pull_request")
+        } | {"docs.yml " + event: docs[event]["paths"] for event in ("push", "pull_request")}
+    except (AssertionError, KeyError, TypeError) as error:
+        return [f"the document lists cannot be read: {error!r}"]
+    return [
+        f"{where} lists {paths}, not {DOCUMENTS}"
+        for where, paths in lists.items()
+        if paths != DOCUMENTS
+    ]
 
 
 def _text() -> str:
     return WORKFLOW.read_text(encoding="utf-8")
+
+
+def _docs_text() -> str:
+    return DOCS_WORKFLOW.read_text(encoding="utf-8")
 
 
 def test_ci_runs_locked_install_and_supply_chain_gates__RDM_104():
@@ -292,6 +435,40 @@ def test_ci_parser_reads_the_workflow_structure__RDM_104():
     names = [s["name"] for s in workflow["jobs"]["supply-chain"]["steps"]]
     assert "Advisory audit" in names and "Trace check" in names
     assert workflow["env"]["PYTHONUTF8"] == "1"  # a quoted scalar loses its quotes
+
+
+def test_ci_parser_reads_lists_expressions_and_numbers__RDM_225():
+    """The parser reads what RDM-225 adds: filter lists, `concurrency` expressions, an `if`
+    expression with quotes, an unquoted number and a boolean."""
+    workflow = parse_yaml(_text())
+    assert workflow["on"]["push"] == {"paths-ignore": DOCUMENTS}
+    assert workflow["on"]["workflow_dispatch"] is None
+    assert workflow["concurrency"] == CONCURRENCY
+    assert workflow["jobs"]["test"]["timeout-minutes"] == 30
+    budget = [s for s in workflow["jobs"]["test"]["steps"] if s.get("run") == BUDGET_RUN]
+    assert [s["if"] for s in budget] == [BUDGET_IF]
+    uv = workflow["jobs"]["supply-chain"]["steps"][1]
+    assert uv["with"] == SETUP_UV_WITH
+    docs = parse_yaml(_docs_text())
+    assert docs["on"]["pull_request"] == {"paths": DOCUMENTS}
+
+
+def test_ci_documents_list_matches_the_roadmap_text__RDM_225():
+    """The list in this file is what RDM-225 says a document is, so the workflows and the
+    requirement cannot drift apart unseen."""
+    row = next(
+        line for line in ROADMAP.read_text(encoding="utf-8").splitlines() if "| RDM-225 |" in line
+    )
+    assert "files under `docs/` and `.claude/` and the Markdown files at the top" in row
+    assert DOCUMENTS == ["docs/**", ".claude/**", "*.md"]
+
+
+def test_ci_triggers_and_limits__RDM_225():
+    """Clauses (1) to (7), each against its own file; the planted copies below show that each
+    check fails when its clause is missing."""
+    assert workflow_problems(_text()) == []
+    assert docs_workflow_problems(_docs_text()) == []
+    assert shared_documents_problems(_text(), _docs_text()) == []
 
 
 def _key_mutations(text: str) -> dict[str, str]:
@@ -332,8 +509,8 @@ def _key_mutations(text: str) -> dict[str, str]:
         "extra trigger": text.replace(
             "  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n"
         ),
-        "job timeout": text.replace(
-            "  supply-chain:\n", "  supply-chain:\n    timeout-minutes: 1\n"
+        "job concurrency": text.replace(
+            "  supply-chain:\n", "  supply-chain:\n    concurrency: x\n"
         ),
         "job needs": text.replace("  supply-chain:\n", "  supply-chain:\n    needs: test\n"),
         "job container": text.replace(
@@ -349,9 +526,7 @@ def _key_mutations(text: str) -> dict[str, str]:
         "defaults working directory": text.replace(
             "    shell: bash\n", "    shell: bash\n    working-directory: docs\n"
         ),
-        "top-level unknown key": text.replace(
-            "permissions:\n", "concurrency: x\npermissions:\n", 1
-        ),
+        "top-level unknown key": text.replace("permissions:\n", "run-name: x\npermissions:\n", 1),
         "permissions widened": text.replace("  contents: read\n", "  contents: write\n"),
         "strategy max-parallel": text.replace(
             "      fail-fast: false\n", "      fail-fast: false\n      max-parallel: 1\n"
@@ -438,7 +613,10 @@ def test_ci_workflow_check_refuses_a_bypassed_gate__RDM_104__RDM_105(name):
 def _with_mutations(text: str) -> dict[str, tuple[str, str, str]]:
     """label -> (mutated text, step name, key that the problem must name)."""
     checkout = "        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n"
-    uv = "        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3\n"
+    uv = (
+        "        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3\n"
+        "        with:\n          enable-cache: true\n          cache-dependency-glob: uv.lock\n"
+    )
     assert checkout in text and uv in text
     other = (
         "      - name: Other\n"
@@ -452,7 +630,7 @@ def _with_mutations(text: str) -> dict[str, tuple[str, str, str]]:
             "ref",
         ),
         "version on uv": (
-            text.replace(uv, uv + "        with:\n          version: latest\n", 1),
+            text.replace(uv, uv + "          version: latest\n", 1),
             "Set up uv",
             "version",
         ),
@@ -462,7 +640,7 @@ def _with_mutations(text: str) -> dict[str, tuple[str, str, str]]:
             "path",
         ),
         "nested mapping": (
-            text.replace(uv, uv + "        with:\n          cache:\n            key: x\n", 1),
+            text.replace(uv, uv + "          cache:\n            key: x\n", 1),
             "Set up uv",
             "cache",
         ),
@@ -475,3 +653,536 @@ def test_with_keys_on_uses_steps_are_allowed_per_action__RDM_104():
         problems = workflow_problems(mutated)
         named = [p for p in problems if repr(step) in p and repr(key) in p]
         assert named, (label, problems)
+
+
+# --- RDM-225: a planted copy for each clause ---------------------------------------------------
+
+_CI_PATHS = '    paths-ignore:\n      - "docs/**"\n      - ".claude/**"\n      - "*.md"\n'
+_DOCS_PATHS = '    paths:\n      - "docs/**"\n      - ".claude/**"\n      - "*.md"\n'
+_UV_WITH = "        with:\n          enable-cache: true\n          cache-dependency-glob: uv.lock\n"
+_TIMEOUT = "    timeout-minutes: 30\n"
+_GROUP = "  group: ${{ github.workflow }}-${{ github.ref }}\n"
+_BUDGET = (
+    "      - name: Test time budget (RDM-224)\n"
+    "        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'\n"
+    "        run: uv run python tools/test_budget.py junit.xml junit-serial.xml --total-limit 300\n"
+)
+_PINNED = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+
+
+def _edit(text: str, old: str, new: str, nth: int | None = None) -> str:
+    """Replace every `old` (or only its `nth` occurrence); the planted copy must differ."""
+    assert old in text, f"the planted copy's target is not in the workflow: {old!r}"
+    if nth is None:
+        result = text.replace(old, new)
+    else:
+        parts = text.split(old)
+        assert len(parts) > nth + 1, f"{old!r} occurs fewer than {nth + 1} times"
+        result = old.join(parts[: nth + 1]) + new + old.join(parts[nth + 1 :])
+    assert result != text
+    return result
+
+
+def _run_line(command: str) -> str:
+    return f"        run: {command}\n"
+
+
+# (id, file, clause, old, new, nth, a fragment the problem list must contain)
+_CLAUSES: list[tuple[str, str, str, str, str, int | None, str]] = [
+    # (1) ci.yml: the document filter, the matrix and the gates
+    ("ci push without paths-ignore", "ci", "1", _CI_PATHS, "", 0, "on.push"),
+    ("ci pull_request without paths-ignore", "ci", "1", _CI_PATHS, "", 1, "on.pull_request"),
+    ("ci push ignores no .claude", "ci", "1", '      - ".claude/**"\n', "", 0, "on.push"),
+    ("ci pull_request ignores no docs", "ci", "1", '      - "docs/**"\n', "", 1, "on.pull_request"),
+    ("ci push ignores no Markdown", "ci", "1", '      - "*.md"\n', "", 0, "on.push"),
+    (
+        "ci push also ignores tests",
+        "ci",
+        "1",
+        '      - "*.md"\n',
+        '      - "*.md"\n      - "tests/**"\n',
+        0,
+        "on.push",
+    ),
+    ("ci push uses paths", "ci", "1", "    paths-ignore:\n", "    paths:\n", 0, "on.push"),
+    (
+        "ci pull_request removed",
+        "ci",
+        "1",
+        "  pull_request:\n" + _CI_PATHS,
+        "",
+        None,
+        "pull_request",
+    ),
+    (
+        "ci one operating system",
+        "ci",
+        "1",
+        "os: [ubuntu-latest, windows-latest, macos-latest]",
+        "os: [ubuntu-latest]",
+        None,
+        "matrix os",
+    ),
+    (
+        "ci one python",
+        "ci",
+        "1",
+        'python: ["3.12", "3.13"]',
+        'python: ["3.13"]',
+        None,
+        "matrix python",
+    ),
+    (
+        "ci without lint",
+        "ci",
+        "1",
+        "      - name: Lint\n" + _run_line("uv run ruff check") + "\n",
+        "",
+        None,
+        "'uv run ruff check'",
+    ),
+    (
+        "ci without format",
+        "ci",
+        "1",
+        "      - name: Format\n" + _run_line("uv run ruff format --check") + "\n",
+        "",
+        None,
+        "ruff format",
+    ),
+    (
+        "ci without licence scan in the matrix",
+        "ci",
+        "1",
+        "      - name: Licence scan of this system's packages\n"
+        + _run_line("uv run python tools/supply_chain/licence_scan.py")
+        + "\n",
+        "",
+        None,
+        "licence_scan",
+    ),
+    (
+        "ci without the parallel run",
+        "ci",
+        "1",
+        "      - name: Tests\n"
+        + _run_line('uv run pytest -m "not manual" --junitxml=junit.xml')
+        + "\n",
+        "",
+        None,
+        "--junitxml=junit.xml",
+    ),
+    (
+        "ci without the serial pass",
+        "ci",
+        "1",
+        "      - name: Tests, serial pass\n"
+        + _run_line('uv run pytest -m "not manual" --serial --junitxml=junit-serial.xml')
+        + "\n",
+        "",
+        None,
+        "--serial",
+    ),
+    (
+        "ci probes in parallel",
+        "ci",
+        "1",
+        "pytest -m probe -s -q -n 0",
+        "pytest -m probe -s -q",
+        None,
+        "-m probe",
+    ),
+    (
+        "ci without the probes",
+        "ci",
+        "1",
+        "      - name: Platform probes (output shown)\n"
+        + _run_line("uv run pytest -m probe -s -q -n 0"),
+        "",
+        None,
+        "-m probe",
+    ),
+    (
+        "ci without the supply-chain job",
+        "ci",
+        "1",
+        "  supply-chain:\n",
+        "  supply-chain-renamed:\n",
+        None,
+        "supply-chain",
+    ),
+    (
+        "ci without the trace check",
+        "ci",
+        "1",
+        "      # Every M0 requirement must have a passing test (RDM-100, RDM-105).\n"
+        "      - name: Trace check\n" + _run_line(TRACE_CHECK),
+        "",
+        None,
+        "trace_check",
+    ),
+    # RDM-224 (4): the budget step
+    ("ci without the budget step", "ci", "224", _BUDGET + "\n", "", None, "test_budget"),
+    (
+        "ci budget on every leg",
+        "ci",
+        "224",
+        "        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'\n",
+        "",
+        None,
+        "budget step must carry",
+    ),
+    (
+        "ci budget on Linux 3.12",
+        "ci",
+        "224",
+        "matrix.python == '3.13'",
+        "matrix.python == '3.12'",
+        None,
+        "budget step must carry",
+    ),
+    (
+        "ci budget limit 600",
+        "ci",
+        "224",
+        "--total-limit 300",
+        "--total-limit 600",
+        None,
+        "test_budget",
+    ),
+    (
+        "ci budget without the serial file",
+        "ci",
+        "224",
+        "junit.xml junit-serial.xml",
+        "junit.xml",
+        None,
+        "test_budget",
+    ),
+    ("ci budget without a limit", "ci", "224", " --total-limit 300", "", None, "test_budget"),
+    # (3) concurrency
+    (
+        "ci without concurrency",
+        "ci",
+        "3",
+        "concurrency:\n" + _GROUP + "  cancel-in-progress: true\n",
+        "",
+        None,
+        "concurrency",
+    ),
+    (
+        "ci does not cancel",
+        "ci",
+        "3",
+        "cancel-in-progress: true",
+        "cancel-in-progress: false",
+        None,
+        "concurrency",
+    ),
+    (
+        "ci group without the ref",
+        "ci",
+        "3",
+        _GROUP,
+        "  group: ${{ github.workflow }}\n",
+        None,
+        "concurrency",
+    ),
+    (
+        "ci group without the workflow",
+        "ci",
+        "3",
+        _GROUP,
+        "  group: ${{ github.ref }}\n",
+        None,
+        "concurrency",
+    ),
+    # (4) time limits
+    ("ci test job without a time limit", "ci", "4", _TIMEOUT, "", 0, "timeout-minutes"),
+    ("ci supply-chain job without a time limit", "ci", "4", _TIMEOUT, "", 1, "timeout-minutes"),
+    (
+        "ci test job at 360 minutes",
+        "ci",
+        "4",
+        _TIMEOUT,
+        "    timeout-minutes: 360\n",
+        0,
+        "timeout-minutes",
+    ),
+    (
+        "ci supply-chain job at 31 minutes",
+        "ci",
+        "4",
+        _TIMEOUT,
+        "    timeout-minutes: 31\n",
+        1,
+        "timeout-minutes",
+    ),
+    # (5) a hand start
+    (
+        "ci without workflow_dispatch",
+        "ci",
+        "5",
+        "  workflow_dispatch:\n",
+        "",
+        None,
+        "workflow_dispatch",
+    ),
+    # (6) the uv cache
+    ("ci test job without the uv cache", "ci", "6", _UV_WITH, "", 0, "setup-uv"),
+    ("ci supply-chain job without the uv cache", "ci", "6", _UV_WITH, "", 1, "setup-uv"),
+    (
+        "ci cache switched off",
+        "ci",
+        "6",
+        "enable-cache: true",
+        "enable-cache: false",
+        0,
+        "setup-uv",
+    ),
+    (
+        "ci cache without enable-cache",
+        "ci",
+        "6",
+        "          enable-cache: true\n",
+        "",
+        1,
+        "setup-uv",
+    ),
+    (
+        "ci cache keyed on another file",
+        "ci",
+        "6",
+        "cache-dependency-glob: uv.lock",
+        "cache-dependency-glob: pyproject.toml",
+        0,
+        "setup-uv",
+    ),
+    (
+        "ci cache without a key",
+        "ci",
+        "6",
+        "          cache-dependency-glob: uv.lock\n",
+        "",
+        1,
+        "setup-uv",
+    ),
+    # (7) token, pins, events
+    (
+        "ci without permissions",
+        "ci",
+        "7",
+        "permissions:\n  contents: read\n",
+        "",
+        None,
+        "permissions",
+    ),
+    ("ci write permissions", "ci", "7", "contents: read", "contents: write", None, "permissions"),
+    (
+        "ci pull_request_target",
+        "ci",
+        "7",
+        "  workflow_dispatch:\n",
+        "  workflow_dispatch:\n  pull_request_target:\n",
+        None,
+        "pull_request_target",
+    ),
+    ("ci unpinned supply-chain action", "ci", "7", _PINNED, "actions/checkout@v7", 1, "not pinned"),
+    (
+        "ci unpinned by a short hash",
+        "ci",
+        "7",
+        _PINNED,
+        "actions/checkout@3d3c42e",
+        0,
+        "not pinned",
+    ),
+    # (2) docs.yml: its filter, one Linux job and its gates
+    ("docs push without paths", "docs", "2", _DOCS_PATHS, "", 0, "on.push"),
+    ("docs pull_request without paths", "docs", "2", _DOCS_PATHS, "", 1, "on.pull_request"),
+    ("docs push lacks .claude", "docs", "2", '      - ".claude/**"\n', "", 0, "on.push"),
+    ("docs pull_request lacks Markdown", "docs", "2", '      - "*.md"\n', "", 1, "on.pull_request"),
+    (
+        "docs push also runs on tests",
+        "docs",
+        "2",
+        '      - "*.md"\n',
+        '      - "*.md"\n      - "tests/**"\n',
+        0,
+        "on.push",
+    ),
+    (
+        "docs push uses paths-ignore",
+        "docs",
+        "2",
+        "    paths:\n",
+        "    paths-ignore:\n",
+        0,
+        "on.push",
+    ),
+    (
+        "docs on Windows",
+        "docs",
+        "2",
+        "runs-on: ubuntu-latest",
+        "runs-on: windows-latest",
+        None,
+        "must run on",
+    ),
+    (
+        "docs with a matrix",
+        "docs",
+        "2",
+        "    timeout-minutes: 30\n",
+        "    timeout-minutes: 30\n    strategy:\n      matrix:\n        os: [a]\n",
+        None,
+        "strategy",
+    ),
+    (
+        "docs without lint",
+        "docs",
+        "2",
+        "      - name: Lint\n" + _run_line("uv run ruff check") + "\n",
+        "",
+        None,
+        "ruff check",
+    ),
+    (
+        "docs without the docs suite",
+        "docs",
+        "2",
+        _run_line("uv run pytest --suite docs"),
+        _run_line("uv run pytest"),
+        None,
+        "--suite docs",
+    ),
+    (
+        "docs without the spec check",
+        "docs",
+        "2",
+        "      - name: Spec check\n" + _run_line(SPEC_CHECK) + "\n",
+        "",
+        None,
+        "spec_check",
+    ),
+    (
+        "docs without doc_check decisions",
+        "docs",
+        "2",
+        "      - name: Decision references\n"
+        + _run_line("uv run python tools/doc_check.py decisions")
+        + "\n",
+        "",
+        None,
+        "doc_check",
+    ),
+    (
+        "docs without the trace check",
+        "docs",
+        "2",
+        "\n      - name: Trace check\n" + _run_line(TRACE_CHECK),
+        "",
+        None,
+        "trace_check",
+    ),
+    # the shared clauses, in docs.yml
+    (
+        "docs without concurrency",
+        "docs",
+        "3",
+        "concurrency:\n" + _GROUP + "  cancel-in-progress: true\n",
+        "",
+        None,
+        "concurrency",
+    ),
+    (
+        "docs does not cancel",
+        "docs",
+        "3",
+        "cancel-in-progress: true",
+        "cancel-in-progress: false",
+        None,
+        "concurrency",
+    ),
+    (
+        "docs group without the ref",
+        "docs",
+        "3",
+        _GROUP,
+        "  group: ${{ github.workflow }}\n",
+        None,
+        "concurrency",
+    ),
+    ("docs without a time limit", "docs", "4", _TIMEOUT, "", None, "timeout-minutes"),
+    (
+        "docs at 60 minutes",
+        "docs",
+        "4",
+        _TIMEOUT,
+        "    timeout-minutes: 60\n",
+        None,
+        "timeout-minutes",
+    ),
+    ("docs without the uv cache", "docs", "6", _UV_WITH, "", None, "setup-uv"),
+    (
+        "docs cache keyed on another file",
+        "docs",
+        "6",
+        "cache-dependency-glob: uv.lock",
+        "cache-dependency-glob: pyproject.toml",
+        None,
+        "setup-uv",
+    ),
+    (
+        "docs without permissions",
+        "docs",
+        "7",
+        "permissions:\n  contents: read\n",
+        "",
+        None,
+        "permissions",
+    ),
+    (
+        "docs pull_request_target",
+        "docs",
+        "7",
+        "  pull_request:\n",
+        "  pull_request_target:\n",
+        None,
+        "pull_request_target",
+    ),
+    ("docs unpinned action", "docs", "7", _PINNED, "actions/checkout@v7", None, "not pinned"),
+    (
+        "docs gets workflow_dispatch",
+        "docs",
+        "5",
+        "  pull_request:\n",
+        "  workflow_dispatch:\n  pull_request:\n",
+        None,
+        "workflow_dispatch",
+    ),
+]
+
+
+@pytest.mark.parametrize("case", _CLAUSES, ids=[c[0] for c in _CLAUSES])
+def test_ci_workflow_check_refuses_a_missing_clause__RDM_225(case):
+    name, which, _clause, old, new, nth, fragment = case
+    text, check = (
+        (_text(), workflow_problems) if which == "ci" else (_docs_text(), docs_workflow_problems)
+    )
+    assert check(text) == [], "the unplanted workflow must be sound"
+    problems = check(_edit(text, old, new, nth))
+    assert problems, name
+    assert any(fragment in problem for problem in problems), (name, fragment, problems)
+    assert not any("cannot be read" in problem for problem in problems), (name, problems)
+
+
+def test_ci_and_docs_document_lists_must_match__RDM_225():
+    """A list that differs between the files fails the shared check, even where each file is
+    internally consistent with the other's mutation."""
+    ci, docs = _text(), _docs_text()
+    assert shared_documents_problems(ci, docs) == []
+    shorter = _edit(ci, '      - ".claude/**"\n', "", 0)
+    assert shared_documents_problems(shorter, docs)
+    longer = _edit(docs, '      - "*.md"\n', '      - "*.md"\n      - "src/**"\n', 1)
+    assert shared_documents_problems(ci, longer)

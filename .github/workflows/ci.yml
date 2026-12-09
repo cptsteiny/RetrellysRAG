@@ -1,12 +1,28 @@
 name: CI
 
+# A push or pull request that changes only documents (files under docs/ and .claude/, and the
+# Markdown files at the top) skips this workflow; docs.yml runs for it (RDM-225). The list is
+# the same in both files. A hand start (workflow_dispatch) is not filtered.
 on:
   push:
+    paths-ignore:
+      - "docs/**"
+      - ".claude/**"
+      - "*.md"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - ".claude/**"
+      - "*.md"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to the same ref cancels a run still in progress (RDM-225 (3)).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -20,6 +36,7 @@ jobs:
   test:
     name: test (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +50,9 @@ jobs:
 
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Install Python
         run: uv python install ${{ matrix.python }}
@@ -62,6 +82,12 @@ jobs:
       - name: Tests, serial pass
         run: uv run pytest -m "not manual" --serial --junitxml=junit-serial.xml
 
+      # The budget is read on one leg: Linux with Python 3.13, the CI runner RDM-224 names. Both
+      # JUnit files are read, the parallel run's first; its wall time may not pass 300 s [CAL].
+      - name: Test time budget (RDM-224)
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: uv run python tools/test_budget.py junit.xml junit-serial.xml --total-limit 300
+
       # Prints each probe's measurement so the log records it per system (spec 02 open
       # points 6 and 10; Task 28 step 5). In process, so the output reaches the log.
       - name: Platform probes (output shown)
@@ -70,6 +96,7 @@ jobs:
   supply-chain:
     name: supply chain and trace
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       UV_PYTHON: "3.13"
     steps:
@@ -78,6 +105,9 @@ jobs:
 
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Install Python
         run: uv python install 3.13

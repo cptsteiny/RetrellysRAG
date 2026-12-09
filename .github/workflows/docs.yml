@@ -1,0 +1,72 @@
+name: Docs
+
+# Runs for a push or pull request that changes a document: a file under docs/ or .claude/, or a
+# Markdown file at the top of the repository. The list is the one ci.yml ignores (RDM-225). A
+# change to both documents and code runs this workflow and ci.yml.
+on:
+  push:
+    paths:
+      - "docs/**"
+      - ".claude/**"
+      - "*.md"
+  pull_request:
+    paths:
+      - "docs/**"
+      - ".claude/**"
+      - "*.md"
+
+permissions:
+  contents: read
+
+# A newer push to the same ref cancels a run still in progress (RDM-225 (3)).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+  PYTHONUTF8: "1"
+
+jobs:
+  docs:
+    name: documents (lint, docs suite, spec, decisions, trace)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install Python
+        run: uv python install 3.13
+
+      - name: Locked, wheels-only install
+        run: uv sync --locked --no-build
+
+      - name: Lint
+        run: uv run ruff check
+
+      # The `docs` suite: the tests that read the specs, plans and rules (RDM-222).
+      - name: Docs suite
+        run: uv run pytest --suite docs
+
+      - name: Spec check
+        run: uv run python tools/spec_check.py
+
+      - name: Decision references
+        run: uv run python tools/doc_check.py decisions
+
+      # Every M0 requirement must have a passing test (RDM-100, RDM-105).
+      - name: Trace check
+        run: uv run python tools/trace_check.py --milestone M0
