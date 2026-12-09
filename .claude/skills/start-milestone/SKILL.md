@@ -157,6 +157,9 @@ ends a phase by updating the kickoff, and the next phase starts in a new session
    - dispatch nothing new; let every agent in flight finish and handle its report;
    - commit, push (pushes happen at check-ins, D-112) and update the kickoff's state and
      its "Resume here" line (the next segment and its first step);
+   - check that `ci.yml` ran on the pushed commit; when it did not (a push of documents
+     only, or one too large for its path filter), start it by hand with
+     `gh workflow run ci.yml --ref main` and record the run in the kickoff (CH-036);
    - tell the owner in a few lines: "Check-in C<n> reached: <what the segment
      delivered>; next: <segment>. Safe to compact now (`/compact`), or to start a new
      session from the kickoff." Then carry on unless the owner says otherwise.
