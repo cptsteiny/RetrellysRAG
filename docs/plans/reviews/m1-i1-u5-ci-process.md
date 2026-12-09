@@ -208,3 +208,46 @@ tree. Counts: 0 must-fix, 4 should-fix, 4 nit.
 | U5-F6 | Fix now (FB-U5) | Task 16 starts the matrix by hand on `main`; adding the event name to the group keeps a hand start and a push from cancelling each other |
 | U5-F7 | Covered by U5-F3's fix | The hand start applies whenever `ci.yml` did not run on the closing commit, whatever the reason |
 | U5-F8 | Accepted, no change | The test guards the list against today's roadmap text; a change to RDM-225's document kinds edits both files under review |
+
+## Re-review (FB-U5)
+
+Scope: commit `14c4ae5` against `45d30b0`, report `docs/plans/reports/m1-i1-fb-u5.md`. Requested
+runs: `uv run pytest tests/tools/test_ci_workflow.py tests/tools/test_supply_chain_strict.py`
+227 passed, exit 0; `uv run pytest --suite docs --suite config --suite pipeline` 906 passed,
+exit 0 (8 s, so the job stays short).
+
+### Per finding
+
+| Finding | Outcome | Evidence |
+|---|---|---|
+| U5-F1 | Fixed | `docs.yml:64` runs `uv run pytest --suite docs --suite config --suite pipeline`; `DOCS_SUITES` is the checker's expected line. Planted fault in a scratch worktree at the commit: `docs.yml` reduced to `--suite docs` gives 50 failed in `tests/tools/test_ci_workflow.py` (real file unsound, plus the planted-copy cases). |
+| U5-F2 | Fixed | `workflow_dir_problems` checks every `*.yml` and `*.yaml`. Planted fault: the glob narrowed to `ci.yml` and `docs.yml` gives 20 failed (all ten third-workflow faults, both extensions). Also tried: list-form `on` ignored, 2 failed; `_read_only` accepting any value, 4 failed; `*.yaml` dropped from the glob, 10 failed. One guard is untested (U5B-F1). |
+| U5-F3 | Fixed | `close-phase` check 4 is read after the closing push (section 6 step 2), and `ci.yml` is started by hand with `gh workflow run ci.yml --ref main` when `gh run list --workflow ci.yml --commit <sha>` shows no run. Step 1 and step 2 agree; the `workflow_dispatch` event has its own concurrency group (U5-F6), so the hand start is not cancelled by a push. No test applies (a process document). |
+| U5-F4 | Fixed | `testing.md` trap row and `implementer.md` now match D-112 (4). A grep of `.claude`, `CLAUDE.md`, `WORKFLOW.md`, `docs/README.md` and the agent briefs finds no remaining "run both versions before done" text. |
+| U5-F6 | Fixed | The group is `${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}` in both files. Planted fault: the event name removed from `ci.yml` alone fails `test_ci_runs_locked_install_and_supply_chain_gates__RDM_104` and the new "ci group without the event name" case; the docs case covers `docs.yml`. |
+
+Nothing the fixes changed is broken: the two named workflows keep their full checkers, and
+the real directory passes (`test_the_workflows_directory_holds_only_checked_files__RDM_225`).
+
+### Spec and document check
+
+- RDM-225 (2) names the `docs`, `config` and `pipeline` suites. D-112 (5) says "one short
+  Linux job" and names no suites, so the edit stays inside the decision. The master spec
+  states nothing about the docs job. RDM-222 defines the three suites; the clause matches its
+  names. `WORKFLOW.md:96` and `CLAUDE.md:63` say "one short Linux job" and need no change.
+  `testing.md:94-97` already said a spec edit runs the three suites; the plan's Task 14, the
+  workflow, the checker and `close-phase` section 6 now agree with the clause.
+- `tests/docs/roadmap_snapshot.json`: the diff is one line, the RDM-225 hash; every other hash
+  is unchanged. The docs suite (RDM-201) passes on it.
+- CH-034 and CH-035 are added at the end, in order, with dates, files, change and reason; they
+  name the review findings. The living documents were edited in place (`.claude/rules/plans.md`:
+  no dated note or history inline). One remark: CH-036 was added after this commit and is not
+  part of this review.
+
+### New findings
+
+| ID | Severity | Status | Where | Finding |
+|---|---|---|---|---|
+| U5B-F1 | nit | verified | `tests/tools/test_ci_workflow.py` (`token_rule_problems`, the `job["uses"]` line) | A job-level `uses:` (a reusable workflow) is collected for the pin check, but no planted case covers it. With that line replaced by `uses = []` all 144 tests still pass. A third workflow calling `uses: owner/repo/.github/workflows/x.yml@v1` at job level is therefore refused only by code no test pins. Add a fault "job-level uses tag-pinned" to `_third_faults`. |
+| U5B-F2 | nit | verified | `docs/specs/16-roadmap.md` RDM-225 (2); decision log, working agreement of 2026-12-05 | The edit adds content to a requirement of an approved spec, and the agreement asks for a `spec-reviewer` pass with no must-fix finding left (wording-only edits are exempt; this is not). The report says no pass was run. This re-review read the clause against D-112 (5), RDM-222 and the other documents (above) and found no conflict, but it is not a `spec-reviewer` run; the coordinator should run one or record that this check stands in, and tell the owner. |
+| U5B-F3 | nit | verified | `.github/workflows/docs.yml:37`; `.claude/agents/implementer.md:42` | The job name still reads "documents (lint, docs suite, spec, decisions, trace)" though it runs three suites. `implementer.md` line 42 is now over 100 characters (the edit joined two lines); the file wraps at about 90. Neither is tested. |
