@@ -30,9 +30,10 @@ _ROOT = sys.platform != "win32" and hasattr(os, "geteuid") and os.geteuid() == 0
 _PATHLIKE = re.compile(r"[/\\~]|\b[A-Za-z]:")
 
 
-def _readonly_error(code: int = 8) -> sqlite3.OperationalError:
+def _readonly_error(code: int | None = 8) -> sqlite3.OperationalError:
     exc = sqlite3.OperationalError("attempt to write a readonly database")
-    exc.sqlite_errorcode = code  # type: ignore[attr-defined]
+    if code is not None:
+        exc.sqlite_errorcode = code  # type: ignore[attr-defined]
     return exc
 
 
@@ -55,20 +56,15 @@ def _siblings(db: Path) -> list[Path]:
 # --- the catalogue and the translation ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("code", [8, 8 | (2 << 8), 8 | (5 << 8), 8 | (6 << 8)], ids=str)
-def test_every_sqlite_readonly_code_translates__STO_288(code: int) -> None:
+@pytest.mark.parametrize("code", [8, 8 | (2 << 8), 8 | (5 << 8), 8 | (6 << 8), None], ids=str)
+def test_every_sqlite_readonly_code_translates__STO_288(code: int | None) -> None:
+    """`None`: older drivers carry no `sqlite_errorcode`, and the message decides."""
     err = translate(_readonly_error(code))
     assert err is not None
     assert (err.code, err.retryable) == ("STO_DB_READONLY", False)
     assert not _PATHLIKE.search(err.message)
     # With no path to look at, the message still says what happened.
     assert "a database file" in err.message
-
-
-def test_readonly_text_without_a_code_translates__STO_288() -> None:
-    """Older drivers carry no `sqlite_errorcode`: the message decides, as for the other codes."""
-    err = translate(sqlite3.OperationalError("attempt to write a readonly database"))
-    assert err is not None and err.code == "STO_DB_READONLY"
 
 
 def _db_with_siblings(tmp_path: Path, name: str = "registry.db") -> Path:
@@ -94,17 +90,22 @@ def _label(db: Path, corpus_id: str | None = None) -> str:
     return err.message
 
 
-@pytest.mark.skipif(_ROOT, reason="root ignores file modes")
+_ROOT_SKIP = pytest.mark.skipif(_ROOT, reason="root ignores file modes")
+
+
 @pytest.mark.parametrize(
     ("read_only", "named"),
     [
-        (("",), "registry.db"),
-        (("", "-wal", "-shm"), "registry.db"),  # the main file comes first
-        (("-wal",), "registry.db-wal"),  # Task 23: only the siblings are read-only
-        (("-shm",), "registry.db-shm"),
-        (("-wal", "-shm"), "registry.db-wal"),  # the `-wal` comes before the `-shm`
+        pytest.param((), "registry.db", id="none"),  # nothing unwritable: the main file
+        pytest.param(("",), "registry.db", id="main", marks=_ROOT_SKIP),
+        # the main file comes first
+        pytest.param(("", "-wal", "-shm"), "registry.db", id="all-three", marks=_ROOT_SKIP),
+        # Task 23: only the siblings are read-only
+        pytest.param(("-wal",), "registry.db-wal", id="wal", marks=_ROOT_SKIP),
+        pytest.param(("-shm",), "registry.db-shm", id="shm", marks=_ROOT_SKIP),
+        # the `-wal` comes before the `-shm`
+        pytest.param(("-wal", "-shm"), "registry.db-wal", id="wal-and-shm", marks=_ROOT_SKIP),
     ],
-    ids=["main", "all-three", "wal", "shm", "wal-and-shm"],
 )
 def test_message_names_the_first_unwritable_file__STO_288(
     tmp_path: Path, read_only: tuple[str, ...], named: str
@@ -140,11 +141,6 @@ def test_message_names_the_directory_when_every_file_can_be_written__STO_288(
         assert _named(message) == "directory locked", message
     else:  # the platform lets the process write there (Windows directories, root)
         assert _named(message) == "registry.db", message
-
-
-def test_message_names_the_main_file_when_nothing_is_unwritable__STO_288(tmp_path: Path) -> None:
-    db = _db_with_siblings(tmp_path)
-    assert _named(_label(db)) == "registry.db"
 
 
 def test_message_names_the_corpus_with_its_file__STO_288(tmp_path: Path) -> None:
@@ -228,38 +224,61 @@ def test_registry_write_after_a_readonly_window_succeeds__STO_288__STO_034(
         conn.close()
 
 
+def _leave_siblings(db: Path) -> None:
+    """Leave `-wal` and `-shm` beside `db` as a process that died, or a read-only open, leaves
+    them: copies of a live pair whose `-wal` holds frames, put back after the last connection
+    closed (which removes them). The next open is the first and must rebuild the `-shm`."""
+    holder = sqlite3.connect(db, isolation_level=None)
+    try:
+        holder.execute("PRAGMA wal_autocheckpoint = 0")
+        holder.execute("BEGIN IMMEDIATE")  # frames in the `-wal`, no change of content
+        holder.execute("INSERT INTO registry_meta (key, value) VALUES ('probe', '1')")
+        holder.execute("DELETE FROM registry_meta WHERE key = 'probe'")
+        holder.execute("COMMIT")
+        kept = {side: side.read_bytes() for side in _siblings(db)}
+    finally:
+        holder.close()
+    for side, data in kept.items():
+        side.write_bytes(data)
+    assert db.with_name(db.name + "-wal").stat().st_size > 0
+
+
 @pytest.mark.skipif(_ROOT, reason="root ignores file modes")
+@pytest.mark.parametrize("owner", ["ours", "another"])
 def test_sibling_that_cannot_be_made_writable_raises_db_readonly__STO_288(
-    data_home: Path, monkeypatch: pytest.MonkeyPatch
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, owner: str
 ) -> None:
-    """When storage cannot change a sibling's mode (another owner), the write either succeeds
-    (the platform left nothing read-only) or fails with `STO_DB_READONLY` naming the sibling;
-    never with a raw SQLite error."""
+    """A read-only `-shm` left beside a writable `registry.db`. Storage gives it its write
+    permission back before the open, and the write succeeds; when it cannot change the mode
+    (`another` owner), the write fails with `STO_DB_READONLY` naming the `-shm` and writes
+    nothing, never a raw SQLite error."""
     registry, _ = make_registry(data_home)
     record = registry.create_corpus("alpha")
     db = data_home / "registry.db"
-    with read_only_file(db):
-        ro, _ = make_registry(data_home)
-        ro.list_corpora()
+    _leave_siblings(db)
+    shm = db.with_name("registry.db-shm")
+    _make_read_only(shm)
+    assert not os.access(shm, os.W_OK)
 
     def refuse(path: object, mode: int, *args: object, **kwargs: object) -> None:
         raise PermissionError("not the owner")
 
-    monkeypatch.setattr(sqlite_module, "_chmod", refuse)
-    left = [s for s in _siblings(db) if s.exists() and not os.access(s, os.W_OK)]
+    if owner == "another":
+        monkeypatch.setattr(sqlite_module, "_chmod", refuse)
     try:
         again, _ = make_registry(data_home)
-        try:
+        if owner == "ours":
             again.set_state(record.corpus_uid, "missing")
-        except RagError as err:
-            assert left, "a write failed although nothing was read-only"
-            assert err.code == "STO_DB_READONLY"
-            assert any(s.name in err.message for s in left), err.message
+            assert os.access(shm, os.W_OK) or not shm.exists()
+            state = "missing"
+        else:
+            with pytest.raises(RagError) as exc_info:
+                again.set_state(record.corpus_uid, "missing")
+            err = exc_info.value
+            assert (err.code, err.retryable) == ("STO_DB_READONLY", False)
+            assert _named(err.message) == "registry.db-shm", err.message
             assert not _PATHLIKE.search(err.message), err.message
             state = "active"  # nothing was written
-        else:
-            assert not left, "a write succeeded past a read-only sibling"
-            state = "missing"
     finally:
         monkeypatch.undo()
         for side in _siblings(db):

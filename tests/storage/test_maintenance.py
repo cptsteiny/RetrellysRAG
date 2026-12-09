@@ -10,20 +10,30 @@ import logging
 import shutil
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from retrellysrag.engine.jobkinds import production_kinds
 from retrellysrag.model.errors import RagError
-from retrellysrag.storage import limits
+from retrellysrag.storage import SqliteKeywordIndex, limits, vecfile
+from retrellysrag.storage.corpus import SqliteCorpusStore
+from retrellysrag.storage.jobs import SqliteJobQueue
 from retrellysrag.storage.maintenance import (
     CheckReport,
     CollectReport,
     Finding,
     Maintenance,
 )
+from retrellysrag.storage.protocols import Coverage
+from retrellysrag.storage.rebuild import rebuild_derived
+from retrellysrag.storage.worker import run_worker
+from tests.support import records, timing
 from tests.support.maint_fixtures import make_env, seed_document, table_counts, write_file
-from tests.support.store_fixtures import make_registry
+from tests.support.procs import wait_for
+from tests.support.store_fixtures import make_corpus, make_registry, settings_for
 
 HASH_A = "ab" + "0" * 62
 HASH_B = "cd" + "1" * 62
@@ -83,15 +93,20 @@ def test_collect_tmp__STO_279(data_home: Path) -> None:
     assert all(p.exists() for p in keep)
     assert maintenance.collect_tmp(apply=True) == CollectReport(0, 0, ())
 
-
-def test_collect_tmp_uses_configured_age__STO_279(data_home: Path) -> None:
-    registry, cfg = make_registry(data_home, data__tmp__max_age_hours=2)
-    registry.create_corpus("alpha")
-    three = write_file(data_home / "tmp" / "three", 1, hours_old=3)
+    # The age is `data.tmp.max_age_hours`, read at each call: at 2 hours a 3-hour-old file
+    # goes, which the default 24 would keep, and a 1-hour-old one stays.
+    cfg.write_user("data.tmp.max_age_hours", 2, actor="test")
+    three = write_file(corpus / "tmp" / "three", 1, hours_old=3)
     one = write_file(data_home / "tmp" / "one", 1, hours_old=1)
-    report = Maintenance(registry, cfg).collect_tmp(apply=True)
-    assert report.files == 1
+    report = maintenance.collect_tmp(apply=True)
+    assert report.files == 1 and report.paths == ("corpora/alpha/tmp/three",)
     assert not three.exists() and one.exists()
+
+    # The lease hook (STO-190 step 6; its place in the hook list is checked by
+    # `test_lease_start_checks.py`) is the same collection, applied.
+    stale = write_file(data_home / "tmp" / "old", 1, hours_old=30)
+    maintenance.collect_tmp_hook(None)  # type: ignore[arg-type]
+    assert not stale.exists() and one.exists()
 
 
 def test_collect_tmp_keeps_a_file_it_cannot_delete__STO_279(
@@ -332,26 +347,182 @@ def test_repair_invents_nothing__STO_286(data_home: Path) -> None:
 
 # --- STO-001 ---------------------------------------------------------------------------------
 
+# Tables the rebuild of STO-284 and the worker's lease may write; every other table of
+# `corpus.db` is the source of truth and must come out of the rebuild unchanged. The keyword
+# tables are compared by their answers instead (STO-283 rewrites them).
+_REBUILT = frozenset(
+    {
+        "chunk_fts", "chunk_fts_config", "chunk_fts_data", "chunk_fts_docsize", "chunk_fts_idx",
+        "chunk_trgm", "chunk_trgm_config", "chunk_trgm_data", "chunk_trgm_docsize",
+        "chunk_trgm_idx",
+        "corpus_meta",  # the fence (STO-197) and `keyword_options` (STO-283 swap)
+        "index_epoch",  # raised by each rebuild's last step (STO-113, STO-283)
+        "jobs", "job_checkpoints", "run_reports",  # the rebuild jobs themselves (STO-162, STO-168)
+        "sqlite_sequence",
+    }
+)  # fmt: skip
+# `embedding_spaces` stays compared, without the columns STO-113 step 5 sets for a new file.
+_FILE_COLUMNS = ("file_name", "file_generation")
+_WEIGHTS = (1.0, 1.0, 1.0, 1.0, 1.0)
+_WAIT_S = 60.0  # generous: hosted runners have 2 or 3 cores
 
+
+def _source_tables(store: SqliteCorpusStore) -> dict[str, list[str]]:
+    """Every row of every source-of-truth table, as sorted text."""
+    with store.read() as txn:
+        names = [
+            str(r[0])
+            for r in txn.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        ]
+        out: dict[str, list[str]] = {}
+        for name in names:
+            if name in _REBUILT:
+                continue
+            columns = [str(r[1]) for r in txn.query(f'PRAGMA table_info("{name}")')]
+            kept = [c for c in columns if not (name == "embedding_spaces" and c in _FILE_COLUMNS)]
+            listed = ", ".join(f'"{c}"' for c in kept)
+            out[name] = sorted(repr(tuple(r)) for r in txn.query(f'SELECT {listed} FROM "{name}"'))
+        return out
+
+
+def _derived_files(data_home: Path, corpus: Path) -> list[Path]:
+    """Every derived file STO-001 names that the data home holds: vector and approximate-index
+    files under `vectors/`, the `tmp/` files and the plugin cache (`<data home>/cache/`,
+    STO-019)."""
+    roots = (corpus / "vectors", corpus / "tmp", data_home / "tmp", data_home / "cache")
+    return sorted(p for root in roots if root.exists() for p in root.rglob("*") if p.is_file())
+
+
+@pytest.mark.process
 def test_deleting_derived_files_loses_nothing__STO_001(data_home: Path) -> None:
-    registry, cfg, record, store = make_env(data_home)
-    uid = record.corpus_uid
-    seed_document(store, uid)
-    write_file(data_home / "tmp" / "x", 5)
-    write_file(data_home / "cache" / "plugin-env", 5)
-    write_file(record.path / "tmp" / "y", 5)
-    before = table_counts(store)
-    maintenance = Maintenance(registry, cfg)
-    assert maintenance.check_corpus(uid, "full").ok
+    """Every derived file of a corpus is deleted while a worker holds its lease; the rebuild
+    STO-284 names (`rebuild_derived`) makes them again from the databases. The corpus then
+    answers the same keyword and vector lookups from a vector file again, and no
+    source-of-truth table changed."""
+    registry, cfg = timing.timed_registry(data_home, data__vectors__sqlite_scan_rows=0)
+    record = make_corpus(registry, "alpha")
+    store = SqliteCorpusStore.open(record, "write", cfg)
+    stop = threading.Event()
+    worker: threading.Thread | None = None
+    try:
+        ctx = records.commit_ctx(store, cfg=cfg)
+        for number in range(3):  # 60 chunks and one table summary, each with a vector
+            blocks = [f"w{number}x{i} common tok{i % 7}" for i in range(20)]
+            d = records.doc(
+                record.corpus_uid,
+                f"file:d{number}",
+                [(("H", f"s{number}"), t) for t in blocks],
+                tables=(0, 1) if number == 0 else (),
+                table_summary="tablesum of the first" if number == 0 else None,
+            )
+            report = records.run_commit(store, ctx, d)
+            records.embed_all(store, ctx, report.delta)
+        queue = SqliteJobQueue(store, cfg)
+        first = vecfile.enqueue_rebuild(store, records.FINGERPRINT)
+        assert first is not None
+        index = ctx.indexing.vectors
 
-    shutil.rmtree(data_home / "tmp")
-    shutil.rmtree(data_home / "cache")
-    shutil.rmtree(record.path / "tmp")
+        def coverage() -> Coverage:
+            with store.read() as txn:
+                return index.coverage(txn, records.FINGERPRINT)
 
-    assert maintenance.check_data_home().ok
-    assert maintenance.check_corpus(uid, "full").ok
-    assert table_counts(store) == before
-    store.close()
+        live = int(store_one(store, "SELECT count(*) FROM embeddings WHERE orphaned_at IS NULL"))
+        assert live >= 60  # every chunk, and the table summary
+
+        def served_by_a_file() -> bool:
+            c = coverage()
+            return c.file_rows == live and c.delta_rows == 0
+
+        def done(job_id: str) -> bool:
+            return queue.get(job_id).state == "succeeded"
+
+        worker = threading.Thread(
+            target=run_worker,
+            args=(settings_for(data_home),),
+            kwargs={"kinds": production_kinds(), "idle_exit_s": None, "stop": stop},
+            name="sto001-worker",
+        )
+        worker.start()
+        wait_for(lambda: done(first), timeout=_WAIT_S, what="the first vector file")
+        assert served_by_a_file()
+
+        write_file(data_home / "tmp" / "x", 5)
+        write_file(data_home / "cache" / "plugin-env", 5)
+        write_file(record.path / "tmp" / "y", 5)
+        rng = np.random.default_rng(7)
+        queries = []
+        for _ in range(12):
+            q = rng.standard_normal(records.DIM).astype("<f4")
+            queries.append((q / np.linalg.norm(q)).astype("<f4").tobytes())
+        expressions = ["common", "tok3", "w1x4", "w2x19 OR tok5", "tablesum", "s0"]
+
+        def keyword() -> dict[str, list[tuple[int, float]]]:
+            with store.read() as txn:
+                return {
+                    e: SqliteKeywordIndex().search(txn, e, weights=_WEIGHTS, limit=100)
+                    for e in expressions
+                }
+
+        def dense() -> list[list[tuple[int, float]]]:
+            with store.read() as txn:
+                return [index.search_dense(txn, records.FINGERPRINT, q, 10, None) for q in queries]
+
+        keyword_before, dense_before = keyword(), dense()
+        assert all(keyword_before.values()) and all(dense_before)
+        tables_before = _source_tables(store)
+        maintenance = Maintenance(registry, cfg)
+        assert maintenance.check_corpus(record.corpus_uid, "full").ok
+
+        derived = _derived_files(data_home, record.path)
+        assert {p.parent.name for p in derived} >= {"vectors", "tmp", "cache"}
+        vecfile.CACHE.clear()  # Windows refuses to delete a mapped file (WinError 32)
+        for path in derived:
+            path.unlink()
+        for directory in (data_home / "tmp", data_home / "cache", record.path / "tmp"):
+            shutil.rmtree(directory)
+        assert _derived_files(data_home, record.path) == []
+        assert coverage().file_rows == 0  # the lookups below are not served by a stale file
+
+        job_ids = rebuild_derived(store, queue)
+        for job_id in job_ids:
+            wait_for(lambda job_id=job_id: done(job_id), timeout=_WAIT_S, what="the rebuild")
+        vecfile.CACHE.clear()
+
+        assert served_by_a_file(), coverage()
+        assert any(p.suffix == ".vec" for p in _derived_files(data_home, record.path))
+        assert _close(keyword(), keyword_before)
+        assert _close(dense(), dense_before)
+        assert _source_tables(store) == tables_before
+        assert maintenance.check_data_home().ok
+        assert maintenance.check_corpus(record.corpus_uid, "full").ok
+    finally:
+        stop.set()
+        if worker is not None:
+            worker.join(_WAIT_S)
+        store.close()
+    assert worker is not None and not worker.is_alive()
+
+
+def store_one(store: SqliteCorpusStore, sql: str) -> object:
+    with store.read() as txn:
+        return txn.query(sql)[0][0]
+
+
+def _close(got: object, want: object) -> bool:
+    """The same ids in the same order with scores within 1e-6, for a nest of lists and
+    dicts of `(id, score)` pairs."""
+    if isinstance(want, dict):
+        return (
+            isinstance(got, dict)
+            and got.keys() == want.keys()
+            and all(_close(got[k], want[k]) for k in want)
+        )
+    assert isinstance(got, list) and isinstance(want, list)
+    if want and isinstance(want[0], list):
+        return len(got) == len(want) and all(_close(a, b) for a, b in zip(got, want, strict=True))
+    return [i for i, _ in got] == [i for i, _ in want] and all(
+        abs(a - b) <= 1e-6 for (_, a), (_, b) in zip(got, want, strict=True)
+    )
 
 
 # --- STO-235 ---------------------------------------------------------------------------------
@@ -416,16 +587,6 @@ def test_open_file_limit_is_a_no_op_on_windows__STO_235(
 ) -> None:
     monkeypatch.setattr(limits.sys, "platform", "win32")
     assert limits.raise_open_file_limit() == (0, 0)
-
-
-def test_collect_tmp_is_a_lease_hook__STO_279(data_home: Path) -> None:
-    """STO-190 step 6: a hook is called with the new token; Task 19 wires `collect_tmp`."""
-    registry, cfg, record, store = make_env(data_home)
-    store.close()
-    stale = write_file(data_home / "tmp" / "old", 1, hours_old=30)
-    maintenance = Maintenance(registry, cfg)
-    maintenance.collect_tmp_hook(None)  # type: ignore[arg-type]
-    assert not stale.exists()
 
 
 def test_chunk_in_a_retained_version_is_not_an_orphan__STO_281(data_home: Path) -> None:

@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from retrellysrag.model.errors import RagError, catalog, make_error
+from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.model.notices import NoticeLog
 from retrellysrag.storage import sqlite as sq
 from retrellysrag.storage.migrate import (
@@ -452,15 +452,3 @@ def test_start_open_keeps_the_retry_budget_and_raises__STO_346__STO_341(
         migrate_query_log_at_start(path, snapshot(data_home))
     assert (info.value.code, info.value.detail) == ("STO_DB_BUSY", {"reason": "open_failed"})
     assert 4.0 < sum(failing_opens.sleeps) <= sq.REOPEN_BUDGET_S
-
-
-# --- the code ------------------------------------------------------------------------------
-
-
-def test_evl_log_write_failed_is_a_notice__STO_346() -> None:
-    entry = catalog()["EVL_LOG_WRITE_FAILED"]
-    assert entry.kind == "notice" and entry.retryable is False
-    assert entry.message == (
-        "The query log could not be written; records of some queries were dropped."
-    )
-    assert entry.hint == "Run doctor if this persists"

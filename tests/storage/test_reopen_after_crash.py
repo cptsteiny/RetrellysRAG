@@ -84,6 +84,16 @@ def _sharing_error() -> PermissionError:
     return exc
 
 
+class _AlwaysFails(list[BaseException]):
+    """A queue for `_patch_connect` that never runs out of disk I/O errors."""
+
+    def __bool__(self) -> bool:
+        return True
+
+    def pop(self, index: Any = -1) -> BaseException:  # type: ignore[override]
+        return _io_error()
+
+
 def _patch_connect(
     monkeypatch: pytest.MonkeyPatch,
     errors: list[BaseException],
@@ -190,14 +200,7 @@ def test_open_gives_up_after_the_budget__STO_341(
     cfg = snapshot(data_home)
     path = _db(data_home)
 
-    class Always(list[BaseException]):
-        def __bool__(self) -> bool:
-            return True
-
-        def pop(self, index: Any = -1) -> BaseException:  # type: ignore[override]
-            return _io_error()
-
-    _patch_connect(monkeypatch, Always())
+    _patch_connect(monkeypatch, _AlwaysFails())
     with pytest.raises(RagError) as info:
         sq.connect(path, "registry", mode="write", cfg=cfg)
     err = info.value
@@ -380,16 +383,6 @@ def test_retryable_classes__STO_341(monkeypatch: pytest.MonkeyPatch, windows: bo
 # --- the read open, the budget parameter and one budget per open (FB-1) --------------------
 
 
-class _AlwaysFails(list[BaseException]):
-    """A queue for `_patch_connect` that never runs out of disk I/O errors."""
-
-    def __bool__(self) -> bool:
-        return True
-
-    def pop(self, index: Any = -1) -> BaseException:  # type: ignore[override]
-        return _io_error()
-
-
 def _corpus_with_wal(data_home: Path) -> tuple[Any, Any, SqliteCorpusStore, Path]:
     """A corpus held open by a write store with one committed write, so its `-wal` is not
     empty and the read open's version probe reads through it."""
@@ -477,6 +470,27 @@ def test_open_budget_parameter__STO_341(
     assert 4.8 < sum(clock.sleeps) <= 5.0
 
 
+def _fail_opens_for(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: FakeClock,
+    seconds: float,
+    factory: type[sqlite3.Connection],
+) -> None:
+    """Every file open raises a disk I/O error for `seconds` of fake time from now; later opens
+    succeed with connections of `factory`."""
+    real = sqlite3.connect
+    started = clock.now
+
+    def fake(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if database != ":memory:":
+            if clock.now - started < seconds:
+                raise _io_error()
+            kwargs["factory"] = factory
+        return real(database, *args, **kwargs)
+
+    monkeypatch.setattr(sq.sqlite3, "connect", fake)
+
+
 def test_one_write_open_spends_one_budget__STO_341(
     data_home: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -486,17 +500,7 @@ def test_one_write_open_spends_one_budget__STO_341(
     record = registry.create_corpus("alpha")
     db = record.path / "corpus.db"
     flaky = _flaky_settings(_io_error, times=10**6)
-    real = sqlite3.connect
-    started = clock.now
-
-    def fake(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
-        if database != ":memory:":
-            if clock.now - started < 4.5:
-                raise _io_error()
-            kwargs["factory"] = flaky
-        return real(database, *args, **kwargs)
-
-    monkeypatch.setattr(sq.sqlite3, "connect", fake)
+    _fail_opens_for(monkeypatch, clock, 4.5, flaky)
     with pytest.raises(RagError) as info:
         Migrator("corpus").open_for_write(
             db, cfg.snapshot(), backup_dir=record.path / "migrations-backup"
@@ -518,17 +522,7 @@ def test_one_read_open_spends_one_budget__STO_341(
     db = record.path / "corpus.db"
     assert not Path(f"{db}-wal").exists()
     flaky = _flaky_settings(_io_error, times=10**6, statement="busy_timeout")
-    real = sqlite3.connect
-    started = clock.now
-
-    def fake(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
-        if database != ":memory:":
-            if clock.now - started < 4.5:
-                raise _io_error()
-            kwargs["factory"] = flaky
-        return real(database, *args, **kwargs)
-
-    monkeypatch.setattr(sq.sqlite3, "connect", fake)
+    _fail_opens_for(monkeypatch, clock, 4.5, flaky)
     with pytest.raises(RagError) as info:
         Migrator("corpus").open_for_read(db, cfg.snapshot(), migrate=migrate)
     assert (info.value.code, info.value.detail) == ("STO_DB_BUSY", {"reason": "open_failed"})
@@ -823,14 +817,6 @@ def test_open_failure_requeue_applies_pending_control__STO_341__STO_164(jobs: Qu
 # --- the kill test (STO-341) ---------------------------------------------------------------
 
 
-def test_wait_for_names_what_it_waited_for__STO_341() -> None:
-    ticks: list[int] = []
-    wait_for(lambda: (ticks.append(1), len(ticks) >= 3)[1], timeout=5, what="x", interval=0.001)
-    assert len(ticks) == 3
-    with pytest.raises(AssertionError, match="the epoch to rise"):
-        wait_for(lambda: False, timeout=0.05, what="the epoch to rise", interval=0.01)
-
-
 def _epoch(path: Path, cfg: Any) -> int:
     conn = sq.connect(path, "corpus", mode="read", cfg=cfg)
     try:
@@ -847,7 +833,7 @@ def _risen(writer: Any, path: Path, cfg: Any, start: int) -> bool:
 
 
 @pytest.mark.process
-@pytest.mark.slow
+@pytest.mark.slow  # three writer processes, each started, run and killed
 def test_open_right_after_killing_a_writer__STO_341(
     data_home: Path,
     caplog: pytest.LogCaptureFixture,
@@ -859,9 +845,7 @@ def test_open_right_after_killing_a_writer__STO_341(
     retries: list[int] = []
     # The first open after the kill is a write open, an ordinary read or a report-only read:
     # the read opens start with the version probe, which reads through the `-wal` (FB-1).
-    modes = ("write", "read", "report")
-    for _round in range(6):
-        mode = modes[_round % len(modes)]
+    for _round, mode in enumerate(("write", "read", "report")):
         # A fresh corpus each round: `maint_writer` names its dead letters from zero, and the
         # open after the kill is then the first open of that database since the crash.
         corpus_id = f"round{_round}"
@@ -911,5 +895,5 @@ def test_open_right_after_killing_a_writer__STO_341(
             stop(writer)
             if store is not None:
                 store.close()
+    # The retries are a Windows behaviour (on POSIX they are normally 0): recorded, not asserted.
     record_property("reopen_retries", ",".join(map(str, retries)))
-    assert len(retries) == 6

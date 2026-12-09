@@ -38,6 +38,7 @@ from retrellysrag.storage.lease import WorkerLease
 from retrellysrag.storage.maintenance import Maintenance
 from retrellysrag.storage.originals import DirOriginalsStore, PurgeReport, PutResult
 from retrellysrag.storage.registry import SqliteRegistry
+from tests.support import timing
 from tests.support.originals_fixtures import add_version
 from tests.support.procs import wait_for
 from tests.support.store_fixtures import make_registry
@@ -326,14 +327,7 @@ def test_successor_put_during_move_keeps_one_object__STO_343(
     if successor == "recover_moved":
         # B stands for another process, whose purge mutex is its own (SR-17): the mutex
         # orders the threads of one process only.
-        mutexes = threading.local()
-
-        def own_mutex(corpus_uid: str) -> threading.Lock:
-            if not hasattr(mutexes, "lock"):
-                mutexes.lock = threading.Lock()
-            return mutexes.lock
-
-        monkeypatch.setattr(originals_module, "_purge_mutex", own_mutex)
+        _own_mutexes(monkeypatch)
     holder = Holder(env, "after_move", lambda o: o.purge([digest], lease=A))
     try:
         holder.start()  # A moved O aside and stalls before its row transaction
@@ -610,137 +604,153 @@ def test_release_originals_per_version__STO_143(env: Env) -> None:
 # --- STO-197, STO-198, SR-17: the fence read and the heartbeat rule before any move -----------
 
 
-@pytest.mark.process
 def test_purge_reads_fence_before_moving__STO_143__STO_197(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fence raised to a successor's generation before the purge starts: `LeaseLost`
+    before any move, and nothing changes."""
+    put, v1 = env.stored_version(b"fenced", "file:a")
+    digest = put.content_sha256
+    seams: list[str] = []
+    monkeypatch.setattr(
+        DirOriginalsStore, "_before_move", lambda self: seams.append("before"), raising=False
+    )
+    _set_fence(env.store, B.generation)
+    with pytest.raises(LeaseLost):
+        env.originals.purge([digest], lease=A)
+    assert seams == [] and env.object_path(digest).exists() and env.purge_files() == []
+    assert env.states() == {v1: "stored"}
+
+    # The holder of the fence's generation purges it.
+    _set_fence(env.store, A.generation)
+    assert env.originals.purge([digest], lease=A).purged == (digest,)
+    assert seams == ["before"] and env.states() == {v1: "purged"}
+
+
+def test_recover_moved_waits_for_a_purge_in_flight__STO_143(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The purge mutex (SR-17): a `recover_moved` on another thread of this process waits for a
+    purge in flight, then finds nothing to put back."""
+    put, v1 = env.stored_version(b"fenced", "file:a")
+    digest = put.content_sha256
+    seams: list[str] = []
+    monkeypatch.setattr(
+        DirOriginalsStore, "_before_move", lambda self: seams.append("before"), raising=False
+    )
+    real_mutex = originals_module._purge_mutex
+    waiting = threading.Event()
+
+    class Watched:
+        def __init__(self, inner: threading.Lock) -> None:
+            self.inner = inner
+
+        def __enter__(self) -> None:
+            if threading.current_thread().name == "recoverer":
+                waiting.set()
+            self.inner.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            self.inner.release()
+
+    monkeypatch.setattr(originals_module, "_purge_mutex", lambda uid: Watched(real_mutex(uid)))
+    holder = Holder(env, "after_move", lambda o: o.purge([digest], lease=A))
+    recovered: list[object] = []
+
+    def recover() -> None:
+        s = SqliteCorpusStore.open(env.record, "write", env.cfg)  # type: ignore[arg-type]
+        try:
+            recovered.append(DirOriginalsStore(s, env.record.path).recover_moved(A))
+        except BaseException as exc:  # noqa: BLE001
+            recovered.append(exc)
+        finally:
+            s.close()
+
+    recoverer = threading.Thread(target=recover, name="recoverer", daemon=True)
+    try:
+        holder.start()
+        assert len(env.purge_files()) == 1
+        recoverer.start()
+        wait_for(waiting.is_set, timeout=WAIT_S, what="the recoverer at the purge mutex")
+        assert recovered == [] and len(env.purge_files()) == 1  # it waits
+        holder.finish()
+        recoverer.join(WAIT_S)
+        assert not recoverer.is_alive()
+    finally:
+        holder.stop()
+        recoverer.join(WAIT_S)
+    assert holder.error is None, holder.error
+    assert recovered == [0]
+    assert env.purge_files() == [] and not env.object_path(digest).exists()
+    assert env.states() == {v1: "purged"}
+    assert seams == ["before"]  # the purge in flight reached its move
+
+
+@pytest.mark.process
+def test_purge_renews_a_stale_heartbeat_before_moving__STO_198__STO_143(
     data_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    set_lease_verifier(lambda token: True)
-    reg, cfg = make_registry(data_home, data__worker__heartbeat_s=1, data__worker__lapse_s=3)
-    record = reg.create_corpus("alpha")
-    store = SqliteCorpusStore.open(record, "write", cfg)
-    env = Env(data_home, reg, cfg, record, store, DirOriginalsStore(store, record.path))
-    lease: WorkerLease | None = None
-    token = None
-    try:
-        _set_fence(store, A.generation)
-        put, v1 = env.stored_version(b"fenced", "file:a")
-        digest = put.content_sha256
-        seams: list[str] = []
-        monkeypatch.setattr(
-            DirOriginalsStore, "_before_move", lambda self: seams.append("before"), raising=False
-        )
-
-        # (1) The fence raised to a successor's generation before the purge starts.
-        _set_fence(store, B.generation)
-        with pytest.raises(LeaseLost):
-            env.originals.purge([digest], lease=A)
-        assert seams == [] and env.object_path(digest).exists() and env.purge_files() == []
-        assert env.states() == {v1: "stored"}
-        _set_fence(store, A.generation)
-
-        # (2) The purge mutex: a `recover_moved` on another thread of this process waits for
-        # a purge in flight, then finds nothing to put back.
-        real_mutex = originals_module._purge_mutex
-        waiting = threading.Event()
-
-        class Watched:
-            def __init__(self, inner: threading.Lock) -> None:
-                self.inner = inner
-
-            def __enter__(self) -> None:
-                if threading.current_thread().name == "recoverer":
-                    waiting.set()
-                self.inner.acquire()
-
-            def __exit__(self, *exc: object) -> None:
-                self.inner.release()
-
-        monkeypatch.setattr(originals_module, "_purge_mutex", lambda uid: Watched(real_mutex(uid)))
-        holder = Holder(env, "after_move", lambda o: o.purge([digest], lease=A))
-        recovered: list[object] = []
-
-        def recover() -> None:
-            s = SqliteCorpusStore.open(record, "write", cfg)
-            try:
-                recovered.append(DirOriginalsStore(s, record.path).recover_moved(A))
-            except BaseException as exc:  # noqa: BLE001
-                recovered.append(exc)
-            finally:
-                s.close()
-
-        recoverer = threading.Thread(target=recover, name="recoverer", daemon=True)
+    """STO-198 with a real lease: a stale own heartbeat is renewed before any move when no
+    successor exists, and refused with nothing moved once a successor holds the row."""
+    seams: list[str] = []
+    monkeypatch.setattr(
+        DirOriginalsStore, "_before_move", lambda self: seams.append("before"), raising=False
+    )
+    with _open_env(data_home, **timing.worker_overrides()) as env:
+        lease: WorkerLease | None = None
+        token = None
         try:
-            holder.start()
-            assert len(env.purge_files()) == 1
-            recoverer.start()
-            wait_for(waiting.is_set, timeout=WAIT_S, what="the recoverer at the purge mutex")
-            assert recovered == [] and len(env.purge_files()) == 1  # it waits
-            holder.finish()
-            recoverer.join(WAIT_S)
-            assert not recoverer.is_alive()
+            beta = env.registry.create_corpus("beta")
+            lease = WorkerLease(env.registry, env.cfg, holder_kind="server")  # the real verifier
+            result = lease.try_acquire(beta.corpus_uid)
+            assert result.state == "acquired" and result.token is not None
+            token = result.token
+            held = lease._held[beta.corpus_uid]
+            held.stop.set()  # stall the heartbeat thread
+            assert held.thread is not None
+            held.thread.join(WAIT_S)
+            beta_store = SqliteCorpusStore.open(beta, "write", env.cfg)  # type: ignore[arg-type]
+            env.stores.append(beta_store)
+            beta_env = Env(
+                data_home,
+                env.registry,
+                env.cfg,
+                beta,
+                beta_store,
+                DirOriginalsStore(beta_store, beta.path),
+            )
+            first, w1 = beta_env.stored_version(b"renewed first", "file:x", token)  # type: ignore[arg-type]
+            second, w2 = beta_env.stored_version(b"refused later", "file:y", token)  # type: ignore[arg-type]
+
+            jump = datetime.now(UTC) + timedelta(seconds=100)  # past lapse_s - heartbeat_s
+            monkeypatch.setattr(lease_module, "_wall_now", lambda: jump)
+            report = beta_env.originals.purge([first.content_sha256], lease=token)
+            assert report.purged == (first.content_sha256,)
+            beat = _lease_row(data_home, beta.corpus_uid)
+            assert beat[2] == to_utc_text(jump)  # renewed before the purge went on
+            assert seams == ["before"]
+
+            later = jump + timedelta(seconds=100)
+            monkeypatch.setattr(lease_module, "_wall_now", lambda: later)
+            _registry_sql(
+                data_home,
+                "UPDATE worker_leases SET holder_id = 'wk_successor', generation = ?,"
+                " heartbeat_at = ? WHERE corpus_uid = ?",
+                (token.generation + 1, to_utc_text(later), beta.corpus_uid),
+            )
+            with pytest.raises(LeaseLost):
+                beta_env.originals.purge([second.content_sha256], lease=token)
+            assert seams == ["before"]  # nothing reached the move
+            assert beta_env.object_path(second.content_sha256).read_bytes() == b"refused later"
+            assert beta_env.purge_files() == []
+            assert beta_env.states() == {w1: "purged", w2: "stored"}
+            assert lease.lost(token) is True
         finally:
-            holder.stop()
-            recoverer.join(WAIT_S)
-        assert holder.error is None, holder.error
-        assert recovered == [0]
-        assert env.purge_files() == [] and not env.object_path(digest).exists()
-        assert env.states() == {v1: "purged"}
-        assert seams == ["before"]  # the purge in flight reached its move
-        seams.clear()
-        monkeypatch.setattr(originals_module, "_purge_mutex", real_mutex)
-
-        # (3) STO-198 with a real lease: a stale own heartbeat is renewed before any move when
-        # no successor exists, and refused with nothing moved once a successor holds the row.
-        beta = reg.create_corpus("beta")
-        lease = WorkerLease(reg, cfg, holder_kind="server")  # installs the real verifier
-        result = lease.try_acquire(beta.corpus_uid)
-        assert result.state == "acquired" and result.token is not None
-        token = result.token
-        held = lease._held[beta.corpus_uid]
-        held.stop.set()  # stall the heartbeat thread
-        assert held.thread is not None
-        held.thread.join(WAIT_S)
-        beta_store = SqliteCorpusStore.open(beta, "write", cfg)
-        env.stores.append(beta_store)
-        beta_env = Env(
-            data_home, reg, cfg, beta, beta_store, DirOriginalsStore(beta_store, beta.path)
-        )
-        first, w1 = beta_env.stored_version(b"renewed first", "file:x", token)  # type: ignore[arg-type]
-        second, w2 = beta_env.stored_version(b"refused later", "file:y", token)  # type: ignore[arg-type]
-
-        jump = datetime.now(UTC) + timedelta(seconds=100)  # past lapse_s - heartbeat_s
-        monkeypatch.setattr(lease_module, "_wall_now", lambda: jump)
-        report = beta_env.originals.purge([first.content_sha256], lease=token)
-        assert report.purged == (first.content_sha256,)
-        beat = _lease_row(data_home, beta.corpus_uid)
-        assert beat[2] == to_utc_text(jump)  # renewed before the purge went on
-        assert seams == ["before"]
-
-        later = jump + timedelta(seconds=100)
-        monkeypatch.setattr(lease_module, "_wall_now", lambda: later)
-        _registry_sql(
-            data_home,
-            "UPDATE worker_leases SET holder_id = 'wk_successor', generation = ?,"
-            " heartbeat_at = ? WHERE corpus_uid = ?",
-            (token.generation + 1, to_utc_text(later), beta.corpus_uid),
-        )
-        with pytest.raises(LeaseLost):
-            beta_env.originals.purge([second.content_sha256], lease=token)
-        assert seams == ["before"]  # nothing reached the move
-        assert beta_env.object_path(second.content_sha256).read_bytes() == b"refused later"
-        assert beta_env.purge_files() == []
-        assert beta_env.states() == {w1: "purged", w2: "stored"}
-        assert lease.lost(token) is True
-    finally:
-        if lease is not None and token is not None:
-            try:
-                lease.release(token)
-            except Exception:  # noqa: BLE001
-                pass
-        for other in env.stores:
-            other.close()
-        store.close()
-        set_lease_verifier(None)
+            if lease is not None and token is not None:
+                try:
+                    lease.release(token)
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 def _lease_row(data_home: Path, uid: str) -> tuple:
@@ -818,6 +828,7 @@ def test_purge_error_classes__STO_143__STO_288(
         real_unlink(path)
 
     caplog.set_level(logging.WARNING, logger="retrellysrag.storage.originals")
+    caplog.clear()
     with monkeypatch.context() as patch:
         patch.setattr(originals_module, "_unlink", refuse_moved)
         report = env.originals.purge([stuck.content_sha256], lease=A)
@@ -825,7 +836,12 @@ def test_purge_error_classes__STO_143__STO_288(
     assert env.originals_rows() == [] and env.states() == {v1: "purged", v2: "purged"}
     pending = env.originals.moved_pending()
     assert [m.content_sha256 for m in pending] == [stuck.content_sha256]
-    assert caplog.records
+    warned = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "retrellysrag.storage.originals" and r.levelno == logging.WARNING
+    ]
+    assert warned == ["a moved original could not be deleted; recover_moved will"]
     # The next `recover_moved` deletes it: its content has no `stored` version.
     assert env.originals.recover_moved(A) == 0
     assert env.originals.moved_pending() == [] and not stuck_path.exists()

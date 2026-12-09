@@ -1,16 +1,15 @@
-"""copy_consistent (STO-300), Task 20."""
+"""copy_consistent (STO-300), M0 plan Task 20."""
 
 from __future__ import annotations
 
 import sqlite3
-import time
 from pathlib import Path
 
 import pytest
 
 from retrellysrag.storage.copy import CopyOptions, CopyResult, copy_consistent
 from tests.support.maint_fixtures import make_env, seed_document, write_file
-from tests.support.procs import finish, read_line, run_py
+from tests.support.procs import finish, read_line, run_py, wait_for
 
 NOW = "2026-11-20T10:00:00.000Z"
 
@@ -19,6 +18,15 @@ def _scalar(path: Path, sql: str) -> object:
     conn = sqlite3.connect(path, isolation_level=None)
     try:
         return conn.execute(sql).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _schema(path: Path) -> list[tuple[str, str, str]]:
+    conn = sqlite3.connect(path, isolation_level=None)
+    try:
+        rows = conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+        return [(str(t), str(n), str(q)) for t, n, q in rows.fetchall()]
     finally:
         conn.close()
 
@@ -39,29 +47,43 @@ def test_copy_consistent__STO_300(data_home: Path, tmp_path: Path) -> None:
     write_file(record.path / "vectors" / "fp.1.vec", 100)
     dest = tmp_path / "out" / "copy.db"
 
+    source = record.path / "corpus.db"
+    seeded = _scalar(source, "SELECT epoch FROM index_epoch")
+    assert seeded == 2  # the seed raised it once
+
+    def epoch() -> int:
+        return int(_scalar(source, "SELECT epoch FROM index_epoch"))  # type: ignore[arg-type]
+
     writer = run_py("maint_writer", str(data_home), "alpha")
     try:
         assert read_line(writer) == "ready"
-        time.sleep(0.3)  # let it commit a few transactions
+        # The writer is committing before the copy starts, and goes on after it: the copy
+        # ran while it wrote (each of its transactions adds one letter and one epoch step).
+        wait_for(lambda: epoch() >= seeded + 3, timeout=60, what="the writer's first commits")
         result = copy_consistent(store, dest, CopyOptions())
-        time.sleep(0.2)
+        wait_for(lambda: epoch() > result.index_epoch, timeout=60, what="a commit after the copy")
     finally:
         # `finish` closes standard input, reads the output and requires exit 0. Calling
         # `communicate()` after closing standard input by hand fails on Python 3.12.
         out, _err = finish(writer)
-    assert int(out.strip().splitlines()[-1]) > 0  # it did write while the copy ran
+    assert int(out.strip().splitlines()[-1]) > result.index_epoch - seeded
 
     assert isinstance(result, CopyResult)
     assert _scalar(dest, "PRAGMA integrity_check") == "ok"
     assert _scalar(dest, "SELECT epoch FROM index_epoch") == result.index_epoch
-    assert result.index_epoch > 1
+    assert result.index_epoch >= seeded + 3  # the writer's commits before the copy are in it
     assert result.size_bytes == dest.stat().st_size > 0
     assert result.seconds >= 0
     # the copy holds a whole number of the writer's transactions: each added one letter and
     # one epoch step
     letters = _scalar(dest, "SELECT count(*) FROM dead_letters")
-    assert result.index_epoch == 2 + letters  # seed raised the epoch to 2
+    assert result.index_epoch == seeded + letters
     assert _scalar(dest, "SELECT count(*) FROM chunk_placements") == 2
+    # It is a corpus database like its source: our application id, the same schema version
+    # and the same schema.
+    for pragma in ("application_id", "user_version"):
+        assert _scalar(dest, f"PRAGMA {pragma}") == _scalar(source, f"PRAGMA {pragma}")
+    assert _schema(dest) == _schema(source)
     # no vector file, no sidecar of any kind: only the database
     assert sorted(p.name for p in dest.parent.iterdir()) == ["copy.db"]
     store.close()
@@ -141,16 +163,4 @@ def test_copy_leaves_cache_tables_empty__STO_300(data_home: Path, tmp_path: Path
     copy_consistent(store, dest, CopyOptions())
     assert _scalar(dest, "SELECT count(*) FROM result_cache") == 0
     assert _scalar(dest, "SELECT count(*) FROM llm_cache") == 0
-    store.close()
-
-
-def test_copy_result_is_a_usable_corpus__STO_300(data_home: Path, tmp_path: Path) -> None:
-    """The copy opens as a corpus: our application id, the same schema version."""
-    registry, cfg, record, store = make_env(data_home)
-    dest = tmp_path / "copy.db"
-    copy_consistent(store, dest, CopyOptions())
-    for pragma in ("application_id", "user_version"):
-        assert _scalar(dest, f"PRAGMA {pragma}") == _scalar(
-            record.path / "corpus.db", f"PRAGMA {pragma}"
-        )
     store.close()
