@@ -136,6 +136,16 @@ class Recorder:
         self.calls.append((uid, old, new))
 
 
+def _notice_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """The notice logger's warnings only: storage also warns of a write transaction over its
+    bound, which a loaded runner can trigger anywhere in a test (C3 CI, Windows)."""
+    return [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and r.name == "retrellysrag.storage.notice"
+    ]
+
+
 # --- STO-153, STO-154: noticing ------------------------------------------------------------
 
 
@@ -240,7 +250,7 @@ def test_failing_callback_does_not_hide_the_change__STO_153(
     with caplog.at_level(logging.WARNING, logger="retrellysrag.storage.notice"):
         with reader.read() as txn:
             watch.check(env.uid, txn)
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = _notice_warnings(caplog)  # a slow runner may add a slow-write warning
         assert len(warnings) == 1
         assert env.uid in warnings[0].getMessage()
         assert "failing_drop" in warnings[0].getMessage()
@@ -248,7 +258,7 @@ def test_failing_callback_does_not_hide_the_change__STO_153(
         with reader.read() as txn:
             watch.check(env.uid, txn)
         assert len(recorder.calls) == 1  # the state was updated: nothing the next time
-        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+        assert len(_notice_warnings(caplog)) == 1
 
 
 # --- STO-155: set_corpus_path --------------------------------------------------------------
@@ -507,7 +517,7 @@ def test_registry_read_failure_keeps_the_store_and_retries__STO_155(
         with caplog.at_level(logging.WARNING, logger="retrellysrag.storage.notice"):
             with handles.reading(env.uid) as txn:
                 assert _sources(txn) == ["file:one"]  # the current store stays in use
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = _notice_warnings(caplog)  # a slow runner may add a slow-write warning
         assert len(warnings) == 1 and env.uid in warnings[0].getMessage()
         assert told == [env.uid]
         monkeypatch.setattr(env.registry, "get_corpus", real)

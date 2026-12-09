@@ -13,6 +13,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,7 @@ from retrellysrag.storage.oslock import lock_for
 from retrellysrag.storage.registry import SqliteRegistry
 from tests.support import timing
 from tests.support.db_fixtures import config_service
-from tests.support.lease_kit import Child, LeaseEnv, age_s, lease_env
+from tests.support.lease_kit import Child, LeaseEnv, lease_env
 from tests.support.procs import stop
 from tests.support.schema_fixtures import m0_scripts
 from tests.support.store_fixtures import read_only_file, settings_for
@@ -70,12 +71,16 @@ def test_release_writes_released_at__STO_342(env: Env) -> None:
     token = lease.try_acquire(env.uid).token
     assert token is not None
     assert env.row()["released_at"] is None  # null until a release
+    # The stamp is the release's own time: between a clock read before the release (less the
+    # millisecond the text form drops) and one after the row is read, however slow the runner.
+    before = datetime.now(UTC) - timedelta(milliseconds=1)
     lease.release(token)
     row = env.row()
+    after = datetime.now(UTC)
     assert row["holder_id"] is None and row["heartbeat_at"] is None
     released = row["released_at"]
     assert isinstance(released, str) and UTC_TEXT.fullmatch(released)  # master section 5
-    assert abs(age_s(released)) < 2.0
+    assert before <= parse_utc_text(released) <= after
 
     # A release whose row was taken by another holder writes nothing, released_at included.
     again = lease.try_acquire(env.uid).token
