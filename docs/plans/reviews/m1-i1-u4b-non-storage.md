@@ -188,3 +188,38 @@ The coordinator accepts the reviewer's probes as evidence: each was run against 
 | U4b-F4 | Fix now (FB-U4b) | Each of the four items done with a planted fault, or given a specific reason; frozen map names kept |
 | U4b-F5 | Fix now (FB-U4b) | The restore test fails on a leak whichever worker it runs on |
 | U4b-F6 to F9 | Fix now where cheap (FB-U4b) | Otherwise accepted with the reason in the fix report |
+
+## Re-review of FB-U4b
+
+Commit 4e893ca. Probes ran in a scratch worktree at 4e893ca (removed afterwards), at `-n 0`
+unless stated; no project code was changed. Runs of `tests/cli tests/model tests/platform
+tests/api` at `-n 4`: 230 passed, and the PLG/terminal tests of `tests/cli/test_approval.py` pass.
+
+| Finding | Verdict | Evidence |
+|---|---|---|
+| U4b-F1 | Fixed | The F1 mutant (`leaked.message = f"{leaked.message} {exc}"` in `Engine.call`) turns `test_internal_error_is_logged_and_serving_continues__API_033` red at `tests/api/test_engine.py:237`; the test serialises through `outcome_to_wire` and searches the whole text. |
+| U4b-F2 | Fixed | `_resolve_corpora` moved before `validate_schema`: `test_the_engine_checks_schema_then_access_then_the_owner__API_017` red (line 87). |
+| U4b-F3 | Fixed | The F3 mutant in `config/process.py` (a CLI role that validates `args["toolsets"]`): `test_cli_settings__CFG_055` red with `UsageError`. |
+| U4b-F4 | Fixed, with two sound declines | Windows console test reworked (see below). The registry merge is done and keeps the M0-map name. TIR-280/MST-141 decline is sound: both names are cited by the frozen map, the duplicated work is one cached call, 0.03 s. RDM-200 decline is sound: the fixture half is the only direct check of the "in 0 ranges" line. |
+| U4b-F5 | Fixed | The mutant (the two `scope.setattr` lines removed) turns `test_uuid7_version_and_order__MST_061` red at `-n 0` and at `-n 4` on `tests/model`, whichever worker runs it, because the restore assertion sits in the same test. |
+| U4b-F6 | Fixed | The docstring of `test_exit_codes__PLG_300` names PLG-906 part A. |
+| U4b-F7 | Fixed | `PART_COMMANDS` is keyed by (requirement, part); spec 11 PLG-906 has parts A and B only, so dropping (PLG-906, c) loses nothing; the planted PLG-906 part-B name is flagged. |
+| U4b-F8 | Fixed | Report corrected in place and marked. |
+| U4b-F9 | Two of three fixed; `_run_inline` declined, accepted | Open-file limit test and the durable descriptor test now do not depend on the runner or on descriptor reuse. The `_run_inline` decline holds as reasoned (every name the helper reads is upper case in the helper and in `_env`); still unverified on Windows, CI settles it. |
+
+### The Windows console test (F4)
+
+- Leak on POSIX: none found. `sys.modules["msvcrt"]` is set through `monkeypatch.setitem` (the key is
+  deleted at teardown when it was absent, restored when present); `ctypes.windll` is set with
+  `raising=False` and removed at teardown; `terminal._WINDOWS` and `_open_device` are patched
+  through `monkeypatch`. `_is_console` imports `msvcrt` and `ctypes` inside the function, so the
+  fake is the one it sees. Nothing else in `src` or `tests` imports `msvcrt` or `windll`.
+- On real Windows: the fakes replace the real module and `ctypes.windll` for the test only. The fake
+  `GetConsoleMode` receives the `ctypes.c_void_p` the code builds and reads `.value`, as the real
+  code path supplies it. The test then does not exercise the real console API on Windows (it
+  asserts the branch logic, not the OS), which is a coverage choice, not a defect. Not run on
+  Windows here; no failure is expected from reading the code.
+
+### New findings
+
+None. U4bB: 0 blockers, 0 major, 0 minor. One residual: the `_run_inline` case is unverified on Windows.
