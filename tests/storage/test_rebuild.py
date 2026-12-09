@@ -1,11 +1,14 @@
 """Rebuilds, orphan collection and the enqueue helpers (M1 P1 plan Task 21; spec 02 STO-093,
 STO-097, STO-103, STO-113, STO-114, STO-140, STO-162, STO-279 to STO-284, STO-288; MST-019).
 
-Unless a test says otherwise: one corpus `alpha` whose fence is at the test token's generation,
-an accepting lease verifier, and the job handlers run directly with a `JobContext` (`run_job`),
-or through the real worker loop in this process (`run_worker`). Documents are committed through
-Task 20's `commit_version`, so the keyword rows the rebuild rewrites are the ones ingestion
-writes. Every thread is joined and every child tree stopped in `finally`.
+Unless a test says otherwise: one corpus `alpha` (a copy of the template database, I1 plan
+choice 6) whose fence is at the test token's generation, an accepting lease verifier, and the
+job handlers run directly with a `JobContext` (`run_job`), or through the real worker loop in
+this process (`worker_until`: the loop runs on a thread until the job's state is final, then
+stops; I1 plan choice 5), with the timings of `tests/support/timing.py`. Documents are
+committed through Task 20's `commit_version`, so the keyword rows the rebuild rewrites are the
+ones ingestion writes. The environment and the runners are in `tests/support/rebuild_kit.py`.
+Every thread is joined and every child tree stopped in `finally`.
 """
 
 from __future__ import annotations
@@ -17,8 +20,7 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,16 +37,10 @@ from retrellysrag.storage import rebuild as rebuild_module
 from retrellysrag.storage import vecfile
 from retrellysrag.storage import worker as worker_module
 from retrellysrag.storage.artifacts import ArtifactRepo
-from retrellysrag.storage.corpus import (
-    LeaseLost,
-    SqliteCorpusStore,
-    set_lease_lost_handler,
-    set_lease_verifier,
-)
-from retrellysrag.storage.embeddings import INDEXABLE_ARTIFACT_KINDS, SqliteVectorIndex
+from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore, set_lease_verifier
+from retrellysrag.storage.embeddings import SqliteVectorIndex
 from retrellysrag.storage.jobs import (
     PRIORITY_BACKGROUND,
-    JobRecord,
     LeaseToken,
     SqliteJobQueue,
     row_estimate,
@@ -68,130 +64,43 @@ from retrellysrag.storage.rebuild import (
     rebuild_keyword_index_job,
     rebuild_vector_file_job,
 )
-from retrellysrag.storage.worker import JobContext, JobOutcome, JobStopped, run_worker
-from tests.support import records
+from tests.support import records, timing
+from tests.support.lease_kit import WorkerSteps
 from tests.support.maint_fixtures import age, write_file
 from tests.support.originals_fixtures import add_version
 from tests.support.procs import read_line, stop, wait_for
 from tests.support.procs import run_py as start_child
-from tests.support.store_fixtures import make_registry, settings_for
+from tests.support.rebuild_kit import (
+    BASE,
+    FP,
+    WAIT_S,
+    WEIGHTS,
+    KEnv,
+    block_text,
+    job_of,
+    migrations_with_rebuild,
+    rowids,
+    run_job,
+    scored,
+    spy_checkpoints,
+    table_names,
+    use_scripts,
+    worker_run,
+    worker_until,
+)
 from tests.tiers.test_indexing import make_artifact
 
-BASE = 2**62
-WEIGHTS = (1.0, 1.0, 1.0, 1.0, 1.0)
-WAIT_S = 30.0  # generous: hosted runners have 2 or 3 cores
-FP = records.FINGERPRINT
-WORKER = {
-    "data__worker__heartbeat_s": 1,
-    "data__worker__lapse_s": 3,
-    "data__worker__election_poll_s": 1,
-}
+FINAL = ("succeeded", "failed", "cancelled")  # a job state no worker pass changes again
 
 
 # --- environment -----------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
-def _accepting_verifier() -> Iterator[None]:
+def _accepting_verifier() -> None:
+    """The tests write as the stand-in holder of `KEnv.token` (the storage conftest resets the
+    verifier, the lost handler and the vector-file cache around each test)."""
     set_lease_verifier(lambda token: True)
-    set_lease_lost_handler(None)
-    vecfile.CACHE.clear()
-    yield
-    vecfile.CACHE.clear()
-    set_lease_verifier(None)
-    set_lease_lost_handler(None)
-
-
-def block_text(n: int) -> str:
-    """Block `n`'s text: `w<n>` is unique, `common` and the substring `zqx` are in every block."""
-    return f"w{n} common tok{n % 13} zqx{n}"
-
-
-class KEnv:
-    """One corpus with its write store and queue, and the token of generation 1."""
-
-    def __init__(self, data_home: Path, corpus_id: str = "alpha", **overrides: object) -> None:
-        self.data_home = data_home
-        self.registry, self.cfg = make_registry(data_home, **overrides)
-        self.record = self.registry.create_corpus(corpus_id)
-        self.uid = self.record.corpus_uid
-        self.store = SqliteCorpusStore.open(self.record, "write", self.cfg)
-        self.queue = SqliteJobQueue(self.store, self.cfg)
-        self.token = LeaseToken(self.uid, "holder", 1)
-        self.set_fence(1)
-        self.next_block = 0
-        self.docs: list[DocumentCommit] = []
-        self._ctx: object | None = None
-
-    def set_fence(self, generation: int) -> None:
-        with self.store.write(name="test.fence") as txn:
-            txn.execute(
-                "UPDATE corpus_meta SET value = ? WHERE key = 'lease_generation'",
-                (str(generation),),
-            )
-
-    def set(self, key: str, value: object) -> None:
-        self.cfg.write_user(key, value, actor="test")
-
-    def ctx(self, **kw: object) -> records.CommitContext:
-        kw.setdefault("dense", False)
-        return records.commit_ctx(self.store, cfg=self.cfg, **kw)  # type: ignore[arg-type]
-
-    def seed(
-        self,
-        n_docs: int,
-        blocks: int,
-        *,
-        table_docs: int = 0,
-        first_doc_blocks: int | None = None,
-    ) -> list[DocumentCommit]:
-        """`n_docs` documents of `blocks` blocks (the first of `first_doc_blocks`); the first
-        `table_docs` of them also carry a table of blocks 0 and 1 with a `table_summary`."""
-        ctx = self.ctx()
-        made: list[DocumentCommit] = []
-        for number in range(n_docs):
-            count = blocks if number or first_doc_blocks is None else first_doc_blocks
-            texts = [block_text(self.next_block + i) for i in range(count)]
-            self.next_block += count
-            d = records.doc(
-                self.uid,
-                f"file:d{len(self.docs)}",
-                [(("H", f"s{len(self.docs)}"), t) for t in texts],
-                tables=(0, 1) if number < table_docs else (),
-                table_summary=f"summary{len(self.docs)} tablesum" if number < table_docs else None,
-            )
-            records.run_commit(self.store, ctx, d)
-            self.docs.append(d)
-            made.append(d)
-        return made
-
-    def rows(self, sql: str, params: Sequence[object] = ()) -> list[tuple]:
-        with self.store.read() as txn:
-            return txn.query(sql, params)
-
-    def one(self, sql: str, params: Sequence[object] = ()) -> object:
-        return self.rows(sql, params)[0][0]
-
-    def meta(self, key: str) -> str | None:
-        found = self.rows("SELECT value FROM corpus_meta WHERE key = ?", (key,))
-        return None if not found else str(found[0][0])
-
-    def indexed_ids(self) -> set[int]:
-        """Indexed chunks plus valid indexable artifacts: the rows a keyword table should hold."""
-        chunks = {int(r[0]) for r in self.rows("SELECT chunk_seq FROM chunks WHERE indexed = 1")}
-        marks = ", ".join("?" for _ in INDEXABLE_ARTIFACT_KINDS)
-        arts = {
-            BASE + int(r[0])
-            for r in self.rows(
-                "SELECT artifact_seq FROM derived_artifacts WHERE status = 'valid'"
-                f" AND kind IN ({marks})",
-                INDEXABLE_ARTIFACT_KINDS,
-            )
-        }
-        return chunks | arts
-
-    def close(self) -> None:
-        self.store.close()
 
 
 @pytest.fixture
@@ -199,13 +108,19 @@ def make_env(data_home: Path) -> Iterator[Callable[..., KEnv]]:
     made: list[KEnv] = []
 
     def factory(corpus_id: str = "alpha", **overrides: object) -> KEnv:
-        env = KEnv(data_home, corpus_id, **overrides)
+        env = KEnv(data_home, corpus_id, template=True, **overrides)
         made.append(env)
         return env
 
     yield factory
     for env in made:
         env.close()
+
+
+def settled(env: KEnv, job_id: str, *states: str) -> Callable[[], bool]:
+    """A `worker_until` condition: the job is in one of `states` (default: a final state)."""
+    wanted = states or FINAL
+    return lambda: job_of(env, job_id).state in wanted
 
 
 def refresh_rows(txn, env: KEnv, chunk_ids: list[str]) -> None:  # type: ignore[no-untyped-def]
@@ -237,26 +152,11 @@ def burn(env: KEnv, n: int) -> None:
         env.store.bump_epoch(txn, "document")
 
 
-def rowids(store: SqliteCorpusStore, table: str = "chunk_fts") -> set[int]:
-    with store.read() as txn:
-        return {int(r[0]) for r in txn.query(f"SELECT id FROM {table}_docsize")}
-
-
-def table_names(store: SqliteCorpusStore) -> set[str]:
-    with store.read() as txn:
-        return {str(r[0]) for r in txn.query("SELECT name FROM sqlite_master")}
-
-
 def search(store: SqliteCorpusStore, expression: str, limit: int = 10_000) -> list[int]:
     with store.read() as txn:
         return [
             i for i, _ in SqliteKeywordIndex().search(txn, expression, weights=WEIGHTS, limit=limit)
         ]
-
-
-def scored(store: SqliteCorpusStore, expression: str) -> list[tuple[int, float]]:
-    with store.read() as txn:
-        return SqliteKeywordIndex().search(txn, expression, weights=WEIGHTS, limit=50)
 
 
 def matches(store: SqliteCorpusStore, expression: str, table: str = "chunk_fts") -> set[int]:
@@ -267,108 +167,28 @@ def matches(store: SqliteCorpusStore, expression: str, table: str = "chunk_fts")
         }
 
 
-def job_of(env: KEnv, job_id: str) -> JobRecord:
-    return env.queue.get(job_id)
-
-
-@contextmanager
-def spy_checkpoints(
-    queue: SqliteJobQueue, after: Callable[[str], None] | None = None
-) -> Iterator[list[str]]:
-    """Record the unit keys `queue.checkpoint` commits, and call `after(key)` after each."""
-    keys: list[str] = []
-    real = queue.checkpoint
-    own = queue.__dict__.get("checkpoint")  # an outer spy, restored afterwards
-
-    def spy(lease, job_id, unit_key, progress, apply, **kw):  # type: ignore[no-untyped-def]
-        real(lease, job_id, unit_key, progress, apply, **kw)
-        keys.append(unit_key)
-        if after is not None:
-            after(unit_key)
-
-    queue.checkpoint = spy  # type: ignore[method-assign]
-    try:
-        yield keys
-    finally:
-        if own is None:
-            del queue.checkpoint
-        else:
-            queue.checkpoint = own  # type: ignore[method-assign]
-
-
-def run_job(
-    env: KEnv,
-    handler: Callable[[JobContext], JobOutcome],
-    kind: str,
-    *,
-    stop_after: int | None = None,
-) -> JobOutcome | None:
-    """Claim the next `kind` job and run `handler` on it. With `stop_after`, the job stops after
-    that many checkpoints in this run and is requeued (None is returned)."""
-    job = env.queue.claim_next(env.token, kinds=(kind,))
-    assert job is not None
-    stop = threading.Event()
-    count = [0]
-
-    def after(_key: str) -> None:
-        count[0] += 1
-        if stop_after is not None and count[0] >= stop_after:
-            stop.set()
-
-    ctx = JobContext(job, env.token, env.queue, env.store, stop_event=stop)
-    with spy_checkpoints(env.queue, after):
-        try:
-            outcome = handler(ctx)
-        except JobStopped:
-            env.queue.requeue(env.token, job.job_id)
-            return None
-    env.queue.finish(
-        env.token,
-        job.job_id,
-        outcome.state,
-        result=outcome.result,
-        report=outcome.report,
-        error_code=outcome.error_code,
-    )
-    return outcome
-
-
-def worker_run(
-    env: KEnv,
-    kinds: dict | None = None,
-    *,
-    idle_exit_s: float = 1.0,
-    stop: threading.Event | None = None,
-) -> None:
-    run_worker(
-        settings_for(env.data_home),
-        kinds=production_kinds() if kinds is None else kinds,
-        idle_exit_s=idle_exit_s,
-        stop=stop,
-    )
-
-
 # --- STO-283: the keyword rebuild job ----------------------------------------------------------
 
 
 def test_rebuild_keyword_index_job__STO_283(make_env: Callable[..., KEnv]) -> None:
-    env = make_env(data__keyword__rebuild_batch_ids=1000)
-    # Chunk seqs 1 to 3,500 with two gaps: 411 to 415, and 2,996 to 3,000 (the third range's
-    # last ids have no chunk). The first three documents carry a table summary.
-    docs = env.seed(4, 100, table_docs=3)
-    docs += env.seed(1, 10)
+    env = make_env(data__keyword__rebuild_batch_ids=100)
+    # Chunk seqs 1 to 350 with two gaps: 42 to 46 (inside the first range), and 296 to 300 (the
+    # third range's last ids have no chunk); four chunk ranges, the last one short. The first
+    # three documents carry a table summary. (The gaps, not the volume, are the point: audit.)
+    docs = env.seed(4, 10, table_docs=3)
+    docs += env.seed(1, 1)
     burn(env, 5)
-    docs += env.seed(25, 100)
-    docs += env.seed(1, 80)
+    docs += env.seed(24, 10)
+    docs += env.seed(1, 9)
     burn(env, 5)
-    docs += env.seed(5, 100)
+    docs += env.seed(5, 10)
     with env.store.write(name="test.prefix") as txn:
         prefix_id = make_artifact(txn, "context_prefix", [docs[3].chunks[0].chunk_id], "pfx")
         refresh_rows(txn, env, [docs[3].chunks[0].chunk_id])
         env.store.bump_epoch(txn, "artifact")
     present = {int(r[0]) for r in env.rows("SELECT chunk_seq FROM chunks")}
-    assert {411, 415, 2996, 3000}.isdisjoint(present) and max(present) == 3500
-    assert len(present) == 3490
+    assert {42, 46, 296, 300}.isdisjoint(present) and {41, 47, 295, 301} <= present
+    assert max(present) == 350 and len(present) == 340
     wanted = env.indexed_ids()
     arts = sorted(i for i in wanted if i >= BASE)
     assert len(arts) == 3
@@ -377,7 +197,7 @@ def test_rebuild_keyword_index_job__STO_283(make_env: Callable[..., KEnv]) -> No
     prefix_index = BASE + int(
         env.one("SELECT artifact_seq FROM derived_artifacts WHERE artifact_id = ?", (prefix_id,))
     )
-    expressions = ["common", "w7", "tok3", "summary1", "w3499 OR w12", "zqx100"]
+    expressions = ["common", "w7", "tok3", "summary1", "w339 OR w12", "zqx100"]
     before = {e: scored(env.store, e) for e in expressions}
     epoch_before = env.store.epoch()
 
@@ -404,11 +224,11 @@ def test_rebuild_keyword_index_job__STO_283(make_env: Callable[..., KEnv]) -> No
     states = [s for _, s, _, _ in seen]
     assert len(seen) == 7
     covered = [s["covered_upto"] for s in states[:6]]
-    assert covered == [0, 1000, 2000, 3000, 3500, BASE + artifact_high]
+    assert covered == [0, 100, 200, 300, 350, BASE + artifact_high]
     for state in states[:6]:
         assert set(state) == {"chunk_seq_bound", "artifact_seq_bound", "options", "covered_upto"}
         assert set(state["options"]) == {"split_identifiers", "trigram", "lexical"}
-        assert state["chunk_seq_bound"] == 3500
+        assert state["chunk_seq_bound"] == 350
         assert state["artifact_seq_bound"] == artifact_high
         assert state["options"] == {"split_identifiers": True, "trigram": False, "lexical": True}
     # No unit raises the epoch; a search between units reads the old table.
@@ -422,14 +242,16 @@ def test_rebuild_keyword_index_job__STO_283(make_env: Callable[..., KEnv]) -> No
         assert SqliteKeywordIndex().count(txn) == len(wanted)
     assert rowids(env.store) == wanted
     assert prefix_index not in rowids(env.store)
-    # The same results. Scores agree to 1e-3 relative, not exactly: replacing a row of the
-    # contentless-delete `chunk_fts` (the prefix above) leaves FTS5's row-count average one row
-    # high until a rebuild, which writes exact statistics (probe in the task report).
+    # The same results. Scores agree to a few rows' share relative (3 / rows: 0.9 % here), not
+    # exactly: replacing a row of the contentless-delete `chunk_fts` (the prefix above) leaves
+    # FTS5's statistics one row off until a rebuild, which writes exact statistics (probe in
+    # the P1 Task 21 report; measured 0.12 % at 340 rows).
+    tolerance = 3 / len(wanted)
     for expression in expressions:
         after_ids = scored(env.store, expression)
         assert [i for i, _ in after_ids] == [i for i, _ in before[expression]]
         for (_, a), (_, b) in zip(after_ids, before[expression], strict=True):
-            assert abs(a - b) <= 1e-3 * max(1.0, abs(b))
+            assert abs(a - b) <= tolerance * max(1.0, abs(b))
     epoch = env.store.epoch()
     assert epoch.epoch == epoch_before.epoch + 1 and epoch.last_reason == "index"
     assert json.loads(env.meta("keyword_options") or "{}") == {
@@ -477,78 +299,76 @@ def test_keyword_rebuild_swap_without_epoch_raise_is_refused__STO_283__STO_151(
     assert env.meta(REBUILD_STATE_KEY) is not None
 
 
-def test_keyword_rebuild_batch_of_zero_counts_as_one__STO_283(
-    make_env: Callable[..., KEnv],
-) -> None:
-    """Review R1-F8: the configuration accepts `data.keyword.rebuild_batch_ids = 0`; the job
-    and its estimate treat it as 1 (one id per unit) instead of looping without progress."""
-    env = make_env(data__keyword__rebuild_batch_ids=0)
-    env.seed(1, 3)
-    job_id = enqueue_keyword_rebuild(env.store, env.queue)
-    assert job_id is not None
-    assert job_of(env, job_id).estimate == row_estimate(3, 1)
-    with spy_checkpoints(env.queue) as keys:
-        outcome = run_job(env, rebuild_keyword_index_job, "rebuild_keyword_index")
-    assert outcome is not None and outcome.state == "succeeded"
-    assert keys == ["r0:start", "r0:1", "r0:2", "r0:3", "r0:swap"]
-    assert rowids(env.store) == env.indexed_ids()
-
-
+@pytest.mark.parametrize(
+    ("split", "trigram", "batch", "blocks", "unit_keys"),
+    [
+        (True, False, 3, 7, ["r0:start", "r0:1", "r0:4", "r0:7", "r0:swap"]),
+        (False, True, 3, 7, ["r0:start", "r0:1", "r0:4", "r0:7", "r0:swap"]),
+        (True, True, 3, 7, ["r0:start", "r0:1", "r0:4", "r0:7", "r0:swap"]),
+        (False, False, 3, 7, ["r0:start", "r0:1", "r0:4", "r0:7", "r0:swap"]),
+        (True, False, 0, 3, ["r0:start", "r0:1", "r0:2", "r0:3", "r0:swap"]),
+    ],
+)
 def test_keyword_rebuild_rows_round_trip__STO_283__STO_097(
     make_env: Callable[..., KEnv],
+    split: bool,
+    trigram: bool,
+    batch: int,
+    blocks: int,
+    unit_keys: list[str],
 ) -> None:
     """FB4-F2: every `keyword_rebuild` row the job writes, and the `keyword_options` row of its
     swap, read back through `rebuild_state` and `recorded_options` as the values written; R4-F8:
-    the row's `trigram` and the existence of `chunk_trgm_new` agree after the first unit."""
-    for split, trigram in ((True, False), (False, True), (True, True), (False, False)):
-        env = make_env(
-            f"rt{int(split)}{int(trigram)}",
-            data__keyword__split_identifiers=split,
-            data__keyword__trigram=trigram,
-            data__keyword__rebuild_batch_ids=3,
-        )
-        env.seed(1, 7)
-        enqueue_keyword_rebuild(env.store, env.queue)
-        checked: list[str] = []
+    the row's `trigram` and the existence of `chunk_trgm_new` agree after the first unit.
+    Review R1-F8: the configuration accepts `data.keyword.rebuild_batch_ids = 0`; the job and
+    its estimate treat it as 1 (one id per unit) instead of looping without progress (the last
+    variant)."""
+    env = make_env(
+        data__keyword__split_identifiers=split,
+        data__keyword__trigram=trigram,
+        data__keyword__rebuild_batch_ids=batch,
+    )
+    env.seed(1, blocks)
+    job_id = enqueue_keyword_rebuild(env.store, env.queue)
+    assert job_id is not None
+    assert job_of(env, job_id).estimate == row_estimate(blocks, max(batch, 1))
+    checked: list[str] = []
 
-        def after(
-            key: str,
-            env: KEnv = env,
-            split: bool = split,
-            trigram: bool = trigram,
-            checked: list[str] = checked,
-        ) -> None:
-            raw = env.meta(REBUILD_STATE_KEY)
-            if raw is None:
-                return
-            with env.store.read() as txn:
-                parsed = rebuild_state(txn)
-            assert parsed is not None, raw
-            value = json.loads(raw)
-            assert parsed.chunk_seq_bound == value["chunk_seq_bound"]
-            assert parsed.artifact_seq_bound == value["artifact_seq_bound"]
-            assert parsed.covered_upto == value["covered_upto"]
-            assert (parsed.options.split_identifiers, parsed.options.trigram) == (split, trigram)
-            assert parsed.options.lexical is True
-            for field in ("split_identifiers", "trigram", "lexical"):
-                assert isinstance(value["options"][field], bool)
-            assert ("chunk_trgm_new" in table_names(env.store)) is parsed.options.trigram
-            checked.append(key)
-
-        with spy_checkpoints(env.queue, after):
-            run_job(env, rebuild_keyword_index_job, "rebuild_keyword_index")
-        assert len(checked) == 4  # the start and three ranges of 3 ids
+    def after(key: str) -> None:
+        raw = env.meta(REBUILD_STATE_KEY)
+        if raw is None:
+            return
         with env.store.read() as txn:
-            options = recorded_options(txn)
-        assert options is not None
-        assert (options.split_identifiers, options.trigram) == (split, trigram)
+            parsed = rebuild_state(txn)
+        assert parsed is not None, raw
+        value = json.loads(raw)
+        assert parsed.chunk_seq_bound == value["chunk_seq_bound"]
+        assert parsed.artifact_seq_bound == value["artifact_seq_bound"]
+        assert parsed.covered_upto == value["covered_upto"]
+        assert (parsed.options.split_identifiers, parsed.options.trigram) == (split, trigram)
+        assert parsed.options.lexical is True
+        for field in ("split_identifiers", "trigram", "lexical"):
+            assert isinstance(value["options"][field], bool)
+        assert ("chunk_trgm_new" in table_names(env.store)) is parsed.options.trigram
+        checked.append(key)
+
+    with spy_checkpoints(env.queue, after) as keys:
+        outcome = run_job(env, rebuild_keyword_index_job, "rebuild_keyword_index")
+    assert outcome is not None and outcome.state == "succeeded"
+    assert keys == unit_keys
+    assert len(checked) == 4  # the start and three ranges
+    with env.store.read() as txn:
+        options = recorded_options(txn)
+    assert options is not None
+    assert (options.split_identifiers, options.trigram) == (split, trigram)
+    assert rowids(env.store) == env.indexed_ids()
 
 
 @pytest.mark.process
 def test_keyword_rebuild_resumes_after_kill__STO_283__STO_162(
-    make_env: Callable[..., KEnv],
+    make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env = make_env(data__keyword__rebuild_batch_ids=10, **WORKER)
+    env = make_env(data__keyword__rebuild_batch_ids=10, **timing.worker_overrides())
     env.seed(5, 10)  # 50 chunks: the start and five ranges
     job_id = enqueue_keyword_rebuild(env.store, env.queue)
     assert job_id is not None
@@ -569,11 +389,8 @@ def test_keyword_rebuild_resumes_after_kill__STO_283__STO_162(
         applied.append(f"{first}-{last}")
         return real(txn, state, first, last)
 
-    rebuild_module._unit_rows = spy  # type: ignore[assignment]
-    try:
-        worker_run(env, idle_exit_s=2)
-    finally:
-        rebuild_module._unit_rows = real  # type: ignore[assignment]
+    monkeypatch.setattr(rebuild_module, "_unit_rows", spy)
+    worker_until(env, settled(env, job_id), what="the resumed rebuild to end")
     record = job_of(env, job_id)
     assert record.state == "succeeded"
     assert "1-10" not in applied  # the first range committed before the kill
@@ -582,11 +399,12 @@ def test_keyword_rebuild_resumes_after_kill__STO_283__STO_162(
     assert len(ids) == len(set(ids)) and set(ids) == env.indexed_ids()
 
 
+@pytest.mark.slow  # four worker loops, one per error class
 @pytest.mark.process
 def test_rebuild_job_error_classes__STO_283__STO_288(
     make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    env = make_env(**WORKER)
+    env = make_env(**timing.worker_overrides())
     env.seed(1, 5)
     real = rebuild_module._swap_tables
 
@@ -605,7 +423,7 @@ def test_rebuild_job_error_classes__STO_283__STO_288(
     monkeypatch.setattr(rebuild_module, "_swap_tables", raising("STO_DB_BUSY", 1))
     busy = enqueue_keyword_rebuild(env.store, env.queue)
     assert busy is not None
-    worker_run(env, idle_exit_s=3)
+    worker_until(env, settled(env, busy), what="the busy job to end")
     record = job_of(env, busy)
     assert record.state == "succeeded" and record.crash_resumes == 0
     assert env.one("SELECT count(*) FROM dead_letters") == 0
@@ -614,7 +432,7 @@ def test_rebuild_job_error_classes__STO_283__STO_288(
     monkeypatch.setattr(rebuild_module, "_swap_tables", raising("STO_DISK_FULL", 1))
     full = enqueue_keyword_rebuild(env.store, env.queue)
     assert full is not None
-    worker_run(env)
+    worker_until(env, settled(env, full, "paused", *FINAL), what="the disk-full job to stop")
     record = job_of(env, full)
     assert (record.state, record.pause_reason) == ("paused", "disk")
     with env.store.write(name="test.cancel") as txn:
@@ -625,7 +443,11 @@ def test_rebuild_job_error_classes__STO_283__STO_288(
     corrupt = enqueue_keyword_rebuild(env.store, env.queue)
     assert corrupt is not None
     caplog.set_level(logging.ERROR, logger="retrellysrag.storage.worker")
-    worker_run(env)
+    worker_until(
+        env,
+        lambda: "corpus database corrupt" in caplog.text or job_of(env, corrupt).state in FINAL,
+        what="the corpus to halt",
+    )
     assert "corpus database corrupt" in caplog.text
     assert job_of(env, corrupt).state == "running"
     with env.store.write(name="test.cancel") as txn:
@@ -658,7 +480,7 @@ def test_rebuild_job_error_classes__STO_283__STO_288(
                 other.close()
 
     monkeypatch.setattr(SqliteJobQueue, "checkpoint", spy)
-    worker_run(env, idle_exit_s=3)
+    worker_until(env, settled(env, fenced), what="the fenced job to end")
     record = job_of(env, fenced)
     assert record.state == "succeeded" and raised[0]
     assert len(set(generations)) >= 2  # finished under a later generation
@@ -732,40 +554,16 @@ def test_lexical_change_during_rebuild_restarts_it__STO_283(
     assert rowids(env.store) == env.indexed_ids()
 
 
-def migrations_with_rebuild(base: Path) -> Path:
-    """The shipped corpus scripts plus `0003_fts.sql`, which drops and recreates `chunk_fts`
-    empty and declares `-- rebuilds: chunk_fts` (STO-255)."""
-    from retrellysrag.storage import migrate
-
-    package = Path(migrate.__file__).resolve().parent / "migrations" / "corpus"
-    target = base / "corpus-scripts-0003"
-    target.mkdir(parents=True, exist_ok=True)
-    for script in sorted(package.glob("*.sql")):
-        (target / script.name).write_bytes(script.read_bytes())
-    (target / "0003_fts.sql").write_text(
-        "-- additive: false\n-- rebuilds: chunk_fts\n"
-        "DROP TABLE chunk_fts;\n" + rebuild_module.FTS_DDL.format(name="chunk_fts") + ";\n",
-        encoding="utf-8",
-    )
-    return target
-
-
-def use_scripts(monkeypatch: pytest.MonkeyPatch, scripts: Path) -> None:
-    """Every `Migrator("corpus")` of this process reads `scripts` from now on."""
-    from retrellysrag.storage import migrate
-
-    real = migrate._default_dir
-    monkeypatch.setattr(
-        migrate, "_default_dir", lambda kind: scripts if kind == "corpus" else real(kind)
-    )
-
-
 def test_keyword_rebuild_keeps_changes_between_units__STO_283__STO_093(
     make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from retrellysrag.ingest import remove_source
 
-    env = make_env(data__keyword__rebuild_batch_ids=1000, data__keyword__trigram=True, **WORKER)
+    env = make_env(
+        data__keyword__rebuild_batch_ids=1000,
+        data__keyword__trigram=True,
+        **timing.worker_overrides(),
+    )
     # 26 documents: the first of 50 blocks, then 100 each: 2,550 chunks; document 10 holds seqs
     # 951 to 1,050, across the first range's end. Document 0 carries a table summary.
     docs = env.seed(26, 100, first_doc_blocks=50, table_docs=1)
@@ -902,11 +700,17 @@ def test_keyword_rebuild_unit_reads_inside_its_transaction__STO_283(
 
     statements: list[str] = []
     committed = threading.Event()
+    waiting = threading.Event()
     errors: list[BaseException] = []
     seen: dict[str, object] = {}
 
     def commit_other() -> None:
         store = SqliteCorpusStore.open(env.record, "write", env.cfg)
+        # Its write starts with `BEGIN IMMEDIATE`, which the unit's open write transaction
+        # holds back (single writer): the statement's start is the event the test waits for.
+        store._connection().set_trace_callback(  # noqa: SLF001
+            lambda sql: waiting.set() if sql.startswith("BEGIN IMMEDIATE") else None
+        )
         try:
             ctx = records.commit_ctx(store, cfg=env.cfg, dense=False)
             blocks = [
@@ -930,7 +734,8 @@ def test_keyword_rebuild_unit_reads_inside_its_transaction__STO_283(
         seen["inside"] = txn._conn.in_transaction  # noqa: SLF001
         statements.append("<after-read>")
         other.start()
-        time.sleep(2.0)  # the commit waits on this unit's write transaction (single writer)
+        # The commit has begun its write while this unit's transaction is open: it waits.
+        seen["began"] = waiting.wait(WAIT_S)
         seen["blocked"] = other.is_alive() and not committed.is_set()
 
     monkeypatch.setattr(rebuild_module, "_after_unit_read", after_read)
@@ -944,7 +749,7 @@ def test_keyword_rebuild_unit_reads_inside_its_transaction__STO_283(
             other.join(WAIT_S)
     assert outcome is None  # stopped after the start and the first range
     assert not errors, errors
-    assert seen["blocked"] is True and committed.is_set()
+    assert seen["began"] is True and seen["blocked"] is True and committed.is_set()
     assert seen["conn"] is conn and seen["inside"] is True
     # One `BEGIN IMMEDIATE` holds the unit's read, its writes and its `covered_upto` raise.
     mark = statements.index("<after-read>")
@@ -1549,7 +1354,9 @@ def test_vector_jobs_wait_for_the_lock_and_stop_without_failure__STO_113__STO_11
     make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = make_env(
-        data__vectors__rebuild_batch_rows=10, data__vectors__sqlite_scan_rows=0, **WORKER
+        data__vectors__rebuild_batch_rows=10,
+        data__vectors__sqlite_scan_rows=0,
+        **timing.worker_overrides(),
     )
     _space_with_rows(env, 40)
     plain = vecfile.enqueue_rebuild(env.store, FP)
@@ -1565,9 +1372,8 @@ def test_vector_jobs_wait_for_the_lock_and_stop_without_failure__STO_113__STO_11
 
     # A holder whose `file_writes_allowed` is false (the worker's claim reads it).
     allowed = [False]
-    monkeypatch.setattr(
-        worker_module, "file_writes_allowed", lambda token: allowed[0], raising=False
-    )
+    monkeypatch.setattr(worker_module, "file_writes_allowed", lambda token: allowed[0])
+    steps = WorkerSteps(monkeypatch)
     stop_event = threading.Event()
     thread = threading.Thread(
         target=worker_run, args=(env,), kwargs={"idle_exit_s": None, "stop": stop_event}
@@ -1579,15 +1385,15 @@ def test_vector_jobs_wait_for_the_lock_and_stop_without_failure__STO_113__STO_11
             timeout=WAIT_S,
             what="collect_orphans to finish",
         )
-        time.sleep(3.0)  # several worker ticks
+        # Two more passes over the corpus with both vector jobs due and no file writes allowed
+        # (a tick count, I1 plan choice 5): neither is claimed.
+        steps.wait(2)
         assert job_of(env, plain).state == "queued"
         assert job_of(env, "job_compact").state == "queued"
         allowed[0] = True
+        wait_for(lambda: job_of(env, plain).state in FINAL, timeout=WAIT_S, what="the rebuild")
         wait_for(
-            lambda: job_of(env, plain).state == "succeeded", timeout=WAIT_S, what="the rebuild"
-        )
-        wait_for(
-            lambda: job_of(env, "job_compact").state == "succeeded",
+            lambda: job_of(env, "job_compact").state in FINAL,
             timeout=WAIT_S,
             what="the compaction",
         )
@@ -1595,6 +1401,8 @@ def test_vector_jobs_wait_for_the_lock_and_stop_without_failure__STO_113__STO_11
         stop_event.set()
         thread.join(WAIT_S)
     assert not thread.is_alive()
+    assert job_of(env, plain).state == "succeeded"
+    assert job_of(env, "job_compact").state == "succeeded"
 
 
 @pytest.mark.process
@@ -1602,7 +1410,9 @@ def test_vector_rebuild_stopped_without_the_lock_is_requeued__STO_113(
     make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = make_env(
-        data__vectors__rebuild_batch_rows=10, data__vectors__sqlite_scan_rows=0, **WORKER
+        data__vectors__rebuild_batch_rows=10,
+        data__vectors__sqlite_scan_rows=0,
+        **timing.worker_overrides(),
     )
     _space_with_rows(env, 40)
     job_id = vecfile.enqueue_rebuild(env.store, FP)
@@ -1629,7 +1439,7 @@ def test_vector_rebuild_stopped_without_the_lock_is_requeued__STO_113(
         return real_requeue(self, lease, jid, not_before=not_before)
 
     monkeypatch.setattr(SqliteJobQueue, "requeue", spy)
-    worker_run(env, idle_exit_s=2)
+    worker_until(env, settled(env, job_id), what="the requeued rebuild to end")
     record = job_of(env, job_id)
     assert requeues[0] == (job_id, None)
     assert record.state == "succeeded" and record.crash_resumes == 0
@@ -1658,7 +1468,7 @@ def test_vector_rebuild_stopped_without_the_lock_is_requeued__STO_113(
                 conn.close()
 
     monkeypatch.setattr(vecfile, "_between_batches", between_fenced)
-    worker_run(env, idle_exit_s=3)
+    worker_until(env, settled(env, again), what="the fenced compaction to end")
     record = job_of(env, again)
     assert record.state == "succeeded" and record.crash_resumes == 1
     assert env.one("SELECT count(*) FROM dead_letters") == 0
@@ -1668,10 +1478,12 @@ def test_vector_rebuild_stopped_without_the_lock_is_requeued__STO_113(
 def test_vector_rebuild_job_publishes_when_the_file_has_room__STO_113__STO_120(
     make_env: Callable[..., KEnv],
 ) -> None:
-    env = make_env(data__vectors__sqlite_scan_rows=0, **WORKER)
+    env = make_env(data__vectors__sqlite_scan_rows=0, **timing.worker_overrides())
     index = _space_with_rows(env, 10)
-    vecfile.enqueue_rebuild(env.store, FP)
-    worker_run(env)
+    first = vecfile.enqueue_rebuild(env.store, FP)
+    assert first is not None
+    worker_until(env, settled(env, first), what="the first rebuild to end")
+    assert job_of(env, first).state == "succeeded"
     name = str(env.one("SELECT file_name FROM embedding_spaces"))
     with env.store.write(name="test.more") as txn:
         index.add(
@@ -1685,7 +1497,7 @@ def test_vector_rebuild_job_publishes_when_the_file_has_room__STO_113__STO_120(
         env.store.bump_epoch(txn, "embeddings")
     job_id = vecfile.enqueue_rebuild(env.store, FP)
     assert job_id is not None
-    worker_run(env)
+    worker_until(env, settled(env, job_id), what="the second rebuild job to end")
     assert job_of(env, job_id).state == "succeeded"
     assert str(env.one("SELECT file_name FROM embedding_spaces")) == name  # a sync, no rebuild
     with env.store.read() as txn:
@@ -1700,22 +1512,23 @@ def test_vector_rebuild_job_publishes_when_the_file_has_room__STO_113__STO_120(
 def test_rebuild_derived_gives_same_results__STO_284__MST_019(
     make_env: Callable[..., KEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env = make_env(data__vectors__sqlite_scan_rows=0, **WORKER)
+    env = make_env(data__vectors__sqlite_scan_rows=0, **timing.worker_overrides())
     ctx = env.ctx(dense=True)
-    for number in range(20):  # 2,000 chunks with keyword rows and vectors
-        texts = [block_text(env.next_block + i) for i in range(100)]
-        env.next_block += 100
+    for number in range(6):  # 300 chunks with keyword rows and vectors
+        texts = [block_text(env.next_block + i) for i in range(50)]
+        env.next_block += 50
         d = records.doc(env.uid, f"file:d{number}", [(("H", f"s{number}"), t) for t in texts])
         report = records.run_commit(env.store, ctx, d)
         records.embed_all(env.store, ctx, report.delta)
-    vecfile.enqueue_rebuild(env.store, FP)
-    worker_run(env)
+    built = vecfile.enqueue_rebuild(env.store, FP)
+    assert built is not None
+    worker_until(env, settled(env, built), what="the first vector rebuild to end")
     assert env.one("SELECT file_name FROM embedding_spaces") is not None
     index = ctx.indexing.vectors
     rng = np.random.default_rng(7)
     queries = [rng.standard_normal(records.DIM).astype("<f4") for _ in range(20)]
     queries = [(q / np.linalg.norm(q)).astype("<f4").tobytes() for q in queries]
-    expressions = [f"w{i * 97}" for i in range(15)] + [
+    expressions = [f"w{i * 19}" for i in range(15)] + [
         "common",
         "tok1",
         "tok2 OR w5",
@@ -1746,7 +1559,11 @@ def test_rebuild_derived_gives_same_results__STO_284__MST_019(
     job_ids = rebuild_derived(env.store, env.queue)
     kinds = sorted(job_of(env, j).kind for j in job_ids)
     assert kinds == ["rebuild_keyword_index", "rebuild_vector_file"]
-    worker_run(env)
+    worker_until(
+        env,
+        lambda: all(job_of(env, j).state in FINAL for j in job_ids),
+        what="both rebuilds to end",
+    )
     for job_id in job_ids:
         assert job_of(env, job_id).state == "succeeded"
     vecfile.CACHE.clear()
@@ -1778,11 +1595,13 @@ def test_production_kinds__STO_283__STO_282(make_env: Callable[..., KEnv]) -> No
     assert kinds["rebuild_keyword_index"] is rebuild_keyword_index_job
     assert kinds["rebuild_vector_file"] is rebuild_vector_file_job
     assert kinds["collect_orphans"] is collect_orphans_job
-    env = make_env(**WORKER)
+    env = make_env(**timing.worker_overrides())
     orphans = enqueue_collect_orphans(env.store, env.queue)
     assert orphans is not None
     unknown = env.queue.enqueue("no_such_kind", {}, "free")
-    worker_run(env)
+    # The unknown kind outranks the background job (priority 0 against -10), so a loop that
+    # claimed it would have done so before the collection ends.
+    worker_until(env, settled(env, orphans), what="collect_orphans to end")
     assert job_of(env, orphans).state == "succeeded"
     assert job_of(env, unknown.job_id).state == "queued"
 
@@ -1790,7 +1609,7 @@ def test_production_kinds__STO_283__STO_282(make_env: Callable[..., KEnv]) -> No
 @pytest.mark.process
 def test_history_unsearchable_production_kind__STO_282(make_env: Callable[..., KEnv]) -> None:
     """The production `history_unsearchable` handler builds its context from the corpus."""
-    env = make_env(**WORKER)
+    env = make_env(**timing.worker_overrides())
     docs = env.seed(1, 4)
     ctx = env.ctx(history=True)
     old = docs[0]
@@ -1805,6 +1624,6 @@ def test_history_unsearchable_production_kind__STO_282(make_env: Callable[..., K
     assert superseded_seqs <= rowids(env.store)  # still searchable
     job_id = enqueue_history_unsearchable(env.store, env.queue)
     assert job_id is not None
-    worker_run(env)
+    worker_until(env, settled(env, job_id), what="history_unsearchable to end")
     assert job_of(env, job_id).state == "succeeded"
     assert superseded_seqs.isdisjoint(rowids(env.store))

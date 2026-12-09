@@ -1,6 +1,8 @@
 """The machine-wide limit on `cpu-heavy` jobs (M0 plan Task 18; spec 02 STO-163, D-050).
 
-Process tests use `data.worker.election_poll_s = 2` in the data home's `config.toml`.
+Each holder is a `tests.support.slots_holder` child whose whole tree is stopped in the `procs`
+fixture. The two-worker test takes its timings from `tests/support/timing.py`, with an
+election poll of `POLL_S` (below).
 """
 
 from __future__ import annotations
@@ -16,8 +18,15 @@ from retrellysrag.model.records import CorpusRecord
 from retrellysrag.storage.corpus import SqliteCorpusStore, set_lease_verifier
 from retrellysrag.storage.jobs import SqliteJobQueue
 from retrellysrag.storage.slots import CpuHeavySlots
+from tests.support import timing
 from tests.support.procs import read_line, run_py, stop
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
+
+# The two-worker test's election poll: twice the test value, so its bound (`POLL_S` plus a
+# 1 s margin) is still failed by a worker that tries a freed slot only every `2 * POLL_S`
+# (review FB13b-F3); at the test value of 1 s that mutant's 2 s would equal the bound.
+POLL_S = 2 * timing.ELECTION_POLL_S
+CLAIM_MARGIN_S = 1.0  # [CAL] the worker's claim and this test's read, after the poll
 
 
 def _holder(data_home: Path, count: int = 1) -> tuple[subprocess.Popen[str], list[int]]:
@@ -40,28 +49,15 @@ def procs() -> Iterator[list[subprocess.Popen[str]]]:
 def test_try_take_none_while_another_process_holds_the_slot__STO_163(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
+    """A slot another process holds is not free; once that process is killed the slot is free
+    at once, without any release call of ours: the operating system frees its lock."""
     _, cfg = make_registry(data_home)
     proc, taken = _holder(data_home)
     procs.append(proc)
     assert taken == [0]
     slots = CpuHeavySlots(data_home, cfg)
     assert slots.try_take() is None
-    # The holder ends: the slot is free at once, without any release call of ours.
-    stop(proc)
-    assert slots.try_take() == 0
-    slots.release(0)
-
-
-@pytest.mark.process
-def test_killed_holder_frees_the_slot__STO_163(
-    data_home: Path, procs: list[subprocess.Popen[str]]
-) -> None:
-    _, cfg = make_registry(data_home)
-    proc, _ = _holder(data_home)
-    procs.append(proc)
-    slots = CpuHeavySlots(data_home, cfg)
-    assert slots.try_take() is None
-    stop(proc)  # the whole tree: on Windows the venv launcher's child holds the slot
+    stop(proc)  # killed, the whole tree: on Windows the venv launcher's child holds the slot
     assert slots.try_take() == 0
     slots.release(0)
 
@@ -82,18 +78,13 @@ def test_slot_files_and_count_follow_the_config__STO_163(data_home: Path) -> Non
     slots.release(1)
 
 
-def test_default_is_one_slot__STO_163(data_home: Path) -> None:
-    _, cfg = make_registry(data_home)
-    slots = CpuHeavySlots(data_home, cfg)
-    assert slots.try_take() == 0
-    assert slots.try_take() is None
-    slots.release(0)
-
-
 def test_two_objects_of_one_process_share_the_limit__STO_163(data_home: Path) -> None:
+    """The default is one slot (`data.worker.max_cpu_heavy_jobs` = 1), shared by every
+    `CpuHeavySlots` of the process."""
     _, cfg = make_registry(data_home)
     first, second = CpuHeavySlots(data_home, cfg), CpuHeavySlots(data_home, cfg)
     assert first.try_take() == 0
+    assert first.try_take() is None  # one slot by default
     assert second.try_take() is None
     assert not second.available()
     first.release(0)
@@ -124,8 +115,8 @@ def test_slots_are_independent_of_the_corpus__STO_163(
 ) -> None:
     """Slots live in the data home, so a process on any corpus sees the same limit."""
     registry, cfg = make_registry(data_home)
-    registry.create_corpus("alpha")
-    registry.create_corpus("beta")
+    make_corpus(registry, "alpha")
+    make_corpus(registry, "beta")
     proc, _ = _holder(data_home)
     procs.append(proc)
     assert CpuHeavySlots(data_home, cfg).try_take() is None
@@ -134,7 +125,7 @@ def test_slots_are_independent_of_the_corpus__STO_163(
 class _Env:
     def __init__(self, data_home: Path) -> None:
         self.registry, self.cfg = make_registry(data_home)
-        self.record = self.registry.create_corpus("alpha")
+        self.record = make_corpus(self.registry, "alpha")
         self.store = SqliteCorpusStore.open(self.record, "write", self.cfg)
         self.slots = CpuHeavySlots(data_home, self.cfg)
         self.queue = SqliteJobQueue(self.store, self.cfg, slots=self.slots)
@@ -203,17 +194,13 @@ def test_queue_without_slots_never_adds_the_notice__STO_163(
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_cpu_heavy_limit_across_corpora__STO_163(
     data_home: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
-    registry, cfg = make_registry(
-        data_home,
-        data__worker__heartbeat_s=1,
-        data__worker__lapse_s=3,
-        data__worker__election_poll_s=2,
-    )
+    registry, cfg = make_registry(data_home, **timing.worker_overrides(election_poll_s=POLL_S))
     records: dict[str, CorpusRecord] = {
-        name: registry.create_corpus(name) for name in ("alpha", "beta")
+        name: make_corpus(registry, name) for name in ("alpha", "beta")
     }
     stores = {name: SqliteCorpusStore.open(rec, "write", cfg) for name, rec in records.items()}
     slots = CpuHeavySlots(data_home, cfg)
@@ -253,8 +240,10 @@ def test_cpu_heavy_limit_across_corpora__STO_163(
         running = [n for n, j in states.items() if j.state == "running"]
         assert len(running) == 1
         other = "beta" if running[0] == "alpha" else "alpha"
-        # Only one runs at a time; the other waits with the notice.
-        time.sleep(1.0)
+        # Only one runs at a time; the other waits with the notice. The free job below is the
+        # counted pass (I1 plan choice 5): the waiting worker claims it, which it does only in
+        # a pass that skipped its own heavy job, created earlier at the same priority, so the
+        # heavy job still `queued` after that claim shows the limit, with no fixed wait.
         states = {n: queues[n].get(heavy[n]) for n in queues}
         assert states[running[0]].state == "running"
         assert states[other].state == "queued"
@@ -297,7 +286,7 @@ def test_cpu_heavy_limit_across_corpora__STO_163(
         # before this process sees it free, `available()` keeps seeing it held (by the new
         # holder), so that branch only checks the job starts soon after: a weaker check, kept
         # because counting from `stop()` would bring the Windows release delay back.
-        assert seen - (last_held if free_at is None else free_at) <= 2.0 + 1.0
+        assert seen - (last_held if free_at is None else free_at) <= POLL_S + CLAIM_MARGIN_S
     finally:
         for store in stores.values():
             store.close()

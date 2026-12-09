@@ -46,19 +46,19 @@ from retrellysrag.storage.corpus import (
     LeaseLost,
     SqliteCorpusStore,
     WriteTxn,
-    set_lease_lost_handler,
     set_lease_verifier,
 )
 from retrellysrag.storage.embeddings import SqliteVectorIndex
-from retrellysrag.storage.jobs import PRIORITY_BACKGROUND, PRIORITY_NORMAL, row_estimate
+from retrellysrag.storage.jobs import PRIORITY_BACKGROUND, row_estimate
 from retrellysrag.storage.migrate import MigrationLockHeld
 from retrellysrag.storage.protocols import VectorRow
 from retrellysrag.storage.registry import SqliteRegistry
 from tests.storage.test_keyword import seed_version
+from tests.support.lease_kit import WAIT_S, LeaseEnv, LockProbe, lease_env
 from tests.support.maint_fixtures import Token
 from tests.support.procs import read_line, resume_tree, send_line, stop, suspend_tree, wait_for
 from tests.support.procs import run_py as start_child
-from tests.support.store_fixtures import make_registry
+from tests.support.store_fixtures import make_corpus, make_registry
 
 FP = "0123456789abcdef"  # a model fingerprint: 16 hex (MOD-240)
 DIM = 32
@@ -66,6 +66,8 @@ FINGERPRINT_JSON = '{"model": "test-embedder", "dim": 32}'
 VECLOG = "retrellysrag.storage.vecfile"
 REAL_WRITE_AT = vecfile._write_at
 REAL_CONFIRM = vecfile._confirm
+INSERT_ROWS = 500  # rows per statement of `insert_vectors` (5 parameters each)
+NO_WAIT_S = 2.0  # [CAL] "answers at once", against a 10 s busy timeout (STO-230)
 
 
 # --- environment -----------------------------------------------------------------------------
@@ -117,14 +119,10 @@ class Env:
 
 
 @pytest.fixture(autouse=True)
-def _clean_process_state() -> Iterator[None]:
-    vecfile.CACHE.clear()
+def _accepting_verifier() -> None:
+    """The tests write as the stand-in holder of `Env.token` (the storage conftest resets the
+    verifier, the lost handler and the vector-file cache around each test)."""
     set_lease_verifier(lambda token: True)
-    set_lease_lost_handler(None)
-    yield
-    vecfile.CACHE.clear()
-    set_lease_verifier(None)
-    set_lease_lost_handler(None)
 
 
 @pytest.fixture
@@ -142,7 +140,7 @@ def make(data_home: Path, preds: Preds) -> Iterator[Callable[..., Env]]:
     registry, cfg = make_registry(data_home, data__vectors__sqlite_scan_rows=0)
 
     def factory(corpus_id: str = "alpha", *, space: bool = True) -> Env:
-        env = Env(registry, cfg, registry.create_corpus(corpus_id), data_home)
+        env = Env(registry, cfg, make_corpus(registry, corpus_id), data_home)
         envs.append(env)
         if space:
             make_space(env)
@@ -198,6 +196,25 @@ def orphan(env: Env, ids: list[int]) -> None:
         env.index.orphan(txn, ids)
 
 
+def insert_vectors(env: Env, matrix: np.ndarray, first_seq: int = 1) -> None:
+    """Rows `first_seq`, `first_seq + 1`, ... of `matrix` (already in the space's storage
+    dtype) straight into `embeddings`: multi-row `INSERT`s of `INSERT_ROWS` rows, through the
+    store's own write (the fast path for many rows; a statement per row took seconds)."""
+    values = "(?, ?, ?, ?, 0, ?)"
+    with write(env.store) as txn:
+        for start in range(0, len(matrix), INSERT_ROWS):
+            part = matrix[start : start + INSERT_ROWS]
+            params: list[object] = []
+            for n, row in enumerate(part):
+                seq = first_seq + start + n
+                params += [FP, seq, row.tobytes(), "0" * 64, "2026-12-01T00:00:00.000Z"]
+            txn.execute(
+                "INSERT INTO embeddings (model_fingerprint, chunk_seq, vector, index_text_sha256,"
+                f" truncated, embedded_at) VALUES {', '.join([values] * len(part))}",
+                params,
+            )
+
+
 def stored(env: Env) -> tuple[np.ndarray, np.ndarray]:
     """(ids, float32 matrix) of the non-orphan rows, in `embedding_id` order."""
     with env.store.read() as txn:
@@ -223,9 +240,14 @@ def unit(q: np.ndarray) -> np.ndarray:
 
 
 def brute(
-    env: Env, q: np.ndarray, k: int, allowed: frozenset[int] | None = None
+    env: Env,
+    q: np.ndarray,
+    k: int,
+    allowed: frozenset[int] | None = None,
+    rows: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> list[tuple[int, float]]:
-    ids, matrix = stored(env)
+    """The reference: NumPy over `stored(env)`, or over `rows` already read from it."""
+    ids, matrix = stored(env) if rows is None else rows
     scores = matrix @ unit(q)
     order = [int(i) for i in np.argsort(-scores, kind="stable")]
     result = [(int(ids[i]), float(scores[i])) for i in order]
@@ -427,11 +449,19 @@ def test_invalid_header_falls_back_and_queues_one_rebuild__STO_110(env: Env, dam
     assert vecfile.CACHE.open_count() == 0
 
 
-def test_row_estimate_and_priority_names__TIR_028() -> None:
-    assert PRIORITY_NORMAL == 0 and PRIORITY_BACKGROUND == -10
-    assert row_estimate(0, 7) == {"items": 0, "rows": 0, "basis": "row_count"}
-    assert row_estimate(50, 7) == {"items": 8, "rows": 50, "basis": "row_count"}
-    assert row_estimate(10, 0)["items"] == 10  # a batch size of 0 reads as 1 (R1-F8)
+@pytest.mark.parametrize(
+    ("rows", "batch", "items"),
+    [
+        (0, 7, 0),
+        (50, 7, 8),  # a last short batch counts
+        (49, 7, 7),
+        (10, 0, 10),  # a batch size of 0 reads as 1 (R1-F8)
+    ],
+)
+def test_row_estimate_counts_batches__TIR_028(rows: int, batch: int, items: int) -> None:
+    """A rebuild's estimate before it runs (TIR-028, STO-113): its rows and its units. The
+    priority it is enqueued at is checked on the stored job (STO-110 and STO-114 tests)."""
+    assert row_estimate(rows, batch) == {"items": items, "rows": rows, "basis": "row_count"}
 
 
 # --- the seq protocol (STO-111) --------------------------------------------------------------
@@ -961,11 +991,12 @@ def test_exact_search_equals_brute_force__STO_121(env: Env) -> None:
     allowed = frozenset(int(i) for i in rng.choice(ids, size=n // 20, replace=False))
 
     def check(stage: str) -> None:
+        rows = stored(env)  # read once per stage: the reference reads no table per query
         for q in queries:
             for k in (1, 10, 100):
                 for subset in (None, allowed):
                     got = search(env, q, k, subset)
-                    want = brute(env, q, k, subset)
+                    want = brute(env, q, k, subset, rows)
                     assert [i for i, _ in got] == [i for i, _ in want], (stage, k)
                     assert np.allclose([s for _, s in got], [s for _, s in want], atol=1e-5)
 
@@ -988,19 +1019,13 @@ def test_exact_search_equals_brute_force__STO_121(env: Env) -> None:
 
 
 def test_matrix_float32_never_converted_per_query__STO_122(env: Env) -> None:
-    n, dim = 100_000, 64
+    # The memory bound below scales with `n`: a per-query conversion of the matrix allocates
+    # `n * dim * 4` bytes, ten times the bound, at any `n` (audit: 20,000 rows prove it).
+    n, dim = 20_000, 64
     with write(env.store, "space") as txn:
         txn.execute("DELETE FROM embedding_spaces")
         env.index.ensure_space(txn, FP, dim, FINGERPRINT_JSON)
-    matrix = unit_rows(n, seed=36, dim=dim).astype("<f2")
-    with write(env.store) as txn:
-        for start in range(0, n, 10_000):
-            for i in range(start, start + 10_000):
-                txn.execute(
-                    "INSERT INTO embeddings (model_fingerprint, chunk_seq, vector,"
-                    " index_text_sha256, truncated, embedded_at) VALUES (?, ?, ?, ?, 0, ?)",
-                    (FP, i + 1, matrix[i].tobytes(), "0" * 64, "2026-12-01T00:00:00.000Z"),
-                )
+    insert_vectors(env, unit_rows(n, seed=36, dim=dim).astype("<f2"))
     env.index.rebuild(env.token, FP)
     path = env.path(1)
     h = hdr(path)
@@ -1201,19 +1226,7 @@ def test_vector_file_checks__STO_111__STO_115__STO_116(
     # a file without room: skipped, one rebuild
     preds.allowed = True
     full = make("beta")
-    with write(full.store) as txn:
-        for i in range(4096):
-            txn.execute(
-                "INSERT INTO embeddings (model_fingerprint, chunk_seq, vector, index_text_sha256,"
-                " truncated, embedded_at) VALUES (?, ?, ?, ?, 0, ?)",
-                (
-                    FP,
-                    i + 1,
-                    unit_rows(1, seed=i % 50)[0].astype("<f2").tobytes(),
-                    "0" * 64,
-                    "2026-12-01T00:00:00.000Z",
-                ),
-            )
+    insert_vectors(full, np.tile(unit_rows(50, seed=59).astype("<f2"), (82, 1))[:4096])
     full.set("data.vectors.headroom_pct", 0)
     full.index.rebuild(full.token, FP)
     assert hdr(full.path(1))["capacity_rows"] == 4096
@@ -1260,13 +1273,24 @@ def test_release_hook_registered_once__STO_343() -> None:
     token = Token("some-uid")
     lock = vecfile.write_lock("some-uid")
     assert vecfile.write_lock("some-uid") is lock
+    tries: list[bool] = []
+
+    def try_lock() -> None:  # a file write step of another thread: can it take the lock now?
+        got = lock.acquire(blocking=False)
+        tries.append(got)
+        if got:
+            lock.release()
+
+    def other_thread_tries() -> None:
+        thread = threading.Thread(target=try_lock)
+        thread.start()
+        thread.join(10)
+        assert not thread.is_alive()
+
     with vecfile.hold_writes_for_release(token):
-        taken = threading.Event()
-        waiter = threading.Thread(target=lambda: (lock.acquire(), taken.set(), lock.release()))
-        waiter.start()
-        assert not taken.wait(0.5)  # a step waits for the free to end
-    waiter.join(10)
-    assert taken.is_set()
+        other_thread_tries()  # a step waits for the free to end: the lock is held
+    other_thread_tries()  # and is free after it
+    assert tries == [False, True]
 
 
 def test_write_lock_reentrant_for_release_on_writer_thread__STO_343() -> None:
@@ -1337,14 +1361,15 @@ def raw_corpus(env: Env) -> sqlite3.Connection:
     return sqlite3.connect(env.record.path / "corpus.db", timeout=30, isolation_level=None)
 
 
-@pytest.mark.serial
 def test_search_rebuild_request_never_waits_for_a_writer__STO_230__STO_055(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
     """R8-F2: with the holder inside a write transaction, a search that finds its file
     unusable answers at once; its rebuild request is a no-wait write, given up silently on
-    `SQLITE_BUSY` and made again by the next search."""
-    env.set("data.sqlite.busy_timeout_ms", 3000)
+    `SQLITE_BUSY` and made again by the next search. The busy timeout is ten seconds and the
+    bound two, so a request that waits the busy timeout fails by eight seconds under any load
+    (the bound was 0.5 s and the test `serial`)."""
+    env.set("data.sqlite.busy_timeout_ms", 10_000)
     corrupt_file(env, 60, seed=110)
     q = unit_rows(1, seed=111)[0]
     want = brute(env, q, 10)
@@ -1359,7 +1384,7 @@ def test_search_rebuild_request_never_waits_for_a_writer__STO_230__STO_055(
         holder.execute("ROLLBACK")
     finally:
         holder.close()
-    assert took < 0.5, f"the search waited {took:.2f} s for the writer"
+    assert took < NO_WAIT_S, f"the search waited {took:.2f} s for the writer"
     assert_exact(got, want)
     assert "STO_VECTOR_FILE_INVALID" in codes(notices)
     assert rebuild_jobs(env) == []  # the request was given up, not made
@@ -1659,8 +1684,24 @@ def test_rebuilds_of_one_space_in_one_process_are_serialised__STO_116__STO_113(
     add_random(env, list(range(1, 61)), seed=124)
     env.index.rebuild(env.token, FP)  # generation 1
     env.set("data.vectors.rebuild_batch_rows", 7)
-    gate, reached = threading.Event(), threading.Event()
+    gate, reached, second_waits = threading.Event(), threading.Event(), threading.Event()
     real = vecfile._between_batches
+    real_rebuild_lock = vecfile._rebuild_lock
+
+    class SpiedLock:
+        """The space's rebuild lock: notes when the second rebuild finds it taken and waits."""
+
+        def __init__(self, lock: threading.Lock) -> None:
+            self.lock = lock
+
+        def __enter__(self) -> None:
+            if not self.lock.acquire(blocking=False):
+                if threading.current_thread().name == "second":
+                    second_waits.set()
+                self.lock.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            self.lock.release()
 
     def seam(path: Path, batch: int) -> None:
         if threading.current_thread().name == "first" and batch == 0:
@@ -1669,6 +1710,7 @@ def test_rebuilds_of_one_space_in_one_process_are_serialised__STO_116__STO_113(
         real(path, batch)
 
     monkeypatch.setattr(vecfile, "_between_batches", seam)
+    monkeypatch.setattr(vecfile, "_rebuild_lock", lambda *key: SpiedLock(real_rebuild_lock(*key)))
     reports: dict[str, object] = {}
     errors: list[BaseException] = []
     second_done = threading.Event()
@@ -1693,7 +1735,10 @@ def test_rebuilds_of_one_space_in_one_process_are_serialised__STO_116__STO_113(
         assert reached.wait(30)
         add_random(env, list(range(61, 71)), seed=125)
         second.start()
-        assert not second_done.wait(1.0), "the second rebuild ran beside the first"
+        # The second waits for the first (an event, not a fixed wait): it found the space's
+        # rebuild lock taken while the first is held at its first batch.
+        assert second_waits.wait(30), "the second rebuild did not wait for the first"
+        assert not second_done.is_set(), "the second rebuild ran beside the first"
     finally:
         gate.set()
         first.join(60)
@@ -1750,9 +1795,7 @@ def test_rebuild_disk_full_removes_tmp__STO_113__STO_288(
 
 # --- STO-343 with real lease processes -------------------------------------------------------
 
-HEARTBEAT_S = 1.0
-LAPSE_S = 3.0
-TEST_THREAD = "MainThread"
+PROBE_TRIES = 10  # [CAL] failed tries of a lock probe that show the lock stays held
 
 
 class VecChild:
@@ -1846,97 +1889,20 @@ class VecChild:
         stop(self.proc)
 
 
-class LockProbe:
-    """A `tests.support.lock_proc hold` child: `held` once it has `worker.lock`."""
+class ProcEnv(LeaseEnv):
+    """`LeaseEnv` (`tests/support/lease_kit.py`: one corpus with the test timings, its child
+    trees, probes, kept leases and stores closed at the end) with a vector space, a write store
+    `store` of this process (the attribute stands in for `LeaseEnv.store()`) and its index."""
 
-    def __init__(self, penv: ProcEnv) -> None:
-        self.proc = start_child("lock_proc", "hold", str(penv.lock_path))
-        penv.probes.append(self)
-        self.lines: list[str] = []
-        self.reader = threading.Thread(target=self._read, daemon=True)
-        self.reader.start()
-
-    def _read(self) -> None:
-        assert self.proc.stdout is not None
-        try:
-            for line in self.proc.stdout:
-                self.lines.append(line.strip())
-        except (OSError, ValueError):
-            pass
-
-    def took(self) -> bool:
-        return "held" in self.lines
-
-    def never_takes(self, seconds: float) -> None:
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            assert not self.took(), "another process took worker.lock"
-            time.sleep(0.2)
-        assert not self.took(), "another process took worker.lock"
-
-    def close(self) -> None:
-        stop(self.proc)
-        self.reader.join(10)
-
-
-class ProcEnv:
     def __init__(self, data_home: Path) -> None:
-        self.data_home = data_home
-        self.registry, self.cfg = make_registry(
-            data_home,
-            data__worker__heartbeat_s=int(HEARTBEAT_S),
-            data__worker__lapse_s=int(LAPSE_S),
-            data__worker__election_poll_s=2,
-            data__vectors__sqlite_scan_rows=0,
-        )
-        self.record = self.registry.create_corpus("alpha")
-        self.uid = self.record.corpus_uid
-        self.lock_path = self.registry.corpus_dir(self.uid) / "worker.lock"
-        self.children: list[VecChild] = []
-        self.probes: list[LockProbe] = []
-        self.stores: list[SqliteCorpusStore] = []
-        self.held: list[tuple[lease_module.WorkerLease, object]] = []
-        self.store = self.open_store()
+        super().__init__(data_home)
+        self.cfg.write_user("data.vectors.sqlite_scan_rows", 0, actor="test")
+        self.store = SqliteCorpusStore.open(self.record, "write", self.cfg)  # type: ignore[assignment,method-assign]
+        self.stores.append(self.store)
         self.index = SqliteVectorIndex(self.store, self.cfg, self.record.path)
         with self.store.write(name="space") as txn:
             self.index.ensure_space(txn, FP, DIM, FINGERPRINT_JSON)
             self.store.bump_epoch(txn, "space")
-
-    def open_store(self) -> SqliteCorpusStore:
-        store = SqliteCorpusStore.open(self.record, "write", self.cfg)
-        self.stores.append(store)
-        return store
-
-    def lease(self) -> lease_module.WorkerLease:
-        return lease_module.WorkerLease(self.registry, self.cfg, holder_kind="server")
-
-    def acquire_after_lapse(self, lease: lease_module.WorkerLease):  # type: ignore[no-untyped-def]
-        box: list = []
-
-        def attempt() -> bool:
-            result = lease.try_acquire(self.uid)
-            if result.state == "acquired":
-                box.append(result.token)
-                return True
-            return False
-
-        wait_for(attempt, timeout=30, what="B acquires after A's lapse", interval=0.5)
-        token = box[0]
-        self.held.append((lease, token))
-        return token
-
-    def registry_row(self) -> tuple:
-        import sqlite3
-
-        conn = sqlite3.connect(self.data_home / "registry.db", timeout=30)
-        try:
-            return conn.execute(
-                "SELECT holder_id, generation, holds_os_lock FROM worker_leases"
-                " WHERE corpus_uid = ?",
-                (self.uid,),
-            ).fetchone()
-        finally:
-            conn.close()
 
     def commit(self, token: object, ids: list[int], seed: int) -> int:
         matrix = unit_rows(len(ids), seed)
@@ -1958,28 +1924,11 @@ class ProcEnv:
             )[0][0]
         return self.record.path / "vectors" / name
 
-    def close(self) -> None:
-        for child in self.children:
-            child.kill()
-        for probe in self.probes:
-            probe.close()
-        for lease, token in self.held:
-            try:
-                lease.release(token)  # type: ignore[arg-type]
-            except Exception:  # noqa: BLE001
-                pass
-        for store in self.stores:
-            store.close()
-
 
 @pytest.fixture
 def penv(data_home: Path) -> Iterator[ProcEnv]:
-    set_lease_verifier(None)
-    p = ProcEnv(data_home)
-    try:
-        yield p
-    finally:
-        p.close()
+    set_lease_verifier(None)  # real holders: the verifier is the leases' own
+    yield from lease_env(data_home, ProcEnv)
 
 
 def penv_brute(p: ProcEnv, q: np.ndarray, k: int) -> list[tuple[int, float]]:
@@ -2003,32 +1952,16 @@ def a_builds_and_stalls(p: ProcEnv) -> VecChild:
 
 
 @pytest.mark.process
-def test_holder_without_os_lock_writes_no_file__STO_343__STO_230(penv: ProcEnv) -> None:
-    a = a_builds_and_stalls(penv)
-    path = penv.file()
-    a.suspend()
-    lease_b = penv.lease()
-    token = penv.acquire_after_lapse(lease_b)
-    assert penv.registry_row()[2] == 0  # step 5: holds_os_lock = 0
-    assert not lease_module.os_lock_held(token)
-    digest = file_sha(path)
-    penv.commit(token, list(range(41, 51)), seed=71)
-    penv.orphan(token, [5, 6])
-    penv.index.publish(token, FP)
-    penv.index.tombstone(token, FP, [5, 6])
-    assert file_sha(path) == digest
-    assert not list((penv.record.path / "vectors").glob("*.tmp"))
-    for seed in (72, 73, 74):
-        q = unit_rows(1, seed=seed)[0]
-        assert_exact(penv_search(penv, q, 10), penv_brute(penv, q, 10))
-    got = penv_search(penv, unit_rows(1, seed=75)[0], 60)
-    assert not {5, 6} & {i for i, _ in got} and {41, 50} <= {i for i, _ in got}
-
-
-@pytest.mark.process
-def test_holder_gets_lock_at_heartbeat_then_checks_then_publishes__STO_343__STO_111(
+@pytest.mark.slow
+def test_holder_without_os_lock_writes_no_file__STO_343__STO_230(
     penv: ProcEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """(a) A holder that took the lease from a stalled owner (step 5) without `worker.lock`
+    writes no file: its publish and tombstone change nothing, no check runs, and searches stay
+    exact. (b) Once the owner dies, its heartbeat takes the lock and runs no check; its next
+    file write runs the checks first, on the writing thread, then publishes (STO-111). One
+    stalled owner and one lapse serve both parts (the former
+    `test_holder_gets_lock_at_heartbeat_then_checks_then_publishes__STO_343__STO_111` is (b))."""
     a = a_builds_and_stalls(penv)
     path = penv.file()
     a.suspend()
@@ -2043,11 +1976,25 @@ def test_holder_gets_lock_at_heartbeat_then_checks_then_publishes__STO_343__STO_
         real()
 
     monkeypatch.setattr(vecfile, "_before_file_write", spy)
-    token = penv.acquire_after_lapse(lease_b)
-    penv.commit(token, list(range(41, 51)), seed=76)
+    token = penv.take_over(lease_b)  # step 5: the row is B's, `holds_os_lock` 0
+    assert not lease_module.os_lock_held(token)
+    # (a) Without the lock: nothing written, nothing checked.
+    digest = file_sha(path)
+    penv.commit(token, list(range(41, 51)), seed=71)
+    penv.orphan(token, [5, 6])
+    penv.index.publish(token, FP)
+    penv.index.tombstone(token, FP, [5, 6])
+    assert file_sha(path) == digest and events == []
+    assert not list((penv.record.path / "vectors").glob("*.tmp"))
+    for seed in (72, 73, 74):
+        q = unit_rows(1, seed=seed)[0]
+        assert_exact(penv_search(penv, q, 10), penv_brute(penv, q, 10))
+    got = penv_search(penv, unit_rows(1, seed=75)[0], 60)
+    assert not {5, 6} & {i for i, _ in got} and {41, 50} <= {i for i, _ in got}
+    # (b) The owner dies: B's heartbeat takes the lock; B's next write checks, then publishes.
     penv.orphan(token, [7, 8])
     a.kill()
-    wait_for(lambda: penv.registry_row()[2] == 1, timeout=30, what="holds_os_lock = 1")
+    wait_for(lambda: penv.row()["holds_os_lock"] == 1, timeout=WAIT_S, what="holds_os_lock 1")
     assert lease_module.os_lock_held(token) and lease_module.os_lock_checks_due(token)
     assert events == []  # the heartbeat thread ran no check
     me = threading.current_thread().name
@@ -2056,9 +2003,9 @@ def test_holder_gets_lock_at_heartbeat_then_checks_then_publishes__STO_343__STO_
     assert events[1][0] == "write" and all(thread == me for _, thread in events)
     h = hdr(path)
     assert h["row_count"] == 50 and h["high_water"] == max_eid_p(penv)
-    assert file_ids(path)[40:] == list(range(41, 51))
     ids = file_ids(path)
-    assert ids[6] == ids[7] == -1  # the stale-id check
+    assert ids[40:] == list(range(41, 51))
+    assert ids[4] == ids[5] == ids[6] == ids[7] == -1  # the stale-id check
     with penv.store.read() as txn:
         assert penv.index.coverage(txn, FP).delta_rows == 0
     q = unit_rows(1, seed=77)[0]
@@ -2072,6 +2019,7 @@ def max_eid_p(p: ProcEnv) -> int:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195(penv: ProcEnv) -> None:
     a = VecChild(penv)
     assert a.ask("acquire", "state")["state"] == "acquired"
@@ -2082,17 +2030,19 @@ def test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195(penv: P
     a.take("at_write")
     path = penv.file()
     a.suspend()
-    lease_b = penv.lease()
-    lease_b.on_os_lock.append(lambda t: vecfile.vector_file_checks(penv.store, t))
-    token = penv.acquire_after_lapse(lease_b)
+    lease_b = penv.lease(lambda t: vecfile.vector_file_checks(penv.store, t))
+    token = penv.take_over(lease_b)
     b_max = penv.commit(token, list(range(41, 51)), seed=82)
     penv.orphan(token, [35, 36])
     a.resume()
     wait_for(lambda: a.ask("lost?", "lost")["lost"] is True, timeout=30, what="A finds its loss")
-    # A's free waits for the write lock A's runner holds: neither the probe (polling every
-    # 10 ms) nor B (trying at each heartbeat) gets worker.lock meanwhile.
+    # A's free waits for the write lock A's runner holds: neither the probe nor B (trying at
+    # each heartbeat) gets worker.lock meanwhile. Counted, not timed (I1 plan choice 5): three
+    # of B's heartbeats, each a failed try of the lock, and `PROBE_TRIES` failed tries of the
+    # probe.
     probe = LockProbe(penv)
-    probe.never_takes(3 * HEARTBEAT_S)
+    penv.wait_beats(3)
+    probe.never_takes(PROBE_TRIES)
     assert not lease_module.os_lock_held(token)
     # The probe goes before A's append, so B is then the only process that tries the lock and
     # which of two contenders takes it is never a race the test depends on.
@@ -2108,7 +2058,7 @@ def test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195(penv: P
     except AssertionError as exc:
         err = a.stderr_text()  # before the dump, which A also writes to its stderr
         raise AssertionError(
-            f"{exc}\nregistry row: {penv.registry_row()}\nA's stderr:\n{err}"
+            f"{exc}\nregistry row: {penv.row_or_none()}\nA's stderr:\n{err}"
             f"\nA's threads:\n{a.thread_dump()}"
         ) from exc
     assert a.ask("write", "write")["write"] == "LeaseLost"
@@ -2126,12 +2076,10 @@ def test_resumed_lock_owner_append_leaves_file_correct__STO_343__STO_195(penv: P
 
 
 @pytest.mark.process
+@pytest.mark.slow  # waits one heartbeat for the lost hold: 1.7 to 1.9 s unloaded
 def test_lock_not_freed_during_a_file_write__STO_343__STO_198(penv: ProcEnv) -> None:
     lease_a = penv.lease()
-    result = lease_a.try_acquire(penv.uid)
-    assert result.state == "acquired" and result.token is not None
-    token = result.token
-    penv.held.append((lease_a, token))
+    token = penv.acquire(lease_a)
     assert lease_module.file_writes_allowed(token)
     penv.commit(token, list(range(1, 21)), seed=90)
     penv.index.rebuild(token, FP)
@@ -2153,23 +2101,20 @@ def test_lock_not_freed_during_a_file_write__STO_343__STO_198(penv: ProcEnv) -> 
     probe: LockProbe | None = None
     try:
         assert inside.wait(10) and seen == [True]
-        import sqlite3
-
-        conn = sqlite3.connect(penv.data_home / "registry.db", timeout=30)
-        try:
-            with conn:
-                conn.execute(
-                    "UPDATE worker_leases SET holder_id = 'successor', generation = generation + 1"
-                    " WHERE corpus_uid = ?",
-                    (penv.uid,),
-                )
-        finally:
-            conn.close()
-        wait_for(
-            lambda: not lease_module.os_lock_held(token), timeout=5, what="the hold marked lost"
+        penv.sql(  # a successor's acquire takes the row
+            "UPDATE worker_leases SET holder_id = 'successor', generation = generation + 1"
+            " WHERE corpus_uid = ?",
+            (penv.uid,),
         )
+        wait_for(
+            lambda: not lease_module.os_lock_held(token),
+            timeout=WAIT_S,
+            what="the hold marked lost",
+        )
+        # The hold is lost but `worker.lock` is not freed while the step runs: the probe fails
+        # `PROBE_TRIES` tries (counted, not timed).
         probe = LockProbe(penv)
-        probe.never_takes(3 * HEARTBEAT_S)
+        probe.never_takes(PROBE_TRIES)
         with pytest.raises(LeaseLost):
             penv.index.publish(token, FP)
         assert file_sha(path) == digest
@@ -2177,7 +2122,7 @@ def test_lock_not_freed_during_a_file_write__STO_343__STO_198(penv: ProcEnv) -> 
         let_go.set()
         writer.join(30)
     assert probe is not None
-    wait_for(probe.took, timeout=15, what="the probe takes worker.lock after the step")
+    wait_for(probe.took, timeout=WAIT_S, what="the probe takes worker.lock after the step")
     assert file_sha(path) == digest
 
 
@@ -2186,10 +2131,7 @@ def test_file_write_renews_a_stale_heartbeat_first__STO_198(penv: ProcEnv) -> No
     """Task 8 deviation 9: `os_lock_held` reads memory only, so each file write first runs the
     verifier through `fence_check`, which renews a stale heartbeat and refuses a lost one."""
     lease_a = penv.lease()
-    result = lease_a.try_acquire(penv.uid)
-    token = result.token
-    assert token is not None
-    penv.held.append((lease_a, token))
+    token = penv.acquire(lease_a)
     penv.commit(token, list(range(1, 11)), seed=92)
     penv.index.rebuild(token, FP)
     path = penv.file()
@@ -2206,18 +2148,11 @@ def test_file_write_renews_a_stale_heartbeat_first__STO_198(penv: ProcEnv) -> No
     penv.index.publish(token, FP)
     assert held.beat_at > stale and hdr(path)["row_count"] == 15
     # renewal finds the row taken: no write
-    import sqlite3
-
-    conn = sqlite3.connect(penv.data_home / "registry.db", timeout=30)
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE worker_leases SET holder_id = 'successor', generation = generation + 1"
-                " WHERE corpus_uid = ?",
-                (penv.uid,),
-            )
-    finally:
-        conn.close()
+    penv.sql(  # a successor's acquire takes the row
+        "UPDATE worker_leases SET holder_id = 'successor', generation = generation + 1"
+        " WHERE corpus_uid = ?",
+        (penv.uid,),
+    )
     held.beat_at = held.beat_at - timedelta(seconds=60)
     digest = file_sha(path)
     with pytest.raises(LeaseLost):
@@ -2226,6 +2161,7 @@ def test_file_write_renews_a_stale_heartbeat_first__STO_198(penv: ProcEnv) -> No
 
 
 @pytest.mark.process
+@pytest.mark.slow
 def test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113(
     penv: ProcEnv,
 ) -> None:
@@ -2242,9 +2178,8 @@ def test_stalled_rebuild_writes_nothing_after_losing_the_lock__STO_343__STO_113(
     assert int(generation) >= 1 and len(hex8) == 8 and int(hex8, 16) >= 0
     digest = file_sha(tmp)
     a.suspend()
-    lease_b = penv.lease()
-    lease_b.on_os_lock.append(lambda t: vecfile.vector_file_checks(penv.store, t))
-    token = penv.acquire_after_lapse(lease_b)
+    lease_b = penv.lease(lambda t: vecfile.vector_file_checks(penv.store, t))
+    token = penv.take_over(lease_b)
     penv.commit(token, list(range(51, 61)), seed=101)
     a.resume()
     wait_for(lambda: a.ask("lost?", "lost")["lost"] is True, timeout=30, what="A finds its loss")

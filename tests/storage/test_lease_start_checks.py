@@ -48,7 +48,12 @@ from retrellysrag.storage.rebuild import (
     rebuild_keyword_index_job,
     register_lease_hooks,
 )
-from tests.storage.test_rebuild import (
+from tests.support import records, timing
+from tests.support.lease_kit import WorkerSteps
+from tests.support.originals_fixtures import add_version
+from tests.support.procs import read_line, send_line, stop, suspend_tree, wait_for
+from tests.support.procs import run_py as start_child
+from tests.support.rebuild_kit import (
     BASE,
     FP,
     WAIT_S,
@@ -64,11 +69,6 @@ from tests.storage.test_rebuild import (
     use_scripts,
     worker_run,
 )
-from tests.support import records, timing
-from tests.support.lease_kit import WorkerSteps
-from tests.support.originals_fixtures import add_version
-from tests.support.procs import read_line, send_line, stop, suspend_tree, wait_for
-from tests.support.procs import run_py as start_child
 from tests.support.schema_fixtures import add_source, m0_scripts
 from tests.tiers.test_indexing import make_artifact
 
