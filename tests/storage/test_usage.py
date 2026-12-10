@@ -285,7 +285,7 @@ def test_disk_usage_categories__STO_301(fx: Fx) -> None:
 
 @pytest.mark.probe
 def test_dbstat_probe_records_this_systems_branch__STO_301(fx: Fx) -> None:
-    """Prints which branch of STO-301 this system takes; CI's probe step shows it (open point 8).
+    """Prints which branch of STO-301 this system takes; CI's probe step shows it.
     What each branch must return is asserted by the tests of the two branches, not here."""
     with fx.store.read() as txn:
         present = usage._has_dbstat(txn)

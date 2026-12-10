@@ -53,8 +53,8 @@ only when every requirement it covers has a passing test.
 | M6 | Knowledge-graph tier | Enable T5 after consent and ask corpus-wide questions answered by cited map-reduce | planned |
 | M7 | Rich ingestion and scale | Ingest scanned PDFs, tables, figures, URLs and git sources, watch folders, and use an approximate index for very large corpora | planned |
 
-M1 is built in phases: P1 (the storage core) is closed, I1 (the test and CI foundation, and
-this repository's publication) is the current one, and P2 to P7 follow.
+M1 is built in phases: P1 (the storage core) and I1 (the test and CI foundation, and this
+repository's publication) are closed; P2 (ingestion) is next, and P3 to P7 follow.
 
 ## Install
 

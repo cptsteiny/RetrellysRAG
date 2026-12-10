@@ -254,7 +254,7 @@ def _top_files(directory: Path) -> list[Path]:
 
 
 def _has_dbstat(txn: ReadTxn) -> bool:
-    """Whether this SQLite build has the `dbstat` virtual table (open point 8)."""
+    """Whether this SQLite build has the `dbstat` virtual table (STO-301)."""
     try:
         txn.query("SELECT 1 FROM dbstat LIMIT 1")
     except sqlite3.OperationalError as exc:

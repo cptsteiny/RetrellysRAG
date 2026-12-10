@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Status | Approved by the coordinator after plan review (`docs/plans/reviews/m1-i1-plan-review.md`); content agreed by the owner (D-111 to D-113); starts after P1's close (CH-012) |
+| Status | Complete (CH-041). The plan is finished and frozen: the specs govern |
 | Milestone | M1 - Tier 1 end to end (spec 16 section 4), interim phase I1 of `docs/plans/2026-11-29-m1-phases.md` |
 | Written | 2026-12-06 |
 | Requirement IDs | 6: RDM-222 to RDM-227, the I1 rows of the phase map, section 4 |

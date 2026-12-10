@@ -97,3 +97,27 @@ the CI-only failures of Task 16 (each reproduced and fixed test-side, lessons in
 | Q-31 | Phase map section 7 (two I1 rows: making the repository public, running `git-filter-repo` through `uvx`), "Progress" line (line 46) | Section 7 lists ask-first items by phase; the two I1 items are done (D-111, CH-021 to CH-023). The progress line still says I1 "is at its completion checks" | (b) | Answered and not carried: at the close, remove the two I1 rows from section 7 (the section says what is still to be asked) and rewrite the progress line to "I1 closed; P2's plan is next". Edited in place, CH row; the I1 plan gets its one-line frozen status; README roadmap status per `close-phase` (RDM-227) |
 | Q-32 | Kickoff text made stale by I1: "Session setting" (next session implements I1), "Authority" and "Ask first" (Tasks 4 and 5 owner steps), "Start here" step 4 (`uv run pytest -q` "about ten minutes, serial"), the empty table header under "What is open", the first-CI-run paragraph, the I1 State cell (a long dated narrative that breaks the in-place rule), "The next step" | The kickoff still describes I1 as the next session's work | (b) | Rewritten by the `close-phase` kickoff step for the P2 planning session (Opus, high): the I1 cell becomes one line with pointers to the plan, the baseline report and the lessons; the commands read `uv run pytest` (parallel, about 80 s), `--serial`, `--suite`; the empty table and the CI-run paragraph go; the I1 owner steps leave "Ask first". Stays under the 160-line size of CH-009 |
 | Q-33 | RDM-220; `tools/doc_check.py` (`deferred_rows` reads a level-2 "Deferred findings" table with an outcome column); the M1 kickoff's "Placed deferrals from P1" table (19 rows, columns Finding, Requirement, Phase) | `doc_check.py open-items` reports no `deferred` row for the M1 kickoff, because the rewritten kickoff has no "Deferred findings" heading and its table has no outcome column. At the P1 close the tool listed 24 such rows | (c) | A mismatch between the kickoff form and RDM-220, found by this sweep. Proposed: when the kickoff is rewritten (Q-32) the table sits under a level-2 "Deferred findings" heading with an Outcome column ("Placed, P2" and so on, never starting with Fixed, Settled, Closed or Done while open), so the next sweep sees the 19 rows. Requirement RDM-220, phase I1 close, exit test: `uv run python tools/doc_check.py open-items` lists the 19 `deferred` rows from the M1 kickoff. The `start-milestone` skill (section 5, "Deferred findings") already names the heading; no spec change |
+
+## Result
+
+| Q | Outcome |
+|---|---|
+| Q-1, Q-2 | Carried into STO-111, STO-116 and STO-301; spec 02 open point 6 removed and point 8 narrowed; spec 16 risk row and the code comments repointed (CH-040; spec review `docs/specs/reviews/02-storage-i1-close-clarifications.md`, 3 must-fix fixed) |
+| Q-3 | Stays placed: spec 02 open point 10, P7, owner asked first |
+| Q-4 | Settled as a clarification: STO-055's known limit and the Heartbeat sentence (CH-040). Whether `doctor` or the hint names a stopped holder: kickoff deferred row, STO-055, P5 planning |
+| Q-5 | Fixed test-side, `6f0af3a` (report `docs/plans/reports/m1-i1-task-16-sto-230.md`): events, not a bound; a commit phase added; both planted faults fail the new test and pass the old. Exit: the hosted matrix on the closing commit |
+| Q-6 to Q-12, Q-16, Q-17, Q-25 | Closed as proposed; removed from the kickoff (CH-042) |
+| Q-13 | Probed at the close: two hand starts of `ci.yml`, the first expected `cancelled` |
+| Q-14 | Placed: RDM-225, P7 (M1 close); phase map P7 and kickoff deferred row (CH-040, CH-042) |
+| Q-15 | Placed with Q-18 (contribution intake names the required check) |
+| Q-18, Q-19 | Placed: RDM-227, P7; phase map P7 and section 7, kickoff deferred rows (CH-040, CH-042) |
+| Q-20 | Owner, 2026-12-10: keep the issue route; revisited at P7's contribution intake with Q-18 |
+| Q-21 | Fixed, `441ce37` (report `docs/plans/reports/m1-i1-close-ruff-scope.md`): `extend-exclude = ["./docs"]`, `tests/docs` linted and formatted, `test_ruff_sees_every_tracked_python_file__RDM_225` red before, green after, the `"docs"` mutant fails |
+| Q-22 | Declined as proposed (no requirement, no behaviour) |
+| Q-23, Q-24, Q-27 | No action |
+| Q-26 | Told to the owner in the close summary |
+| Q-28 | Done at the close: the hand-started matrix on the closing commit |
+| Q-29 | Swept (`m1-i1-task-16-sto-230.md`): only the STO-230 bound changed; the rest kept with reasons (a spec-stated mean, two lower bounds, fake-sleep arguments, one 1.04 s no-wait bound); no rule edit. The STO-230 test is no longer `serial`; the serial pass holds 6 tests |
+| Q-30 | Stays, owned by P3 planning |
+| Q-31 | Done (CH-040, CH-041) |
+| Q-32, Q-33 | Done: kickoff rewritten; `doc_check.py open-items` lists its 23 `deferred` rows (CH-042) |

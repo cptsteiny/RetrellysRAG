@@ -503,7 +503,7 @@ def test_seq_protocol_never_accepts_mixed_counters__STO_111(tmp_path: Path) -> N
     try:
         assert read_line(writer) == "done"
         result = json.loads(read_line(reader))
-        # recorded in the CI log of every system (open point 6 (a))
+        # recorded in the CI log of every system (STO-111)
         print(f"seq protocol probe on {sys.platform}: {result}")
         logging.getLogger(__name__).warning("seq protocol probe on %s: %s", sys.platform, result)
         assert result["mixed"] == 0, result

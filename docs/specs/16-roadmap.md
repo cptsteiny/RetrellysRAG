@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-09 (CH-037) |
+| Last changed | 2026-12-10 (CH-040) |
 | Implements decisions | D-007, D-034, D-036, D-041, D-042, D-043, D-044, D-045, D-046, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-082, D-083; D-093, D-095; D-099; D-110 to D-113 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -62,7 +62,7 @@ RDM-101 apply to every milestone) and risks. A milestone is complete only when a
 
 | Risk | Reduced by |
 |---|---|
-| File-lock and mapped-file behaviour differs by operating system and is untested (STO-111, STO-193; spec 02 open point 6) | The M0 plan starts with the lease and counter-write tests on all three systems before other storage code |
+| File-lock and mapped-file behaviour differs by operating system (STO-111, STO-116, STO-193; the mapped-file behaviour is measured on all three systems) | The M0 plan starts with the lease and counter-write tests on all three systems before other storage code |
 
 ## 4. M1 - Tier 1 end to end (first usable release)
 
