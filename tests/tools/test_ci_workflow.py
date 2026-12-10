@@ -70,11 +70,14 @@ SUPPLY_CHAIN_JOB_RUNS = [
 ]
 # RDM-225 (2): tests under `config` and `pipeline` read spec tables too (U5-F1).
 DOCS_SUITES = "uv run pytest --suite docs --suite config --suite pipeline"
+# The same suites' `serial` tests (RDM-223), in their own short pass.
+DOCS_SERIAL = "uv run pytest --serial --suite docs --suite config --suite pipeline"
 DOCS_JOB_RUNS = [
     "uv python install 3.13",
     SYNC,
     "uv run ruff check",
     DOCS_SUITES,
+    DOCS_SERIAL,
     SPEC_CHECK,
     "uv run python tools/doc_check.py decisions",
     TRACE_CHECK,
@@ -1149,6 +1152,15 @@ _CLAUSES: list[tuple[str, str, str, str, str, int | None, str]] = [
         _run_line("uv run pytest"),
         None,
         "--suite docs",
+    ),
+    (
+        "docs without the serial pass",
+        "docs",
+        "2",
+        "      - name: Serial pass of the same suites\n" + _run_line(DOCS_SERIAL) + "\n",
+        "",
+        None,
+        "--serial",
     ),
     (
         "docs without the spec check",

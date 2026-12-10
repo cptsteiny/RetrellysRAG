@@ -117,3 +117,15 @@ exact command line (`DOCS_SUITES`). The clause itself does not state the command
 Not ready: 1 must-fix finding (M1, the header). Three should-fix findings (S1 to S3) and
 four nits. On the question put: the clause stays inside D-112 (3) and (5) and agrees with
 the master spec and RDM-222, so no decision change and no `in review` status is needed.
+
+## Audit
+
+| Finding | Outcome | Reason |
+|---|---|---|
+| M1 | Fixed (CH-037) | Header reads `2026-12-09 (CH-037)` |
+| S1 | Fixed (CH-037) | `docs.yml` adds the serial pass of the same suites (2 tests, about 1.4 s); the checker requires it, with a planted copy without it (red: 53 failed before the workflow edit) |
+| S2 | Fixed (CH-037) | The clause reads "the suites whose tests read the specification (`docs`, `config` and `pipeline`)", with no positional remark |
+| S3 | Accepted, no change | Every job has the 30 min limit of RDM-225 (4); the job's time shows in each run and in the suite-time trend `close-phase` records |
+| Nits | Job and step names now name the suites; the audit prompt is a record and stays; CH-037 says the owner is told | |
+
+No must-fix finding is left; spec 16 stays `approved` under the 2026-12-05 working agreement.

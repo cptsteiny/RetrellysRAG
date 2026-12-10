@@ -60,8 +60,11 @@ jobs:
 
       # The `docs` suite reads the specs, plans and rules; `config` and `pipeline` parse spec
       # tables too (RDM-222, RDM-225 (2)).
-      - name: Docs suite
+      - name: Suites that read the specification
         run: uv run pytest --suite docs --suite config --suite pipeline
+
+      - name: Serial pass of the same suites
+        run: uv run pytest --serial --suite docs --suite config --suite pipeline
 
       - name: Spec check
         run: uv run python tools/spec_check.py
