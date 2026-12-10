@@ -15,11 +15,16 @@ from pathlib import Path
 
 import pytest
 
+from retrellysrag.model.ids import source_id
 from retrellysrag.storage.corpus import SqliteCorpusStore
 from retrellysrag.storage.jobs import SqliteJobQueue
 from tests.support import timing
-from tests.support.procs import close_stdin, finish, read_line, run_py, stop
+from tests.support.lease_kit import LeaseEnv, lease_env
+from tests.support.procs import close_stdin, finish, read_line, run_py, stop, wait_for, write_locked
 from tests.support.store_fixtures import make_corpus, make_registry
+
+READS = 100  # reads each reader child makes
+READERS_WAIT_S = 60.0  # [CAL] a reader the holder blocked is ended and reported as a failure
 
 
 @pytest.fixture
@@ -35,40 +40,70 @@ def last_json(out: str) -> dict:
     return json.loads(out.strip().splitlines()[-1])
 
 
-@pytest.mark.serial
+@pytest.fixture
+def env(data_home: Path) -> Iterator[LeaseEnv]:
+    yield from lease_env(data_home)
+
+
 @pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(150)
-def test_readers_not_blocked_by_holder__STO_230(
-    data_home: Path, procs: list[subprocess.Popen[str]]
-) -> None:
-    registry, cfg = make_registry(data_home, **timing.worker_overrides())
-    record = make_corpus(registry, "alpha")
-    store = SqliteCorpusStore.open(record, "write", cfg)
+def test_readers_not_blocked_by_holder__STO_230(env: LeaseEnv) -> None:
+    """Readers finish while the lease holder keeps a corpus write transaction open (STO-230).
+    A child acquires the lease, claims a job and holds the write transaction of one unit
+    (`unit_hold`) until told to go; the test confirms the write lock is held, runs three reader
+    processes to completion (every read answered, no error), confirms the lock is still held,
+    and only then lets the unit commit, while the test process holds a read transaction open:
+    the commit completes, that reader keeps its snapshot, and a new read sees the row. A reader
+    the holder blocked could not finish, or would fail on the busy timeout, while the lock was
+    held; a holder a reader blocked could not commit; the checks are those events, not a time. The
+    longest read each reports (`max_ms`) is printed for diagnosis only: a descheduled reader on
+    a loaded runner exceeds any bound a wall clock gives (CI run 48497913529)."""
+    corpus_db = env.record.path / "corpus.db"
+    job = SqliteJobQueue(env.store(), env.cfg).enqueue("t", {}, "free")
+    holder = env.child()
+    assert holder.ask("acquire")["state"] == "acquired"
+    assert holder.ask("claim")["job_id"] == job.job_id
+    holder.send("unit_hold u1")
+    assert holder.answer() == {"holding": "u1"}  # inside the unit's corpus write transaction
+    assert write_locked(corpus_db)
+
+    readers = [
+        run_py("mp_child", "read_corpus", str(env.data_home), "alpha", str(READS), "0.02")
+        for _ in range(3)
+    ]
     try:
-        queue = SqliteJobQueue(store, cfg)
-        job = queue.enqueue("count_units", {"units": 80, "sleep_s": 0.1}, "free")
-        holder = run_py("worker_entry", "--data-home", str(data_home), "--corpus", "alpha",
-                        "--idle-exit", "never")  # fmt: skip
-        procs.append(holder)
-        assert read_line(holder) == "started"
-        deadline = time.monotonic() + 60
-        while len(queue.done_units(job.job_id)) < 2:  # the holder is writing
-            assert time.monotonic() < deadline, "the holder did not start"
-            time.sleep(0.1)
-        readers = [
-            run_py("mp_child", "read_corpus", str(data_home), "alpha", "100", "0.02")
-            for _ in range(3)
-        ]
-        procs.extend(readers)
-        results = [last_json(finish(r, timeout=90)[0]) for r in readers]
-        for result in results:
-            assert result["errors"] == 0
-            assert result["reads"] == 100
-            assert result["max_ms"] <= 100, f"a reader waited {result['max_ms']} ms"
-        assert queue.get(job.job_id).state == "running"  # the holder was still writing
+        wait_for(
+            lambda: all(r.poll() is not None for r in readers),
+            timeout=READERS_WAIT_S,
+            what="the readers to finish while the holder holds the write lock",
+        )
+        results = [last_json(finish(r)[0]) for r in readers]
     finally:
-        store.close()
+        stop(*readers)
+    print(f"STO-230: longest reads {[r['max_ms'] for r in results]} ms (diagnostic only)")
+    assert [r["errors"] for r in results] == [0, 0, 0]
+    assert [r["reads"] for r in results] == [READS] * 3
+    assert write_locked(corpus_db), "the holder's write transaction ended while the readers read"
+
+    # The holder commits while a reader keeps its snapshot open: the commit completes, and the
+    # open reader still sees the snapshot it started with. A rollback journal passes the part
+    # above (a reader may share a RESERVED lock) but fails here: its commit waits for the
+    # reader's SHARED lock and ends busy.
+    unit_row = ("SELECT source_id FROM sources WHERE source_id = ?",
+                (source_id(env.uid, f"{job.job_id}:u1"),))  # fmt: skip
+    reader = SqliteCorpusStore.open(env.record, "read", env.cfg)
+    try:
+        with reader.read() as txn:
+            assert txn.query(*unit_row) == []  # the held unit is not committed
+            holder.send("go")  # the unit commits only now
+            assert holder.answer() == {"result": "ok"}
+            assert not write_locked(corpus_db)
+            assert txn.query(*unit_row) == []  # the reader keeps its snapshot
+        with reader.read() as txn:
+            assert txn.query(*unit_row) != []  # a new read sees the commit
+    finally:
+        reader.close()
 
 
 @pytest.mark.process
