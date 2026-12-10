@@ -1439,10 +1439,12 @@ def test_a_busy_run_is_not_idle_time__STO_055__STO_191(
     assert env.job(other.job_id).state == "succeeded"  # due work ran before the loop idled
     if failure == "busy":
         # Held for one tick plus its run (`slow_s`), longer than `idle_exit_s`: the loop may
-        # go idle while it waits (R7-F2), and the job stays `queued` for a later run.
+        # go idle while it waits (R7-F2), and the job stays `queued` for a later run; when the
+        # passes are slow (a loaded runner, CI run 48495575713) the hold ends first and the job
+        # runs again before the idle exit. Either is allowed; the guard is the `other` job above.
         held = env.job(busy.job_id)
-        assert (held.state, held.crash_resumes) == ("queued", 0)
-        assert runs == {"busy": 1, "other": 1}
+        assert (held.state, held.crash_resumes) in {("queued", 0), ("succeeded", 0)}
+        assert runs == {"busy": 1 if held.state == "queued" else 2, "other": 1}
     else:  # the release requeued it without a hold: it ran again and finished
         assert env.job(busy.job_id).state == "succeeded"
         assert runs == {"busy": 2, "other": 1}
