@@ -87,6 +87,7 @@ def suites_project(root: Path) -> tuple[Path, dict[str, str], set[str]]:
 
 @pytest.mark.serial
 @pytest.mark.timeout(600)
+@pytest.mark.slow
 def test_every_test_is_in_exactly_one_suite__RDM_222(tmp_path: Path) -> None:
     """Every item the real tree collects, with no marker deselected, carries one suite."""
     probe = tmp_path / "suite_probe.py"
@@ -220,6 +221,7 @@ def test_review_probe_directory_is_not_collected__RDM_222(tmp_path: Path) -> Non
 # --- RDM-223: the parallel run and the serial pass ------------------------------------------
 
 
+@pytest.mark.slow
 def test_parallel_and_serial_runs_cover_every_test_once__RDM_223(tmp_path: Path) -> None:
     root, expected, serial = suites_project(tmp_path)
 
@@ -242,6 +244,7 @@ def test_parallel_and_serial_runs_cover_every_test_once__RDM_223(tmp_path: Path)
     assert alone == ["tests/cli/test_cli_serial.py::test_serial"]
 
 
+@pytest.mark.slow
 def test_a_pass_with_nothing_selected_passes__RDM_223(tmp_path: Path) -> None:
     """A `--serial` pass whose suites hold no `serial` test exits 0, so "both runs pass" can
     hold for every suite (U2-F2). A project that collects nothing at all still exits 5."""

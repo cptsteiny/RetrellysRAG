@@ -150,6 +150,7 @@ async def _list_over_stdio(module: str, data_home: Path, *args: str) -> set[str]
         return await _names(client)
 
 
+@pytest.mark.slow
 def test_toolsets_flag_starts_and_lists__API_111(data_home: Path) -> None:
     listed = asyncio.run(
         _list_over_stdio("tests.support.mcp_entry", data_home, "--toolsets", "query,admin,work")
