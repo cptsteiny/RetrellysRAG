@@ -1063,6 +1063,7 @@ def _stopped(pid: int) -> list[bool]:
 
 
 @pytest.mark.process
+@pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_kit_suspends_a_child_only_outside_a_write__STO_342(env: Env) -> None:
     """The kit suspends a stalled owner only while it holds no write lock of the databases
