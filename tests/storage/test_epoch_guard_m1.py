@@ -1457,7 +1457,7 @@ BUSY_BUDGET_S = (BUSY_RETRIES + 1) * BUSY_TIMEOUT_MS / 1000 + BUSY_RETRIES * max
 @pytest.mark.process
 @pytest.mark.slow
 def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO_162(
-    env: Env,
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """RF10b-F1: the hold is one tick plus the shorter of the job's run and the time a busy
     write can wait (the busy timeout on each of the first try and STO-055's three retries,
@@ -1469,6 +1469,18 @@ def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO
     work_s = 2 * BUSY_BUDGET_S  # an hour of work, scaled down: twice the budget
     marks: dict[str, float] = {}
     runs: list[int] = []
+    # The loop's passes (start, end), on the monotonic clock.
+    passes: list[tuple[float, float]] = []
+    real_step = worker_module._Runner._step
+
+    def spy_step(runner, state):  # type: ignore[no-untyped-def]
+        start = time.monotonic()
+        try:
+            return real_step(runner, state)
+        finally:
+            passes.append((start, time.monotonic()))
+
+    monkeypatch.setattr(worker_module._Runner, "_step", spy_step)
 
     def long_then_busy(ctx: JobContext) -> JobOutcome:
         runs.append(len(runs) + 1)
@@ -1490,8 +1502,17 @@ def test_long_run_that_fails_busy_is_held_only_for_the_busy_budget__STO_055__STO
     held_s = parse_utc_text(final.not_before).timestamp() - marks["raised"]
     # Not a tick plus the whole run (2.55 s); 0.5 s covers the write [CAL].
     assert held_s <= TICK_S + BUSY_BUDGET_S + 0.5, f"held {held_s:.2f} s"
-    again_s = marks["again_mono"] - marks["raised_mono"]
-    assert again_s < TICK_S + BUSY_BUDGET_S + 3.0  # claimed soon after
+    # Claimed at the first pass once the hold is over, counted in passes rather than seconds
+    # so a loaded runner's slow passes and writes cannot fail it (I1 plan choice 5): no whole
+    # pass starts after `not_before` (plus a tick for the clock reads) and ends before the
+    # second run starts. A claim that waits past `not_before` fails here.
+    due = marks["raised_mono"] + held_s + TICK_S
+    idle = [
+        (a - marks["raised_mono"], b - marks["raised_mono"])
+        for a, b in list(passes)
+        if a >= due and b <= marks["again_mono"]
+    ]
+    assert idle == [], f"passes after the hold that did not claim: {idle}; held {held_s:.2f} s"
 
 
 ALTERNATIONS = 3  # busy runs that show the alternation: first, second, first again

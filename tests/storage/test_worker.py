@@ -748,9 +748,13 @@ def test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191(
     Slow by design: the backoff's own intervals, one poll and then two."""
     env = make_env()
     queue = env.queues["alpha"]
+    uid = env.records["alpha"].corpus_uid
     calls: list[float] = []
     requeues: list[str] = []
+    # The loop's passes over alpha (start, end), on the monotonic clock.
+    passes: list[tuple[float, float]] = []
     real_requeue = SqliteJobQueue.requeue
+    real_step = worker_module._Runner._step
 
     def full(self: SqliteJobQueue, *args: object, **kwargs: object) -> None:
         calls.append(time.monotonic())
@@ -760,8 +764,18 @@ def test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191(
         requeues.append(job_id)
         real_requeue(self, lease, job_id, **kwargs)  # type: ignore[arg-type]
 
+    def spy_step(runner, state):  # type: ignore[no-untyped-def]
+        if state.record.corpus_uid != uid:
+            return real_step(runner, state)
+        start = time.monotonic()
+        try:
+            return real_step(runner, state)
+        finally:
+            passes.append((start, time.monotonic()))
+
     monkeypatch.setattr(SqliteJobQueue, "finish", full)
     monkeypatch.setattr(SqliteJobQueue, "requeue", spy_requeue)
+    monkeypatch.setattr(worker_module._Runner, "_step", spy_step)
     caplog.set_level(logging.WARNING, logger="retrellysrag.storage.worker")
     job = queue.enqueue("count_units", {"units": 1}, "free")
     running = loop(env, idle_exit_s=None)
@@ -769,11 +783,22 @@ def test_disk_full_pause_backs_off_and_honours_a_yield__STO_288__STO_191(
     wait_for(lambda: len(calls) >= 4, 30, "the second retry of the disk pause")
     poll = timing.ELECTION_POLL_S
     gaps = [b - a for a, b in zip(calls, calls[1:], strict=False)]
-    assert gaps[0] < poll, gaps  # the disk pause is tried at once
-    # [CAL] each upper bound leaves 0.75 poll for the passes; a delay of twice the stated
-    # one fails it, as a retry at every tick (0.25 s) fails the lower bounds.
-    assert poll <= gaps[1] < 1.75 * poll, gaps
-    assert 2 * poll <= gaps[2] < 2.75 * poll, gaps
+    # The disk pause is tried at once: in the same job change as the finish, with no pass, tick
+    # or write between the two tries, so a loaded runner's slow passes are not in this gap.
+    assert gaps[0] < poll, gaps
+    # STO-288: each retry waits its stated interval, one poll and then two, measured between
+    # the tries in seconds: a retry at every tick (0.25 s) fails here.
+    assert gaps[1] >= poll and gaps[2] >= 2 * poll, gaps
+    # And each retry comes at the first pass once its interval is over, counted in passes
+    # rather than seconds so a loaded runner's slow passes cannot fail it (choice 5): no whole
+    # pass starts after the interval (plus a quarter poll for the clock reads around the
+    # failed write) and ends before the retry. A backoff twice as long fails here (CI run
+    # 48483289713, Windows).
+    seen = list(passes)
+    for i, interval in ((1, poll), (2, 2 * poll)):
+        due = calls[i] + interval + poll / 4
+        idle = [(a - calls[i], b - calls[i]) for a, b in seen if a >= due and b <= calls[i + 1]]
+        assert idle == [], f"passes after interval {i} that did not retry: {idle}; gaps {gaps}"
     worker_lines = [r.getMessage() for r in caplog.records if job.job_id in r.getMessage()]
     assert len(worker_lines) == 1, worker_lines  # logged once
     assert env.holder() is not None

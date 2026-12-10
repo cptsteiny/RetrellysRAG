@@ -182,6 +182,7 @@ def test_suite_option_selects_exactly_its_tests__RDM_222(tmp_path: Path) -> None
     assert run.code != 0, run.out
 
 
+@pytest.mark.slow
 def test_unknown_directory_fails_collection__RDM_222(tmp_path: Path) -> None:
     root = plant(
         tmp_path,
@@ -201,6 +202,7 @@ def test_unknown_directory_fails_collection__RDM_222(tmp_path: Path) -> None:
         assert "not in the suite table" in run.out, run.out
 
 
+@pytest.mark.slow
 def test_review_probe_directory_is_not_collected__RDM_222(tmp_path: Path) -> None:
     root = plant(
         tmp_path,
@@ -297,6 +299,7 @@ IN_PROCESS = """
     """
 
 
+@pytest.mark.slow
 def test_serial_runs_in_process__RDM_223(tmp_path: Path) -> None:
     root = plant(tmp_path, {"tests/cli/test_where.py": IN_PROCESS})
     alone = run_pytest(root, "-q", "-rA", "--serial")  # addopts holds `-n auto`

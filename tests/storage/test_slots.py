@@ -1,8 +1,7 @@
 """The machine-wide limit on `cpu-heavy` jobs (M0 plan Task 18; spec 02 STO-163, D-050).
 
 Each holder is a `tests.support.slots_holder` child whose whole tree is stopped in the `procs`
-fixture. The two-worker test takes its timings from `tests/support/timing.py`, with an
-election poll of `POLL_S` (below).
+fixture. The two-worker test takes its timings from `tests/support/timing.py`.
 """
 
 from __future__ import annotations
@@ -15,18 +14,16 @@ from pathlib import Path
 import pytest
 
 from retrellysrag.model.records import CorpusRecord
+from retrellysrag.model.timefmt import parse_utc_text
 from retrellysrag.storage.corpus import SqliteCorpusStore, set_lease_verifier
 from retrellysrag.storage.jobs import SqliteJobQueue
 from retrellysrag.storage.slots import CpuHeavySlots
 from tests.support import timing
 from tests.support.procs import read_line, run_py, stop
 from tests.support.store_fixtures import make_corpus, make_registry
+from tests.support.worker_entry import read_pass_log
 
-# The two-worker test's election poll: twice the test value, so its bound (`POLL_S` plus a
-# 1 s margin) is still failed by a worker that tries a freed slot only every `2 * POLL_S`
-# (review FB13b-F3); at the test value of 1 s that mutant's 2 s would equal the bound.
-POLL_S = 2 * timing.ELECTION_POLL_S
-CLAIM_MARGIN_S = 1.0  # [CAL] the worker's claim and this test's read, after the poll
+CLOCK_SLACK_S = 0.1  # [CAL] the clock reads around the mark and the claim's stamp
 
 
 def _holder(data_home: Path, count: int = 1) -> tuple[subprocess.Popen[str], list[int]]:
@@ -196,9 +193,9 @@ def test_queue_without_slots_never_adds_the_notice__STO_163(
 @pytest.mark.process
 @pytest.mark.slow
 def test_cpu_heavy_limit_across_corpora__STO_163(
-    data_home: Path, procs: list[subprocess.Popen[str]]
+    data_home: Path, tmp_path: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
-    registry, cfg = make_registry(data_home, **timing.worker_overrides(election_poll_s=POLL_S))
+    registry, cfg = make_registry(data_home, **timing.worker_overrides())
     records: dict[str, CorpusRecord] = {
         name: make_corpus(registry, name) for name in ("alpha", "beta")
     }
@@ -210,7 +207,9 @@ def test_cpu_heavy_limit_across_corpora__STO_163(
             name: queue.enqueue("count_units", {"units": 5, "sleep_s": 1}, "cpu-heavy").job_id
             for name, queue in queues.items()
         }
-        for rec in records.values():
+        # Each worker logs its passes, for the bound below.
+        pass_logs = {name: tmp_path / f"passes-{name}.log" for name in records}
+        for name, rec in records.items():
             procs.append(
                 run_py(
                     "worker_entry",
@@ -220,6 +219,8 @@ def test_cpu_heavy_limit_across_corpora__STO_163(
                     rec.corpus_id,
                     "--idle-exit",
                     "never",
+                    "--pass-log",
+                    str(pass_logs[name]),
                 )
             )
 
@@ -263,30 +264,46 @@ def test_cpu_heavy_limit_across_corpora__STO_163(
         # counts from when this process first finds the slot free (`available` takes it and
         # gives it back at once, and is then not asked again, so it cannot keep the worker
         # out), or, if the worker takes it first, from the last time the slot was seen held.
+        # Both are on the wall clock, as the job's `started_at` is. The job is read through a
+        # queue without the slot probe: `get` with it takes the slot and gives it back for the
+        # `STO_CPU_HEAVY_WAIT` notice, which could keep the worker out of it for an instant.
+        unprobed = SqliteJobQueue(stores[other], cfg)
         index = 0 if running[0] == "alpha" else 1
         survivor = procs[1 - index]
         killed.append(procs[index])
         stop(procs[index])
-        last_held = time.monotonic()
+        last_held = time.time()
         free_at: float | None = None
-        deadline = last_held + 60
-        while queues[other].get(heavy[other]).state != "running":
+        deadline = time.monotonic() + 60
+        while unprobed.get(heavy[other]).state != "running":
             assert survivor.poll() is None, "a worker process ended early"
             assert time.monotonic() < deadline, "the waiting job never started"
             if free_at is None:
                 if slots.available():
-                    free_at = time.monotonic()
+                    free_at = time.time()
                 else:
-                    last_held = time.monotonic()
+                    last_held = time.time()
             time.sleep(0.05)
-        seen = time.monotonic()
-        # election_poll_s plus a margin for the worker's claim and this test's read; counted
-        # from `free_at`, no release delay is in it, so a worker that tries a freed slot only
-        # every 2 * election_poll_s fails it (review FB13b-F3). When the worker takes the slot
-        # before this process sees it free, `available()` keeps seeing it held (by the new
-        # holder), so that branch only checks the job starts soon after: a weaker check, kept
-        # because counting from `stop()` would bring the Windows release delay back.
-        assert seen - (last_held if free_at is None else free_at) <= POLL_S + CLAIM_MARGIN_S
+        # The holder tries a slot before each claim (STO-163), so the job starts at the first
+        # pass of the survivor once the slot is free, well within election_poll_s. Counted in
+        # the survivor's passes rather than seconds, so a loaded runner's slow passes and
+        # writes cannot fail it (CI run 48483289713; I1 plan choice 5): no whole pass starts
+        # after the mark (plus `CLOCK_SLACK_S`) and ends before the job's claim (`started_at`,
+        # stamped before the claim's write). Counted from `free_at`, no release delay is in
+        # it, so a worker that tries a freed slot only every 2 * election_poll_s fails it
+        # (review FB13b-F3) whenever a whole pass fits before its try. When the worker takes
+        # the slot before this process sees it free, `available()` keeps seeing it held (by
+        # the new holder), so that branch only checks the job starts soon after: a weaker
+        # check, kept because counting from `stop()` would bring the Windows release delay
+        # back.
+        started_at = unprobed.get(heavy[other]).started_at
+        assert started_at is not None
+        started = parse_utc_text(started_at).timestamp()
+        mark = (last_held if free_at is None else free_at) + CLOCK_SLACK_S
+        passes = read_pass_log(pass_logs[other])
+        assert passes, "the survivor logged no pass"
+        idle = [(a - mark, b - mark) for a, b in passes if a >= mark and b <= started]
+        assert idle == [], f"passes after the slot was free that did not claim: {idle}"
     finally:
         for store in stores.values():
             store.close()

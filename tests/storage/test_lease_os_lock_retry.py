@@ -33,7 +33,6 @@ import psutil
 import pytest
 
 from retrellysrag.model.errors import RagError, make_error
-from retrellysrag.model.timefmt import parse_utc_text
 from retrellysrag.storage import lease as lease_module
 from retrellysrag.storage.corpus import LeaseLost, SqliteCorpusStore
 from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
@@ -562,19 +561,37 @@ def test_hook_whose_fenced_write_is_refused_gives_the_lease_up__STO_343__STO_195
 @pytest.mark.process
 @pytest.mark.slow
 @pytest.mark.timeout(120)
-def test_heartbeat_is_not_delayed_by_a_slow_hook__STO_343(env: Env) -> None:
+def test_heartbeat_is_not_delayed_by_a_slow_hook__STO_343(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """While the runner's hook blocks, the heartbeat keeps its interval for more than a lapse:
     four beats are counted from the row, the lease stays held and writes stay disallowed. The
-    beats' own stamps bound the interval: their mean gap is under 1.5 heartbeats [CAL], so a
-    heartbeat at twice its interval fails."""
+    heartbeat thread's own beats bound the interval: the mean wait from the end of one beat to
+    the start of the next is under 1.5 heartbeats [CAL], so a heartbeat at twice its interval
+    fails, and a beat's slow registry write on a loaded runner is not counted in it."""
     a = env.stalled_owner()
     gate = threading.Event()
     hook = StandInCheck(block=gate)
     c = env.lease(hook)
+    # The heartbeat thread's beats of lease C (start, end), on the monotonic clock.
+    spans: list[tuple[float, float]] = []
+    real_beat = WorkerLease._beat
+
+    def spy_beat(self: WorkerLease, held):  # type: ignore[no-untyped-def]
+        if self is not c or not threading.current_thread().name.startswith("lease-heartbeat"):
+            return real_beat(self, held)
+        start = time.monotonic()
+        try:
+            return real_beat(self, held)
+        finally:
+            spans.append((start, time.monotonic()))
+
+    monkeypatch.setattr(WorkerLease, "_beat", spy_beat)
     token = env.take_over(c)
     env.late_take(a)
     env.runner(c, token)
     wait_for(lambda: hook.calls == 1, timeout=WAIT_S, what="the slow hook to start")
+    hook_started = time.monotonic()
     beats = [env.row()["heartbeat_at"]]
     deadline = time.monotonic() + 4 * timing.HEARTBEAT_S + WAIT_S
     while len(beats) <= 4:  # beats written while the hook runs
@@ -585,10 +602,17 @@ def test_heartbeat_is_not_delayed_by_a_slow_hook__STO_343(env: Env) -> None:
         assert c.lost(token) is False
         assert lease_module.file_writes_allowed(token) is False
         time.sleep(0.1)
+    # Five beats of the heartbeat thread since the hook started (four waits), the hook still
+    # blocked; the row's changes above may include a renewal by this thread (STO-198).
+    wait_for(
+        lambda: sum(1 for s in spans if s[0] >= hook_started) >= 5,
+        timeout=5 * timing.HEARTBEAT_S + WAIT_S,
+        what="five heartbeats while the hook runs",
+    )
     assert hook.calls == 1 and hook.returned == 0  # the hook ran all along
-    stamps = [parse_utc_text(b) for b in beats[1:]]
-    mean_gap = (stamps[-1] - stamps[0]).total_seconds() / (len(stamps) - 1)
-    assert mean_gap < 1.5 * timing.HEARTBEAT_S, beats
+    during = [s for s in spans if s[0] >= hook_started][:5]
+    waits = [b[0] - a[1] for a, b in zip(during, during[1:], strict=False)]
+    assert sum(waits) / len(waits) < 1.5 * timing.HEARTBEAT_S, (waits, beats)
     assert env.row()["holder_id"] == c.holder_id
     gate.set()
     wait_for(lambda: lease_module.file_writes_allowed(token), timeout=WAIT_S, what="writes allowed")

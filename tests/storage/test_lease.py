@@ -28,7 +28,7 @@ from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
 from retrellysrag.storage.lease import AcquireResult
 from retrellysrag.storage.sqlite import connect, nowait_write
 from tests.support import timing
-from tests.support.lease_kit import WAIT_S, LeaseEnv, lease_env, stop_heartbeat
+from tests.support.lease_kit import WAIT_S, LeaseEnv, age_s, lease_env, stop_heartbeat
 from tests.support.lease_kit import insert_source as _insert_source
 from tests.support.procs import wait_for
 
@@ -324,9 +324,21 @@ def test_status_heartbeat_age_and_no_worker__STO_194(env: Env) -> None:
 
     token = env.acquire(lease)
     env.wait_beats(1)
-    status = lease.status(env.uid)
+    # The age is the row's heartbeat age at the read: bracketed by this test's own age of the
+    # same stamp just before and just after it, so a beat's slow write on a loaded runner is
+    # not in the bound (a beat between the two reads: read again).
+    for _ in range(5):
+        stamp = env.row()["heartbeat_at"]
+        low = age_s(stamp)
+        status = lease.status(env.uid)
+        high = age_s(stamp)
+        if env.row()["heartbeat_at"] == stamp:
+            break
+    else:
+        pytest.fail("a heartbeat between the reads of every try")
     assert status.holder_id == lease.holder_id and status.generation == token.generation
-    assert status.heartbeat_age_s is not None and status.heartbeat_age_s < 2
+    age = status.heartbeat_age_s
+    assert age is not None and low <= age <= high, (low, age, high)
     assert status.notices == ()
     lease.release(token)
     released = lease.status(env.uid)

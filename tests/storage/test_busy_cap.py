@@ -174,10 +174,14 @@ def test_job_busy_every_run_fails_at_the_first_requeue_reaching_the_cap__STO_347
         done = wait_state(env, job.job_id, "failed")
     assert done.error_code == "STO_DB_BUSY"
     # Run 1 starts at 0 and its requeue adds one step and more (below the cap); run 2's
-    # requeue reaches the cap: no third run.
-    assert len(seen) == 2, seen
+    # requeue reaches the cap: no third run. Under load run 1 (with its checkpoint write) can
+    # reach the cap alone, and its requeue fails the job (CI run 48482078613's sibling,
+    # reproduced with a slow run 1); `busy_s >= MAX_BUSY_S` below still fails the mutant that
+    # fails a job at its first busy requeue whatever the cap.
+    assert len(seen) in (1, 2), seen
     assert seen[0] == 0
-    assert STEP_S - TIMER_SLACK_S <= seen[1] < MAX_BUSY_S
+    if len(seen) == 2:
+        assert STEP_S - TIMER_SLACK_S <= seen[1] < MAX_BUSY_S
     assert done.busy_s >= MAX_BUSY_S
     message = env.error_message(job.job_id)
     assert message is not None and "busy" in message
