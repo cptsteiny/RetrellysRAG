@@ -1,154 +1,116 @@
-# M1 I1 Task 16 follow-up: STO-230 readers test without a wall-clock bound (Q-5, Q-29)
+# M1 I1 Task 16: STO-230 reader test checks an event, not a time
 
-Task: finish the rewrite of `tests/storage/test_multiprocess.py::test_readers_not_blocked_by_holder__STO_230`
-after hosted run 48497913529 failed it on macOS Python 3.13 (`a reader waited 291.55 ms` against
-the test's own 100 ms bound; STO-230 states no time), and list every `serial` test and every
-remaining wall-clock bound under about 1 s (Q-29, RDM-223). Open-question rows Q-5 and Q-29 of
-`docs/plans/reviews/m1-i1-open-questions.md`.
+Test: `tests/storage/test_multiprocess.py::test_readers_not_blocked_by_holder__STO_230`.
+Requirement: STO-230 (`docs/specs/02-storage.md` section 13): a reader "is not blocked by
+the lease holder" and "never waits for a worker to be idle". The spec states no time.
 
-`src/` is unchanged. The only code change is in `tests/storage/test_multiprocess.py`.
+## The failure and its mechanism
 
-## Items handed over
+CI run 48497913529 (macOS, Python 3.13, serial pass): `assert result["max_ms"] <= 100`, "a
+reader waited 291.55 ms". The old test measured the longest read (begin to last row) of
+three reader processes while a worker ran short units (`count_units`, 0.1 s each). Two
+weaknesses: a reader that was blocked would wait about one unit (close to the bound), and a
+reader the scheduler descheduled for 100 ms on a loaded 3-core runner exceeds the bound with
+no blocking at all.
 
-| Item | How it was met | Test that shows it |
-|---|---|---|
-| Review the uncommitted rewrite against STO-230 and the testing rules | Done. The rewrite did not catch a rollback journal (`journal_mode = DELETE`): it passed on that mutant, because a reader may share a SQLite RESERVED lock. A phase was added (below) | the mutant table |
-| Decide the markers | `serial` removed; `process`, `slow`, `timeout(150)` kept (below) | full parallel run, three repeats under `-n 4` |
-| (a) a mutant that makes readers wait on the writer fails the new test | Done, two mutants | the mutant table |
-| (b) the old test against the same faults, and its clauses mapped to the new test | Done: the old test passed both mutants | the mutant table and the clause table |
-| Q-29: list every `serial` test and every wall-clock bound under about 1 s | Done: none other needed changing | the Q-29 table |
-| Suites with exit codes | Done | Runs |
+Reproduction on this machine (18 cores, macOS, Python 3.13), old test with its assertion
+replaced by a print of `max_ms`:
 
-## What the test checks now
-
-STO-230: "Any number of processes may read a corpus at once, including while a writer commits. A
-reader sees the last committed snapshot, is not blocked by the lease holder ... and never waits
-for a worker to be idle."
-
-1. A lease-kit child acquires the lease, claims a job and stops inside one unit's corpus write
-   transaction (`unit_hold u1`); `write_locked(corpus.db)` is true.
-2. Three `mp_child read_corpus` processes make 100 read transactions each. The test waits (60 s
-   `[CAL]`) for all three to end, then asserts `errors == [0, 0, 0]`, `reads == [100] * 3` and
-   that the write lock is still held: every read ran while the holder held its write
-   transaction. `max_ms` is printed for diagnosis only.
-3. Added in this round: the test process opens the corpus in read mode and starts a read
-   transaction; the held unit's row is absent. Inside that transaction it lets the holder
-   commit (`go`): the holder answers `{"result": "ok"}` (the commit completed while a reader held
-   its snapshot), the write lock is free, and the open transaction still does not see the row
-   (it keeps its snapshot). A new read transaction sees the row.
-
-Phase 3 is what catches a rollback journal: there the commit needs an EXCLUSIVE lock, waits for
-the reader's SHARED lock and ends in `STO_DB_BUSY`. Every check is an event (finished, still
-locked, committed); no time is asserted.
-
-### Markers
-
-`serial` is removed. `.claude/rules/testing.md` "Markers" gives `serial` to a test that opens a
-console, asserts a wall-clock bound under 1 s or runs the whole tree; this test does none of
-them. It keeps `process` (it starts a lease holder with a heartbeat and reader processes), `slow`
-(it starts child processes) and `timeout(150)`. Its only wait, 60 s for the readers, is far above
-the 0.3 s worst read seen on the hosted runner. It passed in the full parallel run and three
-times in a row under `-n 4` beside `tests/storage/test_lease.py` (25 passed each, 27.6 s to 30.5 s).
-
-## Planted faults (scratch worktree from HEAD, test file copied in)
-
-Commands, in the worktree: new test
-`timeout 300 uv run pytest -n 0 tests/storage/test_multiprocess.py::test_readers_not_blocked_by_holder__STO_230`;
-old test (from `git show HEAD:tests/storage/test_multiprocess.py`) the same with `--serial`.
-
-| Fault (one line in `src/retrellysrag/storage/sqlite.py`) | New test | Old test |
-|---|---|---|
-| `_apply_settings`: `journal_mode = WAL` becomes `journal_mode = DELETE` (a rollback journal: readers and the writer wait on each other) | **fails**: the holder's `COMMIT` ends in `STO_DB_BUSY: The database is busy: another process holds the write lock.` and the child exits (`child ended without a line (exit 1)`). The rewrite before this round's phase 3 **passed** this mutant (1 passed, longest reads 0.31 ms to 0.43 ms) | **passes** (1 passed, 10.6 s) |
-| `read_txn`: after `BEGIN DEFERRED`, each read first takes and rolls back the write lock on a second connection with a 0.2 s busy timeout (a reader that waits for the writer) | **fails**: `assert [100, 100, 100] == [0, 0, 0]` (every read errored; longest reads 237 ms) | **passes** (1 passed, 3.1 s): the worker's units sleep outside their transactions, so a reader usually finds the write lock free |
-| `read_txn`: `BEGIN DEFERRED` becomes `BEGIN IMMEDIATE` (first try at mutant (a)) | fails, but in the fixture (`attempt to write a readonly database` while building the environment), so it is no evidence; replaced by the row above | fails the same way |
-
-Before the planted faults, the new test passed on the unmutated tree in the main checkout
-(`timeout 300 uv run pytest -n 0 tests/storage/test_multiprocess.py::test_readers_not_blocked_by_holder__STO_230 -s`:
-1 passed, longest reads 0.34 ms to 0.40 ms). The scratch worktree was removed with
-`git worktree remove --force`.
-
-### The old test's clauses
-
-| Old clause | Kept by |
+| Run | Result |
 |---|---|
-| `errors == 0` for each reader | `[r["errors"] for r in results] == [0, 0, 0]` |
-| `reads == 100` for each reader | `[r["reads"] for r in results] == [READS] * 3` |
-| `max_ms <= 100` (no read waited) | Replaced by events: the readers end while `write_locked(corpus.db)` stays true (a waiting reader errors on its busy timeout or does not finish), and the holder's commit completes while a reader holds a snapshot. STO-230 states no time; `max_ms` is printed only |
-| job still `running` (the holder was writing while they read) | `write_locked(corpus.db)` true before and after the readers, which is stronger: the old test showed a running job whose units mostly slept outside their transactions |
+| 40 and 60 busy loops (`python3 -c "while True: pass"`), test at `nice -n 19`, 3 + 3 runs | `max_ms` 0.15 to 0.22 ms; no run over 100 ms |
+| 200 busy loops, `nice -n 19`, 6 runs | 0.15 to 25.3 ms (outliers 4.6, 5.3, 25.3); no run over 100 ms |
+| Delay injected at the suspected step: each reader runs 30,000 reads with no pause and the test stops reader 0 (`suspend_tree`) for 150 ms ten times, as a loaded runner can | reader 0 `max_ms` **169.26**; the other readers 0.22 and 0.34. The reader was never blocked by a lock: the 150 ms is the stop. The old assertion would have failed with "a reader waited 169.26 ms" |
 
-The old test passed both mutants that make readers or the writer wait; the new test fails both.
+CPU load alone did not push a read past 100 ms here (the macOS scheduler favours a process
+that sleeps between short reads, and 18 cores are many), so the 291 ms is not reproduced by
+load; the injected stop reproduces its mechanism (wall-clock time of a read includes any
+descheduling) and shows the bound can fail with no blocking. All load processes were stopped
+by a `trap` in the load script; `pgrep` showed none after each run.
 
-## Q-29: `serial` tests and wall-clock bounds under about 1 s
+## The new method
 
-Search: `rg -n "max_ms|elapsed|monotonic\(\)|perf_counter|mark\.serial|< 1\b|<= ?0\.[0-9]|< ?0\.[0-9]" tests/`
-outside `tests/docs/`, then each hit read.
+The holder is the lease-holder child of `tests/support/lease_kit.py` (`env.child()`), the
+kit's `LeaseEnv` on a `lease_env` fixture of this file. No change to `tests/support`.
 
-### The `serial` tests (`uv run pytest --serial --collect-only`: 6, plus one `completion` test)
+1. The test process enqueues a job, the child `acquire`s, `claim`s it and runs `unit_hold u1`,
+   which answers `{"holding": "u1"}` from inside the unit's corpus write transaction.
+2. `write_locked(corpus.db)` is true.
+3. Three `mp_child read_corpus` processes (100 reads each, as before) run to completion,
+   waited on with `wait_for(... all exited ..., timeout=READERS_WAIT_S)` (60 s `[CAL]`; a
+   normal run takes about 2 s). A timeout fails with "timed out after 60.0 s waiting for the
+   readers to finish while the holder holds the write lock". Every reader must report `reads`
+   equal to 100 and `errors == 0`; `max_ms` is printed as diagnostic only. Readers are stopped
+   in a `finally`.
+4. `write_locked(corpus.db)` is still true (the holder never released while they read).
+5. Only then the holder is sent `go` and its unit result is checked.
 
-| Test | Why `serial` | Outcome |
+The file at the end also holds a further check that I did not write: see Deviations, item 1.
+
+## Planted faults (scratch worktrees of HEAD, removed afterwards)
+
+| Fault | Where | Test result |
 |---|---|---|
-| `tests/cli/test_approval.py::test_gated_at_pseudo_terminal_answer_y_runs__PLG_905` | console (pseudo-terminal) | kept |
-| `tests/cli/test_approval.py::test_gated_at_pseudo_terminal_answer_n_declines__PLG_905` | console | kept |
-| `tests/cli/test_approval.py::test_no_device_and_screen_on_another_terminal_does_not_ask__SEC_194__PLG_313` | console | kept |
-| `tests/cli/test_approval.py::test_dry_run_asks_nothing_at_a_pseudo_terminal__PLG_313__API_097` | console | kept |
-| `tests/config/test_resolver.py::test_warm_resolution_one_stat__CFG_353` | mean warm resolution under 5 ms | kept: CFG-353 states the bound ("A warm resolution of one key takes under 5 ms `[CAL]`"), and it is a mean over many calls |
-| `tests/tools/test_test_suites.py::test_every_test_is_in_exactly_one_suite__RDM_222` | runs over the whole tree | kept |
-| `tests/test_completion.py::test_trace_check_m0_empty__RDM_100` (also `completion`) | whole tree | kept |
-| `tests/storage/test_multiprocess.py::test_readers_not_blocked_by_holder__STO_230` | had a 100 ms bound | **changed**: bound removed, `serial` removed (above) |
+| (a) readers blocked by the writer: `SqliteCorpusStore.read` first takes `BEGIN IMMEDIATE` on a second connection (1 s busy timeout) | `src/retrellysrag/storage/corpus.py` | FAIL after 60.5 s: "timed out after 60.0 s waiting for the readers to finish while the holder holds the write lock" (a clear failure, inside the 150 s marker) |
+| (a2) `read_txn` uses `BEGIN IMMEDIATE` | `src/retrellysrag/storage/sqlite.py` | not a usable fault: it breaks the registry reads of the fixture ("attempt to write a readonly database") before the test body; not counted |
+| (a3) corpus opened with `journal_mode = DELETE` | `src/retrellysrag/storage/sqlite.py` | first version of my test (only the reads while locked): **passed**. A rollback-journal writer holding only the RESERVED lock (small transaction, nothing spilled) does not block readers; they are blocked only at its commit. With the later check in the file (item 1 of Deviations: the commit while a reader holds a snapshot) it FAILS: the holder's commit ends `STO_DB_BUSY` and `holder.answer()` reports "child ended without a line (exit 1): STO_DB_BUSY ...", after 34 s |
+| (b1) a holder that commits before it says `holding` | `tests/support/lease_holder.py` (`unit`) | FAIL at once: `assert write_locked(corpus_db)` is false |
+| (b2) a holder that commits on its own 0.6 s after `holding` | `tests/support/lease_holder.py` | FAIL after 3 s: "the holder's write transaction ended while the readers read" |
 
-### Wall-clock bounds near or under 1 s
+Each guard of the new test and the fault that it fails on:
 
-| Place | Bound | Outcome and reason |
-|---|---|---|
-| `tests/config/test_resolver.py:254` | mean under 5 ms | kept: stated by CFG-353 |
-| `tests/platform/test_locks.py:161` | `0.15 <=` elapsed of `acquire(0.2)` | kept: a lower bound; a slow runner only lengthens it, and it allows 50 ms (over three Windows ticks) below the 0.2 s timeout. Its upper bound is `HANG_S` 30 s |
-| `tests/storage/test_querylog.py:112` | `0.4 <= elapsed < 5.0` | kept: lower bound for two 250 ms busy waits; upper bound 5 s |
-| `tests/storage/test_sqlite.py:281` | no-wait write under `0.04 + 1.0` s | kept: at about 1 s, not under; over three times the worst hosted delay seen (Q-5's 0.29 s) for one failed `BEGIN IMMEDIATE` at busy timeout 0. Flagged for the coordinator; not changed |
-| `tests/platform/test_durable.py:205,224`, `tests/storage/test_sqlite.py:273`, `tests/storage/test_rebuild.py:1171`, `tests/storage/test_migrate.py:549`, `tests/storage/test_reopen_after_crash.py:184,216` | backoff values between 0.05 and 0.25 s | not wall clock: the recorded arguments of a patched sleep |
-| `tests/storage/test_usage.py:329`, `tests/storage/test_vecfile.py:1054` | `0.10 *` a size | not time: byte ratios |
-| every other `monotonic`/`perf_counter` hit | 2 s or more (`NO_WAIT_S` 2.0, `< 2.0`, `< 4.0`, `< 5`, `< 10`, `< 15`, lapse and heartbeat multiples) or a pass-counted spy | over 1 s; out of Q-29's scope |
-
-Count of bounds changed: one (STO-230). Q-29's threshold for a rule edit (more than two) is not
-reached. No planted fault was needed for item 2, since nothing else changed.
-
-## Files changed
-
-| File | Change |
+| Guard in the test | Mutant that fails it |
 |---|---|
-| `tests/storage/test_multiprocess.py` | STO-230 test rewritten (the earlier agent's rewrite plus the snapshot-and-commit phase and the docstring for it); `serial` removed |
-| `docs/plans/reports/m1-i1-task-16-sto-230.md` | this report |
+| `write_locked` before the readers | (b1) |
+| `write_locked` after the readers | (b2) |
+| `wait_for` on the readers, `errors == 0`, `reads == 100` | (a) |
+| commit while a reader holds a snapshot (not mine) | (a3) |
 
-## Requirement IDs covered by passing tests
+## Runs
 
-STO-230 (`test_readers_not_blocked_by_holder__STO_230`); RDM-223 (the Q-29 list above; the
-serial pass green).
-
-## Runs (Python 3.13, macOS)
+Python 3.13 unless stated; `-n` counts as in the commands.
 
 | Command | Result |
 |---|---|
-| `uv run ruff check tests/storage/test_multiprocess.py` | All checks passed, exit 0 |
-| `uv run ruff format --check tests/storage/test_multiprocess.py` | already formatted, exit 0 |
-| `timeout 600 uv run pytest --suite storage-process` | 184 passed in 59.1 s, exit 0 |
-| `timeout 600 uv run pytest --serial` | 6 passed, 2141 deselected, exit 0 |
-| `timeout 900 uv run pytest` | 2138 passed in 88.6 s, exit 0 |
-| `timeout 300 uv run pytest -n 4 tests/storage/test_multiprocess.py tests/storage/test_lease.py` (three times) | 25 passed each time, exit 0 |
-| `uv run pytest tests/docs/test_publishable.py -n 0` | 167 passed, exit 0 |
+| `uv run pytest --serial -n 0 -s tests/storage/test_multiprocess.py -k STO_230` (my version, with `serial`), 10 times | 10 passed, 2.7 to 2.95 s each |
+| same, 6 times under 200 busy loops at `nice -n 19` | 6 passed (longest reads 0.15 to 37.67 ms, diagnostic) |
+| `uv run pytest -n 8 tests/storage/test_multiprocess.py -q` (current file, no `serial` marker), 10 times | 10 passed (2 tests each), 3.17 to 3.57 s |
+| `uv run ruff check` / `uv run ruff format --check` | pass / 280 files formatted |
+| `uv run pytest` | 2138 passed (twice; 78.9 s) |
+| `uv run pytest --serial` | 6 passed |
+| `uv run --isolated --python 3.12 pytest --serial` | 6 passed |
+| `uv run pytest --junitxml=... ; uv run pytest --serial --junitxml=... ; uv run python tools/test_budget.py <both> --total-limit 300` | 0 unmarked over budget, 78.9 s of 300 s. One earlier run of the parallel pass (another session had the machine at load average about 13) listed 4 unmarked tests of `tests/storage/test_lease_start_checks.py` at 2.1 to 2.6 s; a repeat on a quiet machine had none. Not touched by this task. |
 
-Python 3.12 was not run (the coordinator runs it at the check-in).
+The Python 3.12 run is `--serial` only, as the dispatch lists; the 3.12 parallel pass was not run.
 
 ## Deviations and assumptions
 
-- The dispatch named `journal_mode = DELETE` as a mutant the new test must fail. The rewrite as
-  handed over passed it, so a phase was added rather than only recording evidence. The phase
-  reads STO-230's "including while a writer commits" and "sees the last committed snapshot".
-- The reader mutant used is a two-statement line (wait for the write lock on a second
-  connection), because the simpler `BEGIN IMMEDIATE` mutant fails before the test body.
-- Assumption: SQLite's WAL commit is never blocked by an open read transaction (passive
-  autocheckpoint does not wait for readers). The unmutated run confirms it on macOS; on Windows
-  and Linux it rests on SQLite's documented WAL behaviour until CI runs it.
+1. **The file was changed under me.** After my last full runs, `tests/storage/test_multiprocess.py`
+   changed (modification time 23:56) while another Claude session was active in the tree (HEAD
+   moved three commits, `src/retrellysrag/storage/usage.py` and several docs were modified by
+   others). The added text is not mine: (i) the `@pytest.mark.serial` marker is removed, (ii) the
+   docstring and the test gain a section in which the holder commits while the test process
+   keeps a read snapshot open (the open reader still sees the old snapshot, the commit
+   completes, `write_locked` is then false, a new read sees the row). I read it, ran it, and
+   ran every planted fault above against it (the (a3) result needs it). I kept it and commit it
+   with my work, since it makes the test stronger and passes. It contradicts the dispatch's
+   "keep the marker that puts it in the serial pass": the test no longer runs in the serial pass
+   (the serial pass is 6 tests). With no wall-clock assertion left it does not need `serial`
+   under `.claude/rules/testing.md`; the coordinator should confirm that this is wanted.
+2. The old test used a real worker (`worker_entry`); the new one uses the lease-holder child,
+   which holds a corpus write transaction on purpose. The "holder is a worker process" aspect
+   is covered by other tests; STO-230 is about the write lock.
+3. The CI failure is not reproduced by CPU load on this machine; the mechanism is reproduced by
+   an injected 150 ms stop (see above).
+4. `READERS_WAIT_S` 60 s is `[CAL]`: about 30 times a normal run, and below the 150 s marker.
+5. A fault that makes readers wait for the writer takes 60 s to fail (the wait bound), not
+   seconds; a fault in which a reader errors at once fails fast on `errors == 0`.
 
-## Open items
+## CH rows proposed
 
-- Q-5's exit test still needs a hosted run green on this commit (the coordinator starts it).
-- `tests/storage/test_sqlite.py:281` (about 1 s no-wait bound) flagged above, not changed.
+None: no plan, spec or kickoff text was changed.
+
+## Files
+
+- Changed: `tests/storage/test_multiprocess.py`.
+- Created: this report.
