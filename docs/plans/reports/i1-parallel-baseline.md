@@ -235,3 +235,33 @@ Coordinator's machine, after Tasks 8 to 13 and the U4a, U3a and U4b fix rounds, 
 | `tools/test_budget.py` on the 3.13 run | 1 unmarked test over 2.0 s: `tests/tools/test_test_suites.py::test_process_helpers_need_the_process_marker__RDM_222`, 2.65 s (1.0 to 1.8 s alone; it starts child pytest runs), then marked `slow`. 60 `slow` tests reported (Task 7: 51 over budget, unmarked) |
 
 The slowest calls are all `slow` and `process` tests: the STO-193 three-process race at 20.2 s, the step-5 lock test at 18.4 s, the released-row takeover at 11.7 s and the STO-191 yield test at 10.7 s.
+
+## At Task 16 (before check-in C4)
+
+The full matrix passed three times in a row on `f9e7f5f` in the public repository: push run
+48488295842, then hand runs 48489174963 and 48490085197 (`workflow_dispatch`). Each cell is the
+parallel run's pytest time, then the whole job's time (setup, lint, licence scan, parallel run,
+serial pass, probes and, on Linux 3.13, the budget step).
+
+| Job | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| Linux 3.13 | 114.6 s, 2 min 13 s | 135.8 s, 2 min 40 s | 135.4 s, 2 min 37 s |
+| Linux 3.12 | 126.0 s, 2 min 31 s | 143.5 s, 2 min 49 s | 140.3 s, 2 min 42 s |
+| macOS 3.13 | 186.2 s, 3 min 50 s | 174.6 s, 3 min 35 s | 97.3 s, 2 min 1 s |
+| macOS 3.12 | 188.2 s, 3 min 59 s | 100.9 s, 2 min 6 s | 191.1 s, 4 min 0 s |
+| Windows 3.13 | 333.6 s, 6 min 15 s | 329.8 s, 6 min 17 s | 257.0 s, 5 min 4 s |
+| Windows 3.12 | 249.8 s, 4 min 47 s | 290.4 s, 5 min 36 s | 272.9 s, 5 min 16 s |
+| Supply chain and trace | 27 s | 17 s | 11 s |
+
+Linux and macOS ran 2,099 tests, Windows 2,093 and 6 allowed skips; the serial pass ran 8 on
+every job. The budget step on Linux 3.13 found 0 unmarked tests over 2.0 s each time, with wall
+times of 114.6 s, 135.8 s and 135.4 s against the 300 s limit. Every job is well inside its
+30 min limit. Coordinator's machine at the same commit: 2,098 passed in 79.6 s (3.13) and
+83.0 s (3.12), serial pass 7 in 5.1 s.
+
+Before these runs, six runs on earlier commits failed, all test-side, each Windows failure
+reproduced before its fix: the budget step on Linux 3.13 in three runs (child-process tests
+over 2.0 s, now marked `slow`), and on Windows the STO-342/343 suspend inside a heartbeat write
+(`docs/plans/reports/m1-i1-task-16-win-busy.md`), the kit test's psutil status, the STO-347 cap
+reached after run 1, and the STO-288 backoff upper bound
+(`docs/plans/reports/m1-i1-task-16-pass-bounds.md`).
