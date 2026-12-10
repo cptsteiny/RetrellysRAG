@@ -981,6 +981,7 @@ def test_delta_scored_and_large_delta_notice__STO_120(env: Env) -> None:
     assert search(env, fresh[0], 1)[0][0] == 27
 
 
+@pytest.mark.slow
 def test_exact_search_equals_brute_force__STO_121(env: Env) -> None:
     n = 3000
     ids = list(range(1, n + 1))

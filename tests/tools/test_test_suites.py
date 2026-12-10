@@ -140,6 +140,7 @@ def test_every_test_is_in_exactly_one_suite__RDM_222(tmp_path: Path) -> None:
     assert [r.split("|")[1].strip() for r in harness] == ["interfaces"], harness
 
 
+@pytest.mark.slow
 def test_suite_option_selects_exactly_its_tests__RDM_222(tmp_path: Path) -> None:
     """Each `--suite <name>`, value after a space, from a root that holds `docs/` (U2-F1)."""
     root, expected, serial = suites_project(tmp_path)
@@ -436,6 +437,7 @@ CONFTEST_SKIP = 'import pytest\n\npytest.skip("planted conftest skip", allow_mod
 CONFTEST_IMPORT_SKIP = 'import pytest\n\npytest.importorskip("retrellys_planted_missing_module")\n'
 
 
+@pytest.mark.slow
 def test_skip_guard_fails_on_each_kind_of_skip__RDM_102(tmp_path: Path) -> None:
     files = {"tests/storage/test_store_skip.py": SKIPS}  # not a harness path: no failure
     for path in HARNESS_PATHS:
@@ -489,6 +491,7 @@ def test_skip_guard_fails_on_each_kind_of_skip__RDM_102(tmp_path: Path) -> None:
 # --- RDM-224 (3): JUnit properties ----------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_junit_properties_carry_suite_and_markers__RDM_224(tmp_path: Path) -> None:
     root = plant(
         tmp_path,
