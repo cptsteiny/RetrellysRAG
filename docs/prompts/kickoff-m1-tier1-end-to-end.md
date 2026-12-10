@@ -153,7 +153,7 @@ prompt: no sub-agent in flight, every review audited, all committed (and pushed,
 wave 2 (repository public, first CI run recorded); C2 after wave 4 and U2 (parallel suite);
 C3 after wave 6, U3b and U4b; C4 after wave 8 (completion checks; points to I1's close).
 
-**Resume here:** I1 is done: close it with `close-phase` in a new session (Opus, high). Open for its open-question sweep: a process stopped inside its heartbeat write blocks every registry write until it resumes or dies (spec 02 does not name it; `docs/plans/reports/m1-i1-task-16-win-busy.md`); the lessons take the CI-only failures of Task 16 (`docs/plans/reports/i1-parallel-baseline.md`, "At Task 16").
+**Resume here:** closing I1 (`close-phase`): steps 1 (local checks pass on 3.13 and 3.12, serial, ruff, trace I1, P1, M0 untested 0, supply-chain checks) and 2 (lessons, CH-039) done; next step 3, the open-question sweep (inventory draft `docs/plans/reviews/m1-i1-open-questions.md`); CI on the closing commit is read after the closing push. Open for its open-question sweep: a process stopped inside its heartbeat write blocks every registry write until it resumes or dies (spec 02 does not name it; `docs/plans/reports/m1-i1-task-16-win-busy.md`); the lessons take the CI-only failures of Task 16 (`docs/plans/reports/i1-parallel-baseline.md`, "At Task 16").
 
 ## The next step
 

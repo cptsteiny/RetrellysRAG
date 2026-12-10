@@ -115,10 +115,12 @@ ends a phase by updating the kickoff, and the next phase starts in a new session
    task, or implement directly for small ones. Choose each agent's model and
    effort to fit the task. A fix batch in flight owns its files like a wave task: a
    task that needs one of them waits for the batch's commit, or takes the batch's
-   work into its own dispatch.
+   work into its own dispatch. A task the coordinator or the owner does itself gets a
+   report file like an agent's, with what it read back (settings, reviews done).
 2. After each task (or each wave of parallel tasks): run lint and one parallel full
    run (`uv run pytest`) yourself, not one per task, then commit each task's files
-   locally with its own message. At each review unit and check-in also run
+   locally, by path (`git commit -- <paths>`), with its own message: agents share one
+   index. At each review unit and check-in also run
    `uv run pytest --serial` and the full run on Python 3.12
    (`uv run --isolated --python 3.12 pytest`) (D-112).
 3. **Review each unit before the next connected unit starts.** When every task of

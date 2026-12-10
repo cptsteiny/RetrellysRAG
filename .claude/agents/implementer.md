@@ -43,7 +43,9 @@ report that. Do not guess and do not redesign.
    A failure in a file you did not touch is reported, not fixed.
    Mark each new test: `process` for a storage test that starts a process, a lease
    heartbeat or the worker loop; `serial` for a console, a wall-clock bound under 1 s or
-   a whole-tree run; `slow` for a call phase that may exceed 2 s. Take lease and worker
+   a whole-tree run; `slow` for a call phase that may exceed 2 s on a hosted runner: any
+   test that starts a child pytest, server or worker process, and any unmarked test over
+   1 s locally. Take lease and worker
    timings from `tests/support/timing.py`, and prove a negative by counting ticks, not
    by a fixed sleep (`.claude/rules/testing.md`, "Speed and parallel safety").
 4. Never hide an exit code: do not pipe a test or lint command into `tail` or
@@ -52,7 +54,9 @@ report that. Do not guess and do not redesign.
 5. Where the task adds a boundary that catches errors (a worker step, a tool, a
    job handler, a hook), write down which error means retry, pause, fail or halt,
    and test each class. M0's worst defects were errors mapped to the wrong class.
-6. For a review fix, list every other caller or path of the code you change and the
+6. For a review fix, list every other caller or path of the code you change (test
+   helpers included: a race fixed in one kit is searched for in every kit of the same
+   form) and the
    test that covers each, and say whether the fix moves the failure to another case.
 7. Stay inside the task. Do not refactor unrelated code or add features the task
    does not ask for.
@@ -72,7 +76,9 @@ report that. Do not guess and do not redesign.
   with `(CH-NNN)` or `(D-NNN)` where a reader needs the reason. Do not edit
   `docs/changes.md`; propose its row in your report.
 - Write paths relative to the repository; never paste the absolute path of a scratch
-  worktree or a home directory (CLAUDE.md rule 10).
+  worktree or a home directory (CLAUDE.md rule 10). Quote a path form with placeholders
+  (`<user>`, `<dir>`, `<uid>`) or describe it in words, and run
+  `uv run pytest tests/docs/test_publishable.py -n 0` after your last file is written.
 - Other agents may have uncommitted work in the same tree. Never run `git stash`,
   `git checkout -- <path>`, `git reset` or `git clean`. To compare with the committed
   code, read it with `git show HEAD:<path>` or copy it into a scratch directory.
@@ -85,8 +91,10 @@ the task identifier; each item the dispatch hands over from earlier reviews, wit
 it was met and the test that shows it; files created or changed; requirement IDs now covered by
 passing tests; the red run of step 1;
 a table of each guard or branch the task adds for a named race or failure, the test
-that covers it, and the mutant that test fails on; a planted-fault record for each changed test; the exact test and lint commands you ran and
+that covers it, and the mutant that test fails on; a planted-fault record for each changed test, each row giving the fault, the command and
+the result ("not run" is not a record); the exact test and lint commands you ran and
 their results; deviations and assumptions, each with the spec text it reads; the
 CH rows you propose for any plan, spec or kickoff text you changed (files, change,
 why); anything you could not complete and why. State failures plainly. Do not
-describe work as done unless the tests pass.
+describe work as done unless the tests pass. Write the report last, then check every
+test name, count and "none left" in it against the tree.
