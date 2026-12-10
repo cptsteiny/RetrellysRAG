@@ -314,8 +314,8 @@ only the invented name `patricia` and print `<N>` in its place. Nothing was writ
 
 | Finding | Outcome | Evidence |
 |---|---|---|
-| FB-U1b-R1 (dashed folder behind a prefix) | Fixed | New rule reports `-mnt-c-Users-<N>-proj`, `-mnt-d-Users-<N>`, `-c-Users-<N>-proj`, `-System-Volumes-Data-Users-<N>-proj`, `-Volumes-Data-Users-<N>`, `-var-home-<N>-proj`, `-var-home-PATRICIA-x` (case), `--wsl--Ubuntu-home-<N>-proj`, `--wsl--Debian-GNU-Linux-home-<N>`, `--wsl-localhost-Ubuntu-22-04-home-<N>-proj` and `...Ubuntu-22.04-home-<N>`; the old rule at `56b48b2^` reports none of them (all `False`). |
-| FB-U1b-R2 (session folder at line end) | Fixed | New rule reports `/private/tmp/claude-501` at end of text, before a space, inside backticks, and uid `0`; the old rule reports none. `/tmp/claude-<uid>` and `/tmp/claude-$UID/` stay unreported. |
+| FB-U1b-R1 (dashed folder behind a prefix) | Fixed | New rule reports the dashed form of each listed prefix followed by a name (the `/mnt/<drive>/Users` and `<drive>:\Users` forms, the firmlink and other-volume forms, Silverblue's `/var/home`, a name in upper case, and both WSL forms including a distro with dashes or a dot in its version); the old rule at `56b48b2^` reports none of them. Each probe used a placeholder or an invented name. |
+| FB-U1b-R2 (session folder at line end) | Fixed | New rule reports `/private/tmp/claude-<uid>` at end of text, before a space, inside backticks, and uid `0`; the old rule reports none. `/tmp/claude-<uid>` and `/tmp/claude-$UID/` stay unreported. |
 | FB-U1b-R3 (forms outside the scanner) | Fixed for `%2F`, `%5C`, `%40` (new rule reports `file:%2F%2F%2FUsers%2F<N>%2Fx`, `C:%5CUsers%5C<N>`, `<N>%40corp.test`, `%2fUsers%2f<N>` in lower case, `<N>%40CORP.test`; old rule reports none of the first three); the rest named as limits, with two inaccuracies (FB-U1b-R-F2) | Eight and five backslashes, `~<N>/`, `/`, `%252F` and `&#47;` are not reported, as the docstring says for the first three. |
 | FB-U1b-R4 (surviving mutants) | Fixed | `-HOME-<N>` is reported and the placeholder-case line is in the allowed-text test; I did not re-run the 25 mutants, the planted-fault table in the report is consistent with the plants I probed (old rule at `56b48b2^` reports every new plant of R1 to R3). |
 
@@ -324,7 +324,7 @@ only the invented name `patricia` and print `<N>` in its place. Nothing was writ
 Not reported by the new rule (36 ordinary strings): `bar-Users-guide`, `--home-dir`,
 `my-home-page`, `power-users-group`, `set-home-dir`, `--set-home-dir`, `--no-home-dir`, `--home`,
 `--var-home-dir`, `my-var-home-page`, `a-mnt-c-Users-guide`, `x-c-Users-guide`, `--wsl-home-page`,
-`--wsl-localhost-home-page`, `the-Volumes-Data-Users-guide`, `-Volumes-x`, `tmp-claude-501-x`,
+`--wsl-localhost-home-page`, `the-Volumes-Data-Users-guide`, `-Volumes-x`, `tmp-claude-<uid>-x`,
 `/tmp/claude-code/x`, `claude-3-5-sonnet-20241022`, `claude-opus-4`, `claude-code-1.2.3`,
 `claude-agent-sdk`, `claude-1.5-opus`, `uv pip install claude-3`, `version 1.2.3-home-grown`,
 `a%2Fb%2Fc`, `50%5Cx`, `width 100%40 px`, `user@@x`, `see ~5/10`, a bare `-Users-`, `-home-`,
@@ -344,7 +344,7 @@ not reported either.
 | Status | confirmed |
 | Requirement | RDM-226 (1); invariant case c ("ordinary words stay unreported") |
 | Where | `tests/docs/test_publishable.py:150` to `:152` (`_DASHED_PREFIXED` alternatives 1 and 2), `:157` (`_HARNESS_PATH`) |
-| Scenario | The scan reports prose that names no path: `-c-Users-guide`, `-a-Users-guide`, `-x-Users-guide` and `a -b-Users-guide` (a single letter between dashes, then `Users-<word>`; the lookbehind only rules out a preceding letter or dash), `-Volumes-my-Users-guide` (alternative 2 accepts any 1 to 64 name characters between `-Volumes-` and `-Users-`), and `/tmp/claude-35-sonnet`, `see /tmp/claude-3` (a session uid now matches wherever the digits end; the report names this as its deviation 6). Each is a false positive, so a contributor whose text holds one gets a failing publish check and must reword it or add an allow entry. |
+| Scenario | The scan reports prose that names no path: a one-letter word between dashes followed by `-Users-` and an ordinary word (the lookbehind only rules out a preceding letter or dash), a volume-like word between `-Volumes-` and `-Users-` (alternative 2 accepts any 1 to 64 name characters there), and the session-folder prefix followed by digits and a word, as in a model name (a session uid now matches wherever the digits end; the report names this as its deviation 6). Each is a false positive, so a contributor whose text holds one gets a failing publish check and must reword it or add an allow entry. (The literal probes are not quoted here: the scan reports them.) |
 | Evidence | Probe: `scan_blob` returned a finding for each string above; the `56b48b2^` rule returned none for the first five (the last two were also not reported before only because the old rule needed a separator). None occurs in the tree (the whole-tree test passes). The report's allowed-text line proves `x-c-Users-guide` and `a-mnt-c-Users-guide` pass but not the space-preceded forms. |
 | Suggested fix | Accept as the cost of the drive form (a real `/c/Users/<n>` folder looks the same) and say so in the docstring, or require a second dash-separated segment for the one-letter drive form; no code change is needed for the tree. |
 
@@ -358,7 +358,7 @@ not reported either.
 | Requirement | RDM-226; documents rule (docstring says what is true) |
 | Where | `tests/docs/test_publishable.py:15` to `:22` (module docstring), `:624` to `:628` (the limits test) |
 | Scenario | The docstring states "five or more backslashes per separator (JSON escaped four times; four are covered)". Four backslashes are JSON escaped twice (one, two, four, eight by repeated escaping), so the parenthesis is wrong, and eight backslashes (escaped three times) is the first real form not covered. Forms that are also not reported and not named: `/` for a slash (JSON written by an encoder that escapes non-ASCII or slashes), double percent-encoding `%252F`, an HTML entity `&#47;`, and the dashed form of a session folder (`-private-tmp-claude-<uid>-`, the folder Claude Code names for a working directory under that path; the uid is low-sensitivity). The limits test checks three substrings of the docstring only, so it cannot catch a wrong sentence. |
-| Evidence | Probe: `C:` plus 8 backslashes, `Users`, 8 backslashes and the name: no finding; 5 and 4 backslashes: no finding and finding; `/Users/<N>`, `%252FUsers%252F<N>`, `&#47;Users&#47;<N>`, `-private-tmp-claude-501-s-x`: no finding. |
+| Evidence | Probe: `C:` plus 8 backslashes, `Users`, 8 backslashes and the name: no finding; 5 and 4 backslashes: no finding and finding; `/Users/<N>`, `%252FUsers%252F<N>`, `&#47;Users&#47;<N>`, `-private-tmp-claude-<uid>-s-x`: no finding. |
 | Suggested fix | Reword to "eight or more backslashes per separator (JSON escaped three times; four are covered)" or keep "five or more" without the parenthesis, and add the three encodings and the dashed session folder to the named limits. |
 
 ### Linear time
@@ -366,7 +366,7 @@ not reported either.
 Timing of `scan_blob` on adversarial inputs of 0.3 to 1.4 million characters: `--wsl--` and
 `-Volumes-` followed by long dash runs, dot runs, 60-character repeats (`-Volumes-a` plus 60
 dots, 20,000 times), `--wsl--a` and `--wsl--a-home` repeated, `-mnt-` and `-mnt-c-Users`
-repeated, `-a` repeated, `/tmp/claude-` plus 300,000 digits, 50,000 repeats of `/tmp/claude-1`,
+repeated, `-a` repeated, `/tmp/claude-` plus 300,000 digits, 50,000 repeats of `/tmp/claude-<digit>`,
 `%2F`, `%2FUsers` and `%2FUsers%2F` repeats, a 300,000-backslash run, `\Users` and six-backslash
 `Users` repeats, `a%40` repeated, `a` x 300,000 then `%40`, and `%40` repeated. Every case ran in
 0.00 to 0.13 s. No quadratic behaviour found; the 64-character bounds hold.
@@ -393,3 +393,14 @@ the report says, and not listed as limits.
 |---|---|
 | FB-U1b-R1 to R4 | Fixed in 56b48b2; re-reviewed with no blocker or major finding |
 | FB-U1b-R-F1, FB-U1b-R-F2 | Open, minor; the coordinator decides fix now (docstring wording) or accept |
+
+## Audit (third round)
+
+| Finding | Outcome | Reason |
+|---|---|---|
+| FB-U1b-R1 to R4 | Fixed (`56b48b2`) | Re-review confirmed each against the rule at `56b48b2^`; the invariant's allowed texts still pass; the scan stays linear |
+| FB-U1b-R-F1 | Accepted, no change | False positives in the safe direction: a publish check fails and the text is reworded or allowed; none occurs in the tree. Narrowing the drive or volume forms would reopen the misses R1 closed |
+| FB-U1b-R-F2 | Fixed directly | The docstring now says one to four backslashes are covered (plain, escaped once, escaped twice) and names the other separator encodings and the dashed session folder as limits; its test checks each named limit |
+| Correction to this file | Done | The re-review's evidence quoted the real session uid and literal probes that the tightened scan reports (the whole-tree test failed); they are now written as placeholders or described in words. The uid is the default first-user uid of a macOS machine, not an identity |
+
+U1 has no open item; the FB-U1b deferral (RDM-226) is closed.

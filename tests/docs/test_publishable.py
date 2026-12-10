@@ -12,7 +12,10 @@ can pass each blob's own bytes; `scan_tracked_files` runs it over `git ls-files`
 NUL in the first 8 KB, which includes UTF-16 without a BOM) is checked for size and hash only.
 
 Known limits (the scanner is a heuristic, FB-U1b-R3): a path with five or more backslashes
-per separator (JSON escaped four times; four are covered); the tilde-user form `~<name>/`, which
+per separator (one to four are covered: a Windows path written plain, escaped once in JSON, or
+escaped twice; escaped three times it has eight); a separator written in another encoding than
+`%2F` or `%5C` (a fullwidth slash, `%252F`, `&#47;`); the dashed form of the session folder,
+`-private-tmp-claude-<uid>-`; the tilde-user form `~<name>/`, which
 only a shell reads and which ordinary prose (`~5/10`) would trip; an address with its "@"
 written in any other encoding than `%40`; and a dashed project folder behind another prefix
 than the listed ones (`-mnt-<drive>-Users-`, `-<drive>-Users-`, `-System-Volumes-Data-Users-`,
@@ -624,7 +627,14 @@ def test_scan_blob_is_fast_on_adversarial_input__RDM_226(case):
 def test_the_known_limits_are_named_in_the_module_docstring__RDM_226():
     # FB-U1b-R3: a form the scanner does not see is a stated limit, not a silent gap.
     doc = __doc__ or ""
-    for limit in ("tilde-user form", "five or more backslashes", "another prefix"):
+    for limit in (
+        "tilde-user form",
+        "five or more backslashes",
+        "escaped three times it has eight",
+        "another encoding than",
+        "dashed form of the session folder",
+        "another prefix",
+    ):
         assert limit in doc, f"the module docstring does not name the limit: {limit}"
 
 
