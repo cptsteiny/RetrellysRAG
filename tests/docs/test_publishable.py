@@ -11,6 +11,15 @@ print what it found. `scan_blob` scans one path and its bytes, so a scan of hist
 can pass each blob's own bytes; `scan_tracked_files` runs it over `git ls-files`. A binary (a
 NUL in the first 8 KB, which includes UTF-16 without a BOM) is checked for size and hash only.
 
+Known limits (the scanner is a heuristic, FB-U1b-R3): a path with five or more backslashes
+per separator (JSON escaped four times; four are covered); the tilde-user form `~<name>/`, which
+only a shell reads and which ordinary prose (`~5/10`) would trip; an address with its "@"
+written in any other encoding than `%40`; and a dashed project folder behind another prefix
+than the listed ones (`-mnt-<drive>-Users-`, `-<drive>-Users-`, `-System-Volumes-Data-Users-`,
+`-Volumes-<volume>-Users-`, `-var-home-`, `--wsl--<distro>-home-`,
+`--wsl-localhost-<distro>-home-`), because a rule for "any prefix" reports flags such as
+`--set-home-dir`.
+
 This file never writes a real name or address: the planted names are generic and are joined
 at run time so the scan of this file stays clean.
 """
@@ -114,9 +123,9 @@ LARGE_FILES: dict[str, str] = {}
 
 # A path separator: one to four backslashes (a Windows path, written plain, escaped once in
 # JSON or escaped twice), or a slash, which JSON may escape (FB-U1-R3).
-_SEP = r"(?:\\{1,4}|\\{0,3}/)"
+_SEP = r"(?:\\{1,4}|\\{0,3}/|%2F|%5C)"
 # A name in a slash or backslash path runs to the next separator, white space or quote.
-_PATH_NAME = r"[^\s/\\\"'`]+"
+_PATH_NAME = r"(?:(?!%2F|%5C)[^\s/\\\"'`])+"
 # `/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, `\Users\<name>` and `C:/Users/<name>`,
 # after any text (`/mnt/c/Users/`, `/System/Volumes/Data/Users/`, `/var/home/`,
 # `file://localhost/Users/`, `\\host\c$\Users\`) and in any case (U1-F1, FB-U1-R3).
@@ -128,15 +137,30 @@ _HOME_PATH = re.compile(rf"{_SEP}(?:Users|home){_SEP}({_PATH_NAME})", re.I)
 _DASH_NAME = r"([\w.<>$%]+)"
 _DASHED_USERS = re.compile(rf"(?<![^\W_])-Users-{_DASH_NAME}", re.I)
 _DASHED_HOME = re.compile(rf"(?<![^\W_]|-)-home-{_DASH_NAME}", re.I)
-# A Claude Code session folder: `/tmp/claude-<uid>/` (macOS and Linux) and
-# `Temp/claude/<hex id>` (Windows), with any separator and in any case. It holds the account's
-# numeric id or a session id (U1-N2, FB-U1-R3).
-_HARNESS_PATH = re.compile(
-    rf"{_SEP}tmp{_SEP}claude-\d+{_SEP}|Temp{_SEP}claude{_SEP}[0-9a-f]{{8,}}", re.I
+# The same folder names behind another prefix, each the dashed form of a slash prefix that
+# `_HOME_PATH` already reports (FB-U1b-R1): `/mnt/<drive>/Users/` (WSL), `/<drive>/Users/` (Git
+# Bash), `/System/Volumes/Data/Users/`, `/Volumes/<volume>/Users/`, `/var/home/` (Silverblue),
+# and `\\wsl$\<distro>\home\` (`--wsl--<distro>-home-`) or `\\wsl.localhost\<distro>\home\`
+# (`--wsl-localhost-<distro>-home-`) from Windows. The prefix starts the name: it follows
+# neither a letter or digit nor, for `-var-home-` and the drive forms, a dash, so `my-var-home-page`,
+# `--var-home-dir` and `bar-c-Users-guide` pass. The distro and volume parts are bounded, which
+# keeps the scan linear.
+_DASHED_PREFIXED = re.compile(
+    rf"(?<![^\W_]|-)-(?:(?:mnt-)?[a-z]-Users|var-home)-{_DASH_NAME}"
+    rf"|(?<![^\W_])-(?:System-)?Volumes-[\w.-]{{1,64}}?-Users-{_DASH_NAME}"
+    rf"|(?<![^\W_])--wsl(?:--|-localhost-)[\w.-]{{1,64}}?-home-{_DASH_NAME}",
+    re.I,
 )
+# A Claude Code session folder: `/tmp/claude-<uid>` (macOS and Linux) and
+# `Temp/claude/<hex id>` (Windows), with any separator and in any case. It holds the account's
+# numeric id or a session id. The uid ends the match wherever it ends: before a separator, a
+# space, a backtick or the end of the text (U1-N2, FB-U1-R3, FB-U1b-R2).
+_HARNESS_PATH = re.compile(rf"{_SEP}tmp{_SEP}claude-\d+|Temp{_SEP}claude{_SEP}[0-9a-f]{{8,}}", re.I)
 # The lookbehind keeps the scan linear on a long run of name characters with no "@".
+# The "@" may be written `%40` (a URL-encoded address, FB-U1b-R3).
 _EMAIL = re.compile(
-    r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}"
+    r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+(?:@|%40)[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*"
+    r"\.[A-Za-z]{2,}"
 )
 
 
@@ -152,7 +176,7 @@ def _tracked_files(root: Path) -> list[str]:
 
 
 def _email_allowed(address: str, rel: str) -> bool:
-    lowered = address.lower()
+    lowered = address.lower().replace("%40", "@")
     domain = lowered.rsplit("@", 1)[1]
     return (
         domain.startswith(NOT_ADDRESS_DOMAIN_PREFIXES)
@@ -198,9 +222,10 @@ def _path_found(text: str, rel: str) -> bool:
     def covered(m: re.Match[str]) -> bool:
         return any(s <= m.start() and m.end() <= e for s, e in spans)
 
-    for pattern in (_HOME_PATH, _DASHED_USERS, _DASHED_HOME):
+    for pattern in (_HOME_PATH, _DASHED_USERS, _DASHED_HOME, _DASHED_PREFIXED):
         for m in pattern.finditer(text):
-            if not _is_placeholder(m.group(1)) and not covered(m):
+            name = next(g for g in m.groups() if g is not None)
+            if not _is_placeholder(name) and not covered(m):
                 return True
     return any(not covered(m) for m in _HARNESS_PATH.finditer(text))
 
@@ -337,6 +362,41 @@ _PLANTED = {
     "harness_json4.json": ('"Temp\\\\\\\\claude\\\\\\\\' + "0123456789abcdef" + '"', "user-path"),
     "harness_json_slash.json": ('"\\/tmp\\/claude-' + "501" + '\\/s"', "user-path"),
     "harness_lower.txt": ("appdata/local/temp/claude/" + "0123456789abcdef/s", "user-path"),
+    # FB-U1b-R1: a Claude Code folder name is the whole working directory with every
+    # character that is not a letter or digit written as a dash, so each known prefix of
+    # the slash forms (`wsl`, `gitbash`, `firmlink`, `silverblue`) has a dashed form too.
+    "dashed_wsl_mnt.txt": ("projects/-mnt-c-Users-" + _WHO + "-proj", "user-path"),
+    "dashed_wsl_mnt_end.txt": ("projects/-mnt-d-Users-" + _WHO, "user-path"),
+    "dashed_gitbash.txt": ("projects/-c-Users-" + _WHO + "-proj", "user-path"),
+    "dashed_firmlink.txt": ("-System-Volumes-Data-Users-" + _WHO + "-proj", "user-path"),
+    "dashed_volumes.txt": ("-Volumes-Macintosh-HD-Users-" + _WHO + "-proj", "user-path"),
+    "dashed_silverblue.txt": ("projects/-var-home-" + _WHO + "-proj", "user-path"),
+    "dashed_silverblue_end.txt": ("projects/-var-home-" + _WHO, "user-path"),
+    "dashed_wsl_dollar.txt": ("projects/--wsl--Ubuntu-home-" + _WHO + "-proj", "user-path"),
+    "dashed_wsl_localhost.txt": (
+        "projects/--wsl-localhost-Ubuntu-22-04-home-" + _WHO + "-proj",
+        "user-path",
+    ),
+    "dashed_wsl_end.txt": ("projects/--wsl--Debian-home-" + _WHO, "user-path"),
+    "dashed_prefix_upper.txt": ("-MNT-C-USERS-" + _WHO + "-proj", "user-path"),
+    "dashed_prefix_name_prefix_x.txt": ("-var-home-" + "x" + "avier-proj", "user-path"),
+    # The slash form of the UNC path.
+    "wsl_unc.txt": ("\\\\wsl.localhost\\Ubuntu\\home\\" + _WHO + "\\proj", "user-path"),
+    # FB-U1b-R2: a session folder at the end of the text, before a space or a backtick.
+    "harness_end.txt": ("/private/tmp/claude-" + "501", "user-path"),
+    "harness_space.txt": ("in /private/tmp/claude-" + "501 here", "user-path"),
+    "harness_backtick.txt": ("`/private/tmp/claude-" + "501`", "user-path"),
+    "harness_one_digit.txt": ("/private/tmp/claude-" + "7/s", "user-path"),
+    # FB-U1b-R3: percent-encoded separators and an encoded "@".
+    "pct_users.txt": ("%2FUsers%2F" + _WHO + "%2Fnotes", "user-path"),
+    "pct_home_lower.txt": ("%2fhome%2f" + _WHO, "user-path"),
+    "pct_windows.txt": ("C%3A%5CUsers%5C" + _WHO + "%5Cx", "user-path"),
+    "pct_file_url.txt": ("file%3A%2F%2F%2FUsers%2F" + _WHO + "%2Fx", "user-path"),
+    "pct_harness.txt": ("%2Fprivate%2Ftmp%2Fclaude-" + "501%2Fs", "user-path"),
+    "pct_email.txt": (_WHO + "%40" + "corp.test", "email"),
+    "pct_email_github.txt": (_WHO + "%40" + "github.com", "email"),
+    # FB-U1b-R4: the Linux dashed rule is case-blind too.
+    "dashed_home_upper.txt": ("projects/-HOME-" + _WHO + "-proj", "user-path"),
 }
 
 
@@ -392,6 +452,14 @@ def test_publishable_scan_allows_placeholders_and_safe_addresses__RDM_226(tmp_pa
             "any case or encoding: /users/someone/x, \\Users\\<name>\\x, C:/Users/<name>/x",
             "C:\\\\\\\\Users\\\\\\\\%USERNAME%\\\\x and c--users-<name>-proj and -HOME-$USER",
             "the words --Home-dir, power-users-group, Bar-USERS-guide and set-home-dir",
+            "placeholders in dashed prefixes: -mnt-c-Users-someone-x, -c-Users-<name>-x",
+            "-System-Volumes-Data-Users-someone, -var-home-runner-x, -Volumes-Data-Users-x-y",
+            "--wsl--Ubuntu-home-someone-x and --wsl-localhost-Ubuntu-22-04-home-<name>-x",
+            "words: my-var-home-page, --var-home-dir, a-mnt-c-Users-guide, x-c-Users-guide",
+            "words: --wsl-home-page, my--wsl--Ubuntu-home-page, the-Volumes-Data-Users-guide",
+            "placeholder names in any case: /Users/Someone/x C:\\Users\\X\\y /home/RUNNER/z",
+            "encoded placeholders %2FUsers%2F<name>%2Fx and %2Fhome%2Fsomeone%2Fx and me%40example.com",
+            "and the folder /tmp/claude-<n> and /tmp/claude-$UID/ and `Temp/claude/<id>`",
         ]
     )
     repo = _git_repo(tmp_path / "r", {"ok.md": text})
@@ -447,6 +515,9 @@ def test_an_allow_entry_does_not_hide_a_longer_name__RDM_226(tmp_path, monkeypat
         ("/Users/" + "user" + "/a and again /Users/" + "user" + "/b", []),  # each occurrence
         ("the folder /tmp/claude-" + "0/ is quoted", []),  # an entry covers a session folder
         ("the folder /tmp/claude-" + "01/ is not", [("docs/note.md", "user-path")]),
+        ("the folder /tmp/claude-" + "1/ is not", [("docs/note.md", "user-path")]),
+        ("the folder /tmp/claude-" + "0 at a space", [("docs/note.md", "user-path")]),
+        ("the folder /tmp/claude-" + "0", [("docs/note.md", "user-path")]),  # entry has the "/"
     ],
 )
 def test_an_allow_entry_hides_only_its_exact_text__RDM_226(tmp_path, monkeypatch, text, expected):
@@ -530,6 +601,15 @@ _ADVERSARIAL = {
     "uid digits": "/tmp/claude-" + "1" * 1_000_000,
     "home repeats": "-home-" * 160_000,
     "at signs": "a@" * 500_000,
+    "wsl repeats": "--wsl--" * 140_000,
+    "wsl long distro": "--wsl--" + "a" * 1_000_000,
+    "volumes repeats": "-Volumes-" * 110_000,
+    "volumes long name": "-Volumes-" + "a-" * 500_000,
+    "mnt repeats": "-mnt-c-" * 140_000,
+    "percent repeats": "%2F" * 330_000,
+    "percent users repeats": "%2FUsers" * 120_000,
+    "encoded at signs": "a%40" * 250_000,
+    "uid then text": "/tmp/claude-" + "1" * 500_000 + "x",
 }
 
 
@@ -539,6 +619,13 @@ def test_scan_blob_is_fast_on_adversarial_input__RDM_226(case):
     start = time.perf_counter()
     scan_blob("big.txt", data)
     assert time.perf_counter() - start < 5.0
+
+
+def test_the_known_limits_are_named_in_the_module_docstring__RDM_226():
+    # FB-U1b-R3: a form the scanner does not see is a stated limit, not a silent gap.
+    doc = __doc__ or ""
+    for limit in ("tilde-user form", "five or more backslashes", "another prefix"):
+        assert limit in doc, f"the module docstring does not name the limit: {limit}"
 
 
 def test_listed_url_texts_are_in_their_files__RDM_226():
