@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 import sys
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -199,13 +199,19 @@ def test_milestones_are_m0_to_m7__RDM_202():
 
 
 def test_milestone_set_check_finds_planted_changes__RDM_202():
-    log = "| D-041 | 2026-11-14 | **Roadmap approved:** M0 foundation; M1 tier 1; M2 more. | x | y |\n"
+    log = (
+        "| D-041 | 2026-11-14 | **Roadmap approved:** M0 foundation; M1 tier 1; M2 more. "
+        "| x | y |\n"
+    )
     three = ["M0", "M1", "M2"]
     assert milestone_set_problems(three, log) == []
     assert milestone_set_problems(["M0", "M1"], log)  # a milestone dropped
     assert milestone_set_problems([*three, "M3"], log)  # one added, no decision for it
     assert milestone_set_problems(["M0", "M2", "M1"], log)  # reordered
-    split = log + "| D-120 | 2027-01-01 | **Milestones re-cut** (supersedes D-041): M0; M1; M2; M3. | x | y |\n"
+    split = (
+        log + "| D-120 | 2027-01-01 | **Milestones re-cut** (supersedes D-041): M0; M1; M2; M3. "
+        "| x | y |\n"
+    )
     assert milestone_set_problems([*three, "M3"], split) == []  # the superseding entry names it
     assert milestone_set_problems(three, split)  # and the old set no longer matches
 
@@ -236,7 +242,7 @@ def test_m0_plan_maps_exactly_the_m0_ids__RDM_203():
     assert ids == repo_parse.of_tree(_m0_ids, SPECS_DIR)
 
 
-@lru_cache(maxsize=None)
+@cache
 def _collectable(digest: str, path: str) -> tuple[tuple[str, bool], ...]:
     return tuple(collectable_tests(Path(path)))
 

@@ -145,9 +145,9 @@ _DASHED_HOME = re.compile(rf"(?<![^\W_]|-)-home-{_DASH_NAME}", re.I)
 # Bash), `/System/Volumes/Data/Users/`, `/Volumes/<volume>/Users/`, `/var/home/` (Silverblue),
 # and `\\wsl$\<distro>\home\` (`--wsl--<distro>-home-`) or `\\wsl.localhost\<distro>\home\`
 # (`--wsl-localhost-<distro>-home-`) from Windows. The prefix starts the name: it follows
-# neither a letter or digit nor, for `-var-home-` and the drive forms, a dash, so `my-var-home-page`,
-# `--var-home-dir` and `bar-c-Users-guide` pass. The distro and volume parts are bounded, which
-# keeps the scan linear.
+# neither a letter or digit nor, for `-var-home-` and the drive forms, a dash, so
+# `my-var-home-page`, `--var-home-dir` and `bar-c-Users-guide` pass. The distro and
+# volume parts are bounded, which keeps the scan linear.
 _DASHED_PREFIXED = re.compile(
     rf"(?<![^\W_]|-)-(?:(?:mnt-)?[a-z]-Users|var-home)-{_DASH_NAME}"
     rf"|(?<![^\W_])-(?:System-)?Volumes-[\w.-]{{1,64}}?-Users-{_DASH_NAME}"
@@ -475,7 +475,8 @@ def test_publishable_scan_allows_placeholders_and_safe_addresses__RDM_226(tmp_pa
             "words: my-var-home-page, --var-home-dir, a-mnt-c-Users-guide, x-c-Users-guide",
             "words: --wsl-home-page, my--wsl--Ubuntu-home-page, the-Volumes-Data-Users-guide",
             "placeholder names in any case: /Users/Someone/x C:\\Users\\X\\y /home/RUNNER/z",
-            "encoded placeholders %2FUsers%2F<name>%2Fx and %2Fhome%2Fsomeone%2Fx and me%40example.com",
+            "encoded placeholders %2FUsers%2F<name>%2Fx and %2Fhome%2Fsomeone%2Fx "
+            "and me%40example.com",
             "and the folder /tmp/claude-<n> and /tmp/claude-$UID/ and `Temp/claude/<id>`",
         ]
     )
