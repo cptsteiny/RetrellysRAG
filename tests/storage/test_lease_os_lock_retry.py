@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
+import psutil
 import pytest
 
 from retrellysrag.model.errors import RagError, make_error
@@ -42,7 +43,7 @@ from retrellysrag.storage.worker import JobContext, JobHandler, JobOutcome, Work
 from tests.support import lease_kit, timing
 from tests.support.lease_kit import PROBE_POLL_S, WAIT_S, LeaseEnv, lease_env
 from tests.support.lease_kit import insert_source as _insert_source
-from tests.support.procs import stop, wait_for
+from tests.support.procs import resume_tree, stop, suspend_outside_writes, wait_for, write_locked
 from tests.support.store_fixtures import settings_for
 
 LOGGER = "retrellysrag.storage.lease"
@@ -1051,3 +1052,43 @@ def test_kit_registry_read_retries_a_disk_io_error_after_a_kill__STO_342(
     with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
         env.row_or_none()
     assert 1 < always.opens and time.monotonic() - started < WAIT_S  # tried again, then gave up
+
+
+# --- the kit's suspend of a stalled owner (CI, Windows Python 3.12) ---------------------------
+
+
+def _stopped(pid: int) -> list[bool]:
+    root = psutil.Process(pid)
+    return [p.status() == psutil.STATUS_STOPPED for p in (root, *root.children(recursive=True))]
+
+
+@pytest.mark.process
+@pytest.mark.timeout(120)
+def test_kit_suspends_a_child_only_outside_a_write__STO_342(env: Env) -> None:
+    """The kit suspends a stalled owner only while it holds no write lock of the databases
+    named. A child suspended inside a write transaction keeps that lock: with `registry.db`
+    the successor's step-5 write (STO-190, STO-342) waits out the busy budget and ends in
+    `STO_DB_BUSY`, as it did in CI when the suspend landed inside a heartbeat write. A child
+    that stays inside a write is resumed and the suspend refused; once it has committed, the
+    suspend is accepted and the database is free."""
+    corpus_db = env.record.path / "corpus.db"
+    job = SqliteJobQueue(env.store(), env.cfg).enqueue("t", {}, "free")
+    a = env.child()
+    assert a.ask("acquire")["state"] == "acquired"
+    assert a.ask("claim")["job_id"] == job.job_id
+    a.send("unit_hold u1")
+    assert a.answer() == {"holding": "u1"}  # inside the unit's corpus write transaction
+    assert write_locked(corpus_db)
+
+    with pytest.raises(AssertionError, match="inside a write"):
+        suspend_outside_writes(a.proc.pid, [corpus_db])
+    wait_for(lambda: not any(_stopped(a.proc.pid)), timeout=WAIT_S, what="the child resumed")
+    a.send("go")  # the unit commits: the child was left running
+    assert a.answer() == {"result": "ok"}
+
+    suspend_outside_writes(a.proc.pid, [corpus_db])
+    try:
+        assert all(_stopped(a.proc.pid))
+        assert not write_locked(corpus_db)
+    finally:
+        resume_tree(a.proc.pid)

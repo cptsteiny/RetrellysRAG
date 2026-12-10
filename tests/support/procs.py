@@ -8,15 +8,22 @@ output and by standard input being closed.
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import psutil
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# A suspend can return before every thread has stopped (`SIGSTOP`; `NtSuspendProcess`), so a
+# write may begin just after a clean probe: `suspend_outside_writes` probes again after this
+# settle and needs both clean (U3bB-F1). It also waits this long after a resume, so the write
+# it found can commit.
+SUSPEND_SETTLE_S = 0.2  # [CAL]
+SUSPEND_TRIES = 8  # [CAL] suspends tried before a child is taken to stay inside a write
 
 
 def wait_for(
@@ -79,6 +86,57 @@ def resume_tree(pid: int) -> None:
     """Resume a child and every process under it (the inverse of `suspend_tree`)."""
     for process in reversed(_process_tree(pid)):
         process.resume()
+
+
+def write_locked(path: Path) -> bool:
+    """Whether a writer holds the write lock of the SQLite database `path` now: one
+    `BEGIN IMMEDIATE` at busy timeout 0, rolled back at once. Only `SQLITE_BUSY` (any extended
+    code) counts as held; any other error is raised. The database must exist."""
+    conn = sqlite3.connect(f"file:{path.as_posix()}?mode=rw", uri=True, timeout=0)
+    conn.isolation_level = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("ROLLBACK")
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+            raise
+        return True
+    finally:
+        conn.close()
+    return False
+
+
+def suspend_outside_writes(pid: int, databases: Sequence[Path]) -> None:
+    """Suspend the tree of `pid` at a moment it holds no write lock of `databases`.
+
+    A child suspended inside a write transaction (a lease heartbeat's `registry.db` write, which
+    may run while the test is still reading the child's answer) keeps that database's write
+    lock for as long as it stays suspended, and every other writer ends in `STO_DB_BUSY`. So
+    after each suspend the databases are probed twice, `SUSPEND_SETTLE_S` apart; if one is held
+    the tree is resumed, given `SUSPEND_SETTLE_S` to commit, and suspended again, up to
+    `SUSPEND_TRIES` times. Then the tree is left running and `AssertionError` raised. A probe
+    cannot tell whose write it met: a short write of another process costs one more try, and
+    a caller whose other processes hold one of `databases` for long gets the error.
+    """
+    found: list[list[str]] = []
+    for _ in range(SUSPEND_TRIES):
+        suspend_tree(pid)
+        try:
+            held = [p.name for p in databases if write_locked(p)]
+            if not held:
+                time.sleep(SUSPEND_SETTLE_S)
+                held = [p.name for p in databases if write_locked(p)]
+        except BaseException:
+            resume_tree(pid)
+            raise
+        if not held:
+            return
+        found.append(held)
+        resume_tree(pid)
+        time.sleep(SUSPEND_SETTLE_S)
+    raise AssertionError(
+        f"the child stayed inside a write at each of {SUSPEND_TRIES} suspends: {found}"
+    )
 
 
 def read_line(proc: subprocess.Popen[str]) -> str:

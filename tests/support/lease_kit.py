@@ -37,7 +37,14 @@ from retrellysrag.storage.jobs import LeaseToken
 from retrellysrag.storage.lease import AcquireResult, WorkerLease
 from retrellysrag.storage.oslock import lock_for
 from tests.support import timing
-from tests.support.procs import read_line, resume_tree, send_line, stop, suspend_tree, wait_for
+from tests.support.procs import (
+    read_line,
+    resume_tree,
+    send_line,
+    stop,
+    suspend_outside_writes,
+    wait_for,
+)
 from tests.support.procs import run_py as start_child
 from tests.support.store_fixtures import make_registry
 
@@ -61,6 +68,7 @@ class Child:
             "lease_holder", str(env.data_home), env.uid, *flags
         )
         env.children.append(self)
+        self.registry_db = env.data_home / "registry.db"
         self.suspended = False
         assert read_line(self.proc) == "ready"
 
@@ -75,7 +83,14 @@ class Child:
         return self.answer()
 
     def suspend(self) -> None:
-        suspend_tree(self.proc.pid)  # the whole tree: the venv launcher on Windows
+        """Suspend the whole tree (the venv launcher on Windows) outside any `registry.db` write.
+        The heartbeat thread writes the registry each beat, and may be inside that write when
+        the test has just read an answer (it starts before step 6, which can outlast a beat
+        under load, and the suspend itself takes time on a loaded runner): a child stalled
+        there keeps the registry's write lock, and a successor's step 5 ends in `STO_DB_BUSY`
+        (CI, Windows Python 3.12). Its corpus writes are left as they are: a test may stall it
+        inside one on purpose (STO-195 (b))."""
+        suspend_outside_writes(self.proc.pid, [self.registry_db])
         self.suspended = True
 
     def resume(self) -> None:

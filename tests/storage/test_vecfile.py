@@ -56,7 +56,14 @@ from retrellysrag.storage.registry import SqliteRegistry
 from tests.storage.test_keyword import seed_version
 from tests.support.lease_kit import WAIT_S, LeaseEnv, LockProbe, lease_env
 from tests.support.maint_fixtures import Token
-from tests.support.procs import read_line, resume_tree, send_line, stop, suspend_tree, wait_for
+from tests.support.procs import (
+    read_line,
+    resume_tree,
+    send_line,
+    stop,
+    suspend_outside_writes,
+    wait_for,
+)
 from tests.support.procs import run_py as start_child
 from tests.support.store_fixtures import make_corpus, make_registry
 
@@ -1836,6 +1843,7 @@ class VecChild:
             "vec_writer", "lease", str(penv.data_home), penv.uid, FP
         )
         penv.children.append(self)
+        self.registry_db = penv.data_home / "registry.db"
         self.suspended = False
         assert read_line(self.proc) == "ready"
         self.lines: list[dict] = []
@@ -1904,7 +1912,8 @@ class VecChild:
         return self.take(key, timeout)
 
     def suspend(self) -> None:
-        suspend_tree(self.proc.pid)
+        """Outside any `registry.db` write of the lease heartbeat (`lease_kit.Child.suspend`)."""
+        suspend_outside_writes(self.proc.pid, [self.registry_db])
         self.suspended = True
 
     def resume(self) -> None:
