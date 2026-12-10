@@ -121,3 +121,5 @@ the CI-only failures of Task 16 (each reproduced and fixed test-side, lessons in
 | Q-30 | Stays, owned by P3 planning |
 | Q-31 | Done (CH-040, CH-041) |
 | Q-32, Q-33 | Done: kickoff rewritten; `doc_check.py open-items` lists its 23 `deferred` rows (CH-042) |
+
+CI on the closing commit `0f39665` (Q-5, Q-13, Q-28): push run 48501767283 and hand run 48501946076 green on all seven jobs; hand run 48501856096 `cancelled` by the second hand start, so `cancel-in-progress` is observed (RDM-225 (3)). Budget report `docs/plans/reports/m1-i1-close-ci-budget.md`.

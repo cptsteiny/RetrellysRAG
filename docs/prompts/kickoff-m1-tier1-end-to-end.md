@@ -103,10 +103,10 @@ Never push `private-main` or to the remote `archive`, which hold the private his
 repository's own git identity is the account name and its noreply address; a privacy scan
 reads the owner's identity with `git config --global`.
 
-Hosted CI on the close: the full matrix is started by hand on the closing commit (a
-documents-only push skips `ci.yml`, RDM-225) and must pass on all seven jobs; it is the
-first hosted run of the event-based STO-230 test (`6f0af3a`, open question Q-5) and of the
-ruff scope test (`441ce37`, Q-21).
+CI on I1's closing commit `0f39665`: push run 48501767283 and hand run 48501946076 green on
+all seven jobs, the event-based STO-230 test (Q-5) and the ruff scope test (Q-21) included;
+budget 0 unmarked over 2 s, 127 s of 300 s (`docs/plans/reports/m1-i1-close-ci-budget.md`).
+Nothing waits for a hosted run.
 
 No question waits for the owner. The Code of Conduct keeps its issue route for a private
 report until P7's contribution intake (owner, 2026-12-10; open question Q-20).
