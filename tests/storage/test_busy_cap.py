@@ -469,8 +469,10 @@ def test_busy_seconds_add_the_run_and_the_hold__STO_347(data_home: Path) -> None
 @pytest.mark.process
 def test_cap_is_read_when_the_loop_starts__STO_347(env: Env) -> None:
     """R12-F2: the cap (1) is raised to 100 in the user config during run 1; the loop keeps
-    the cap it read at its start, so run 2's busy requeue still fails the job. With the new
-    cap the job would reach run 3 and succeed."""
+    the cap it read at its start, so a busy requeue fails the job before run 3: after run 2,
+    or after run 1 when that run alone reaches the cap (a loaded runner, CI run 48482078613).
+    With the new cap the job would reach run 3 and succeed (the mutant that reads the cap at
+    each requeue fails here, with or without a slow first run)."""
     seen: list[float] = []
 
     def handler(ctx: JobContext) -> JobOutcome:
@@ -487,7 +489,7 @@ def test_cap_is_read_when_the_loop_starts__STO_347(env: Env) -> None:
     with worker(env, {"busy": handler}):
         done = wait_state(env, job.job_id, "succeeded", "failed")
     assert done.state == "failed" and done.error_code == "STO_DB_BUSY", (done.state, seen)
-    assert len(seen) == 2, seen
+    assert len(seen) in (1, 2), seen
 
 
 @pytest.mark.process
