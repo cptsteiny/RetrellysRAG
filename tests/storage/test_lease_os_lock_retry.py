@@ -22,6 +22,7 @@ from __future__ import annotations
 import errno
 import logging
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -1089,7 +1090,12 @@ def test_kit_suspends_a_child_only_outside_a_write__STO_342(env: Env) -> None:
 
     suspend_outside_writes(a.proc.pid, [corpus_db])
     try:
-        assert all(_stopped(a.proc.pid))
+        if sys.platform != "win32":
+            # psutil reads "stopped" on Windows from thread wait reasons, and a suspended
+            # thread already blocked in a kernel wait (the child's stdin read) can still
+            # report another reason, so the status cannot confirm a suspend there (CI run
+            # 48479552714 read [True, False] right after a suspend that returned).
+            assert all(_stopped(a.proc.pid))
         assert not write_locked(corpus_db)
     finally:
         resume_tree(a.proc.pid)
