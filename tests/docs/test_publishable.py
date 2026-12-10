@@ -214,6 +214,15 @@ def _allowed_spans(text: str, rel: str) -> list[tuple[int, int]]:
     return spans
 
 
+# Each path pattern with the lower-case texts one of which every match contains.
+_PATH_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (_HOME_PATH, ("users", "home")),
+    (_DASHED_USERS, ("-users-",)),
+    (_DASHED_HOME, ("-home-",)),
+    (_DASHED_PREFIXED, ("-users-", "-home-")),
+)
+
+
 def _path_found(text: str, rel: str) -> bool:
     """True when `text` holds a user path that no allow entry of `rel` covers whole.
 
@@ -225,7 +234,12 @@ def _path_found(text: str, rel: str) -> bool:
     def covered(m: re.Match[str]) -> bool:
         return any(s <= m.start() and m.end() <= e for s, e in spans)
 
-    for pattern in (_HOME_PATH, _DASHED_USERS, _DASHED_HOME, _DASHED_PREFIXED):
+    lowered = text.lower()
+    for pattern, needles in _PATH_RULES:
+        # A pattern can only match text holding one of its needles (case-insensitive), so
+        # most files skip it: the whole-tree scan stays inside the 2 s budget (RDM-224).
+        if not any(needle in lowered for needle in needles):
+            continue
         for m in pattern.finditer(text):
             name = next(g for g in m.groups() if g is not None)
             if not _is_placeholder(name) and not covered(m):
