@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-10 (CH-048) |
+| Last changed | 2026-12-10 (CH-050) |
 | Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-030, D-037 (provenance parts); D-075, D-077; D-101, D-109 |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
@@ -165,16 +165,16 @@ its current version. Every field except the identity group is best-effort and nu
 | URL fetch | `fetch_requested_url`, `fetch_final_url`, `fetch_at`, `http_status`, `content_type`, `http_etag`, `http_last_modified` | For sources the plugin fetched. Header values are stored raw. |
 | Version control | `vcs_kind` (`git`), `vcs_remote_url`, `vcs_commit`, `vcs_commit_date`, `vcs_branch`, `vcs_relative_path`, `vcs_dirty` | `vcs_dirty` is true when the file differs from the commit, so it cannot be rebuilt from `vcs_commit`. |
 
-Download metadata is written by the program that downloaded the file, not by the
-operating system, so most files have none. A file copied from another system keeps it
+Download metadata is written by the program that downloaded the file (on Windows
+sometimes through the system's Attachment Services), so most files have none. A file copied from another system keeps it
 only if the copy tool kept it. What each platform holds `[LIT]` (research 13, sections
 3 and 6):
 
 | OS | Where it is held | Who writes it | Fields filled |
 |---|---|---|---|
-| Windows | NTFS alternate data stream `<file>:Zone.Identifier`: INI text, section `[ZoneTransfer]`, keys `ZoneId`, `HostUrl`, `ReferrerUrl`. Other keys (`LastWriterPackageFamilyName`, written by Edge) are ignored. | Browsers and Windows Attachment Services. Chromium and Firefox write all three keys (Windows 10 1703 and later); some tools keep only `ZoneId`. `HostUrl` may be the literal `about:internet` (DAT-033). A volume without streams (FAT32, exFAT) has none. | `os_meta_kind` `zone_identifier`; `os_zone_id` (`ZoneId` as an integer), `os_download_url` (`HostUrl`), `os_referrer_url` (`ReferrerUrl`) |
-| macOS | Extended attribute `com.apple.metadata:kMDItemWhereFroms`: a binary property list holding a list of strings. The first is the download URL, the second (optional) the referrer. | Safari and Chromium, in that order; a one-item list is normal. The order is the browsers' convention, not an Apple-documented schema. `com.apple.quarantine` holds no URL and is not read. | `os_meta_kind` `macos_wherefroms`; `os_download_url` (first item), `os_referrer_url` (second item) |
-| Linux | Extended attributes `user.xdg.origin.url` (in freedesktop's list of proposed attributes) and `user.xdg.referrer.url` (a curl and wget convention, not freedesktop's). | `curl --xattr`, `wget --xattr` and some browser extensions. Browsers on Linux no longer write them, so null is the usual Linux result. | `os_meta_kind` `xdg_origin`; `os_download_url` (origin), `os_referrer_url` (referrer); `os_zone_id` stays null |
+| Windows | NTFS alternate data stream `<file>:Zone.Identifier`: INI text, section `[ZoneTransfer]`, keys `ZoneId`, `HostUrl`, `ReferrerUrl`. Other keys (`LastWriterPackageFamilyName`, written by Edge) are ignored. | Browsers, directly or through Windows Attachment Services. Chromium writes `ZoneId`, and `ReferrerUrl` (when valid) and `HostUrl` only when its augmented zone identifier is on; Firefox writes `HostUrl` and `ReferrerUrl` beside `ZoneId` (research 13, secondary), on Windows 10 1703 and later (research 13, secondary); some tools keep only `ZoneId`. `HostUrl` may be the literal `about:internet` (DAT-033). A volume without streams (FAT32, exFAT) has none. | `os_meta_kind` `zone_identifier`; `os_zone_id` (`ZoneId` as an integer), `os_download_url` (`HostUrl`), `os_referrer_url` (`ReferrerUrl`) |
+| macOS | Extended attribute `com.apple.metadata:kMDItemWhereFroms`: a binary property list holding a list of strings. The first is the download URL, the second (optional) the referrer. | Chromium, and Safari by Chromium's account (research 13, secondary), with the URL first and the referrer second; a one-item list is normal. The order is the browsers' convention, not an Apple-documented schema. `com.apple.quarantine` holds no URL and is not read. | `os_meta_kind` `macos_wherefroms`; `os_download_url` (first item), `os_referrer_url` (second item) |
+| Linux | Extended attributes `user.xdg.origin.url` (in freedesktop's list of proposed attributes) and `user.xdg.referrer.url` (a curl and wget convention, not freedesktop's). | `curl --xattr`, `wget --xattr` and some browser extensions. Browsers on Linux no longer write them (research 13, secondary), so null is the usual Linux result. | `os_meta_kind` `xdg_origin`; `os_download_url` (origin), `os_referrer_url` (referrer); `os_zone_id` stays null |
 
 How each is read. The plugin uses the Python standard library only (research 13,
 section 5). A read follows a symbolic link to the file it names; whether a link is
@@ -182,33 +182,49 @@ ingested at all is ING-013's rule.
 
 | OS | Download metadata read | No metadata present | `fs_birthtime` |
 |---|---|---|---|
-| Windows | Open the `:Zone.Identifier` stream of the file (the path with `:Zone.Identifier` appended) as text, decoded as UTF-8 with replacement. | The open raises `FileNotFoundError`. | `st_birthtime` from `os.stat`. |
-| macOS | The `getxattr` system call through `ctypes` (Python has no `os.getxattr` on macOS), with position 0 and no options, then `plistlib.loads`. | `getxattr` fails with `ENOATTR`. | `st_birthtime` from `os.stat`. |
-| Linux | `os.getxattr` for each of the two attributes, decoded as UTF-8 with replacement. | Both reads fail with `ENODATA`. | Null: Python 3.12 and 3.13 expose no birth time on Linux. |
+| Windows | Open the `:Zone.Identifier` stream of the file (the path with `:Zone.Identifier` appended) as text, decoded as UTF-8 with replacement. | The open raises `FileNotFoundError` (no stream), or an `OSError` with `winerror` 123, `ERROR_INVALID_NAME` (a volume that holds no streams). | `st_birthtime` from `os.stat`. |
+| macOS | The `getxattr` system call through `ctypes` (Python has no `os.getxattr` on macOS), with position 0 and no options, then `plistlib.loads`. | `getxattr` fails with `ENOATTR` (no attribute) or `ENOTSUP` (a file system without extended attributes). | `st_birthtime` from `os.stat`. |
+| Linux | `os.getxattr` for each of the two attributes, decoded as UTF-8 with replacement. | Each of the two reads fails with `ENODATA` (no attribute), `ENOTSUP` or `EOPNOTSUPP` (a file system that refuses `user.*` attributes: tmpfs before Linux 6.6, many NFS, SMB and FUSE mounts). | Null: Python 3.12 and 3.13 expose no birth time on Linux. |
+
+A file system that refuses the attribute or stream kind counts as "no metadata present",
+not as a failed lookup, so a corpus on such a volume reports no failures (DAT-031).
 
 Value rules, applied after the read:
 
-1. Windows: lines outside `[ZoneTransfer]` are ignored, and either line ending (CRLF or
-   LF) is accepted. A key's value is the text after the first `=` to the end of its
-   line, with no interpolation and no comment stripping, because URLs hold `%` and `;`.
+1. Windows: a leading UTF-8 byte-order mark is dropped; lines outside `[ZoneTransfer]`
+   are ignored, and either line ending (CRLF or LF) is accepted. The section name and
+   the keys match without regard to case. A key's value is the text after the first `=`
+   to the end of its line, with no interpolation and no comment stripping, because URLs
+   hold `%` and `;`. Whitespace around the key and the value is stripped. The first
+   occurrence of a key wins.
 2. A key, attribute or list item that is absent or empty fills null.
-3. `os_meta_kind` is set when the stream or at least one attribute was present and read;
-   otherwise it is null.
+3. `os_meta_kind` is set when the stream or at least one attribute was present and its
+   bytes were read, a malformed value (rule 5) included; a value not read under rule 4
+   does not set it. Otherwise it is null.
 4. A stream or attribute value larger than 64 KiB `[CAL]` is not read; the lookup has failed.
 5. A value not of the expected form is malformed: a `ZoneId` that is not an integer, a
    macOS value that is not a property list holding a list, or a list item that is not a
    string. Only the fields it would fill are null, and the lookup has failed.
-6. A birth time that is zero or negative is null.
+6. A birth time that is zero or negative is null, with outcome "no metadata present".
 
-Which error a volume without streams raises on Windows, and which `errno` a Linux file
-system without `user.*` support raises, are not verified (research 13, section 7).
-Neither needs to be: every error other than the "no metadata present" case of the read
-table is a failed lookup (DAT-031).
+Not verified (research 13, section 7), and each is a cell of the "No metadata present"
+column of the read table:
+
+- that opening the `:Zone.Identifier` stream of a file that has none raises
+  `FileNotFoundError` on Windows;
+- the `errno` names of an absent attribute: `ENOATTR` on macOS and `ENODATA` on Linux;
+- the errors of a file system that refuses the metadata kind: `ERROR_INVALID_NAME` on a
+  Windows volume without streams, `ENOTSUP` on macOS, `ENOTSUP` or `EOPNOTSUPP` on Linux.
+
+If one were wrong, absent metadata would be counted as a failed lookup, the outcome
+DAT-031 avoids. The M1 native tests of DAT-031 on the three CI systems confirm the first
+two on each system. A refusing file system cannot be produced on the CI runners, so the
+third is tested by injecting the error. Every other error is a failed lookup (DAT-031).
 
 | ID | Requirement |
 |---|---|
 | DAT-030 | Acquisition creates one origin record per acquired version, whether or not `store_originals` is on. |
-| DAT-031 | An origin lookup has one of three outcomes. **Read**: the fields take the values found. **No metadata present** (the case named in the read table above, or a platform with no birth time): the fields stay null and nothing is counted, so a Linux corpus without download attributes reports no failures. **Failed** (any other error reading the stream, attribute or birth time; a value over the size limit; a malformed value; value rules 4 and 5): the fields it would fill stay null, ingestion goes on, and the run report counts it as a failed origin lookup. A lookup never fails ingestion. |
+| DAT-031 | An origin lookup has one of three outcomes. **Read**: the fields take the values found. **No metadata present** (the cases named in the read table above: no stream or attribute, or a file system that refuses that kind of metadata; a platform with no birth time; a birth time that is zero or negative): the fields stay null and nothing is counted, so a Linux corpus without download attributes reports no failures. **Failed** (any other error reading the stream, attribute or birth time; a value over the size limit; a malformed value; value rules 4 and 5): the fields it would fill stay null, ingestion goes on, and the run report counts it as a failed origin lookup. A lookup never fails ingestion. |
 | DAT-032 | For `file` and `git_file` sources the plugin reads the download metadata of its own platform only, by the method of the read table above and the value rules, unless `ingest.origin.read_os_metadata` is false. It reads `fs_birthtime` by the same table whatever that setting: the `st_birthtime` of `os.stat` on Windows and macOS, null on Linux. |
 | DAT-033 | A download or referrer value that is not a URL (for example the `HostUrl` `about:internet` on Windows) is stored as read, subject only to DAT-036. |
 | DAT-034 | For a source the plugin fetched, the record holds the URL, final URL, retrieval time, ETag, Last-Modified, status and content type. Spec 03 uses the ETag and Last-Modified for conditional requests. |
@@ -218,6 +234,7 @@ table is a failed lookup (DAT-031).
 | DAT-037 | Re-acquisition with the same hash writes a new origin record only when some origin field differs from the previous one. |
 | DAT-038 | Origin records are never deleted while the version's ledger entry exists, and an originals purge does not touch them. |
 | DAT-039 | `open_source` and the `missing` branch of `verify_citation` return the non-null origin fields as recovery hints (section 11.2). |
+
 ## 5. Originals
 
 | ID | Requirement |

@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-05 (CH-004) |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101, D-103, D-104, D-106; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Last changed | 2026-12-10 (CH-050) |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101, D-103, D-104, D-106, D-114; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -467,7 +467,7 @@ These values are used across tools, configuration and logs. Specs use them exact
 | MST-120 | Each corpus database records a schema version. Migrations are forward-only, numbered, and applied automatically on open, after a snapshot of the database file. |
 | MST-121 | Each index asset records the fingerprint of whatever produced it: chunker version, embedding model and its settings, extraction prompt hash. A changed fingerprint marks the asset stale; it does not silently mix old and new. This applies to assets that cannot be mixed, such as vectors from different embedding models. A derived artifact written by an LLM stays valid when the model assigned to its role changes; it keeps the record of what generated it and is regenerated only on request. |
 | MST-122 | The plugin follows semantic versioning. A corpus exported by one minor version imports into any later version of the same major version. |
-| MST-126 | Each source version records a **processing fingerprint**: the parser and its version, the special-object toggles in force, the chunker version, the tokenizer used to size chunks, and the security rule sets applied to its text (the secret rule-set version with the corpus's allow-list and rule overrides, and the injection rule-set version; spec 15). When the fingerprint that would be produced now differs from the one recorded, the version is eligible for reprocessing from its stored original, with no change to its content hash or identifier. Reprocessing is recorded in the ledger. |
+| MST-126 | Each source version records a **processing fingerprint**: the parser and its version, the special-object toggles in force, the ingestion settings that change stored output (spec 03 section 4), the chunker version, the tokenizer used to size chunks, and the security rule sets applied to its text (the secret rule-set version with the corpus's allow-list and rule overrides, and the injection rule-set version; spec 15). Spec 03 section 4 fixes its bytes (D-114). When the fingerprint that would be produced now differs from the one recorded, the version is eligible for reprocessing from its stored original, with no change to its content hash or identifier. Reprocessing is recorded in the ledger. |
 | MST-127 | The tokenizer used to size chunks is fixed per corpus when the corpus is created, so that switching the embedding model does not change chunk boundaries or chunk identifiers. |
 | MST-123 | Each corpus has an index epoch. Any change visible to queries (content added, changed or removed; an index built or dropped; a tier or switch change) increases it. Result caches are keyed on it, together with a fingerprint of the settings outside the corpus layer that change results (spec 12). |
 
