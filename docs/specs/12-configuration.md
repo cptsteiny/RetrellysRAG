@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-06 (CH-015) |
+| Last changed | 2026-12-10 (CH-047) |
 | Implements decisions | D-038, D-040 (CFG-015), D-041 (section 13); keys of D-050; D-054 (CFG-105); D-061 to D-063; D-069, D-070, D-105; D-072 (CFG-057); D-081; D-082; D-092 |
 | Observes decisions | D-024, D-025, D-039; MST-131 to MST-134 |
 | Requirement prefix | `CFG` |
@@ -710,12 +710,12 @@ A requirement goes in the earliest milestone whose capabilities it needs (RDM-10
 | Milestone | Delivers |
 |---|---|
 | M0 | Key registry and validation; default and user layers; reading `config.toml`; file write path (CFG-001, 002, 007 to 014, 030 to 031, 040 to 053, 055, 057, 060, 061, 100 to 104, 106 to 113, 120, 121, 350, 351, 353 to 355); the arguments and variables of section 4 for the data home, toolsets, offline (argument and variable only) and CLI output; the `data.*` keys of spec 02's M0 parts. Derived defaults and restrictive keys are tested with test-only keys |
-| M1 | Corpus layer through `corpus_settings` (with `corpus_create`, `corpus_configure`); project file layer; per-call parameters; `settings_fingerprint`; the `config` tool and `config explain` (CFG-054, 123 to 124, 150 to 156, 200 to 261); `retrellys config`; plugin writes (section 10); fail-closed holding (CFG-116 to CFG-119); the hook's data-home order (CFG-056). Keys: the other `data.*`; `hardware.*`; `ingest.*` except the M7 keys; `tiers.tier`, `tiers.t0.*`, `tiers.t1.*` except calibration; the M1 parts of `query.*`, `evaluation.log.*`, `.signals.*`, `.golden.*`, `.matching.*`, `.stats.*`, `.eval_result_size`; `subscriptions.*` except `link_advisor`; `access.*`; the security keys of spec 15 M1 (`privacy.network.offline`, `.hosts.*`, `.ca_bundle`, `privacy.injection.*`, `privacy.originals.*`, `privacy.export.*`, `data.permissions.enforce`, `models.verify_on_load`, `ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*`, `ingest.url.allow_private`); the M1 `models.*` keys (embed assignment, download, timing, embed batches); read-only profile entries |
+| M1 | Corpus layer through `corpus_settings` (with `corpus_create`, `corpus_configure`); project file layer; per-call parameters; `settings_fingerprint`; the `config` tool and `config explain` (CFG-054, 123 to 124, 150 to 156, 200 to 261); `retrellys config`; plugin writes (section 10); fail-closed holding (CFG-116 to CFG-119); the hook's data-home order (CFG-056). Keys: the other `data.*`; `hardware.*`; `ingest.*` except the M7 keys; `tiers.tier`, `tiers.t0.*`, `tiers.t1.*` except calibration; the M1 parts of `query.*`, `evaluation.log.*`, `.signals.*`, `.golden.*`, `.matching.*`, `.stats.*`, `.eval_result_size`; `subscriptions.*` except `link_advisor`; `access.*`; `ingest.ocr.min_chars_per_page`, which the base PDF parser reads to find a page with no text layer (ING-115; CH-047); the security keys of spec 15 M1 (`privacy.network.offline`, `.hosts.*`, `.ca_bundle`, `privacy.injection.*`, `privacy.originals.*`, `privacy.export.*`, `data.permissions.enforce`, `models.verify_on_load`, `ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*`, `ingest.url.allow_private`); the M1 `models.*` keys (embed assignment, download, timing, embed batches); read-only profile entries |
 | M2 | `conflicts.*`; `tiers.switches`, `tier_set`, `tiers.t2.*`; `models.provenance`; the M2 parts of `query.*` (rerank, confidence, deeper steps); `data.neardup.max_clusters`; the consent-key refusal of COR-063 |
 | M3 | `escalation.*`; `tiers.pin`; `tiers.t1.convex_*` and `.alpha_step`; `evaluation.shadow.*` (not `allow_paid`), `.signal_validation.*`, `.bakeoff.*`; `models.assign` through `model_assign`; the other `models.*` keys of spec 09 M3 (catalog, scout, bake-off, fit, backfill, licence and custom-code lists) |
 | M4 | `providers.*`; `models.calls.*`, `.work.*`, `.estimate.*`; `budgets.*`; `query.budget.*`, `query.answer.*` for synthesis; `tiers.t3.*`, `tiers.lazy.*`, `tiers.cache.*`; `privacy.cloud_policy`, `privacy.prompt.*`, `privacy.network.provider_locality.*`; `evaluation.judge.*`, `evaluation.shadow.allow_paid`; `subscriptions.cards.llm_summary`; the cloud-permission flow; the consent text of CFG-253. `privacy.cloud_permission` entries are read-only in `explain` until M4 |
 | M5, M6 | `tiers.t4.*`, `subscriptions.link_advisor.*` and group entries in `explain` (M5); `tiers.t5.*` (M6) |
-| M7 | Layout, OCR, watch and schedule keys enter the registry and take effect |
+| M7 | Layout, OCR (except `ingest.ocr.min_chars_per_page`, M1), watch and schedule keys enter the registry and take effect |
 
 The `CFG` rows of the requirement map in spec 16 section 11 must agree with the milestone of each requirement above (section 14).
 

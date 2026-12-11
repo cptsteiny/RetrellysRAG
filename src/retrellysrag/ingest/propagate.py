@@ -889,7 +889,7 @@ def regenerate_artifact(
     delta is returned; the epoch is raised with `artifact` (inside a commit the commit's reason
     stands, STO-151). The caller enqueues the jobs `delta.jobs` names after the commit, `embed`
     with `delta.wanting_vector` and `delta.reembed`; a crash between the commit and that enqueue
-    loses the re-embed list (spec 04 open point 13, settled in M1 P2)."""
+    loses the re-embed list, until M1 P2 writes the job in the commit's transaction (TIR-063)."""
     artifact_id, added, removed, wrote = _put_artifact(
         txn, ctx, artifact, links, item_key=item_key, replaces=replaces
     )

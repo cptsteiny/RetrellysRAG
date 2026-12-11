@@ -73,7 +73,7 @@ class PropagationReport:
     after the commit (ING-251), `embed` with `delta.wanting_vector` and the re-embed list
     `delta.reembed` (TIR-063). A crash between the commit and that enqueue loses the list: the
     changed chunks keep their new keyword rows and their old vectors, and nothing lists them
-    again (spec 04 open point 13; M1 P2 settles it, ING-002's resume being one candidate)."""
+    again, until M1 P2 writes the job in the commit's transaction (TIR-063)."""
 
     lost: tuple[str, ...]
     unindexed: int

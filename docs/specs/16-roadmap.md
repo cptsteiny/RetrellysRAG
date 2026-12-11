@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-10 (CH-040) |
+| Last changed | 2026-12-10 (CH-047) |
 | Implements decisions | D-007, D-034, D-036, D-041, D-042, D-043, D-044, D-045, D-046, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-082, D-083; D-093, D-095; D-099; D-110 to D-113 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -290,7 +290,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | MST | 201 | 201 | M0 | notice object (with API-010 to API-036, spec 10 section 19) |
 | MST | 202 | 999 | M1 | scope qualifier; content notice |
 | DAT | 001 | 009 | M0 | data conventions (parts: the producer clause of DAT-003 is tested with M1's parser fixtures) |
-| DAT | 010 | 033 | M1 | chunks; file origin |
+| DAT | 010 | 033 | M1 | chunks; file origin (parts: DAT-032's `git_file` clause is M7, with the git source) |
 | DAT | 034 | 035 | M7 | URL and git origin |
 | DAT | 036 | 077 | M1 | originals; versions; dates |
 | DAT | 078 | 079 | M2 | `as_of` version choice |
@@ -326,7 +326,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 350 | 999 | M1 | benchmarks |
 | ING | 001 | 003 | M1 | pipeline |
 | ING | 004 | 004 | M7 | cache of model-made outputs |
-| ING | 005 | 069 | M1 | roots; ignore; sync; acquisition (parts: the URL and git behaviour of ING-032, ING-043 and ING-061 is M7) |
+| ING | 005 | 069 | M1 | roots; ignore; sync; acquisition (parts: the URI of `url` and `git` sources in ING-011, `.retrellysignore` in git roots in ING-016, and the URL and git behaviour of ING-032, ING-043 and ING-061 are M7; so is ING-045's behaviour once an extra is installed) |
 | ING | 070 | 089 | M7 | URL and git sources |
 | ING | 090 | 122 | M1 | secret scan; parsers |
 | ING | 123 | 129 | M7 | layout extra |
@@ -334,13 +334,13 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | ING | 133 | 133 | M7 | figure description job |
 | ING | 134 | 149 | M1 | toggles; tables |
 | ING | 150 | 152 | M7 | figures; OCR |
-| ING | 153 | 153 | M1 | no OCR in base |
+| ING | 153 | 153 | M1 | no OCR in base (parts: the `stale_processing` flag once the OCR extra is installed is M7) |
 | ING | 154 | 159 | M7 | formulas |
 | ING | 160 | 179 | M1 | metadata; chunking; code; hand-off; jobs |
 | ING | 180 | 180 | M2 | authority class at ingestion (D-095) |
-| ING | 181 | 311 | M1 | scope hints; tags; chunking; code; hand-off; jobs |
+| ING | 181 | 311 | M1 | scope hints; tags; chunking; code; hand-off; jobs (parts: source (3) of ING-181, the git tag with origin `vcs`, the commit of git files in ING-242, fetch errors as a transient cause in ING-292, and whether a git root's `HEAD` moved in ING-311 are M7) |
 | ING | 312 | 329 | M7 | watching; scheduled refresh |
-| ING | 330 | 999 | M1 | limits; tools |
+| ING | 330 | 999 | M1 | limits; tools (parts: ING-334's sentence on URL sources is M7) |
 | TIR | 001 | 005 | M1 | retriever interface |
 | TIR | 006 | 006 | M4 | cloud check |
 | TIR | 007 | 007 | M1 | consent route (parts: `free` and `cpu-heavy` jobs M1, `paid` and `delegated` M4) |
@@ -615,7 +615,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | EVL | 171 | 171 | M4 | overrun stop |
 | EVL | 172 | 172 | M1 | nothing leaves the machine |
 | EVL | 173 | 999 | M4 | cloud use in evaluation |
-| SEC | 001 | 111 | M1 | principles; envelope; injection; secrets; parsers; flagged originals |
+| SEC | 001 | 111 | M1 | principles; envelope; injection; secrets; parsers; flagged originals (parts: SEC-043's `llm_excluded` function and its count are M1; each prompt builder's call, for `prefix`, `extract`, `summarize`, host-delegated work items, answer synthesis and the judge, arrives with that builder, M4 and later) |
 | SEC | 112 | 112 | M1 | custom-code refusal (parts: the allow-list path is M3) |
 | SEC | 113 | 115 | M1 | model files; hashes |
 | SEC | 116 | 116 | M1 | language packages (parts: refusal M1, built-in path M5) |
@@ -714,7 +714,7 @@ sys.exit(1 if dupes or missing or problems else 0)
 
 Each requirement below is delivered in parts and placed at its first part; its map row says `parts`. A later part is exercised by its milestone's exit criteria, not by a second placement.
 
-DAT-003, STO-053, STO-061, STO-143, STO-166, STO-195, STO-197, STO-198, STO-230, STO-252, STO-253, STO-255, STO-257, STO-279, STO-280, STO-281, SEC-301 (its clause for bundled runtime libraries is M1), CFG-053 (its relative-redirect clause is M1, STO-344), CFG-057 (its `RETRELLYSRAG_DEFAULT_PROVIDER` clause is M4), STO-151, STO-153, STO-320, ING-032, ING-043, ING-061, COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089, the rows `OPS 136-179`, SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906, MOD-252 (`cryptography` is M3; the Anthropic and OpenAI SDKs and `keyring` are M4).
+DAT-003, STO-053, STO-061, STO-143, STO-166, STO-195, STO-197, STO-198, STO-230, STO-252, STO-253, STO-255, STO-257, STO-279, STO-280, STO-281, SEC-301 (its clause for bundled runtime libraries is M1), CFG-053 (its relative-redirect clause is M1, STO-344), CFG-057 (its `RETRELLYSRAG_DEFAULT_PROVIDER` clause is M4), STO-151, STO-153, STO-320, DAT-032 (its `git_file` clause is M7), ING-011, ING-016, ING-032, ING-043, ING-045, ING-061, ING-153, ING-181, ING-242, ING-292, ING-311, ING-334 (their git, URL and extras clauses are M7, as spec 03 section 21 lists), COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089, the rows `OPS 136-179`, SEC-043 (each prompt builder's call arrives with that builder, M4 and later), SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906, MOD-252 (`cryptography` is M3; the Anthropic and OpenAI SDKs and `keyring` are M4).
 
 ## 12. Not planned
 

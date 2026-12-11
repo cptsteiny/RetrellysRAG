@@ -90,7 +90,8 @@ class IndexDelta:
 
     The re-embed list lives in the `embed` job's parameters once the caller enqueues the job
     after the commit (TIR-063, STO-093): a crash between the commit and that enqueue loses it,
-    and nothing lists those chunks again (spec 04 open point 13, settled in M1 P2)."""
+    and nothing lists those chunks again, until M1 P2 writes the job in the commit's transaction
+    (TIR-063)."""
 
     wanting_vector: tuple[int, ...]
     counts: Mapping[str, int]
