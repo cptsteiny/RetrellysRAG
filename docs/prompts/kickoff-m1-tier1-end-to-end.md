@@ -114,8 +114,8 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 3 OS download metadata | Done in planning | spec-reviewer | Done |
 | 4 Secret scan and mask | Done (`5fa1d94`); `RuleSet` gains four entropy and line settings with defaults, outside the fingerprint (agreed; plan Interfaces to be updated) | U1 | In review |
 | 5 Add the parser dependencies | In progress: finishing register and NOTICE after D-117, D-118 | U2 | — |
-| 8 Process, git and archive hardening | In progress (implementer) | U3 | — |
-| 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | — |
+| 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | In review (with Task 8's `ls-files --modified` clean-filter question) |
+| 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | In review |
 | 6 Injection check | Not started | U4 | — |
 | 9 Ingestion keys and error codes | Not started | U4 | — |
 | 10 Schema additions and ingestion records | In progress (implementer) | U5 | — |
@@ -218,7 +218,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** wave 1 (Tasks 5, 8) and wave 2's Task 10 in flight, U1 in review; Task 9 next, Task 6 after U1, Task 15 after U2: re-dispatch a stopped task from its report and the files on disk; then U1 to U3 reviews and wave 2.
+**Resume here:** Task 5 and wave 2's Task 10 in flight, U1 and U3 in review; Task 9 next, Task 6 after U1, Task 15 after U2: re-dispatch a stopped task from its report and the files on disk; then U1 to U3 reviews and wave 2.
 
 ## The next step
 
