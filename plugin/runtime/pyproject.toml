@@ -14,9 +14,6 @@ python-preference = "only-managed"
 # The same date as the root project (SEC-303).
 exclude-newer = "2026-12-05T00:00:00Z"
 no-build = true
-# D-118: hf-xet (a Hub transfer client of huggingface-hub) holds MPL-2.0 crates and nothing here
-# downloads from a hub, so it is excluded from resolution: neither locked nor installed.
-exclude-dependencies = ["hf-xet"]
 
 # M0: `retrellysrag` comes from a wheel built with
 # `uv build --wheel --out-dir plugin/runtime/wheels` (git-ignored). uv refuses a path source

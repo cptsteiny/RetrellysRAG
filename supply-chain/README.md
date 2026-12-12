@@ -56,7 +56,9 @@ in the same commit as the lock.
    must hold the same releases and hashes as the root lock; `lock_checks.py` compares them.
    Build the first-party wheel first when its version changed or its requirements changed (see
    the limit below); a plain `uv lock --project plugin/runtime` does not re-read the wheel, so
-   use `--upgrade-package retrellysrag` after a rebuild.
+   use `--upgrade-package retrellysrag` after a rebuild. `lock_checks.py` also fails when the
+   runtime lock's `retrellysrag` requirements differ from the root `[project] dependencies`,
+   which is what a skipped rebuild leaves.
 3. Run the four scripts above and `uv run pytest`. A new package needs a licence the policy
    allows; one that does not is an owner decision, and the allow-list is not widened to
    make a check pass.
@@ -103,12 +105,13 @@ false and is printed. A package reached on at least one system is scanned there.
 none, such as `httpx2-jsfetch` (marker `sys_platform == 'emscripten'`), needs an entry. When CI
 syncs extras or another group, change `CI_GROUPS` and the sync command together.
 
-### Packages kept out of both locks
+### MPL-2.0 components bundled in a wheel
 
-`[tool.uv] exclude-dependencies` in both `pyproject.toml` files removes a package from
-resolution, so neither lock holds it (D-118: `hf-xet`). `override-dependencies` with a marker no
-platform meets does not do this: uv keeps the package and its hashes in the lock. A test checks
-that both projects exclude it and that neither lock holds it.
+`policy.toml` lists them in `[mpl_bundled]` (D-119: the crates `colored` and `option-ext` in
+`hf-xet`'s wheels). They are crates, not Python packages: the scan reads the wheel's own
+licence and never matches these names against packages, so an MPL-2.0 Python package called
+`colored` still fails. Each entry names the wheel that bundles it; a test checks that both locks
+hold that wheel and that its register entry and NOTICE name the component.
 
 ### Adding a reviewed entry
 

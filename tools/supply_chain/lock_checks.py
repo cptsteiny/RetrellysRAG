@@ -525,6 +525,42 @@ def _hashes(package: Mapping[str, Any]) -> set[str]:
 _REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*?)\s*$")
 
 
+def check_first_party_requirements(
+    runtime_lock: Mapping[str, Any], root_pyproject: Mapping[str, Any]
+) -> list[str]:
+    """The first-party package in the runtime lock requires what the root `[project]
+    dependencies` name (PLG-168).
+
+    The runtime lock is made from a git-ignored wheel of the package. A wheel built before a
+    change to the dependencies leaves the lock without the new packages, and no other check
+    sees it. Each requirement is compared by name and by whether it carries a marker; uv
+    normalises markers, so their text is not compared.
+    """
+    index = package_index(runtime_lock)
+    project = next((index[n] for n in FIRST_PARTY_PACKAGES if n in index), None)
+    if project is None:
+        return []  # check_runtime_project reports the missing package
+    wanted = set()
+    for requirement in root_pyproject.get("project", {}).get("dependencies", []):
+        spec, _, marker = requirement.partition(";")
+        if m := _REQUIREMENT.match(spec):
+            wanted.add((normalize_name(m[1]), bool(marker.strip())))
+    locked = {
+        (normalize_name(d["name"]), bool(d.get("marker"))) for d in project.get("dependencies", [])
+    }
+    if locked == wanted:
+        return []
+    missing = sorted(n for n, _ in wanted - locked)
+    extra = sorted(n for n, _ in locked - wanted)
+    return [
+        f"runtime lock: {project['name']} requires a different set of packages than the root "
+        f"pyproject.toml [project] dependencies (missing from the lock: {missing}; not in "
+        "pyproject.toml: "
+        f"{extra}): rebuild the wheel with `uv build --wheel --out-dir plugin/runtime/wheels` "
+        "and run `uv lock --project plugin/runtime --upgrade-package retrellysrag`"
+    ]
+
+
 def check_runtime_project(
     runtime_lock: Mapping[str, Any],
     runtime_pyproject: Mapping[str, Any],
@@ -553,6 +589,7 @@ def check_runtime_project(
             f"runtime lock requires {sorted(locked)}, but plugin/runtime/pyproject.toml "
             f"has {sorted(wanted)}: run `uv lock --project plugin/runtime`"
         )
+    problems += check_first_party_requirements(runtime_lock, root_pyproject)
     for name in FIRST_PARTY_PACKAGES:
         package = package_index(runtime_lock).get(name)
         if package is None:

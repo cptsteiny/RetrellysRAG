@@ -59,13 +59,24 @@ the licence texts of the bundled libraries.
   HarfBuzz (Old MIT), lcms (MIT), OpenJPEG (BSD-2-Clause), dragonbox (Boost Software
   License 1.0 or Apache-2.0 WITH LLVM-exception), fast_float and simdutf (MIT), zlib,
   brotli (MIT), libyuv (BSD-3-Clause) and llvm-libc (Apache-2.0 WITH LLVM-exception). Decision
-  D-116. Its musllinux wheels (x86_64 and aarch64) also bundle the GCC runtime libraries
+  D-116. The build's own licence files add musl (MIT, musllinux wheels) and pdfium-binaries
+  (MIT). Its musllinux wheels (x86_64 and aarch64) also bundle the GCC runtime libraries
   libgcc_s and libstdc++ (GPL-3.0-or-later WITH GCC-exception-3.1), unmodified, in
   pypdfium2.libs; its manylinux wheels link the system libgcc_s dynamically and its Windows
-  and macOS wheels use no GCC runtime. Decision D-117.
+  and macOS wheels use no GCC runtime. Wheels read for this: macOS and Windows, and the
+  x86_64 and aarch64 wheels of manylinux and musllinux. Not read: the other locked wheels
+  (android, i686, armv7l, ppc64le, s390x, riscv64, win32, wasm; no supported platform installs
+  them), of which the other musllinux wheels very likely bundle the same runtime.
+  Decision D-117.
 - Pillow (MIT-CMU), a dependency of python-pptx. Its wheels bundle FreeType (FreeType
   License), libjpeg-turbo (IJG and BSD-3-Clause), libpng (PNG Reference Library License
   v2), libtiff (libtiff licence), HarfBuzz (Old MIT), liblzma (public domain), zstd (BSD),
   libavif and AOM and dav1d (BSD-2-Clause), Raqm (MIT), libwebp (BSD-3-Clause), libyuv
-  (BSD-3-Clause), Brotli (MIT), lcms2 (MIT), OpenJPEG (BSD-2-Clause), libxcb (X11), zlib-ng
-  (zlib), and, in some wheels, bzip2 and Tcl/Tk under their own licences. Decision D-116.
+  (BSD-3-Clause), Brotli (MIT), lcms2 (MIT), OpenJPEG (BSD-2-Clause), libxcb, libXau and
+  libXdmcp (X11), zlib-ng (zlib), and, in some wheels, bzip2 and Tcl/Tk under their own
+  licences. Decision D-116.
+- hf-xet (Apache-2.0), a dependency of huggingface-hub, which tokenizers brings. Its wheels
+  bundle Rust crates, among them two under MPL-2.0: colored (3.1.1) and option-ext (0.2.0).
+  They are unmodified and not vendored; a release that ships a bundle containing the wheel
+  carries their licence texts and a link to their source code (MPL-2.0 section 3.2).
+  Decision D-119.

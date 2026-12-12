@@ -1,5 +1,5 @@
 # Licence policy read by tools/supply_chain/licence_scan.py (SEC-301, MST-022, D-045).
-# Adding an identifier to `allow`, or a package to `mpl_approved`, is an owner decision.
+# Adding an identifier to `allow`, or a package or component to `mpl_approved` or `mpl_bundled`, is an owner decision.
 
 # SPDX identifiers a bundled dependency may carry (SEC-301, D-045 part 2).
 allow = [
@@ -50,6 +50,22 @@ deny = [
 [mpl_approved]
 certifi = "MPL-2.0. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains it carries its notice and a link to its source (MPL-2.0 section 3.2)."
 tqdm = "MPL-2.0 AND MIT. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains it carries its notice and a link to its source (MPL-2.0 section 3.2)."
+
+# MPL-2.0 components bundled inside a dependency's wheels (D-119): Rust crates, not Python
+# packages, so the scan never matches them by package name and an MPL-2.0 package of the same
+# name is not approved by these entries. The scan reads the wheel's own licence (hf-xet
+# declares Apache-2.0), so an entry is the record that the owner approved the component, named
+# in NOTICE and in the wheel's register entry. Key: the component name. Each entry needs
+# `wheel` (the package that bundles it), `licence` and `condition`.
+[mpl_bundled.colored]
+wheel = "hf-xet"
+licence = "MPL-2.0"
+condition = "Rust crate colored 3.1.1 in hf-xet's wheels. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains the wheel carries its notice and a link to its source (MPL-2.0 section 3.2)."
+
+[mpl_bundled.option-ext]
+wheel = "hf-xet"
+licence = "MPL-2.0"
+condition = "Rust crate option-ext 0.2.0 in hf-xet's wheels. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains the wheel carries its notice and a link to its source (MPL-2.0 section 3.2)."
 
 # Reviewed licence overrides (SEC-301, D-116). A package that declares neither an SPDX
 # expression nor a licence classifier is `unknown` and fails, unless an entry here names it. The

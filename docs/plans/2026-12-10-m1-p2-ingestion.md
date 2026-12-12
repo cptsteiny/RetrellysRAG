@@ -53,8 +53,8 @@ spec 02 STO-348, the tables P2 writes (section 5, with Ingestion records and Re-
 and STO-160 to STO-168; spec 04 sections 2.4, 2.5 and 5.3 (the hand-off, the re-embed marks
 and the write step of an `embed` job; TIR-007, TIR-025, TIR-026, TIR-061, TIR-063); spec 13
 section 4 (the consent procedure P2 reaches through a seam; CH-055); spec 12 section 5.3 (the
-`ingest` keys). Read the decision log (D-001 to D-119) before any task: D-006, D-016, D-017,
-D-030, D-037, D-045, D-075 to D-077, D-092, D-101, D-104, D-106, D-108 and D-114 to D-119
+`ingest` keys). Read the decision log (D-001 to D-120) before any task: D-006, D-016, D-017,
+D-030, D-037, D-045, D-075 to D-077, D-092, D-101, D-104, D-106, D-108 and D-114 to D-120
 bind this phase most. The specs win over this plan; a difference is a plan fix.
 
 ## Global Constraints

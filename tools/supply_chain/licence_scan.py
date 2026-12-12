@@ -104,10 +104,20 @@ class Override:
 
 
 @dataclass(frozen=True)
+class BundledMpl:
+    """An MPL-2.0 component inside a dependency's wheel (D-119): a crate, not a Python package."""
+
+    wheel: str  # the PEP 503 normalised name of the package whose wheels bundle it
+    licence: str
+    condition: str
+
+
+@dataclass(frozen=True)
 class Policy:
     allow: frozenset[str]
     deny: frozenset[str]  # PEP 503 normalised names
     mpl_approved: dict[str, str]  # normalised name -> condition text
+    mpl_bundled: dict[str, BundledMpl] = field(default_factory=dict)  # crate name -> entry
     unscanned: dict[str, Unscanned] = field(default_factory=dict)  # normalised name -> entry
     overrides: dict[str, Override] = field(default_factory=dict)  # normalised name -> entry
 
@@ -160,14 +170,29 @@ def _load_overrides(raw: object) -> dict[str, Override]:
     return entries
 
 
+def _load_mpl_bundled(raw: object) -> dict[str, BundledMpl]:
+    if not isinstance(raw, dict):
+        raise PolicyError("mpl_bundled must be a table keyed by component name")
+    entries = {}
+    for name, entry in raw.items():
+        where = f"mpl_bundled.{name}"
+        entries[normalize_name(name)] = BundledMpl(
+            wheel=normalize_name(policy_text(entry, where, "wheel")),
+            licence=policy_text(entry, where, "licence"),
+            condition=policy_text(entry, where, "condition"),
+        )
+    return entries
+
+
 def load_policy(path: Path | None = None) -> Policy:
-    """Read the policy; raises `PolicyError` for an incomplete `[licence_unscanned]` or
-    `[licence_override]` entry."""
+    """Read the policy; raises `PolicyError` for an incomplete `[licence_unscanned]`,
+    `[licence_override]` or `[mpl_bundled]` entry."""
     raw = load_toml(path or DEFAULT_POLICY)
     return Policy(
         allow=frozenset(raw["allow"]),
         deny=frozenset(normalize_name(n) for n in raw["deny"]),
         mpl_approved={normalize_name(n): text for n, text in raw["mpl_approved"].items()},
+        mpl_bundled=_load_mpl_bundled(raw.get("mpl_bundled", {})),
         unscanned=_load_unscanned(raw.get("licence_unscanned", {})),
         overrides=_load_overrides(raw.get("licence_override", {})),
     )

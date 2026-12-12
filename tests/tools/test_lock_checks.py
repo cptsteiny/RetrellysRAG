@@ -3,6 +3,7 @@
 import copy
 import datetime
 import importlib.metadata
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -404,6 +405,62 @@ def test_runtime_lock_matches_its_pyproject_and_the_package_version__PLG_032(
     wrong = copy.deepcopy(runtime_pyproject)
     wrong["project"]["dependencies"] = ["retrellysrag==9.9.9"]
     assert lock_checks.check_runtime_project(runtime_lock, wrong, pyproject)
+
+
+def test_runtime_lock_package_requires_what_the_root_project_requires__PLG_168(
+    pyproject, runtime_lock, runtime_pyproject
+):
+    # U2-F2: the runtime lock is made from a git-ignored wheel; one built before a change to
+    # `[project] dependencies` leaves the lock without the new packages and passed every check.
+    assert lock_checks.check_runtime_project(runtime_lock, runtime_pyproject, pyproject) == []
+    first_party = _first_party(runtime_lock)
+    root_names = {
+        lock_checks.normalize_name(re.match(r"[A-Za-z0-9._-]+", r)[0])
+        for r in pyproject["project"]["dependencies"]
+    }
+    locked_names = {lock_checks.normalize_name(d["name"]) for d in first_party["dependencies"]}
+    assert locked_names == root_names
+    # a lock whose wheel predates four root dependencies: the packages and the first-party
+    # requirements are both missing, the shape of a skipped rebuild
+    gone = {"tokenizers", "huggingface-hub", "fsspec", "tree-sitter-kotlin"}
+    stale = copy.deepcopy(runtime_lock)
+    stale["package"] = [p for p in stale["package"] if p["name"] not in gone]
+    _first_party(stale)["dependencies"] = [
+        d for d in _first_party(stale)["dependencies"] if d["name"] not in gone
+    ]
+    problems = lock_checks.check_runtime_project(stale, runtime_pyproject, pyproject)
+    assert len(problems) == 1, problems
+    assert all(name in problems[0] for name in ("tokenizers", "tree-sitter-kotlin")), problems
+
+    def problems_for(lock_, root_):
+        return lock_checks.check_runtime_project(lock_, runtime_pyproject, root_)
+
+    # only the requirement list is stale
+    thin = copy.deepcopy(runtime_lock)
+    _first_party(thin)["dependencies"] = [
+        d for d in _first_party(thin)["dependencies"] if d["name"] != "pypdf"
+    ]
+    (problem,) = problems_for(thin, pyproject)
+    assert "missing from the lock: ['pypdf']" in problem, problem
+    # the root project gained a dependency the lock does not have
+    grown = copy.deepcopy(pyproject)
+    grown["project"]["dependencies"] = [*grown["project"]["dependencies"], "newpkg>=1"]
+    (problem,) = problems_for(runtime_lock, grown)
+    assert "missing from the lock: ['newpkg']" in problem, problem
+    # the lock requires a package the root project dropped
+    shrunk = copy.deepcopy(pyproject)
+    shrunk["project"]["dependencies"] = [
+        r for r in shrunk["project"]["dependencies"] if not r.startswith("pypdf>")
+    ]
+    (problem,) = problems_for(runtime_lock, shrunk)
+    assert "not in pyproject.toml: ['pypdf']" in problem, problem
+    # a requirement that gained a marker in the root project but not in the lock
+    marked = copy.deepcopy(pyproject)
+    marked["project"]["dependencies"] = [
+        "pypdf>=7.1,<8; sys_platform == 'win32'" if r.startswith("pypdf>") else r
+        for r in marked["project"]["dependencies"]
+    ]
+    assert len(problems_for(runtime_lock, marked)) == 1
 
 
 def test_first_party_wheel_has_no_hash_and_is_a_named_exception__SEC_300(runtime_lock):

@@ -114,6 +114,9 @@ def test_policy_lists_match_the_specs__SEC_301__ING_122__TIR_282__SEC_302(policy
         "PSF-2.0", "Zlib", "CC0-1.0", "CNRI-Python",
     }  # fmt: skip
     assert set(policy.mpl_approved) == {"certifi", "tqdm"}  # D-045
+    # D-119: MPL-2.0 crates inside hf-xet's wheels, named beside the list of packages
+    assert set(policy.mpl_bundled) == {"colored", "option-ext"}
+    assert {c.wheel for c in policy.mpl_bundled.values()} == {"hf-xet"}
     for name in (
         "pymupdf", "pymupdf4llm", "pymupdf-layout", "ebooklib", "extract-msg", "pandoc",
         "pygit2", "pathspec", "ocrmypdf", "pikepdf",  # ING-122
@@ -125,6 +128,10 @@ def test_policy_lists_match_the_specs__SEC_301__ING_122__TIR_282__SEC_302(policy
     raw = tomllib.loads((REPO / "supply-chain" / "policy.toml").read_text(encoding="utf-8"))
     for name, condition in raw["mpl_approved"].items():
         assert "unmodified" in condition and "not vendored" in condition, name
+    for name, entry in raw["mpl_bundled"].items():
+        condition = entry["condition"]
+        assert "unmodified" in condition and "not vendored" in condition, name
+        assert "MPL-2.0" in entry["licence"], name
 
 
 def test_environment_passes_licence_scan__MST_022(environment_findings):
@@ -1049,25 +1056,61 @@ def test_incomplete_licence_override_is_a_policy_error__SEC_301(tmp_path):
             licence_scan.load_policy(path)
 
 
+def test_incomplete_mpl_bundled_entry_is_a_policy_error__SEC_301(tmp_path):
+    base = (REPO / "supply-chain" / "policy.toml").read_text(encoding="utf-8")
+    raw = tomllib.loads(base)
+    assert list(raw["mpl_bundled"]) == ["colored", "option-ext"]
+    for field in ("wheel", "licence", "condition"):
+        entry = {k: v for k, v in raw["mpl_bundled"]["colored"].items() if k != field}
+        text = base.split("[mpl_bundled.colored]")[0] + "[mpl_bundled.colored]\n"
+        text += "".join(f'{k} = "{v}"\n' for k, v in entry.items())
+        path = tmp_path / f"policy-{field}.toml"
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(licence_scan.PolicyError, match=field):
+            licence_scan.load_policy(path)
+
+
+def test_a_bundled_crate_name_does_not_approve_a_python_package__SEC_301(policy):
+    # `colored` is also a PyPI package: the crate entry must not let an MPL-2.0 package of
+    # that name through the scan, which reads only the list of packages (D-045)
+    for name in ("colored", "option-ext"):
+        verdict = licence_scan.evaluate("MPL-2.0", [], name, policy)
+        assert not verdict.ok and "owner-approved" in verdict.reason, name
+    assert licence_scan.evaluate("MPL-2.0", [], "certifi", policy).ok
+
+
 # --- bundled components in the register and NOTICE (D-107, D-108, D-115, D-116) ----------------
 
 # The lists of Task 2's report, section 10, read again against the wheels (Task 5's report).
+# `components` are list items of the entry (matched whole, outside parentheses, so a name
+# inside another component's licence list does not count); `terms` are matched whole anywhere.
 BUNDLED_COMPONENTS = {
-    "lxml": ["libiconv", "LGPL-2.1", "libxml2", "libxslt", "zlib"],
-    "regex": ["CNRI-Python", "Apache-2.0", "Python 1.6"],
+    "lxml": ["libiconv", "libxml2", "libxslt", "zlib"],
+    "regex": [],
     "pypdfium2": [
         "PDFium", "abseil", "highway", "FreeType", "libjpeg-turbo", "libpng", "libtiff", "ICU",
         "Anti-Grain Geometry", "HarfBuzz", "lcms", "OpenJPEG", "dragonbox", "fast_float",
         "simdutf", "zlib", "brotli", "libyuv", "llvm-libc",
+        # D-116: the build's own licence files
+        "musl", "pdfium-binaries",
         # D-117: the GCC runtime of the musllinux wheels, with the platforms that carry it
-        "libgcc_s", "libstdc++", "GCC-exception-3.1", "musllinux",
+        "libgcc_s", "libstdc++", "musllinux",
     ],
     "pillow": [
         "FreeType", "libjpeg-turbo", "libpng", "libtiff", "HarfBuzz", "liblzma", "zstd",
         "libavif", "AOM", "Raqm", "bzip2", "Tcl/Tk", "dav1d", "libwebp", "libyuv", "Brotli",
-        "lcms2", "OpenJPEG", "libxcb", "zlib-ng",
+        "lcms2", "OpenJPEG", "libxcb", "libXau", "libXdmcp", "zlib-ng",
     ],
+    # D-119: the MPL-2.0 crates bundled in the wheels
+    "hf-xet": ["colored", "option-ext"],
 }  # fmt: skip
+BUNDLED_TERMS = {
+    "lxml": ["LGPL-2.1", "D-108"],
+    "regex": ["CNRI-Python", "Apache-2.0", "Python 1.6", "D-115"],
+    "pypdfium2": ["GCC-exception-3.1", "D-116", "D-117"],
+    "pillow": ["D-116"],
+    "hf-xet": ["MPL-2.0", "D-119"],
+}
 
 
 def _register_text(name: str) -> str:
@@ -1087,32 +1130,74 @@ def _notice_text(name: str) -> str:
     return ""
 
 
-def _missing(text: str, components: list[str]) -> list[str]:
-    folded = " ".join(text.split()).lower()
-    return [c for c in components if c.lower() not in folded]
+def _mask(text: str) -> str:
+    """The text with everything inside parentheses blanked (same length)."""
+    out, depth = [], 0
+    for char in text:
+        if char == "(":
+            depth += 1
+        out.append(" " if depth else char)
+        if char == ")" and depth:
+            depth -= 1
+    return "".join(out)
+
+
+def _name_spans(text: str, name: str) -> list[tuple[int, int]]:
+    pattern = rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])"
+    return [m.span() for m in re.finditer(pattern, text, re.I)]
+
+
+def _missing(text: str, components: list[str], terms: list[str] = ()) -> list[str]:
+    """Components absent as whole list items (outside parentheses) and terms absent as whole
+    words anywhere in the text."""
+    folded = " ".join(text.split())
+    masked = _mask(folded)
+    gone = [c for c in components if not _name_spans(masked, c)]
+    return gone + [t for t in terms if not _name_spans(folded, t)]
+
+
+def _drop_item(text: str, component: str) -> str:
+    """The text with each list-item occurrence of the component removed."""
+    folded = " ".join(text.split())
+    for start, end in reversed(_name_spans(_mask(folded), component)):
+        folded = folded[:start] + folded[end:]
+    return folded
 
 
 def test_bundled_components_in_register_and_notice__SEC_301():
     for package, components in BUNDLED_COMPONENTS.items():
+        terms = BUNDLED_TERMS[package]
         register_text, notice_text = _register_text(package), _notice_text(package)
         assert notice_text, f"NOTICE has no entry for {package}"
-        assert _missing(register_text, components) == [], f"register entry of {package}"
-        assert _missing(notice_text, components) == [], f"NOTICE entry of {package}"
-        # a planted removal of one component fails the check, in the register and in NOTICE
+        assert _missing(register_text, components, terms) == [], f"register entry of {package}"
+        assert _missing(notice_text, components, terms) == [], f"NOTICE entry of {package}"
+        # removing one item of the real text fails the real check, in the register and in NOTICE
         for component in components:
-            stripped = re.sub(re.escape(component), "", register_text, flags=re.I)
-            assert component in _missing(stripped, components), (package, component)
-            stripped = re.sub(re.escape(component), "", notice_text, flags=re.I)
-            assert component in _missing(stripped, components), (package, component)
-    # the decisions are named where a reader looks
-    assert "D-108" in _notice_text("lxml") and "D-115" in _notice_text("regex")
-    assert "D-116" in _notice_text("pypdfium2") and "D-116" in _notice_text("pillow")
-    assert "D-117" in _notice_text("pypdfium2") and "D-117" in _register_text("pypdfium2")
+            for text in (register_text, notice_text):
+                assert component in _missing(_drop_item(text, component), components), (
+                    package,
+                    component,
+                )
+    # the two removals U2-F3 found passing, made on the real register text: the PDFium item
+    # (still a substring of pypdfium2) and the zlib item (still named in libjpeg-turbo's licences)
+    register_text = _register_text("pypdfium2")
+    for item in ("PDFium (BSD-3-Clause), ", "simdutf (MIT), zlib, brotli"):
+        assert item in register_text, item
+    no_pdfium = register_text.replace("PDFium (BSD-3-Clause), ", "")
+    assert "PDFium" in _missing(no_pdfium, BUNDLED_COMPONENTS["pypdfium2"])
+    no_zlib = register_text.replace("simdutf (MIT), zlib, brotli", "simdutf (MIT), brotli")
+    assert "zlib" in _missing(no_zlib, BUNDLED_COMPONENTS["pypdfium2"])
+    # whole names: a longer word that holds the name does not satisfy it
+    assert _missing("pypdfium2 and libzlib-ng", ["PDFium", "zlib"]) == ["PDFium", "zlib"]
+    assert _missing("zlib-ng (zlib), musllinux_1_2", ["zlib", "musllinux"]) == ["zlib", "musllinux"]
     # D-117 names the runtime with the platforms that bundle it, in one sentence of each text;
     # a bare mention (the manylinux wheels link the system libgcc_s) does not count
     for text in (_register_text("pypdfium2"), _notice_text("pypdfium2")):
         folded = " ".join(text.split())
         assert re.search(r"musllinux.{0,150}bundle.{0,100}libgcc_s.{0,30}libstdc\+\+", folded)
+        # U2-F5: which wheels were read for the GCC runtime, and that the others were not
+        assert re.search(r"wheels read for[^.]{0,300}x86_64 and aarch64", folded, re.I)
+        assert re.search(r"not read[^.]{0,200}(i686|armv7l|ppc64le|s390x|riscv64)", folded, re.I)
     notice = (REPO / "NOTICE").read_text(encoding="utf-8")
     assert "numpy" in notice  # D-107 stays
 
@@ -1270,28 +1355,32 @@ def test_no_model_hub_import_in_src__ING_121(tmp_path):
     assert not any(line.startswith("pkg/z.py") for line in scan_model_hub_use(tmp_path))
 
 
-# --- hf-xet is never installed (D-118) ---------------------------------------------------------
+# --- hf-xet is installed with its MPL-2.0 crates named (D-119) ---------------------------------
 
 RUNTIME_PYPROJECT = REPO / "plugin" / "runtime" / "pyproject.toml"
 
 
 def hf_xet_problems(pyproject: dict, lock: dict) -> list[str]:
-    """What keeps `hf-xet` in a project: it is not in `[tool.uv] exclude-dependencies`, the lock
-    does not record the exclusion, or the lock holds the package. (`override-dependencies` with
-    a marker no platform meets leaves the package locked, so it does not count.)"""
+    """What keeps `hf-xet` out of a project: an `exclude-dependencies` or `override-dependencies`
+    entry for it, a recorded exclusion in the lock, or a lock without the package."""
     problems = []
-    excluded = pyproject.get("tool", {}).get("uv", {}).get("exclude-dependencies", [])
-    if "hf-xet" not in {licence_scan.normalize_name(n) for n in excluded}:
-        problems.append("hf-xet is not in exclude-dependencies")
-    recorded = lock.get("manifest", {}).get("excludes", [])
-    if "hf-xet" not in {licence_scan.normalize_name(n) for n in recorded}:
-        problems.append("the lock does not record the exclusion of hf-xet")
-    if any(licence_scan.normalize_name(p["name"]) == "hf-xet" for p in lock.get("package", [])):
-        problems.append("the lock holds hf-xet")
+    uv = pyproject.get("tool", {}).get("uv", {})
+    for key in ("exclude-dependencies", "override-dependencies"):
+        if any(
+            licence_scan.normalize_name(re.split(r"[;<>=! ]", n)[0]) == "hf-xet"
+            for n in uv.get(key, [])
+        ):
+            problems.append(f"{key} names hf-xet")
+    if "hf-xet" in {
+        licence_scan.normalize_name(n) for n in lock.get("manifest", {}).get("excludes", [])
+    }:
+        problems.append("the lock records an exclusion of hf-xet")
+    if not any(licence_scan.normalize_name(p["name"]) == "hf-xet" for p in lock.get("package", [])):
+        problems.append("the lock does not hold hf-xet")
     return problems
 
 
-def test_hf_xet_overridden_out_of_both_locks__SEC_301():
+def test_hf_xet_is_locked_in_both_locks_with_its_crates_named__SEC_301():
     for pyproject_path, lock_path in (
         (REPO / "pyproject.toml", REPO / "uv.lock"),
         (RUNTIME_PYPROJECT, RUNTIME_LOCK),
@@ -1299,27 +1388,18 @@ def test_hf_xet_overridden_out_of_both_locks__SEC_301():
         pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
         lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
         assert hf_xet_problems(pyproject, lock) == [], pyproject_path.parent.name
-    # the packages that need it still resolve: huggingface-hub and tokenizers are locked
-    lock = tomllib.loads((REPO / "uv.lock").read_text(encoding="utf-8"))
-    locked = {p["name"] for p in lock["package"]}
-    assert {"huggingface-hub", "tokenizers"} <= locked
-    # a planted lock entry, a missing exclusion and a marker override all fail
+    # each bundled crate of the policy names a wheel that both locks hold
+    policy = licence_scan.load_policy()
+    for crate, entry in policy.mpl_bundled.items():
+        for lock_path in (REPO / "uv.lock", RUNTIME_LOCK):
+            assert entry.wheel in licence_scan.locked_names(lock_path), (crate, lock_path.name)
+    # a planted exclusion, a recorded exclusion and a missing package each fail
     pyproject = {"tool": {"uv": {"exclude-dependencies": ["hf-xet"]}}}
-    recorded = {"manifest": {"excludes": ["hf-xet"]}}
-    assert hf_xet_problems(pyproject, recorded) == []
-    planted = {**recorded, "package": [{"name": "hf_xet", "version": "1.8.0"}]}
-    assert hf_xet_problems(pyproject, planted) == ["the lock holds hf-xet"]
-    assert hf_xet_problems({}, recorded) == ["hf-xet is not in exclude-dependencies"]
-    assert hf_xet_problems(pyproject, {}) == ["the lock does not record the exclusion of hf-xet"]
-    marker_only = {"tool": {"uv": {"override-dependencies": ["hf-xet; sys_platform == 'never'"]}}}
-    assert hf_xet_problems(marker_only, planted) != []
-
-
-def test_hub_clients_import_without_hf_xet__SEC_301():
-    # D-118: the sizing tokenizer's package and the hub client import with no hf-xet installed
-    import importlib
-    import importlib.util
-
-    assert importlib.util.find_spec("hf_xet") is None
-    for module in ("tokenizers", "huggingface_hub"):
-        importlib.import_module(module)
+    held = {"package": [{"name": "hf_xet", "version": "1.8.0"}]}
+    assert hf_xet_problems({}, held) == []
+    assert hf_xet_problems(pyproject, held) == ["exclude-dependencies names hf-xet"]
+    marker = {"tool": {"uv": {"override-dependencies": ["hf-xet; sys_platform == 'never'"]}}}
+    assert hf_xet_problems(marker, held) == ["override-dependencies names hf-xet"]
+    recorded = {**held, "manifest": {"excludes": ["hf-xet"]}}
+    assert hf_xet_problems({}, recorded) == ["the lock records an exclusion of hf-xet"]
+    assert hf_xet_problems({}, {}) == ["the lock does not hold hf-xet"]
