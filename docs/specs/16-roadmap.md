@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-11 (CH-056) |
+| Last changed | 2026-12-11 (CH-057) |
 | Implements decisions | D-007, D-034, D-036, D-041, D-042, D-043, D-044, D-045, D-046, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-082, D-083; D-093, D-095; D-099; D-110 to D-113 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -314,7 +314,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 153 | 153 | M1 | processes notice epoch (parts) |
 | STO | 154 | 154 | M5 | graph generation |
 | STO | 155 | 159 | M1 | relocation |
-| STO | 160 | 168 | M0 | jobs (parts: STO-160's `enqueue_in`, `deferred` start and consent fields, STO-162's unit detail, `unit_details` and checkpoint deletion in the transaction that writes the run report, STO-164's control applied at the open-failure and busy requeues, STO-166's count of STO-341's open failures, STO-167's hash and processing fingerprint of a `document` failure and STO-168's report built from the unit details are M1) |
+| STO | 160 | 168 | M0 | jobs (parts: STO-160's `enqueue_in`, `deferred` start, consent fields, `set_consent_wait` and `settle_consent`, STO-162's unit detail, `unit_details` and checkpoint deletion in the transaction that writes the run report, STO-164's control applied at the open-failure and busy requeues, STO-166's count of STO-341's open failures, STO-167's hash and processing fingerprint of a `document` failure and STO-168's report built from the unit details are M1) |
 | STO | 169 | 169 | M4 | work items |
 | STO | 170 | 281 | M0 | lease; multi-process; migrations; query-log db; checks (parts: STO-255, enqueuing the rebuild job and lexical search reporting itself unavailable, is M1; so are the vector-file clauses of STO-195, STO-197, STO-198 and STO-230 under `worker.lock`, STO-197's fence read before a purge moves files aside, STO-191's busy hold, the additive cases of STO-252, the read path of STO-253, STO-279's skip of moved originals and vector temporary files, STO-280's separate report of `tmp/purge-*` files, the test of STO-257 for the M1 migration that creates `chunk_fts`, and STO-281's report of moved objects) |
 | STO | 282 | 284 | M1 | orphan collection; index rebuilds |
