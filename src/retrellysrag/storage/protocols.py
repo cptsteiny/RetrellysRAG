@@ -180,7 +180,12 @@ class OriginalsStore(Protocol):
 
 @runtime_checkable
 class JobQueue(Protocol):
-    """The jobs of one corpus, without work items (STO-160 to STO-168)."""
+    """The jobs of one corpus, without work items (STO-160 to STO-168).
+
+    From M1: `enqueue_in` and `find_present_in` work in the caller's transaction; both enqueue
+    forms take `deferred` and the consent fields (STO-160); a checkpoint carries a `detail`
+    read back by `unit_detail` and `unit_details` (STO-162); a document failure carries its
+    hash and processing fingerprint (STO-167)."""
 
     def enqueue(
         self,
@@ -193,7 +198,35 @@ class JobQueue(Protocol):
         not_before: str | None = None,
         needs_consent: bool = False,
         requested_by: str | None = None,
+        deferred: bool = False,
+        job_id: str | None = None,
+        consent_ref: str | None = None,
+        wait_for: str | None = None,
+        approval_id: str | None = None,
     ) -> JobRecord: ...
+
+    def enqueue_in(
+        self,
+        txn: WriteTxn,
+        kind: str,
+        parameters: dict,
+        cost_class: CostClass,
+        *,
+        priority: int = 0,
+        estimate: dict | None = None,
+        not_before: str | None = None,
+        needs_consent: bool = False,
+        deferred: bool = False,
+        job_id: str | None = None,
+        consent_ref: str | None = None,
+        wait_for: str | None = None,
+        approval_id: str | None = None,
+        requested_by: str | None = None,
+    ) -> str: ...
+
+    def find_present_in(
+        self, txn: ReadTxn | WriteTxn, kind: str, *, fingerprint: str
+    ) -> str | None: ...
 
     def get(self, job_id: str) -> JobRecord: ...
 
@@ -217,9 +250,14 @@ class JobQueue(Protocol):
         *,
         epoch_reason: str | None = None,
         exempt: Exempt | None = None,
+        detail: dict | None = None,
     ) -> None: ...
 
     def done_units(self, job_id: str) -> set[str]: ...
+
+    def unit_detail(self, job_id: str, unit_key: str) -> dict | None: ...
+
+    def unit_details(self, job_id: str, key_prefix: str) -> list[tuple[str, dict | None]]: ...
 
     def control_requested(self, job_id: str) -> Literal["none", "pause", "cancel"]: ...
 
@@ -273,6 +311,8 @@ class JobQueue(Protocol):
         job_id: str,
         source_id: str | None = None,
         source_version_id: str | None = None,
+        content_sha256: str | None = None,
+        processing_fingerprint: str | None = None,
     ) -> None: ...
 
     def resolve_subject(self, lease: LeaseToken, kind: str, subject: str) -> None: ...

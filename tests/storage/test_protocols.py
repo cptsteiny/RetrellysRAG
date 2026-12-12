@@ -318,6 +318,8 @@ CONTAINERS = (list, set, frozenset, tuple, dict, Iterable, AbstractContextManage
 def _allowed(tp: object) -> bool:
     if tp in SCALARS or tp is Ellipsis:
         return True
+    if tp is dict:  # a JSON object, such as a unit's detail (STO-162; M1 P2 Task 10)
+        return True
     origin = typing.get_origin(tp)
     if origin is typing.Literal:
         return True
@@ -526,6 +528,8 @@ def test_the_signature_checks_refuse_what_they_should__MST_041() -> None:
     assert not _allowed(sqlite3.Connection)
     assert not _allowed(list[sqlite3.Row])
     assert not _allowed(typing.Any)
+    assert _allowed(dict) and _allowed(list[tuple[str, dict | None]])
+    assert not _allowed(dict[str, sqlite3.Row])
     unlisted = dataclasses.make_dataclass("Unlisted", [("x", int)], frozen=True)
     unlisted.__module__ = "retrellysrag.storage.protocols"
     assert not _allowed(unlisted)  # a storage dataclass must be named in STORAGE_RESULT_TYPES

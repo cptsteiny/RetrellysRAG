@@ -83,7 +83,7 @@ CATEGORIES = (
 CATEGORY_TABLES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "text": (("chunks", "extracted_texts"), ()),
     "keyword_index": ((), ("chunk_fts", "chunk_trgm")),
-    "embeddings": (("embedding_spaces", "embeddings"), ()),
+    "embeddings": (("embedding_spaces", "embeddings", "reembed_marks"), ()),
     "graph": ((), ("graph",)),
     "provenance": (
         (
@@ -102,7 +102,7 @@ CATEGORY_TABLES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "tables_and_figures": (("tables", "table_cells", "figures"), ()),
     "artifacts": (("derived_artifacts", "derivation_links"), ()),
     "jobs_and_reports": (
-        ("jobs", "job_checkpoints", "run_reports", "dead_letters", "work_items"),
+        ("jobs", "job_checkpoints", "run_reports", "dead_letters", "ingest_skips", "work_items"),
         (),
     ),
     "other": (

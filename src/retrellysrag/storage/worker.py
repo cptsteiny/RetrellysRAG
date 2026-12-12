@@ -203,6 +203,15 @@ class JobContext:
         """True when the unit already committed in an earlier run of this job (STO-162)."""
         return unit_key in self.queue.done_units(self.job.job_id)
 
+    def unit_detail(self, unit_key: str) -> dict | None:
+        """The detail of a unit this job committed, in this run or an earlier one (STO-162)."""
+        return self.queue.unit_detail(self.job.job_id, unit_key)
+
+    def unit_details(self, key_prefix: str) -> list[tuple[str, dict | None]]:
+        """The key and detail of every committed unit whose key starts with `key_prefix`, in
+        no stated order (STO-162); the runner reads them before `finish` (STO-168)."""
+        return self.queue.unit_details(self.job.job_id, key_prefix)
+
     def stop_reason(self) -> StopReason | None:
         """Why the job should stop, or None. A lost lease and a cancel come first."""
         if self.lease_api is not None and self.lease_api.lost(self.lease):
@@ -249,10 +258,12 @@ class JobContext:
         *,
         epoch_reason: str | None = None,
         exempt: Exempt | None = None,
+        detail: dict | None = None,
     ) -> None:
         """Commit one unit (STO-162), then raise `JobStopped` if the job should stop. A lost
         lease raises `LeaseLost` before anything is written. `exempt="document"` declares a
-        document commit, which may run past the write bound (STO-051)."""
+        document commit, which may run past the write bound (STO-051). `detail` (a JSON
+        object) is stored with the unit, in its transaction."""
         self.queue.checkpoint(
             self.lease,
             self.job.job_id,
@@ -261,6 +272,7 @@ class JobContext:
             apply,
             epoch_reason=epoch_reason,
             exempt=exempt,
+            detail=detail,
         )
         if self.lease_api is not None:
             # STO-111 (RR-4): vector-file steps due since a heartbeat took worker.lock run at

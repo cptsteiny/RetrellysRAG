@@ -1,7 +1,9 @@
 -- additive: true
 -- rebuilds: chunk_fts
--- The M1 corpus tables of spec 02 section 5 (M1 P1 plan, Task 4). Additive (STO-252): new
--- tables, indexes, one new column (`jobs.busy_s`), five triggers that refuse writes and two new
+-- The M1 corpus tables of spec 02 section 5 (M1 P1 plan, Task 4; amended in place by the M1 P2
+-- plan, Task 10, as STO-251 allows before the first release). Additive (STO-252): new tables,
+-- indexes, three new columns (`jobs.busy_s`, `dead_letters.content_sha256` and
+-- `dead_letters.processing_fingerprint`), five triggers that refuse writes and two new
 -- `corpus_meta` rows; nothing that exists changes, so an M0 plugin can still read the database.
 -- The keyword table is created here, empty; on an existing corpus the runner records the
 -- rebuild its header declares (STO-255), and the rebuild job fills it.
@@ -167,6 +169,47 @@ CREATE INDEX eval_records_kind_subject ON eval_records (kind, subject, created_a
 -- A job's busy time since its last committed unit (STO-347, D-110): busy requeues add to it,
 -- a committed unit sets it to 0, and reaching `data.worker.max_busy_s` fails the job.
 ALTER TABLE jobs ADD COLUMN busy_s REAL NOT NULL DEFAULT 0;
+
+-- Ingestion records (spec 02 section 5, "Ingestion records"; ING-046, ING-093). A document
+-- failure records the file's hash and the processing fingerprint it was processed under, each
+-- null until known (STO-167); other kinds leave both null.
+ALTER TABLE dead_letters ADD COLUMN content_sha256 TEXT
+    CHECK (content_sha256 IS NULL
+           OR (length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'));
+ALTER TABLE dead_letters ADD COLUMN processing_fingerprint TEXT
+    CHECK (processing_fingerprint IS NULL
+           OR (length(processing_fingerprint) = 64
+               AND processing_fingerprint NOT GLOB '*[^0-9a-f]*'));
+
+-- A file skipped for a secret (ING-093), keyed for re-evaluation by its hash and the processing
+-- fingerprint in force when the skip was recorded (MST-126, D-114), as `dead_letters` keys a
+-- failure. No foreign key: `sources` may hold no row for the URI. Outside the visible set
+-- (STO-151); copies for export and snapshots leave it empty (OPS-103).
+CREATE TABLE ingest_skips (
+    canonical_uri          TEXT PRIMARY KEY NOT NULL,
+    reason                 TEXT NOT NULL CHECK (reason IN ('skipped_secret')),
+    content_sha256         TEXT NOT NULL CHECK (length(content_sha256) = 64
+                                                AND content_sha256 NOT GLOB '*[^0-9a-f]*'),
+    processing_fingerprint TEXT NOT NULL CHECK (length(processing_fingerprint) = 64
+                                                AND processing_fingerprint NOT GLOB '*[^0-9a-f]*'),
+    scan_mode              TEXT NOT NULL CHECK (scan_mode IN ('off', 'report', 'mask', 'skip')),
+    recorded_at            TEXT NOT NULL
+);
+
+-- Re-embed marks (spec 02 section 5, "Re-embed marks"; spec 04 section 5.3, TIR-063): the vector
+-- of `chunk_seq` in the space was built from index text that has since changed. `mark_seq` is
+-- never reused (AUTOINCREMENT), so a later mark has a higher number and an `embed` job's bound
+-- stays a bound. `chunk_seq` holds an index id and has no foreign key, as for `embeddings`
+-- (STO-073). Outside the visible set (STO-151). The second index serves the deletion of a
+-- chunk's marks in every space when it stops being indexed (STO-103).
+CREATE TABLE reembed_marks (
+    mark_seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    model_fingerprint TEXT NOT NULL,
+    chunk_seq         INTEGER NOT NULL,
+    marked_at         TEXT NOT NULL
+);
+CREATE UNIQUE INDEX reembed_marks_space_chunk ON reembed_marks (model_fingerprint, chunk_seq);
+CREATE INDEX reembed_marks_chunk ON reembed_marks (chunk_seq);
 
 -- The options the keyword tables are built with (STO-097): the defaults of
 -- `data.keyword.split_identifiers` and `data.keyword.trigram`, which the tables above match.

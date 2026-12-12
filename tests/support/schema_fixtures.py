@@ -270,6 +270,17 @@ def insert_corpus_rows_m0(conn: sqlite3.Connection) -> tuple[str, str]:
 def insert_corpus_rows_m1(conn: sqlite3.Connection, sid: str, svid: str) -> None:
     """One row in each table the M1 corpus script (`0002_m1.sql`) adds."""
     insert(conn, "corpus_settings", key="tier", value_json='"T1"', updated_at=NOW)
+    insert(
+        conn,
+        "ingest_skips",
+        canonical_uri="file:docs/secret.env",
+        reason="skipped_secret",
+        content_sha256=sha("secret"),
+        processing_fingerprint=sha("fp"),
+        scan_mode="skip",
+        recorded_at=NOW,
+    )
+    insert(conn, "reembed_marks", model_fingerprint=sha("space"), chunk_seq=1, marked_at=NOW)
     insert(conn, "root_identities", name="docs", case_rule="fold", probed=1, created_at=NOW)
     insert(
         conn,
@@ -451,6 +462,8 @@ M1_CORPUS_TABLES = frozenset(
         "golden_queries",
         "golden_entries",
         "eval_records",
+        "ingest_skips",  # M1 P2 Task 10 (spec 02 section 5, Ingestion records)
+        "reembed_marks",  # M1 P2 Task 10 (spec 02 section 5, Re-embed marks)
     }
 )
 M1_REGISTRY_TABLES = frozenset({"profiles", "audit_events", "snapshots"})
@@ -492,8 +505,8 @@ def _assert_sound(conn: sqlite3.Connection) -> None:
 @migration_test("corpus", 2)
 def check_corpus_0002(data_home: Path) -> None:
     """A version-1 corpus with one row per M0 table (an indexed chunk, `artifact_seq` 7)
-    migrates to version 2 with every row kept, the M1 tables empty, the M1 meta rows and the
-    new `jobs.busy_s` at 0 (STO-347)."""
+    migrates to version 2 with every row kept, the M1 tables empty, the M1 meta rows, the
+    new `jobs.busy_s` at 0 (STO-347) and the new `dead_letters` columns null (STO-167)."""
     path = _upgrade_path(data_home, "corpus")
     scripts_dir = m0_scripts("corpus", data_home.parent / "m0 scripts é")
     conn = open_db("corpus", data_home, scripts_dir=scripts_dir, path=path)
@@ -503,7 +516,10 @@ def check_corpus_0002(data_home: Path) -> None:
         conn.execute("UPDATE derived_artifacts SET artifact_seq = 7")
         m0_tables = user_tables(conn)
         before = {t: _dump(conn, t) for t in m0_tables}
-        m0_jobs_columns = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(jobs)"))
+        m0_columns = {
+            t: ", ".join(r[1] for r in conn.execute(f"PRAGMA table_info({t})"))
+            for t in ("jobs", "dead_letters")
+        }
     finally:
         conn.close()
     conn = open_db("corpus", data_home, path=path)
@@ -512,8 +528,9 @@ def check_corpus_0002(data_home: Path) -> None:
         _assert_sound(conn)
         assert user_tables(conn) == m0_tables | M1_CORPUS_TABLES
         for table, rows in before.items():
-            # `jobs` gains `busy_s` (STO-347): its M0 columns are kept, the new one is 0.
-            after = _dump(conn, table, m0_jobs_columns if table == "jobs" else "*")
+            # `jobs` gains `busy_s` (STO-347) and `dead_letters` its hash and fingerprint
+            # (STO-167): their M0 columns are kept, the new ones checked below.
+            after = _dump(conn, table, m0_columns.get(table, "*"))
             if table == "corpus_meta":
                 keep = [r for r in rows if r[0] not in _MIGRATION_META_KEYS]
                 assert [r for r in after if r[0] not in _MIGRATION_META_KEYS] == keep
@@ -522,6 +539,9 @@ def check_corpus_0002(data_home: Path) -> None:
             else:
                 assert after == rows, table
         assert conn.execute("SELECT busy_s FROM jobs").fetchall() == [(0,)]
+        assert conn.execute(
+            "SELECT content_sha256, processing_fingerprint FROM dead_letters"
+        ).fetchall() == [(None, None)]
         meta = dict(conn.execute("SELECT key, value FROM corpus_meta").fetchall())
         assert meta["artifact_seq_high"] == "7"
         assert meta["min_compatible_version"] == "1"

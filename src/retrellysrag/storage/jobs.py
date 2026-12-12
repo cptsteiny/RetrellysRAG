@@ -14,6 +14,12 @@
   the reason the request recorded (STO-164).
 * `LeaseLost` is the class of `corpus.py`; `LeaseToken` here is a frozen dataclass that
   satisfies the `LeaseToken` protocol of that module.
+* `enqueue_in` writes a job in a write transaction the caller holds and opens none of its own;
+  `find_present_in` reads in the caller's transaction (STO-160, spec 04 section 5.3). Both
+  enqueue forms start a job `paused` for `consent` or `deferred` and store the consent fields
+  as given; a programming error in the arguments (`ValueError`) is raised before any statement.
+* A checkpoint may carry a JSON-object detail, read back by `unit_detail` and `unit_details`
+  (STO-162); a document failure carries its hash and processing fingerprint (STO-167).
 
 A queue belongs to the thread of its store.
 """
@@ -30,7 +36,7 @@ from typing import Any, Literal, Protocol
 
 from retrellysrag.config.service import ConfigService
 from retrellysrag.model.errors import lookup, render_message
-from retrellysrag.model.ids import canonical_json, new_id
+from retrellysrag.model.ids import ID_PATTERNS, canonical_json, new_id
 from retrellysrag.model.notices import Notice, make_notice
 from retrellysrag.model.timefmt import parse_utc_text, to_utc_text, utc_now
 from retrellysrag.storage.corpus import (
@@ -130,6 +136,12 @@ class JobRecord:
     error_code: str | None
     busy_s: float = 0.0
     """Busy time since the last committed unit (STO-347): what busy requeues added."""
+    consent_ref: str | None = None
+    """The consent the job runs under (OPS-030), stored as given (STO-160)."""
+    wait_for: str | None = None
+    """What a job `paused` for `consent` waits on (`cost`, `overrun`, ...; OPS-089)."""
+    approval_id: str | None = None
+    """The pending approval a job `paused` for `consent` waits on (STO-160)."""
     notices: tuple[Notice, ...] = ()
     """Set by `SqliteJobQueue.get` only: `STO_CPU_HEAVY_WAIT` on a queued `cpu-heavy` job while
     no machine-wide slot is free (STO-163)."""
@@ -146,7 +158,8 @@ _COLUMNS = (
     " j.estimate_json, j.result_json,"
     " (SELECT count(*) FROM dead_letters d WHERE d.job_id = j.job_id), j.priority, j.not_before,"
     " j.control, j.pause_reason, j.lease_holder, j.lease_generation, j.attempts,"
-    " j.crash_resumes, j.created_at, j.started_at, j.finished_at, j.error_code, j.busy_s"
+    " j.crash_resumes, j.created_at, j.started_at, j.finished_at, j.error_code, j.busy_s,"
+    " j.consent_ref, j.wait_for, j.approval_id"
 )
 
 
@@ -240,6 +253,9 @@ class SqliteJobQueue:
             finished_at=r[19],
             error_code=r[20],
             busy_s=float(r[21]),
+            consent_ref=r[22],
+            wait_for=r[23],
+            approval_id=r[24],
         )
 
     @staticmethod
@@ -273,6 +289,52 @@ class SqliteJobQueue:
 
     # --- enqueue and read ------------------------------------------------------------------
 
+    def _insert_job(
+        self,
+        txn: WriteTxn,
+        kind: str,
+        parameters: dict,
+        cost_class: CostClass,
+        *,
+        priority: int,
+        estimate: dict | None,
+        not_before: str | None,
+        needs_consent: bool,
+        deferred: bool,
+        job_id: str | None,
+        consent_ref: str | None,
+        wait_for: str | None,
+        approval_id: str | None,
+        requested_by: str | None,
+    ) -> str:
+        """The `jobs` row both enqueue forms write (STO-160). `_check_start` has checked the
+        arguments, so a refusal here is a database error."""
+        job_id = job_id if job_id is not None else new_id("job")
+        state, reason = _start_state(needs_consent, deferred)
+        txn.execute(
+            "INSERT INTO jobs (job_id, kind, cost_class, state, parameters_json,"
+            " estimate_json, created_at, priority, not_before, requested_by, pause_reason,"
+            " consent_ref, wait_for, approval_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                job_id,
+                kind,
+                cost_class,
+                state,
+                canonical_json(parameters),
+                None if estimate is None else canonical_json(estimate),
+                utc_now(),
+                priority,
+                not_before,
+                requested_by,
+                reason,
+                consent_ref,
+                wait_for,
+                approval_id,
+            ),
+        )
+        return job_id
+
     def enqueue(
         self,
         kind: str,
@@ -284,33 +346,102 @@ class SqliteJobQueue:
         not_before: str | None = None,
         needs_consent: bool = False,
         requested_by: str | None = None,
+        deferred: bool = False,
+        job_id: str | None = None,
+        consent_ref: str | None = None,
+        wait_for: str | None = None,
+        approval_id: str | None = None,
     ) -> JobRecord:
-        """One short transaction; any process may call it (STO-160). A job that needs consent
-        is `paused` with reason `consent` until `resume`."""
-        job_id = new_id("job")
-        state, reason = ("paused", "consent") if needs_consent else ("queued", None)
+        """One short transaction; any process may call it (STO-160).
+
+        The caller passes `needs_consent` for a `paid` or `delegated` job and for a `cpu-heavy`
+        job whose consent request answered `pending`: the job starts `paused` with reason
+        `consent` and runs after an approval. `deferred` starts it `paused` with reason
+        `deferred` (ING-290, OPS-015) until `resume`; with both, the reason is `consent`.
+        `job_id` (default: a new one) names a job a consent request named first; `consent_ref`,
+        `wait_for` and `approval_id` are stored as given. `wait_for` or `approval_id` without
+        `needs_consent`, or a `job_id` that is not one, raises `ValueError` and writes no row."""
+        _check_start(needs_consent, job_id, wait_for, approval_id)
         with self._store.write(name="job.enqueue") as txn:
-            txn.execute(
-                "INSERT INTO jobs (job_id, kind, cost_class, state, parameters_json,"
-                " estimate_json, created_at, priority, not_before, requested_by, pause_reason)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    job_id,
-                    kind,
-                    cost_class,
-                    state,
-                    canonical_json(parameters),
-                    None if estimate is None else canonical_json(estimate),
-                    utc_now(),
-                    priority,
-                    not_before,
-                    requested_by,
-                    reason,
-                ),
+            job_id = self._insert_job(
+                txn,
+                kind,
+                parameters,
+                cost_class,
+                priority=priority,
+                estimate=estimate,
+                not_before=not_before,
+                needs_consent=needs_consent,
+                deferred=deferred,
+                job_id=job_id,
+                consent_ref=consent_ref,
+                wait_for=wait_for,
+                approval_id=approval_id,
+                requested_by=requested_by,
             )
             record = self._row(txn, job_id)
         log.info("job enqueued: corpus_uid=%s job_id=%s kind=%s", self._uid, job_id, kind)
         return record
+
+    def enqueue_in(
+        self,
+        txn: WriteTxn,
+        kind: str,
+        parameters: dict,
+        cost_class: CostClass,
+        *,
+        priority: int = 0,
+        estimate: dict | None = None,
+        not_before: str | None = None,
+        needs_consent: bool = False,
+        deferred: bool = False,
+        job_id: str | None = None,
+        consent_ref: str | None = None,
+        wait_for: str | None = None,
+        approval_id: str | None = None,
+        requested_by: str | None = None,
+    ) -> str:
+        """`enqueue` inside a write transaction the caller holds (STO-160): the same row and
+        the same rules, no transaction of its own, so the job commits with the caller's other
+        writes or not at all. For the lease holder the transaction is a fenced one (STO-197).
+        Returns the `job_id`. A read transaction is refused with `TypeError`."""
+        if not isinstance(txn, WriteTxn):
+            raise TypeError("enqueue_in needs the transaction of a write()")
+        _check_start(needs_consent, job_id, wait_for, approval_id)
+        job_id = self._insert_job(
+            txn,
+            kind,
+            parameters,
+            cost_class,
+            priority=priority,
+            estimate=estimate,
+            not_before=not_before,
+            needs_consent=needs_consent,
+            deferred=deferred,
+            job_id=job_id,
+            consent_ref=consent_ref,
+            wait_for=wait_for,
+            approval_id=approval_id,
+            requested_by=requested_by,
+        )
+        log.info("job enqueued: corpus_uid=%s job_id=%s kind=%s", self._uid, job_id, kind)
+        return job_id
+
+    def find_present_in(
+        self, txn: ReadTxn | WriteTxn, kind: str, *, fingerprint: str
+    ) -> str | None:
+        """A job of `kind` whose parameter `fingerprint` is the given one and that is present:
+        `queued`, or `paused` for any reason, with no `cancel` pending. A `running` job is not
+        present, since its bound takes no newer work (spec 04 section 5.3, write step 1).
+        Reads in the caller's transaction, so a job it wrote earlier is found. None when no
+        such job exists; of several, the oldest."""
+        rows = txn.query(
+            "SELECT job_id FROM jobs WHERE kind = ? AND state IN ('queued', 'paused')"
+            " AND control <> 'cancel' AND json_extract(parameters_json, '$.fingerprint') = ?"
+            " ORDER BY created_at, job_id LIMIT 1",
+            (kind, fingerprint),
+        )
+        return None if not rows else str(rows[0][0])
 
     def get(self, job_id: str) -> JobRecord:
         """The job. With a slot probe, a queued `cpu-heavy` job carries `STO_CPU_HEAVY_WAIT`
@@ -393,17 +524,22 @@ class SqliteJobQueue:
         *,
         epoch_reason: str | None = None,
         exempt: Exempt | None = None,
+        detail: dict | None = None,
     ) -> None:
         """One unit of work, one transaction (STO-162, MST-092).
 
         The corpus fence (STO-197), then the fenced progress update run first; a refusal
         raises `LeaseLost` and nothing is written. Then `apply(txn)` writes the unit's data, the
-        `job_checkpoints` row is added and the epoch is raised with `epoch_reason` when one is
-        given. A unit whose key is already done changes nothing (it still checks the fence).
-        `exempt="document"` declares the unit a document commit, which may run past the write
-        bound (STO-051).
+        `job_checkpoints` row is added with `detail` (a JSON object, or None) and the epoch is
+        raised with `epoch_reason` when one is given. A unit whose key is already done changes
+        nothing, its detail included (it still checks the fence). A detail that is not a JSON
+        object raises `ValueError` before anything is written. `exempt="document"` declares the
+        unit a document commit, which may run past the write bound (STO-051).
         """
         self._check_token(lease)
+        if detail is not None and not isinstance(detail, dict):
+            raise ValueError("a unit's detail is a JSON object (a dict) or None")
+        detail_json = None if detail is None else canonical_json(detail)
         with self._store.write(
             name="job.checkpoint", lease=lease, content=True, exempt=exempt
         ) as txn:
@@ -426,8 +562,9 @@ class SqliteJobQueue:
             )
             apply(txn)
             txn.execute(
-                "INSERT INTO job_checkpoints (job_id, unit_key, done_at) VALUES (?, ?, ?)",
-                (job_id, unit_key, utc_now()),
+                "INSERT INTO job_checkpoints (job_id, unit_key, done_at, detail_json)"
+                " VALUES (?, ?, ?, ?)",
+                (job_id, unit_key, utc_now(), detail_json),
             )
             if epoch_reason is not None:
                 self._store.bump_epoch(txn, epoch_reason)
@@ -436,6 +573,27 @@ class SqliteJobQueue:
         with self._store.read() as txn:
             rows = txn.query("SELECT unit_key FROM job_checkpoints WHERE job_id = ?", (job_id,))
         return {r[0] for r in rows}
+
+    def unit_detail(self, job_id: str, unit_key: str) -> dict | None:
+        """The detail of a done unit; None for a unit that is not done or has none (STO-162)."""
+        with self._store.read() as txn:
+            rows = txn.query(
+                "SELECT detail_json FROM job_checkpoints WHERE job_id = ? AND unit_key = ?",
+                (job_id, unit_key),
+            )
+        return None if not rows else _loads(rows[0][0])
+
+    def unit_details(self, job_id: str, key_prefix: str) -> list[tuple[str, dict | None]]:
+        """The key and detail (None when it has none) of every done unit of the job whose key
+        starts with `key_prefix`, matched as text, case and all, never as a pattern; in no
+        stated order (STO-162). Units committed by earlier runs of the job are included."""
+        with self._store.read() as txn:
+            rows = txn.query(
+                "SELECT unit_key, detail_json FROM job_checkpoints"
+                " WHERE job_id = ? AND substr(unit_key, 1, length(?)) = ?",
+                (job_id, key_prefix, key_prefix),
+            )
+        return [(str(key), _loads(detail)) for key, detail in rows]
 
     def control_requested(self, job_id: str) -> Literal["none", "pause", "cancel"]:
         with self._store.read() as txn:
@@ -881,6 +1039,8 @@ class SqliteJobQueue:
         job_id: str,
         source_id: str | None = None,
         source_version_id: str | None = None,
+        content_sha256: str | None = None,
+        processing_fingerprint: str | None = None,
     ) -> None:
         """STO-167: a repeat failure of the same (`kind`, `subject`, `step`) updates the row
         (`attempts`, `message`, `last_seen_at`, `job_id`) instead of adding one. A resolved row
@@ -888,14 +1048,24 @@ class SqliteJobQueue:
         characters and must hold no document text (MST-100). A lease-carrying write of the
         holder (STO-053, STO-197): a generation that is not the corpus fence's raises
         `LeaseLost` and writes nothing, so a holder that was taken over cannot reopen a row its
-        successor resolved."""
+        successor resolved.
+
+        A `document` failure records the file's `content_sha256` and the
+        `processing_fingerprint` it was processed under (ING-046), each None when not yet
+        known; a repeat sets both to the new values, None included, so an earlier attempt's
+        pair never remains. Another kind given either raises `ValueError` and writes nothing."""
         self._check_token(lease)
+        if kind != "document" and (
+            content_sha256 is not None or processing_fingerprint is not None
+        ):
+            raise ValueError("only a document failure carries a hash and processing fingerprint")
         now = utc_now()
         with self._store.write(name="job.dead_letter", lease=lease, content=True) as txn:
             txn.execute(
                 "INSERT INTO dead_letters (kind, subject, source_id, source_version_id, step,"
-                " error_code, message, attempts, job_id, first_seen_at, last_seen_at, state)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'open')"
+                " error_code, message, attempts, job_id, first_seen_at, last_seen_at, state,"
+                " content_sha256, processing_fingerprint)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'open', ?, ?)"
                 " ON CONFLICT (kind, subject, step) DO UPDATE SET"
                 " attempts = CASE WHEN state = 'resolved' THEN 1 ELSE attempts + 1 END,"
                 " first_seen_at = CASE WHEN state = 'resolved' THEN excluded.first_seen_at"
@@ -904,7 +1074,9 @@ class SqliteJobQueue:
                 " error_code = excluded.error_code, message = excluded.message,"
                 " job_id = excluded.job_id, last_seen_at = excluded.last_seen_at,"
                 " source_id = COALESCE(excluded.source_id, source_id),"
-                " source_version_id = COALESCE(excluded.source_version_id, source_version_id)",
+                " source_version_id = COALESCE(excluded.source_version_id, source_version_id),"
+                " content_sha256 = excluded.content_sha256,"
+                " processing_fingerprint = excluded.processing_fingerprint",
                 (
                     kind,
                     subject,
@@ -916,6 +1088,8 @@ class SqliteJobQueue:
                     job_id,
                     now,
                     now,
+                    content_sha256,
+                    processing_fingerprint,
                 ),
             )
 
@@ -952,6 +1126,27 @@ class SqliteJobQueue:
                     txn.execute(f"DELETE FROM {table} WHERE job_id = ?", (job_id,))
         log.info("finished jobs purged: corpus_uid=%s count=%d", self._uid, len(rows))
         return len(rows)
+
+
+def _check_start(
+    needs_consent: bool, job_id: str | None, wait_for: str | None, approval_id: str | None
+) -> None:
+    """The programming errors of STO-160's arguments, raised before any statement."""
+    if not needs_consent and (wait_for is not None or approval_id is not None):
+        raise ValueError("wait_for and approval_id are given only with needs_consent")
+    if job_id is not None and not (
+        isinstance(job_id, str) and ID_PATTERNS["job_id"].fullmatch(job_id)
+    ):
+        raise ValueError("job_id is a job identifier (job_<uuid7>)")
+
+
+def _start_state(needs_consent: bool, deferred: bool) -> tuple[JobState, str | None]:
+    """The state a new job starts in (STO-160): consent wins over deferred."""
+    if needs_consent:
+        return "paused", "consent"
+    if deferred:
+        return "paused", USER_PAUSE_REASON
+    return "queued", None
 
 
 def _busy_message(total: float, cap: float) -> str:
