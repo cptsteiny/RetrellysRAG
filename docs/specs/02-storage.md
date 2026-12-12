@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-12 (CH-068) |
+| Last changed | 2026-12-12 (CH-073) |
 | Implements decisions | D-005, D-016 (storage side), D-017 (storage side), D-018 (STO-270), D-022 (keyword fields and partial dense coverage), D-024 (`profiles` table), D-025, D-029, D-031, D-050, D-051, D-052, D-032 (registry tables of linked groups), D-038 (data-home layout), D-040 (audit, caches and snapshot tables), D-041; D-058 (STO-164); D-077; D-100; D-102; D-110 (STO-347) |
 | Requirement prefix | `STO` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 03, 04, 07, 08, 09, 13, 14 (section 21) |
@@ -147,7 +147,7 @@ Conventions. `chunk_seq` is an `INTEGER PRIMARY KEY AUTOINCREMENT` on `chunks`, 
 | `jobs` | `job_id` | MST-090, MST-091 | Section 12 | (`state`, `priority`, `created_at`); `kind` |
 | `job_checkpoints` | (`job_id`, `unit_key`), without rowid | MST-092 | `done_at`, `detail_json`. FK to `jobs` | none |
 | `run_reports` | `job_id` | MST-093 | `report_json`, `created_at`. FK to `jobs` | none |
-| `dead_letters` | `dead_letter_id` INTEGER | MST-042, ING-292, MOD-023 | `kind` (`document`, `work_item`, `artifact`), `subject`, `source_id`, `source_version_id`, `step`, `error_code`, `message`, `attempts`, `job_id`, `first_seen_at`, `last_seen_at`, `state` (`open`, `resolved`, `dismissed`); from M1 `content_sha256` and `processing_fingerprint` (both nullable; written for a `document` failure, ING-046, STO-167) | unique (`kind`, `subject`, `step`); (`state`, `job_id`) |
+| `dead_letters` | `dead_letter_id` INTEGER | MST-042, ING-292, MOD-023 | `kind` (`document`, `work_item`, `artifact`), `subject` (for a `document`, its canonical URI, CH-073), `source_id`, `source_version_id`, `step`, `error_code`, `message`, `attempts`, `job_id`, `first_seen_at`, `last_seen_at`, `state` (`open`, `resolved`, `dismissed`); from M1 `content_sha256` and `processing_fingerprint` (both nullable; written for a `document` failure, ING-046, STO-167) | unique (`kind`, `subject`, `step`); (`state`, `job_id`) |
 | `ingest_skips` | `canonical_uri` | ING-093 | `reason` (`skipped_secret`), `content_sha256` (the skipped file's hash), `processing_fingerprint` (the processing fingerprint of spec 03 section 4, MST-126, for the file's format in force when the secret was found; it holds the `secret_rules_fingerprint`, SEC-064, and every secret-scan setting, CH-068), `scan_mode` (the secret-scan mode in force when the skip was recorded, spec 03 section 7), `recorded_at`. No foreign key: `sources` may hold no row for the URI. Rules of use: spec 03 (ING-093) | none |
 | `work_items` | `item_id` | MOD-020, spec 09 4.1 | `job_id`, `role`, `state` (`pending`, `leased`, `accepted`, `dead`; spec 09 4.1), `attempt`, `lease_expiries`, `batch_id`, `lease_token`, `lease_expires_at`, `created_at`, `updated_at`, `payload_json` (inputs, instructions, schema, limits), `result_json`, `rejection_json`. FK to `jobs` | (`state`, `created_at`); `job_id`; `batch_id` |
 | `conflict_observations` | `conflict_id` | CFL 12.2 | `state`, `first_seen`, `last_seen`, `seen_count`, `body_json` | `state`; `last_seen` |

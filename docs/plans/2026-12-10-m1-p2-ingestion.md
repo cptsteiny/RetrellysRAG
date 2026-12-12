@@ -335,7 +335,7 @@ class JobQueue(Protocol), SqliteJobQueue:   # both gain (STO-160, STO-162, STO-1
                    # reason), with no `cancel` pending; a running job is not present (spec 04 5.3)
     def checkpoint(..., detail: dict | None = None)                # job_checkpoints.detail_json
     def unit_detail(self, job_id: str, unit_key: str) -> dict | None
-    def unit_details(self, job_id: str, key_prefix: str) -> list[tuple[str, dict]]   # STO-162, unordered
+    def unit_details(self, job_id: str, key_prefix: str) -> list[tuple[str, dict | None]]   # STO-162, unordered; None: a done unit with no detail (CH-073)
     def record_failure(..., content_sha256: str | None = None, processing_fingerprint: str | None = None)
     # finish(job_id, state, result, report) is P1's: the caller reads unit_details first (STO-168)
 
@@ -1965,6 +1965,8 @@ them again. Its tests plant `run_reports` rows, so nothing here waits on Tasks 2
 
 **Requirements:** ING-002, ING-005, ING-006, ING-031, ING-271, ING-272, ING-275, ING-291,
 ING-292, ING-293, ING-297, DAT-257. **Suites:** `pipeline`.
+
+A document's failure is recorded with `kind = 'document'` and its canonical URI as the `subject` (the key `IngestRecords.failure_of` reads, and what `resolve_subject` resolves; spec 02, `dead_letters`; CH-073).
 
 **Interfaces:** `ingest_job_handler(services)` returns the `JobHandler` for the kinds `ingest`
 and `sync`, and `remove_job_handler()` the one for `document_remove` (choice 16), registered
