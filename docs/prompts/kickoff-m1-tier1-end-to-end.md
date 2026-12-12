@@ -113,7 +113,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 2 Review of the parser packages (SEC-302) | Done in planning | coordinator | Done |
 | 3 OS download metadata | Done in planning | spec-reviewer | Done |
 | 4 Secret scan and mask | Done (`5fa1d94`); `RuleSet` gains four entropy and line settings with defaults, outside the fingerprint (CH-067) | U1 | Reviewed: 1 blocker, 3 major, 4 minor; FB-U1 fixing F1 to F6 and F8; F7 settled by CH-068 |
-| 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | In review; spec 03 CH-066 and CH-067 edits await a `spec-reviewer` pass |
+| 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | Reviewed: 3 major, 4 minor; D-119 (owner); FB-U2 fixing. CH-066 to CH-070 await one `spec-reviewer` pass |
 | 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | Reviewed: 3 major, 5 minor; FB-U3 fixing all; SEC-093 and ING-018 clarified (CH-069) |
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Reviewed with Task 8; FB-U3 |
 | 6 Injection check | Not started | U4 | — |
@@ -218,7 +218,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** wave 1 done; wave 2's Task 10 in flight, U1, U2 and U3 in review; a `spec-reviewer` pass on CH-066 and CH-067 next; Task 9 next, Task 6 after U1, Task 15 after U2: re-dispatch a stopped task from its report and the files on disk; then U1 to U3 reviews and wave 2.
+**Resume here:** wave 1 done; Task 10 and FB-U1, FB-U2, FB-U3 in flight; then a `spec-reviewer` pass on CH-066 to CH-070, Task 9, re-reviews of the fix batches; Task 9 next, Task 6 after U1, Task 15 after U2: re-dispatch a stopped task from its report and the files on disk; then U1 to U3 reviews and wave 2.
 
 ## The next step
 
