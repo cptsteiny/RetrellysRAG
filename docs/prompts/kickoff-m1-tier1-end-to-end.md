@@ -118,7 +118,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Reviewed with Task 8; FB-U3 |
 | 6 Injection check | Not started | U4 | — |
 | 9 Ingestion keys and error codes | Not started | U4 | — |
-| 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | In review |
+| 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | Reviewed: 1 major, 3 minor; FB-U5 fixing; plan and spec 02 updated (CH-073) |
 | 15 Block model, assembler, decoding, registry, plain text | Not started | U6 | — |
 | 7 Redaction | Not started | U7 | — |
 | 12 Roots and source identity | Not started | U8 | — |
