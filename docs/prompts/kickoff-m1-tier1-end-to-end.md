@@ -113,9 +113,9 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 2 Review of the parser packages (SEC-302) | Done in planning | coordinator | Done |
 | 3 OS download metadata | Done in planning | spec-reviewer | Done |
 | 4 Secret scan and mask | In progress (implementer) | U1 | — |
-| 5 Add the parser dependencies | In progress (implementer) | U2 | — |
+| 5 Add the parser dependencies | In progress: finishing register and NOTICE after D-117, D-118 | U2 | — |
 | 8 Process, git and archive hardening | In progress (implementer) | U3 | — |
-| 11 Gitignore-style matcher | In progress (implementer) | U3 | — |
+| 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | — |
 | 6 Injection check | Not started | U4 | — |
 | 9 Ingestion keys and error codes | Not started | U4 | — |
 | 10 Schema additions and ingestion records | Not started | U5 | — |
