@@ -118,7 +118,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Reviewed with Task 8; FB-U3 |
 | 6 Injection check | Not started | U4 | — |
 | 9 Ingestion keys and error codes | Not started | U4 | — |
-| 10 Schema additions and ingestion records | In progress (implementer) | U5 | — |
+| 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | In review |
 | 15 Block model, assembler, decoding, registry, plain text | Not started | U6 | — |
 | 7 Redaction | Not started | U7 | — |
 | 12 Roots and source identity | Not started | U8 | — |
@@ -218,7 +218,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** wave 1 done; Task 10 and FB-U1, FB-U2, FB-U3 in flight; then a `spec-reviewer` pass on CH-066 to CH-070, Task 9, re-reviews of the fix batches; Task 9 next, Task 6 after U1, Task 15 after U2: re-dispatch a stopped task from its report and the files on disk; then U1 to U3 reviews and wave 2.
+**Resume here:** wave 1 done, Task 10 done; FB-U1, FB-U2, FB-U3 and the U5 review in flight; then a `spec-reviewer` pass on CH-066 to CH-070, Task 9, re-reviews of the fix batches; Task 9 next, Task 6 after U1, Task 15 after U2: re-dispatch a stopped task from its report and the files on disk; then U1 to U3 reviews and wave 2.
 
 ## The next step
 
