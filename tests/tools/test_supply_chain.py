@@ -1101,15 +1101,31 @@ BUNDLED_COMPONENTS = {
         "libavif", "AOM", "Raqm", "bzip2", "Tcl/Tk", "dav1d", "libwebp", "libyuv", "Brotli",
         "lcms2", "OpenJPEG", "libxcb", "libXau", "libXdmcp", "zlib-ng",
     ],
-    # D-119: the MPL-2.0 crates bundled in the wheels
-    "hf-xet": ["colored", "option-ext"],
+    # D-119: the MPL-2.0 crates bundled in the wheels; D-120: the ICU4X crates (Unicode-3.0)
+    "hf-xet": [
+        "colored", "option-ext",
+        "icu_collections", "icu_locale_core", "icu_normalizer", "icu_normalizer_data",
+        "icu_properties", "icu_properties_data", "icu_provider", "litemap", "potential_utf",
+        "tinystr", "writeable", "yoke", "yoke-derive", "zerofrom", "zerofrom-derive", "zerotrie",
+        "zerovec", "zerovec-derive",
+    ],
+    # D-120: the ICU4X crates of pydantic-core's SBOM and the OpenSSL that cryptography links
+    "pydantic-core": [
+        "icu_collections", "icu_locid", "icu_locid_transform", "icu_locid_transform_data",
+        "icu_normalizer", "icu_normalizer_data", "icu_properties", "icu_properties_data",
+        "icu_provider", "icu_provider_macros", "litemap", "tinystr", "writeable", "yoke",
+        "yoke-derive", "zerofrom", "zerofrom-derive", "zerovec", "zerovec-derive",
+    ],
+    "cryptography": ["OpenSSL"],
 }  # fmt: skip
 BUNDLED_TERMS = {
     "lxml": ["LGPL-2.1", "D-108"],
     "regex": ["CNRI-Python", "Apache-2.0", "Python 1.6", "D-115"],
     "pypdfium2": ["GCC-exception-3.1", "D-116", "D-117"],
     "pillow": ["D-116"],
-    "hf-xet": ["MPL-2.0", "D-119"],
+    "hf-xet": ["MPL-2.0", "D-119", "Unicode-3.0", "D-120"],
+    "pydantic-core": ["Unicode-3.0", "D-120"],
+    "cryptography": ["Apache-2.0", "D-120"],
 }
 
 
@@ -1187,6 +1203,17 @@ def test_bundled_components_in_register_and_notice__SEC_301():
     assert "PDFium" in _missing(no_pdfium, BUNDLED_COMPONENTS["pypdfium2"])
     no_zlib = register_text.replace("simdutf (MIT), zlib, brotli", "simdutf (MIT), brotli")
     assert "zlib" in _missing(no_zlib, BUNDLED_COMPONENTS["pypdfium2"])
+    # D-120: a crate whose name is the start of another's (yoke, yoke-derive) is not satisfied by
+    # that other crate when its own item is removed from the real text
+    for package, item in (
+        ("hf-xet", "writeable, yoke, yoke-derive"),
+        ("pydantic-core", "writeable, yoke, yoke-derive"),
+    ):
+        for text in (_register_text(package), _notice_text(package)):
+            folded = " ".join(text.split())
+            assert item in folded, (package, item)
+            edited = folded.replace(item, "writeable, yoke-derive")
+            assert _missing(edited, BUNDLED_COMPONENTS[package]) == ["yoke"], (package, text[:20])
     # whole names: a longer word that holds the name does not satisfy it
     assert _missing("pypdfium2 and libzlib-ng", ["PDFium", "zlib"]) == ["PDFium", "zlib"]
     assert _missing("zlib-ng (zlib), musllinux_1_2", ["zlib", "musllinux"]) == ["zlib", "musllinux"]
@@ -1200,6 +1227,111 @@ def test_bundled_components_in_register_and_notice__SEC_301():
         assert re.search(r"not read[^.]{0,200}(i686|armv7l|ppc64le|s390x|riscv64)", folded, re.I)
     notice = (REPO / "NOTICE").read_text(encoding="utf-8")
     assert "numpy" in notice  # D-107 stays
+
+
+# --- bundled components named from the wheels' own SBOMs (D-119, D-120) ------------------------
+
+UNICODE_3 = "Unicode-3.0"
+
+
+def _sbom_components(dist) -> list[dict]:
+    """The components of the CycloneDX SBOMs a wheel carries in `*.dist-info/sboms/`."""
+    components: list[dict] = []
+    for file in dist.files or []:
+        parts = Path(str(file).replace("\\", "/")).parts
+        if "sboms" in parts and parts[-1].endswith(".json"):
+            data = json.loads(dist.locate_file(file).read_text(encoding="utf-8"))
+            components += data.get("components", [])
+    return components
+
+
+def _pure_licence(component: dict) -> str | None:
+    """The licence of a component that declares exactly one, as a plain identifier."""
+    licences = component.get("licenses", [])
+    if len(licences) != 1:
+        return None
+    entry = licences[0]
+    return entry.get("expression") or entry.get("license", {}).get("id")
+
+
+def sbom_naming_problems(
+    sboms: dict[str, list[dict]], register_text, notice_text, mpl_bundled
+) -> list[str]:
+    """Components whose only licence is Unicode-3.0 (D-120) or MPL-2.0 (D-119) in a wheel's SBOM
+    that its register entry or NOTICE bullet does not name, or an MPL-2.0 component that is not
+    in `policy.mpl_bundled` for that wheel. Limits: only components with a single plain
+    licence are read (unicode-ident, `(MIT OR Apache-2.0) AND Unicode-3.0`, is build-time only
+    and not read); the SBOM of the installed platform's wheel is the one read."""
+    problems = []
+    for package, components in sboms.items():
+        for component in components:
+            licence, name = _pure_licence(component), component.get("name", "")
+            if licence == UNICODE_3:
+                for where, text in (
+                    ("register", register_text(package)),
+                    ("NOTICE", notice_text(package)),
+                ):
+                    if _missing(text, [name], [UNICODE_3]):
+                        problems.append(
+                            f"{package}: {name} ({licence}) is not named in its {where} text"
+                        )
+            elif licence == "MPL-2.0":
+                entry = mpl_bundled.get(licence_scan.normalize_name(name))
+                if entry is None or entry.wheel != package:
+                    problems.append(f"{package}: {name} (MPL-2.0) is not in policy mpl_bundled")
+                for where, text in (
+                    ("register", register_text(package)),
+                    ("NOTICE", notice_text(package)),
+                ):
+                    if _missing(text, [name], ["MPL-2.0"]):
+                        problems.append(
+                            f"{package}: {name} (MPL-2.0) is not named in its {where} text"
+                        )
+    return problems
+
+
+def test_wheel_sbom_components_are_named_in_register_and_notice__SEC_301():
+    import importlib.metadata
+
+    policy = licence_scan.load_policy()
+    runtime = set(licence_scan.locked_names(RUNTIME_LOCK))
+    sboms = {}
+    for dist in importlib.metadata.distributions():
+        name = licence_scan.normalize_name(dist.metadata["Name"])
+        if name in runtime and (components := _sbom_components(dist)):
+            sboms[name] = components
+    # the wheels of D-119 and D-120 carry SBOMs here (a Rust wheel built by maturin does)
+    assert {"hf-xet", "pydantic-core"} <= set(sboms), sorted(sboms)
+    assert sbom_naming_problems(sboms, _register_text, _notice_text, policy.mpl_bundled) == []
+    # planted: a pure Unicode-3.0 crate and a pure MPL-2.0 crate nobody named, and a crate whose
+    # name is only the start of a named one
+    fake = {
+        "hf-xet": [
+            {"name": "icu_planted", "licenses": [{"expression": UNICODE_3}]},
+            {"name": "yoke-derives", "licenses": [{"license": {"id": UNICODE_3}}]},
+            {"name": "planted-mpl", "licenses": [{"expression": "MPL-2.0"}]},
+            {"name": "colored", "licenses": [{"expression": "MPL-2.0"}]},
+            {
+                "name": "unicode-ident",
+                "licenses": [{"expression": f"(MIT OR Apache-2.0) AND {UNICODE_3}"}],
+            },
+        ]
+    }
+    problems = sbom_naming_problems(fake, _register_text, _notice_text, policy.mpl_bundled)
+    named = {
+        name
+        for p in problems
+        for name in ("icu_planted", "yoke-derives", "planted-mpl")
+        if name in p
+    }
+    assert named == {"icu_planted", "yoke-derives", "planted-mpl"}, problems
+    assert not any("colored" in p or "unicode-ident" in p for p in problems), problems
+    # a component of another wheel's SBOM is not covered by hf-xet's entry
+    other = {"pydantic-core": [{"name": "colored", "licenses": [{"expression": "MPL-2.0"}]}]}
+    assert any(
+        "mpl_bundled" in p
+        for p in sbom_naming_problems(other, _register_text, _notice_text, policy.mpl_bundled)
+    )
 
 
 def test_lxml_register_entry_is_no_longer_planned__SEC_302():

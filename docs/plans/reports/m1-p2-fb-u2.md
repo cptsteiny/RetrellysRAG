@@ -89,3 +89,109 @@ uv does with it; I ran no older uv. PLG-161 states no minimum uv.
 | Files | Change | Why |
 |---|---|---|
 | `pyproject.toml`, `plugin/runtime/pyproject.toml`, both `uv.lock`, `supply-chain/policy.toml` (`[mpl_bundled]`), `supply-chain/register.toml` (`hf-xet`, notes), `supply-chain/README.md`, `NOTICE`, `tools/supply_chain/licence_scan.py`, `lock_checks.py` | `hf-xet` back in both locks; its MPL-2.0 crates named in policy, register and NOTICE; the runtime lock's first-party requirements are checked against `[project] dependencies`; bundled-component test matches whole names; NOTICE adds libXau, libXdmcp, musl, pdfium-binaries and the wheels read for the GCC runtime | D-119; U2-F2 to U2-F6 (`docs/plans/reviews/m1-p2-u2-dependencies.md`) |
+
+---
+
+# Round 2: D-120 (bundled permissive licences), uncommitted
+
+Files changed this round: `supply-chain/register.toml`, `NOTICE`, `tests/tools/test_supply_chain.py`
+(no `src/` or `tools/` code). Round 1's commit is 44e1058.
+
+## Two things for the owner (not accepted by D-120; I named neither in NOTICE)
+
+1. **`tree-sitter` 0.27.0 (direct, runtime) compiles in ICU-derived UTF headers under Unicode-DFS-2016.**
+   Upstream's `lib/src/unicode/LICENSE` at tag v0.27.0 opens "COPYRIGHT AND PERMISSION NOTICE (ICU 58 and
+   later)", "Copyright 1991-2019 Unicode, Inc." (the Unicode-DFS-2016 text, with the ICU licence among its
+   third-party notices). The wheel carries only the MIT `LICENSE`, so this was read from upstream by web
+   fetch (a summarising fetch, not byte-exact), not from the wheel. Unicode-DFS-2016 is not in D-120's list;
+   it is a different text from Unicode-3.0. Of the 14 grammar wheels I read the `RECORD` of four (python, sql,
+   cpp, kotlin): generated parser, `binding.c`, queries and the MIT `LICENSE`, no third-party component; the
+   other ten were not read.
+2. **`ruff` 0.17.5 (dev group, root lock only, not in the runtime lock, never in a bundle)** has crates
+   under MPL-2.0 (`colored`, `option-ext`, `version-ranges`), WTFPL (`terminfo`) and Unicode-DFS-2016
+   (`ruff_unicode_names2`), runtime-linked in its binary. Recorded as fact in the `ruff` register note; it
+   matters only if the wheel is ever shipped.
+
+## What I read, per locked wheel that carries a native library
+
+Method: the CycloneDX SBOMs in the installed wheels' `dist-info/sboms/` (macOS arm64, Python 3.13); each
+component's licence expression evaluated against the allow-list, then against the allow-list plus D-120's four
+licences; run-time reachability from the SBOM's dependency graph with the crates that depend on `proc-macro2`,
+`syn` or `quote` cut out (a proc-macro crate is not linked). Limits: only the installed platform's wheel was
+read; the SBOM does not flag proc-macro crates, so "build-time only" is the graph reading, not a read of each
+`Cargo.toml`; `scope: excluded` components (all `target-lexicon`, Apache-2.0 WITH LLVM-exception) are not
+shipped and are not named.
+
+| Wheel (in the runtime lock) | Read | Result | Where recorded |
+|---|---|---|---|
+| `hf-xet` 1.8.0 | SBOM, 243 crates | 18 crates under Unicode-3.0 (ICU4X; three are proc-macros), `colored` and `option-ext` (MPL-2.0, D-119); `unicode-ident` build-time only; every other crate on the allow-list or with an allowed OR side (Unlicense OR MIT, Apache-2.0 OR BSL-1.0 OR MIT, `aws-lc-sys` ISC and others) | register note names all 18; NOTICE bullet names all 18 |
+| `pydantic-core` 2.50.4 (via `pydantic`, via `mcp`) | SBOM, 101 crates | 19 ICU4X crates (v1.5) under Unicode-3.0, 4 of them proc-macros; `unicode-ident` 1.0.12 is Unicode-DFS-2016 (not in D-120) but build-time only, so it is not in the library | **new register entry** (release history from deps.dev: 165 versions, none deprecated); new NOTICE bullet |
+| `cryptography` 50.0.2 (via `mcp` -> PyJWT `crypto`) | Rust SBOM (39 crates) and `sboms/sbom.json` | links OpenSSL 4.0.3 statically (allow-list licence, Apache-2.0: the SBOM gives no licence; upstream `LICENSE.txt` at tag openssl-4.0.3 read by web fetch); no Rust crate outside the allow-list is linked | `cryptography` register note (its entry stays `planned`); new NOTICE bullet. Other platforms' SBOMs not read |
+| `tokenizers` 0.23.3 | SBOM, 127 crates | nothing to name: runtime crates are all on the allow-list or have an allowed OR side; `unicode-ident` build-time only (U2-F6) | `tokenizers` register note |
+| `rpds-py` 2026.9.1 (via `jsonschema`, `referencing`) | SBOM, 17 crates | nothing to name: `unicode-ident` build-time only, `target-lexicon` excluded | this report only (no register entry exists; none added) |
+| `tree-sitter` 0.27.0 and 4 of 14 grammars | wheel contents, dist-info licences, upstream `lib/src/unicode/LICENSE` | see owner item 1 | not recorded (owner decision first) |
+| `pypdfium2`, `Pillow`, `numpy`, `lxml`, `regex` | earlier decisions D-107, D-108, D-115 to D-117 | unchanged | unchanged |
+| `cffi`, `psutil`, `PyYAML`, `pywin32` | not read this round | allow-list package licences; their bundled native libraries (for example libffi in cffi's wheels) are under allow-list licences and are outside the four licences you named; not named in NOTICE | none |
+
+## Per item
+
+1. **hf-xet**: register note now lists the 18 crates by name and says which are proc-macros, that
+   `unicode-ident` is build-time and `target-lexicon` excluded, and that no other licence is outside the
+   allow-list; NOTICE names the 18 under D-120 beside the D-119 MPL crates.
+2. **Other wheels**: table above; new `[pydantic-core]` register entry, new NOTICE bullets `pydantic-core` and
+   `cryptography`, notes on `tokenizers`, `cryptography` (replacing "bundled version and Rust crates' licences
+   were not verified") and `ruff`.
+3. **Tests** (`tests/tools/test_supply_chain.py`):
+   * `BUNDLED_COMPONENTS` and `BUNDLED_TERMS` gain `hf-xet` (the 18 crates, `Unicode-3.0`, `D-120`),
+     `pydantic-core` (the 19 crates) and `cryptography` (`OpenSSL`, `Apache-2.0`, `D-120`). Whole-name matching
+     treats `_` and `-` as part of a name, so `yoke` is not satisfied by `yoke-derive`, nor `icu_normalizer` by
+     `icu_normalizer_data`. The existing planted removal (every occurrence of each component, in register and in
+     NOTICE, against the real `_missing`) runs for all of them; an explicit edit of the real text drops the
+     `yoke` item of the `hf-xet` and `pydantic-core` register and NOTICE text and expects `['yoke']`.
+   * New `test_wheel_sbom_components_are_named_in_register_and_notice__SEC_301`: reads the SBOMs of the
+     installed wheels that are in the runtime lock; every component whose only licence is Unicode-3.0 must be
+     named (whole name) in its wheel's register entry and NOTICE bullet, and every MPL-2.0 one must also be in
+     `policy.mpl_bundled` for that wheel. It asserts that `hf-xet` and `pydantic-core` SBOMs were found (so it
+     cannot pass on an empty read), and plants a pure Unicode-3.0 crate, a name that only starts a named one
+     (`yoke-derives`), an unnamed MPL-2.0 crate, a named MPL crate under the wrong wheel, and a compound
+     `unicode-ident` expression that must not be flagged. Limit (in its docstring): single plain licences only,
+     the installed platform's SBOM only.
+
+## Red run
+
+New tests against the committed 44e1058 register and NOTICE (scratch worktree, new test file overlaid,
+`-k "bundled or sbom"`): `test_bundled_components_in_register_and_notice__SEC_301` fails with `AssertionError:
+register entry of hf-xet` (`assert ['icu_collect...es_data', ...] == []`, 19 items), and
+`test_wheel_sbom_components_are_named_in_register_and_notice__SEC_301` fails with `KeyError: 'pydantic-core'`
+(no register entry). 2 failed, 2 passed.
+
+## Planted faults (scratch worktree of HEAD with this round's files overlaid; `.venv/bin/python -m pytest -n 0 tests/tools/test_supply_chain.py`; base: 105 passed)
+
+| Fault | Result |
+|---|---|
+| hf-xet register: the `yoke` item removed (`yoke-derive` stays) | bundled-components and SBOM tests fail |
+| hf-xet NOTICE: `zerotrie` removed; `potential_utf` removed | each fails both |
+| pydantic-core NOTICE: `icu_locid_transform_data` removed; the bullet renamed | each fails both |
+| pydantic-core register: `icu_provider_macros` removed in its one list but not in the later "proc-macros" sentence | **passes** (the name is still in the entry); removed everywhere: both fail |
+| cryptography NOTICE: `OpenSSL` removed | bundled-components test fails (the SBOM test does not read OpenSSL, which has no licence in its SBOM) |
+| cryptography register: `OpenSSL` removed everywhere | bundled-components test fails |
+| hf-xet register: "named by D-120" reworded without `D-120` | bundled-components test fails (the term check) |
+
+## Commands
+
+`uv run pytest tests/tools -q`: 460 passed; `uv run pytest --suite docs -q`: 653 passed;
+`tests/docs/test_publishable.py -n 0`: 167 passed; `lock_checks.py`, `register_check.py`, `licence_scan.py`:
+exit 0; `ruff check` and `ruff format --check` clean. Not run: the full runs, Python 3.12, the advisory audit.
+
+## Incident (no effect on the result)
+
+My first mutation script of this round failed to `cd` into the scratch worktree and so applied its edits to
+`NOTICE` and `supply-chain/register.toml` in the working tree, and ran the tests there. I restored both
+files from the scratch worktree's copies, taken before any mutation, and checked them byte for byte
+against the pre-mutation versions; the final test runs above are after the restore. No other file was touched.
+
+## Proposed CH row
+
+| Files | Change | Why |
+|---|---|---|
+| `supply-chain/register.toml` (`hf-xet`, `pydantic-core`, `cryptography`, `tokenizers`, `ruff`), `NOTICE`, `tests/tools/test_supply_chain.py` | The ICU4X crates under Unicode-3.0 in `hf-xet` and `pydantic-core` and the OpenSSL of `cryptography` are named in their register entries and NOTICE; the bundled-components test covers them and reads the wheels' SBOMs | D-120 |

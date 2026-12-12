@@ -79,4 +79,14 @@ the licence texts of the bundled libraries.
   bundle Rust crates, among them two under MPL-2.0: colored (3.1.1) and option-ext (0.2.0).
   They are unmodified and not vendored; a release that ships a bundle containing the wheel
   carries their licence texts and a link to their source code (MPL-2.0 section 3.2).
-  Decision D-119.
+  Decision D-119. It also bundles the ICU4X crates under Unicode-3.0: icu_collections,
+  icu_locale_core, icu_normalizer, icu_normalizer_data, icu_properties, icu_properties_data,
+  icu_provider, litemap, potential_utf, tinystr, writeable, yoke, yoke-derive, zerofrom,
+  zerofrom-derive, zerotrie, zerovec and zerovec-derive. Decision D-120.
+- pydantic-core (MIT), a dependency of pydantic, which mcp brings. Its wheels bundle the ICU4X
+  crates under Unicode-3.0: icu_collections, icu_locid, icu_locid_transform,
+  icu_locid_transform_data, icu_normalizer, icu_normalizer_data, icu_properties,
+  icu_properties_data, icu_provider, icu_provider_macros, litemap, tinystr, writeable, yoke,
+  yoke-derive, zerofrom, zerofrom-derive, zerovec and zerovec-derive. Decision D-120.
+- cryptography (Apache-2.0 OR BSD-3-Clause), a dependency of PyJWT's crypto extra, which mcp
+  brings. Its wheels link OpenSSL (Apache-2.0) statically. Decision D-120.
