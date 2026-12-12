@@ -1,0 +1,475 @@
+"""Secret detection and masking (spec 15 section 5; MST-124, MST-125).
+
+`scan` finds secrets in text by the rule set of `secret_rules.toml` (SEC-060 to SEC-065) and the
+corpus's allow-list, disabled and extra rules (SEC-063); `mask` replaces each finding with `*`,
+one per code point, keeping every `\\n` (SEC-070, ING-091); `mask_text` applies the bundled
+rules to text that is not document content and cannot be switched off (SEC-080).
+`RuleSet.fingerprint` is spec 03 section 4's `secret_rules_fingerprint` (SEC-064, D-114).
+
+Choices within the spec, each stated where it acts:
+
+- A finding is the value only (spec 15 section 5.1): a rule's `group` names the value. For a
+  private-key block the value is the text between its `BEGIN` and `END` lines, so both lines
+  stay readable and say what was there.
+- "Without a keyword" (SEC-061) and the entropy rule's keyword (SEC-060) look at the finding's
+  line outside the finding itself, so a keyword spelled by chance inside a random token does
+  not count.
+- Exclusions and placeholders (SEC-061) apply to the findings of every rule, extra rules
+  included. A placeholder is tested on the value with surrounding white space removed.
+- An allow-list `path_glob` is matched with `fnmatch.fnmatchcase` against the path as given (a
+  `*` also crosses `/`), and needs a path; `regex` is searched for in the value (`re.search`);
+  `value_sha256` is compared without regard to case.
+- The `retrellys:allow-secret` marker drops a finding when the line the finding starts on holds
+  it; `mask_text` does not honour it, since SEC-080 says it cannot be switched off.
+
+The scan reports the secrets it finds; the wording of a report is `SECRETS_FOUND_SENTENCE`.
+"""
+
+from __future__ import annotations
+
+import bisect
+import fnmatch
+import hashlib
+import importlib.resources
+import math
+import re
+import tomllib
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+
+from retrellysrag.model.ids import canonical_json
+
+SECRETS_FOUND_SENTENCE = "The scan reports secrets found; it never reports that none exist."
+
+ALLOW_MARKER = "retrellys:allow-secret"
+ENTROPY_RULE = "secret.entropy"
+
+# Defaults of spec 15 section 20 (spec 12, `ingest.secrets.*`).
+DEFAULT_MIN_LENGTH = 20
+DEFAULT_BASE64_MIN = 4.0
+DEFAULT_HEX_MIN = 3.0
+DEFAULT_MAX_LINE_CHARS = 100_000
+
+_KEY = "ingest.secrets."
+_ALLOW_KEYS = ("rule", "path_glob", "value_sha256", "regex")
+_EXTRA_KEYS = frozenset({"id", "regex", "group"})
+
+
+@dataclass(frozen=True)
+class ScanFinding:
+    """A finding: code-point offsets into the scanned text, `end` exclusive."""
+
+    start: int
+    end: int
+    rule_id: str
+
+
+@dataclass(frozen=True)
+class AllowEntry:
+    """An entry of `ingest.secrets.allowlist` (SEC-063); unset keys are None."""
+
+    reason: str
+    rule: str | None
+    path_glob: str | None
+    value_sha256: str | None
+    regex: str | None
+
+
+@dataclass(frozen=True)
+class ExtraRule:
+    """A rule of `ingest.secrets.rules.extra` (SEC-063)."""
+
+    id: str
+    regex: str
+    group: str | None
+
+
+@dataclass(frozen=True)
+class RuleSet:
+    """The rule set in force for a corpus.
+
+    `version`, `allowlist`, `disabled` and `extra` make the `secret_rules_fingerprint`. The
+    entropy and line-length settings change findings too, but enter the processing
+    fingerprint as `options` (spec 03 section 4), so they are not part of it here.
+    """
+
+    version: str
+    allowlist: tuple[AllowEntry, ...]
+    disabled: frozenset[str]
+    extra: tuple[ExtraRule, ...]
+    entropy_min_length: int = DEFAULT_MIN_LENGTH
+    entropy_base64_min: float = DEFAULT_BASE64_MIN
+    entropy_hex_min: float = DEFAULT_HEX_MIN
+    max_line_chars: int = DEFAULT_MAX_LINE_CHARS
+
+    def fingerprint(self) -> str:
+        """Spec 03 section 4's `secret_rules_fingerprint` (D-114)."""
+        data = canonical_json(secret_rules_array(self)).encode("utf-8")
+        return hashlib.sha256(data).hexdigest()
+
+
+def secret_rules_array(rules: RuleSet) -> list:
+    """The JSON array `["secret_rules", rules_version, allowlist, disabled, extra]` of spec 03
+    section 4: an entry's `reason` left out, `disabled` sorted by code point, absent keys null."""
+    allowlist = [{key: getattr(entry, key) for key in _ALLOW_KEYS} for entry in rules.allowlist]
+    extra = [{"group": rule.group, "id": rule.id, "regex": rule.regex} for rule in rules.extra]
+    return ["secret_rules", rules.version, allowlist, sorted(rules.disabled), extra]
+
+
+# --- the bundled rule file --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Rule:
+    id: str
+    pattern: re.Pattern[str]
+    group: str | int | None
+    keyword_line: re.Pattern[str] | None
+
+
+@dataclass(frozen=True)
+class _Bundle:
+    version: str
+    rules: tuple[_Rule, ...]
+    entropy_token: re.Pattern[str]
+    keywords: tuple[str, ...]
+    placeholder_words: frozenset[str]
+    placeholder_prefixes: tuple[str, ...]
+    example_sha256: frozenset[str]
+    no_keyword_min_length: int
+    no_keyword_min: float
+
+
+@lru_cache(maxsize=1)
+def _bundle() -> _Bundle:
+    resource = importlib.resources.files(__package__) / "secret_rules.toml"
+    data = tomllib.loads(resource.read_text(encoding="utf-8"))
+    rules: list[_Rule] = []
+    entropy_token: re.Pattern[str] | None = None
+    for table in data["rules"]:
+        pattern = re.compile(table["regex"])
+        if table.get("entropy"):
+            entropy_token = pattern
+            continue
+        keyword_line = table.get("keyword_line")
+        rules.append(
+            _Rule(
+                table["id"],
+                pattern,
+                table.get("group"),
+                re.compile(keyword_line) if keyword_line else None,
+            )
+        )
+    if entropy_token is None:
+        raise ValueError("secret_rules.toml has no entropy rule")
+    return _Bundle(
+        version=str(data["version"]),
+        rules=tuple(rules),
+        entropy_token=entropy_token,
+        keywords=tuple(k.lower() for k in data["keywords"]),
+        placeholder_words=frozenset(w.lower() for w in data["placeholder_words"]),
+        placeholder_prefixes=tuple(p.lower() for p in data["placeholder_prefixes"]),
+        example_sha256=frozenset(h.lower() for h in data["example_sha256"]),
+        no_keyword_min_length=int(data["entropy"]["no_keyword_min_length"]),
+        no_keyword_min=float(data["entropy"]["no_keyword_min"]),
+    )
+
+
+# --- settings ---------------------------------------------------------------------------------
+
+
+def _text(value: object, what: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{what} must be a non-empty string")
+    return value
+
+
+def _group_of(pattern: re.Pattern[str], group: str | None, what: str) -> str | int | None:
+    if group is None:
+        return None
+    if group.isdigit():
+        if not 0 < int(group) <= pattern.groups:
+            raise ValueError(f"{what}: the pattern has no group {group}")
+        return int(group)
+    if group not in pattern.groupindex:
+        raise ValueError(f"{what}: the pattern has no group named {group!r}")
+    return group
+
+
+def _compile(regex: str, what: str) -> re.Pattern[str]:
+    try:
+        return re.compile(regex)
+    except re.error as exc:
+        raise ValueError(f"{what}: the regex does not compile ({exc.msg})") from None
+
+
+def _allow_entry(raw: object) -> AllowEntry:
+    if not isinstance(raw, Mapping):
+        raise ValueError("an allow-list entry must be a table")
+    unknown = set(raw) - {"reason", *_ALLOW_KEYS}
+    if unknown:
+        raise ValueError(f"an allow-list entry has unknown keys: {sorted(unknown)}")
+    reason = _text(raw.get("reason"), "an allow-list entry's reason")
+    values = {key: raw.get(key) for key in _ALLOW_KEYS}
+    if all(v is None for v in values.values()):
+        # An entry with no key to match would drop every finding.
+        raise ValueError("an allow-list entry needs rule, path_glob, value_sha256 or regex")
+    for key, value in values.items():
+        if value is not None:
+            _text(value, f"allow-list {key}")
+    if values["regex"] is not None:
+        _compile(values["regex"], "allow-list regex")
+    digest = values["value_sha256"]
+    if digest is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        raise ValueError("allow-list value_sha256 must be 64 hex characters")
+    return AllowEntry(reason, **values)
+
+
+def _extra_rule(raw: object) -> ExtraRule:
+    if not isinstance(raw, Mapping):
+        raise ValueError("an extra rule must be a table")
+    unknown = set(raw) - _EXTRA_KEYS
+    if unknown:
+        raise ValueError(f"an extra rule has unknown keys: {sorted(unknown)}")
+    rule_id = _text(raw.get("id"), "an extra rule's id")
+    regex = _text(raw.get("regex"), f"extra rule {rule_id}: regex")
+    group = raw.get("group")
+    if group is not None:
+        group = _text(group, f"extra rule {rule_id}: group")
+    _group_of(_compile(regex, f"extra rule {rule_id}"), group, f"extra rule {rule_id}")
+    return ExtraRule(rule_id, regex, group)
+
+
+def _list(settings: Mapping[str, object], key: str) -> list:
+    value = settings.get(_KEY + key, [])
+    if not isinstance(value, list | tuple):
+        raise ValueError(f"{_KEY}{key} must be a list")
+    return list(value)
+
+
+def _number(settings: Mapping[str, object], key: str, default: float, kind: type) -> float:
+    value = settings.get(_KEY + key, default)
+    allowed = (int,) if kind is int else (int, float)
+    if isinstance(value, bool) or not isinstance(value, allowed) or value <= 0:
+        raise ValueError(f"{_KEY}{key} must be a positive {kind.__name__}")
+    return kind(value)
+
+
+def load_rules(settings: Mapping[str, object] | None = None) -> RuleSet:
+    """The rule set from the bundled file and the `ingest.secrets.*` values in ``settings``,
+    keyed by full key name; a missing key takes its default. Raises `ValueError` for a value
+    that is not valid. `ingest.secrets.mode` is not read here: the caller applies it."""
+    settings = settings or {}
+    disabled = _list(settings, "rules.disabled")
+    for rule_id in disabled:
+        _text(rule_id, "a disabled rule id")
+    return RuleSet(
+        version=_bundle().version,
+        allowlist=tuple(_allow_entry(raw) for raw in _list(settings, "allowlist")),
+        disabled=frozenset(disabled),
+        extra=tuple(_extra_rule(raw) for raw in _list(settings, "rules.extra")),
+        entropy_min_length=int(_number(settings, "entropy.min_length", DEFAULT_MIN_LENGTH, int)),
+        entropy_base64_min=_number(settings, "entropy.base64_min", DEFAULT_BASE64_MIN, float),
+        entropy_hex_min=_number(settings, "entropy.hex_min", DEFAULT_HEX_MIN, float),
+        max_line_chars=int(_number(settings, "max_line_chars", DEFAULT_MAX_LINE_CHARS, int)),
+    )
+
+
+# --- the scan ---------------------------------------------------------------------------------
+
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_HEX = re.compile(r"[0-9a-fA-F]+")
+_BASE64_LINE = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
+_DATA_URI_HEAD = re.compile(r"data:[A-Za-z0-9.+/;=-]{0,100},\Z")
+_EXCLUDED_HEX_LENGTHS = frozenset({32, 40, 64})
+_BASE64_LINE_MIN = 76  # [CAL], SEC-061
+
+
+@lru_cache(maxsize=256)
+def _extra_pattern(regex: str) -> re.Pattern[str]:
+    return re.compile(regex)
+
+
+def _active_rules(rules: RuleSet) -> list[_Rule]:
+    active = [rule for rule in _bundle().rules if rule.id not in rules.disabled]
+    for extra in rules.extra:
+        if extra.id in rules.disabled:
+            continue
+        pattern = _extra_pattern(extra.regex)
+        active.append(_Rule(extra.id, pattern, _group_of(pattern, extra.group, extra.id), None))
+    return active
+
+
+class _Lines:
+    """Line lookup by offset."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.starts = [0] + [m.end() for m in re.finditer("\n", text)]
+
+    def span(self, offset: int) -> tuple[int, int]:
+        index = bisect.bisect_right(self.starts, offset) - 1
+        start = self.starts[index]
+        end = self.text.find("\n", start)
+        return start, len(self.text) if end < 0 else end
+
+
+def _has_keyword(line: str, keywords: tuple[str, ...]) -> bool:
+    lowered = line.lower()
+    return any(k in lowered for k in keywords)
+
+
+def _keyword_outside(text: str, line: tuple[int, int], start: int, end: int, b: _Bundle) -> bool:
+    """A keyword on the line of ``start``, outside ``[start, end)``."""
+    rest = text[line[0] : max(line[0], start)] + "\n" + text[min(end, line[1]) : line[1]]
+    return _has_keyword(rest, b.keywords)
+
+
+def _entropy(token: str) -> float:
+    counts = Counter(token)
+    n = len(token)
+    return -sum(c / n * math.log2(c / n) for c in counts.values())
+
+
+def _entropy_findings(text: str, rules: RuleSet, b: _Bundle) -> list[ScanFinding]:
+    found: list[ScanFinding] = []
+    offset = 0
+    for line in text.split("\n"):
+        line_start = offset
+        offset += len(line) + 1
+        if len(line) > rules.max_line_chars:
+            continue  # SEC-065: no entropy analysis on very long lines
+        for match in b.entropy_token.finditer(line):
+            token = match.group().rstrip("=")
+            if len(token) < rules.entropy_min_length:
+                continue
+            start, end = line_start + match.start(), line_start + match.start() + len(token)
+            value = _entropy(token)
+            if _keyword_outside(text, (line_start, line_start + len(line)), start, end, b):
+                minimum = (
+                    rules.entropy_hex_min if _HEX.fullmatch(token) else rules.entropy_base64_min
+                )
+                fires = value >= minimum
+            else:
+                fires = len(token) >= max(b.no_keyword_min_length, rules.entropy_min_length) and (
+                    value >= b.no_keyword_min
+                )
+            if fires:
+                found.append(ScanFinding(start, end, ENTROPY_RULE))
+    return found
+
+
+def _is_placeholder(value: str, b: _Bundle) -> bool:
+    if hashlib.sha256(value.encode("utf-8")).hexdigest() in b.example_sha256:
+        return True
+    v = value.strip().lower()
+    if not v or set(v) <= {"x", "*", "."}:
+        return True
+    if (v.startswith("<") and v.endswith(">")) or (v.startswith("${") and v.endswith("}")):
+        return True
+    if v.startswith("{{") and v.endswith("}}"):
+        return True
+    return v.startswith(b.placeholder_prefixes) or v in b.placeholder_words
+
+
+def _is_excluded(text: str, finding: ScanFinding, line: tuple[int, int]) -> bool:
+    """SEC-061's values that are never findings without a keyword."""
+    value = text[finding.start : finding.end]
+    if _UUID.fullmatch(value):
+        return True
+    if len(value) in _EXCLUDED_HEX_LENGTHS and _HEX.fullmatch(value):
+        return True
+    line_text = text[line[0] : line[1]].strip()
+    if len(line_text) >= _BASE64_LINE_MIN and _BASE64_LINE.fullmatch(line_text):
+        return True
+    head = text[max(line[0], finding.start - 120) : finding.start]
+    return _DATA_URI_HEAD.search(head) is not None
+
+
+def _allowed(entry: AllowEntry, finding: ScanFinding, value: str, path: str | None) -> bool:
+    """True when every key the entry sets matches the finding (SEC-063)."""
+    if entry.rule is not None and entry.rule != finding.rule_id:
+        return False
+    if entry.path_glob is not None and (
+        path is None or not fnmatch.fnmatchcase(path, entry.path_glob)
+    ):
+        return False
+    if entry.value_sha256 is not None and (
+        hashlib.sha256(value.encode("utf-8")).hexdigest() != entry.value_sha256.lower()
+    ):
+        return False
+    return entry.regex is None or _extra_pattern(entry.regex).search(value) is not None
+
+
+def _scan(text: str, rules: RuleSet, path: str | None, honour_marker: bool) -> list[ScanFinding]:
+    b = _bundle()
+    lines = _Lines(text)
+    raw: list[ScanFinding] = []
+    for rule in _active_rules(rules):
+        for match in rule.pattern.finditer(text):
+            start, end = match.span(rule.group or 0)
+            if start < 0 or start == end:
+                continue
+            if rule.keyword_line is not None:
+                line_start, line_end = lines.span(start)
+                if not rule.keyword_line.search(text, line_start, line_end):
+                    continue
+            raw.append(ScanFinding(start, end, rule.id))
+    if ENTROPY_RULE not in rules.disabled:
+        raw.extend(_entropy_findings(text, rules, b))
+
+    kept: set[ScanFinding] = set()
+    for finding in raw:
+        value = text[finding.start : finding.end]
+        line = lines.span(finding.start)
+        if honour_marker and ALLOW_MARKER in text[line[0] : line[1]]:
+            continue
+        if _is_placeholder(value, b):
+            continue
+        if not _keyword_outside(text, line, finding.start, finding.end, b) and _is_excluded(
+            text, finding, line
+        ):
+            continue
+        if any(_allowed(entry, finding, value, path) for entry in rules.allowlist):
+            continue
+        kept.add(finding)
+    return sorted(kept, key=lambda f: (f.start, f.end, f.rule_id))
+
+
+def scan(text: str, rules: RuleSet, *, path: str | None = None) -> list[ScanFinding]:
+    """The findings of ``rules`` in ``text`` (spec 15 section 5.1), sorted by offset. ``path``
+    is the source's path, matched by allow-list `path_glob` entries."""
+    return _scan(text, rules, path, honour_marker=True)
+
+
+def mask(text: str, findings: Sequence[ScanFinding]) -> str:
+    """``text`` with each finding replaced by `*`, one per code point, every `\\n` kept in
+    place; overlapping and adjacent findings are merged first (SEC-070, ING-091)."""
+    spans = sorted((f.start, f.end) for f in findings if f.end > f.start)
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    parts: list[str] = []
+    last = 0
+    for start, end in merged:
+        parts.append(text[last:start])
+        parts.append(re.sub(r"[^\n]", "*", text[start:end]))
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+@lru_cache(maxsize=1)
+def _bundled_rules() -> RuleSet:
+    return load_rules()
+
+
+def mask_text(text: str) -> str:
+    """``text`` masked by the bundled rules (SEC-080): no setting and no line marker turns it
+    off. For text that is not document content: query text, notes, configuration values."""
+    return mask(text, _scan(text, _bundled_rules(), None, honour_marker=False))
