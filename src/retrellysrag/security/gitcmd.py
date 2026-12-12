@@ -18,17 +18,25 @@ The environment is the scrubbed one of SEC-090 plus `GIT_TERMINAL_PROMPT=0`,
 `GIT_NO_LAZY_FETCH=1` and the home variables git reads its global configuration and global
 excludes from (ING-015), each only when set. No other `GIT_*` variable is passed.
 
-In M1 only `ls-files` and `config --get` run (`--get` plus at most `--null`, `--type=<t>` or
-`--path`, and one name); every other command is refused before a process starts until the git
-roots of M7 (CH-051). `ls-files` options are not checked: `--modified` and `--deleted` compare
-file contents and run a configured clean filter, which no fixed argument switches off (spec 15
-open point 16); the only M1 caller, discovery, uses neither.
+In M1 only `ls-files` and `config --get` run; every other command is refused before a process
+starts until the git roots of M7 (CH-051):
+
+- `config`: `--get` first, then at most `--null`, `--type=<t>` and `--path`, and one name with
+  a `.` in it, so no word is read as a `config` subcommand such as `edit` (CH-047).
+- `ls-files`: options drawn from `--cached`, `--others`, `--exclude-standard` and `-z`, exact
+  strings, each at most once, then optionally `--` and paths, which run under the global
+  `--literal-pathspecs` (CH-069). `--modified` runs the clean and process filters, and git
+  accepts abbreviations (`--mod`) and bundles (`-cm`), so only an allow-list holds.
+
+`git` is the absolute path found in the absolute entries of `PATH`, never the working
+directory: Windows searches the parent's working directory before `PATH` for a bare name (and
+`shutil.which` does too), and on POSIX an empty, `.` or relative entry is read in the call's
+`cwd`. On Windows only `git.exe` is taken, which is what Git for Windows puts on `PATH`.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -36,9 +44,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from retrellysrag.security.files import private_dir
-from retrellysrag.security.subproc import kill_tree, scrub
+from retrellysrag.security.subproc import kill_tree, scrub, scrubbed_env
 
 GIT_READ_COMMANDS = frozenset({"ls-files", "config"})
+LS_FILES_OPTIONS = frozenset({"--cached", "--others", "--exclude-standard", "-z"})  # CH-069
 PROTOCOLS = ("file", "git", "ssh", "http", "https", "ftp", "ftps", "ext")
 CONFIG_TYPES = frozenset({"bool", "int", "bool-or-int", "path", "expiry-date", "color"})
 _HOME_NAMES = frozenset({"HOME", "XDG_CONFIG_HOME"})
@@ -57,7 +66,10 @@ class GitResult:
 
 def _check_config(args: Sequence[str]) -> None:
     """Refuse a `config` call that is not `--get` plus at most `--null`, `--type=<t>` and
-    `--path`, each once, and one name."""
+    `--path`, each once, and one name (CH-047): `--get` comes first and the name holds a `.`,
+    so no argument can be read as a `config` subcommand (U3-F5)."""
+    if not args or args[0] != "--get":
+        raise ValueError("git config runs only with --get as its first argument")
     seen: set[str] = set()
     names: list[str] = []
     for arg in args:
@@ -79,6 +91,25 @@ def _check_config(args: Sequence[str]) -> None:
         raise ValueError("git config runs only with --get")
     if len(names) != 1:
         raise ValueError("git config --get takes exactly one name")
+    if "." not in names[0]:
+        raise ValueError("git config --get takes a name of the form section.key")
+
+
+def _check_ls_files(args: Sequence[str]) -> None:
+    """Refuse an `ls-files` call whose options are not drawn from `LS_FILES_OPTIONS`, as exact
+    strings and each at most once, before an optional `--` and its paths (CH-069)."""
+    seen: set[str] = set()
+    for arg in args:
+        if arg == "--":
+            return  # the rest are paths, read literally under `--literal-pathspecs`
+        if arg not in LS_FILES_OPTIONS:
+            raise ValueError(
+                "git ls-files: only --cached, --others, --exclude-standard and -z, "
+                "then -- and paths, are allowed"
+            )
+        if arg in seen:
+            raise ValueError(f"git ls-files: {arg} given twice")
+        seen.add(arg)
 
 
 def _check_command(args: Sequence[str]) -> None:
@@ -87,6 +118,29 @@ def _check_command(args: Sequence[str]) -> None:
         raise ValueError("git command refused: M1 runs only ls-files and config --get")
     if args[0] == "config":
         _check_config(args[1:])
+    else:
+        _check_ls_files(args[1:])
+
+
+def find_git() -> str | None:
+    """The absolute path of `git` from the absolute entries of `PATH` other than the working
+    directory, or None. Empty, `.` and relative entries are skipped (U3-F8)."""
+    windows = sys.platform == "win32"
+    name = "git.exe" if windows else "git"
+    cwd = os.path.normcase(os.path.abspath(os.getcwd()))
+    # the `PATH` the call's child gets (SEC-090), read through the scrubbed environment
+    path = next(
+        (v for k, v in scrubbed_env().items() if (k.upper() if windows else k) == "PATH"), ""
+    )
+    for entry in path.split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        if os.path.normcase(os.path.abspath(entry)) == cwd:
+            continue
+        candidate = os.path.join(entry, name)
+        if os.path.isfile(candidate) and (windows or os.access(candidate, os.X_OK)):
+            return candidate
+    return None
 
 
 def git_env(source: Mapping[str, str], *, windows: bool) -> dict[str, str]:
@@ -104,9 +158,13 @@ def git_env(source: Mapping[str, str], *, windows: bool) -> dict[str, str]:
 def build_git_call(args: Sequence[str], *, hooks_dir: Path) -> tuple[list[str], dict[str, str]]:
     """The argument list and environment of a `git` call (SEC-093, ING-081).
 
-    Raises `ValueError` for a command M1 does not run.
+    Raises `ValueError` for a command M1 does not run, and then `FileNotFoundError` when
+    `find_git` finds no `git`.
     """
     _check_command(args)
+    git = find_git()
+    if git is None:
+        raise FileNotFoundError("git is not on PATH")
     overrides = [
         "core.fsmonitor=false",
         f"core.hooksPath={Path(hooks_dir).absolute().as_posix()}",
@@ -114,7 +172,9 @@ def build_git_call(args: Sequence[str], *, hooks_dir: Path) -> tuple[list[str], 
         "protocol.allow=never",
         *(f"protocol.{name}.allow=never" for name in PROTOCOLS),
     ]
-    argv = ["git", "--no-pager", "--no-optional-locks"]
+    argv = [git, "--no-pager", "--no-optional-locks"]
+    if args[0] == "ls-files":
+        argv.append("--literal-pathspecs")
     for override in overrides:
         argv += ["-c", override]
     argv += list(args)
@@ -154,5 +214,5 @@ def run_git(
 
 
 def git_available() -> bool:
-    """True when `git` is on `PATH`."""
-    return shutil.which("git") is not None
+    """True when `find_git` finds `git` on `PATH`."""
+    return find_git() is not None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -67,6 +68,22 @@ def test_scrubbed_env_keeps_only_allowed_names__SEC_090(monkeypatch: pytest.Monk
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")  # a server value never turns the child online
     assert scrubbed_env()["HF_HUB_OFFLINE"] == "1"
+
+
+def test_scrubbed_env_follows_the_platform__SEC_090(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`scrubbed_env` applies this system's rules (U3-F3). On Windows it keeps `SYSTEMROOT`
+    (always set there; sockets and hash randomisation need it) and `TEMP`; on POSIX the
+    Windows names are not passed even when set, and names compare exactly."""
+    if WINDOWS:
+        monkeypatch.setenv("TEMP", "temp-value")
+        env = {name.upper(): value for name, value in scrubbed_env().items()}
+        assert env["SYSTEMROOT"] == os.environ["SYSTEMROOT"]
+        assert env["TEMP"] == "temp-value"
+    else:
+        for name in ("SYSTEMROOT", "TEMP", "ComSpec", "lang"):
+            monkeypatch.setenv(name, "x")
+        env = scrubbed_env()
+        assert not {"SYSTEMROOT", "TEMP", "ComSpec", "lang"} & set(env)
 
 
 @pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])

@@ -14,21 +14,29 @@ Two layers:
   overriding a shallower one, and a path is ignored when any parent directory is ignored, so
   a file inside an excluded directory is never re-included (ING-018).
 
-Names are compared in Unicode NFC (ING-019). Under case rule `fold` the match ignores case
-(`re.IGNORECASE`, Unicode simple case folding: the file system's own rule, so `ss` does not
-match the sharp s); under `exact` it does not.
+Patterns are matched against the NFC form of the raw relative path, not the identifier
+(ING-018, ING-019). Under case rule `fold` the match ignores case by per-character simple case
+folding (`re.IGNORECASE`: the file system's own rule, so `ss` does not match the sharp s), and
+a rule file's folder is compared with the same folding as its patterns (CH-069); under `exact`
+names compare as written. A pattern with an unclosed `[` matches nothing, as in git.
 
-Each pattern is compiled once, at parse. The regex of a segment has no nested quantifier:
-a run of `*` becomes one `[^/]*`, a `*` followed by a fixed piece is an atomic group
-(`(?>[^/]*?piece)`, the construction of `fnmatch.translate`), and `**/` is
-`(?:[^/]+/)*`, whose items are separated by a literal slash. A match costs at most the path
-length times the number of pieces, whatever the pattern (a file in a hostile repository
-chooses its patterns). Atomic groups need Python 3.11, below the 3.12 floor.
+Each pattern is compiled once, at parse, into a list of segment items: a regex for one path
+segment, or `**` (zero or more whole segments; one or more when it ends the pattern). A path
+is matched segment by segment with a table of reachable positions, so a rule costs at most
+its items times the path's segments regex calls, however many `**` it holds (a file in a
+hostile repository chooses its patterns); `IgnoreStack.ignored` repeats that for each
+ancestor. The regex of a segment has no nested quantifier: a run of `*` becomes one `[^/]*`,
+and a `*` followed by a fixed piece is an atomic group (`(?>[^/]*?piece)`, the construction of
+`fnmatch.translate`), so one costs at most the segment's length times its pieces. Atomic
+groups need Python 3.11, below the 3.12 floor.
 
-Known limits: a pattern is split into segments at each unescaped `/` before its classes are
-read, so a class that contains `/` is read as two segments; a class range that runs
-backwards matches nothing; a line that is only `!` or `/` is dropped. A line git would
-reject (a trailing backslash) is dropped and listed in `IgnoreRules.invalid`.
+Known limits: a pattern is split into segments at each `/` before its classes are read, so a
+class that contains `/` is read as two segments, and its first half, an unclosed `[`, makes
+the pattern match nothing where git reads one class; a class range that runs backwards
+matches nothing; a line that is only `!` or `/` is dropped. As in git, an escaped `/` between
+two segments separates them as `/` does (after `**`, one or more directories), and one at the
+start or end of a pattern, or next to another `/`, makes the pattern match nothing. A line git
+would reject (a trailing backslash) is dropped and listed in `IgnoreRules.invalid`.
 """
 
 from __future__ import annotations
@@ -75,6 +83,9 @@ _POSIX_CLASSES: dict[str, str] = {
 # one token of a segment: ("star",), or ("one", regex) for a piece that consumes a fixed
 # number of characters
 _STAR = ("star", "")
+_ANY = "**"  # zero or more whole segments
+_SOME = "**$"  # one or more whole segments: a `**` that ends the pattern, or `**\\/` (git)
+_DSTAR_QUOTED = "\x00**"  # a `**` segment that a quoted `/` ends (no line holds a NUL)
 
 
 def _nfc(text: str) -> str:
@@ -139,8 +150,13 @@ def _read_class(seg: str, start: int) -> tuple[str, int] | None:
     return f"(?!/)[{chars}]", j
 
 
+class _Unclosed(Exception):
+    """A `[` with no closing `]` in its segment: the pattern matches nothing (ING-018)."""
+
+
 def _tokens(seg: str) -> list[tuple[str, str]] | None:
-    """The tokens of one segment, or None when the segment is invalid (a trailing backslash)."""
+    """The tokens of one segment, or None when the segment is invalid (a trailing backslash).
+    Raises `_Unclosed` for a `[` that no `]` closes."""
     out: list[tuple[str, str]] = []
     i = 0
     n = len(seg)
@@ -161,11 +177,9 @@ def _tokens(seg: str) -> list[tuple[str, str]] | None:
         elif c == "[":
             got = _read_class(seg, i)
             if got is None:
-                out.append(("one", re.escape("[")))
-                i += 1
-            else:
-                out.append(("one", got[0]))
-                i = got[1]
+                raise _Unclosed
+            out.append(("one", got[0]))
+            i = got[1]
         else:
             out.append(("one", re.escape(c)))
             i += 1
@@ -189,12 +203,25 @@ def _segment_regex(tokens: list[tuple[str, str]]) -> str:
 
 
 def _split_segments(pattern: str) -> list[str]:
-    """Split at each `/` that a backslash does not quote; quoted characters stay escaped."""
+    """Split at each `/`, and at each quoted `/` that stands between two non-empty segments
+    (it still matches only a separator). A quoted `/` elsewhere stays in its segment, where it
+    can match nothing: git would need a path holding `//` or starting or ending with `/`.
+    A `**` before a quoted `/` becomes `_DSTAR_QUOTED`, which git reads as one or more
+    directories, not zero or more. Other quoted characters stay escaped."""
     segs: list[str] = [""]
     i = 0
     while i < len(pattern):
         c = pattern[i]
-        if c == "\\" and i + 1 < len(pattern):
+        if c == "\\" and pattern.startswith("/", i + 1):
+            rest = pattern[i + 2 :]
+            if segs[-1] and rest and not rest.startswith(("/", "\\/")):
+                if segs[-1] == "**":
+                    segs[-1] = _DSTAR_QUOTED
+                segs.append("")
+            else:
+                segs[-1] += "\\/"
+            i += 2
+        elif c == "\\" and i + 1 < len(pattern):
             segs[-1] += pattern[i : i + 2]
             i += 2
         elif c == "/":
@@ -221,9 +248,27 @@ def _strip_trailing_spaces(line: str) -> str:
 
 @dataclass(frozen=True)
 class _Rule:
-    regex: re.Pattern[str]
+    items: tuple[re.Pattern[str] | str, ...]
+    anchored: bool
     negated: bool
     dir_only: bool
+
+    def matches(self, segs: list[str]) -> bool:
+        """True when the items cover exactly ``segs``. Each step keeps the set of path
+        positions the items so far can end at, so the cost is items times segments."""
+        n = len(segs)
+        reach = [True] * (n + 1) if not self.anchored else [True] + [False] * n
+        for item in self.items:
+            if isinstance(item, str):
+                first = reach.index(True) + (1 if item == _SOME else 0)
+                reach = [i >= first for i in range(n + 1)]
+            else:
+                reach = [False] + [
+                    reach[i] and item.fullmatch(segs[i]) is not None for i in range(n)
+                ]
+            if not any(reach):
+                return False
+        return reach[n]
 
 
 def _compile_rule(line: str, flags: int) -> _Rule | None | Literal["invalid"]:
@@ -235,26 +280,30 @@ def _compile_rule(line: str, flags: int) -> _Rule | None | Literal["invalid"]:
     segments = _split_segments(line)
     if not segments:
         return None
-    anchored = "/" in line.rstrip("/") if not line.startswith("\\/") else True
+    anchored = "/" in line.rstrip("/")
     # collapse runs of `**` segments: they are one "any directories" piece
     collapsed: list[str] = []
     for seg in segments:
         if seg == "**" and collapsed and collapsed[-1] == "**":
             continue
         collapsed.append(seg)
-    pieces: list[str] = []
+    items: list[re.Pattern[str] | str] = []
     last = len(collapsed) - 1
     for k, seg in enumerate(collapsed):
         if seg == "**":
-            pieces.append(".+" if k == last else "(?:[^/]+/)*")
+            items.append(_SOME if k == last else _ANY)
             continue
-        toks = _tokens(seg)
+        if seg == _DSTAR_QUOTED:
+            items.append(_SOME)
+            continue
+        try:
+            toks = _tokens(seg)
+        except _Unclosed:
+            return None  # matches nothing, as in git (ING-018, CH-069)
         if toks is None:
             return "invalid"
-        pieces.append(_segment_regex(toks) + ("" if k == last else "/"))
-    body = "".join(pieces)
-    prefix = "" if anchored else "(?:[^/]+/)*"
-    return _Rule(re.compile(prefix + body, flags | re.DOTALL), negated, dir_only)
+        items.append(re.compile(_segment_regex(toks), flags | re.DOTALL))
+    return _Rule(tuple(items), anchored, negated, dir_only)
 
 
 @dataclass(frozen=True)
@@ -262,8 +311,7 @@ class IgnoreRules:
     """The rules of one ignore file (or one exclude list), compiled once."""
 
     _rules: tuple[_Rule, ...]
-    _base: tuple[str, ...]
-    _fold: bool
+    _base: tuple[re.Pattern[str], ...]
     invalid: tuple[str, ...] = ()
     """Lines dropped because git rejects them (a trailing backslash), in file order."""
 
@@ -292,10 +340,9 @@ class IgnoreRules:
                 invalid.append(line)
             elif compiled is not None:
                 rules.append(compiled)
-        base_segs = tuple(s for s in _nfc(base).split("/") if s)
-        if fold:
-            base_segs = tuple(s.lower() for s in base_segs)
-        return cls(tuple(rules), base_segs, fold, tuple(invalid))
+        # the folder compares with the patterns' own equivalence (CH-069)
+        base_segs = tuple(re.compile(re.escape(s), flags) for s in _nfc(base).split("/") if s)
+        return cls(tuple(rules), base_segs, tuple(invalid))
 
     def match(self, rel_path: str, *, is_dir: bool) -> bool | None:
         """What these rules decide for exactly `rel_path` (posix, relative to the root):
@@ -304,29 +351,25 @@ class IgnoreRules:
         return self._match(_nfc(rel_path), is_dir)
 
     def _match(self, path: str, is_dir: bool) -> bool | None:
-        rel = self._relative(path)
+        rel = self._relative(path.split("/")) if path else []
         if not rel:
             return None
         for rule in reversed(self._rules):
             if rule.dir_only and not is_dir:
                 continue
-            if rule.regex.fullmatch(rel):
+            if rule.matches(rel):
                 return not rule.negated
         return None
 
-    def _relative(self, path: str) -> str:
-        if not self._base:
-            return path
-        segs = path.split("/")
+    def _relative(self, segs: list[str]) -> list[str]:
+        """The segments of a path below this rule file's folder, or [] when it is not below."""
         n = len(self._base)
         if len(segs) <= n:
-            return ""
-        head = segs[:n]
-        if self._fold:
-            head = [s.lower() for s in head]
-        if tuple(head) != self._base:
-            return ""
-        return "/".join(segs[n:])
+            return []
+        for folder, seg in zip(self._base, segs, strict=False):
+            if folder.fullmatch(seg) is None:
+                return []
+        return segs[n:]
 
 
 @dataclass(frozen=True)

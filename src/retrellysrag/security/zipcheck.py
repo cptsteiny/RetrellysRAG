@@ -39,10 +39,18 @@ def _hostile_name(name: str) -> bool:
 def check_zip(data: bytes, *, max_total_bytes: int, max_ratio: float) -> zipfile.ZipFile:
     """Open ``data`` as a zip archive and return it when SEC-092 allows it.
 
-    Raises `ArchiveRefused` with its reason; a file that is not a zip archive raises
-    `zipfile.BadZipFile`.
+    Raises `ArchiveRefused` with its reason; a file that is not a zip archive `zipfile` can
+    read raises `zipfile.BadZipFile`. The errors the open is known to raise besides those are
+    mapped (U3-F6): a member name flagged UTF-8 that does not decode (`UnicodeDecodeError`) is
+    a hostile member name; an entry needing a later zip version (`NotImplementedError`) is not
+    a readable archive. Any other error propagates.
     """
-    archive = zipfile.ZipFile(io.BytesIO(data))
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except UnicodeDecodeError:
+        raise ArchiveRefused("member_name") from None
+    except NotImplementedError as exc:
+        raise zipfile.BadZipFile("archive needs a zip feature this reader lacks") from exc
     members = archive.infolist()
     for info in members:
         if _hostile_name(info.filename):

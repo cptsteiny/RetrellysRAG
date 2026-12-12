@@ -93,3 +93,33 @@ def test_member_declaring_no_compressed_bytes_is_refused__SEC_092() -> None:
     with pytest.raises(ArchiveRefused) as caught:
         check_zip(bytes(data), max_total_bytes=LIMIT, max_ratio=RATIO)
     assert caught.value.reason == "ratio"
+
+
+def _with_central_entry(data: bytes, offset: int, value: bytes) -> bytes:
+    """``data`` with ``value`` written at ``offset`` of its first central directory entry."""
+    out = bytearray(data)
+    at = out.find(b"PK\x01\x02")
+    out[at + offset : at + offset + len(value)] = value
+    return bytes(out)
+
+
+def test_member_name_that_is_not_utf8_is_refused__SEC_092() -> None:
+    """A central directory entry that sets the UTF-8 flag (bit 11) and holds a name that does
+    not decode is a hostile member name, refused as such, never `UnicodeDecodeError` (U3-F6)."""
+    data = _zip({"x.xml": b"<a/>"})
+    flags = int.from_bytes(data[data.find(b"PK\x01\x02") + 8 :][:2], "little") | 0x800
+    data = _with_central_entry(data, 8, flags.to_bytes(2, "little"))
+    data = _with_central_entry(data, 46, b"\xff")  # the name's first byte
+    with pytest.raises(UnicodeDecodeError):  # what `zipfile` itself raises for it
+        zipfile.ZipFile(io.BytesIO(data))
+    assert _refusal(data) == "member_name"
+
+
+def test_archive_zipfile_cannot_read_is_a_bad_zip__SEC_092() -> None:
+    """An entry that needs a later zip version than `zipfile` reads raises `NotImplementedError`
+    from the open; `check_zip` reports it as not a readable zip archive (U3-F6)."""
+    data = _with_central_entry(_zip({"x.xml": b"<a/>"}), 6, b"\xff\x00")  # version needed
+    with pytest.raises(NotImplementedError):
+        zipfile.ZipFile(io.BytesIO(data))
+    with pytest.raises(zipfile.BadZipFile):
+        check_zip(data, max_total_bytes=LIMIT, max_ratio=RATIO)

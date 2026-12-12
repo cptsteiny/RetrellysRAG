@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 import unicodedata
+from collections.abc import Callable
 
 import pytest
 
@@ -73,7 +74,22 @@ DOC_ROWS: list[tuple[str, str, str, bool, bool | None]] = [
     ("a class keeps a literal ]  first", "[]]x", "]x", False, True),
     ("POSIX class [[:digit:]]", "f[[:digit:]]", "f7", False, True),
     ("POSIX class [[:digit:]] excludes letters", "f[[:digit:]]", "fa", False, None),
-    ("an unterminated [ is literal", "a[b", "a[b", False, True),
+    ("an unclosed [ matches nothing (CH-069)", "a[b", "a[b", False, None),
+    ("an unclosed [ matches nothing: not a", "a[b", "a", False, None),
+    ("an unclosed [ at the start matches nothing", "[x", "[x", False, None),
+    ("an unclosed [ after a closed class", "[a]x[", "ax[", False, None),
+    ("an unclosed [ never re-includes", "*.txt\n!a[b.txt", "a[b.txt", False, True),
+    ("an escaped [ is literal", "a\\[b", "a[b", False, True),
+    # escaped slashes, as git 2.54 reads them
+    ("an inner \\/ separates segments", "a\\/b", "a/b", False, True),
+    ("an inner \\/ anchors", "a\\/b", "x/a/b", False, None),
+    ("a leading \\/ matches nothing", "\\/x1", "x1", False, None),
+    ("a trailing \\/ matches nothing", "q\\/", "q", True, None),
+    ("**\\/ is **/ for one or more directories", "**\\/b", "x/b", False, True),
+    ("**\\/ needs a directory", "**\\/b", "b", False, None),
+    ("a/**\\/b needs a directory between", "a/**\\/b", "a/b", False, None),
+    ("a/**\\/b with one between", "a/**\\/b", "a/x/b", False, True),
+    ("\\/** at the end is a trailing /**", "*\\/**", "x/a.b/a.b", False, True),
     ("\\* matches a literal asterisk", "\\*x", "*x", False, True),
     ("\\* does not match another character", "\\*x", "ax", False, None),
     ("\\a matches a", "\\a", "a", False, True),
@@ -336,6 +352,8 @@ def test_a_rule_file_does_not_govern_its_own_folder_name__ING_018() -> None:
     assert rules.match("docs/a/b", is_dir=False) is True
     # a folder whose name only starts like the base is not below it
     assert rules.match("docs2/x", is_dir=False) is None
+    # the root's own rule file does not govern the root (the empty path) either
+    assert IgnoreRules.parse("*\n").match("", is_dir=True) is None
 
 
 def test_crlf_bom_and_unreadable_lines__ING_018() -> None:
@@ -463,4 +481,83 @@ def test_matching_is_linear_on_hostile_patterns__ING_018() -> None:
     deep = IgnoreRules.parse("a/**/**/**/**/**/z\n")
     assert deep.match("a/" + "x/" * 120 + "y", is_dir=False) is None
     assert deep.match("a/" + "x/" * 120 + "z", is_dir=False) is True
+    # eight `**` segments that are not adjacent, through the stack (U3-F1: 26.5 s as regex)
+    stack = IgnoreStack().push(IgnoreRules.parse(SPREAD))
+    assert stack.ignored("a/" * 40 + "y", is_dir=False) is False
+    assert stack.ignored("a/" * 40 + "z", is_dir=False) is True
     assert time.perf_counter() - start < 0.5
+
+
+# Eight `**` segments that no collapse joins: as one backtracking regex, O(depth^8) per path.
+SPREAD = "**/a/" * 8 + "**/z\n"
+
+
+def _best_time(fn: Callable[[], object], *, repeats: int = 5, rounds: int = 3) -> float:
+    best = float("inf")
+    for _ in range(repeats):
+        start = time.perf_counter()
+        for _ in range(rounds):
+            fn()
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+@pytest.mark.serial
+def test_matching_cost_grows_with_the_product_of_segments__ING_018() -> None:
+    """U3-F1: matching costs at most pattern segments times path segments per rule (and the
+    stack repeats it for each ancestor), so doubling the depth at most quadruples the stack's
+    time. As one regex the spread pattern took about 700 times as long at depth 24 as at 12.
+    Ratios of the best of several runs, so the bound does not depend on the machine's speed."""
+    stack = IgnoreStack().push(IgnoreRules.parse(SPREAD))
+    rules = IgnoreRules.parse(SPREAD)
+
+    def ratio(fn: Callable[[str], object]) -> float:
+        short = _best_time(lambda: fn("a/" * 12 + "y"))
+        long = _best_time(lambda: fn("a/" * 24 + "y"))
+        return long / max(short, 1e-6)
+
+    assert ratio(lambda p: stack.ignored(p, is_dir=False)) < 12
+    assert ratio(lambda p: rules.match(p, is_dir=False)) < 12
+
+
+# (pattern-side spelling, path-side spelling) of one name; ING-018 (CH-069) asks that a rule
+# file's folder and its patterns treat each pair alike under `fold`.
+FOLD_PAIRS = [
+    ("Docs", "DOCS"),
+    ("ΣΟΦΟΣ", "σοφοσ"),
+    ("σοφοσ", "ΣΟΦΟΣ"),
+    ("σοφος", "ΣΟΦΟΣ"),
+    ("İzmir", "izmir"),
+    ("izmir", "İzmir"),
+    ("Straße", "STRASSE"),
+    ("ﬁle", "FILE"),
+    ("café", "CAFÉ"),
+]
+
+
+@pytest.mark.parametrize(("written", "found"), FOLD_PAIRS, ids=[f"{a}-{b}" for a, b in FOLD_PAIRS])
+def test_rule_folder_and_patterns_fold_alike__ING_018__ING_019(written: str, found: str) -> None:
+    """U3-F7: under `fold` the folder of a rule file is compared with the same per-character
+    simple folding as its patterns, so a deeper rule file governs exactly the paths that a
+    pattern naming its folder would match."""
+    by_pattern = IgnoreRules.parse(f"/{written}/x\n", case_rule="fold")
+    by_folder = IgnoreRules.parse("x\n", base=written, case_rule="fold")
+    path = f"{found}/x"
+    assert by_folder.match(path, is_dir=False) is by_pattern.match(path, is_dir=False)
+    # and the stack agrees with the single rule file
+    stack = IgnoreStack().push(by_folder)
+    assert stack.ignored(path, is_dir=False) is (by_pattern.match(path, is_dir=False) is True)
+
+
+def test_rule_folder_folds_like_the_review_cases__ING_018__ING_019() -> None:
+    """The two cases of U3-F7, stated outright: a folder `ΣΟΦΟΣ` governs `σοφοσ/x`, and a
+    folder `İzmir` governs `izmir/x`, as the patterns `ΣΟΦΟΣ/x` and `İzmir/x` match them;
+    under `exact` neither does."""
+    for folder, path in (("ΣΟΦΟΣ", "σοφοσ/x"), ("İzmir", "izmir/x")):
+        assert IgnoreRules.parse("x\n", base=folder, case_rule="fold").match(path, is_dir=False), (
+            folder
+        )
+        assert (
+            IgnoreRules.parse("x\n", base=folder, case_rule="exact").match(path, is_dir=False)
+            is None
+        )

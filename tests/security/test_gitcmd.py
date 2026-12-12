@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import psutil
 import pytest
 
 from retrellysrag.security import gitcmd
@@ -25,13 +26,15 @@ from retrellysrag.security.gitcmd import (
     git_available,
     run_git,
 )
-from tests.support.procs import stop
+from tests.support.procs import stop, wait_for
 
 WINDOWS = sys.platform == "win32"
 PROTOCOLS = ("file", "git", "ssh", "http", "https", "ftp", "ftps", "ext")
 DISCOVERY = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]  # ING-015
 ALLOWED_CALLS = [
     DISCOVERY,
+    ["ls-files"],
+    ["ls-files", "-z", "--others", "--", "docs[1]", "-m", "--"],  # after `--`, only paths
     ["config", "--get", "core.bare"],
     ["config", "--get", "--null", "--type=bool", "core.bare"],
     ["config", "--get", "--path", "core.excludesFile"],
@@ -121,6 +124,19 @@ def spy(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Spy]:
     finally:
         for proc in s.started:
             stop(proc)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stand-in `git`, alone on `PATH`, for tests whose `Popen` is a spy: the program a call
+    must name by its absolute path (SEC-093)."""
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    path = bin_dir / ("git.exe" if WINDOWS else "git")
+    path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    return path
 
 
 @pytest.fixture
@@ -266,14 +282,14 @@ def test_hostile_repository_is_hostile__SEC_093(scope: str, tmp_path: Path, home
 
 @pytest.mark.parametrize("item", [*range(len(FIXED_IDS)), *FIXED_ENV], ids=[*FIXED_IDS, *FIXED_ENV])
 def test_each_fixed_argument_is_required__SEC_093(
-    item: int | str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    item: int | str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_git: Path
 ) -> None:
     hooks_dir = tmp_path / "plugin-hooks"
     spy = _Spy(real=False)
     monkeypatch.setattr(subprocess, "Popen", spy)
     for args in ALLOWED_CALLS:
         argv, env = build_git_call(args, hooks_dir=hooks_dir)
-        assert argv[0] == "git" and argv[-len(args) :] == args
+        assert argv[0] == str(fake_git) and argv[-len(args) :] == args
         if isinstance(item, int):
             assert _before_subcommand(argv, _fixed(hooks_dir)[item], args[0]), argv
         else:
@@ -309,13 +325,34 @@ REFUSED = [
     ["config", "--get", "--file=x", "a.b"],
     ["config", "--get-regexp", "a"],
     ["config", "--get", "-e"],
+    # U3-F5: a subcommand word is never the name, and `--get` comes first
+    ["config", "edit", "--get"],
+    ["config", "get", "--get"],
+    ["config", "list", "--get"],
+    ["config", "--get", "edit"],
+    ["config", "--null", "--get", "a.b"],
+    # U3-F4: `ls-files` takes only discovery's options, as exact strings, each once
+    ["ls-files", "--modified"],
+    ["ls-files", "--mod"],
+    ["ls-files", "-m"],
+    ["ls-files", "-cm"],
+    ["ls-files", "-d"],
+    ["ls-files", "--deleted"],
+    ["ls-files", "--with-tree=x"],
+    ["ls-files", "--exclude-standard=x"],
+    ["ls-files", "--cached", "--cached"],
+    ["ls-files", "-z", "--others", "-z"],
+    ["ls-files", "--cached", "-m", "--", "a.txt"],
+    ["ls-files", "a.txt"],
+    ["ls-files", "a.txt", "--"],
+    ["ls-files", "--others", "a.txt"],
     [],
 ]
 
 
 @pytest.mark.parametrize("args", REFUSED, ids=[" ".join(a) or "empty" for a in REFUSED])
 def test_only_m1_subcommands_run__SEC_093(
-    args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_git: Path
 ) -> None:
     spy = _Spy(real=False)
     monkeypatch.setattr(subprocess, "Popen", spy)
@@ -327,7 +364,9 @@ def test_only_m1_subcommands_run__SEC_093(
     assert not (tmp_path / "hooks").exists()  # a refused call changes nothing
 
 
-def test_m1_subcommands_allowed__SEC_093(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_m1_subcommands_allowed__SEC_093(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_git: Path
+) -> None:
     assert GIT_READ_COMMANDS == frozenset({"ls-files", "config"})
     spy = _Spy(real=False)
     monkeypatch.setattr(subprocess, "Popen", spy)
@@ -336,7 +375,9 @@ def test_m1_subcommands_allowed__SEC_093(tmp_path: Path, monkeypatch: pytest.Mon
     assert len(spy.calls) == len(ALLOWED_CALLS)
 
 
-def test_hooks_dir_is_kept_empty__SEC_093(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_hooks_dir_is_kept_empty__SEC_093(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_git: Path
+) -> None:
     """`core.hooksPath` names an empty directory the plugin owns: made when absent, and a
     directory holding anything is refused before a process starts."""
     spy = _Spy(real=False)
@@ -367,6 +408,8 @@ def test_git_reads_global_excludes_only_through_home__SEC_093__ING_015(
     (repo / "kept.txt").write_text("k\n", encoding="utf-8")
     (repo / "secret-notes.txt").write_text("s\n", encoding="utf-8")
     spy.calls.clear()
+    if WINDOWS:  # U3-F3: git finds its global configuration through `USERPROFILE` alone
+        monkeypatch.delenv("HOME", raising=False)
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "not-a-repository"))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "elsewhere.gitconfig"))
     for name, value in {"MY_API_KEY": "k", "GH_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "s"}.items():
@@ -380,7 +423,10 @@ def test_git_reads_global_excludes_only_through_home__SEC_093__ING_015(
     env = kwargs["env"]
     assert not {"MY_API_KEY", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"} & set(env)
     assert {n for n in env if n.upper().startswith("GIT_")} == set(FIXED_ENV)
-    assert env["HOME"] == str(home)
+    if WINDOWS:
+        assert "HOME" not in env and env["USERPROFILE"] == str(home)
+    else:
+        assert env["HOME"] == str(home)
 
 
 @pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
@@ -405,15 +451,42 @@ def test_home_variables_passed_only_when_set__SEC_093(windows: bool) -> None:
     assert all(env[name] == value for name, value in FIXED_ENV.items())
 
 
+# The stand-in for a slow `git`: it starts a grandchild, as the Windows `git.exe` launcher and a
+# venv interpreter do, writes the grandchild's pid and sleeps.
+_TREE_CHILD = """
+import os, subprocess, sys, time
+grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+with open(sys.argv[1] + ".part", "w") as out:
+    out.write(str(grandchild.pid))
+os.replace(sys.argv[1] + ".part", sys.argv[1])
+time.sleep(120)
+"""
+
+
+def _gone(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
 @pytest.mark.slow
-def test_timeout_kills_the_tree__SEC_093(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A call that outlives its timeout has its process tree killed before the error returns."""
+def test_timeout_kills_the_tree__SEC_093(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_git: Path
+) -> None:
+    """A call that outlives its timeout has its whole process tree killed before the error
+    returns: a kill of the direct child alone leaves the grandchild running (U3-F2)."""
     started: list[subprocess.Popen[bytes]] = []
+    tree: list[psutil.Process] = []
+    pid_file = tmp_path / "grandchild.pid"
 
     def slow_git(argv: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
-        code = "import time; time.sleep(120)"
-        proc = _REAL_POPEN([sys.executable, "-c", code], **kwargs)
+        proc = _REAL_POPEN([sys.executable, "-c", _TREE_CHILD, str(pid_file)], **kwargs)
         started.append(proc)
+        # The tree exists before `run_git`'s timeout starts to run.
+        wait_for(pid_file.exists, timeout=60, what="the grandchild's pid")
+        root = psutil.Process(proc.pid)
+        tree.extend([root, *root.children(recursive=True)])
         return proc
 
     monkeypatch.setattr(subprocess, "Popen", slow_git)
@@ -421,7 +494,135 @@ def test_timeout_kills_the_tree__SEC_093(tmp_path: Path, monkeypatch: pytest.Mon
         with pytest.raises(subprocess.TimeoutExpired):
             run_git(DISCOVERY, cwd=tmp_path, hooks_dir=tmp_path / "hooks", timeout_s=1.0)
         assert len(started) == 1
+        grandchild = int(pid_file.read_text(encoding="utf-8"))
+        assert grandchild in {p.pid for p in tree}
         assert started[0].poll() is not None  # ended and reaped before run_git returned
+        # `kill_tree` waits for each member; the bound only absorbs the system's reaping of
+        # an orphan (a grandchild left alive sleeps 120 s).
+        wait_for(
+            lambda: all(_gone(p.pid) for p in tree), timeout=10, what="the git call's tree ending"
+        )
     finally:
+        for member in tree:
+            try:
+                member.kill()
+            except psutil.Error:
+                pass
         for proc in started:
             stop(proc)  # type: ignore[arg-type]
+
+
+def test_ls_files_runs_with_literal_pathspecs__SEC_093(tmp_path: Path, fake_git: Path) -> None:
+    """Paths after `--` run under git's `--literal-pathspecs`, a global option placed before the
+    subcommand, so a root named `docs[1]` is not a glob and a leading `:` is not magic."""
+    for args in ([*DISCOVERY, "--", "docs[1]"], ["ls-files"]):
+        argv, _ = build_git_call(args, hooks_dir=tmp_path / "hooks")
+        assert _before_subcommand(argv, ("--literal-pathspecs",), "ls-files"), argv
+
+
+@pytest.mark.slow
+@needs_git
+def test_ls_files_paths_are_literal__SEC_093(tmp_path: Path, home: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _setup_git(repo, "init", "-q")
+    for folder in ("docs[1]", "docs1"):
+        (repo / folder).mkdir()
+        for name in ("n[1].txt", "n1.txt"):
+            (repo / folder / name).write_text("a\n", encoding="utf-8")
+    # As a glob, `docs[1]/n[1].txt` also matches `docs1/n1.txt` and the two names between.
+    result = run_git(
+        ["ls-files", "--others", "-z", "--", "docs[1]/n[1].txt"],
+        cwd=repo,
+        hooks_dir=tmp_path / "hooks",
+    )
+    assert result.returncode == 0, result.stderr
+    assert set(result.stdout.split(b"\0")) - {b""} == {b"docs[1]/n[1].txt"}
+
+
+def test_scrubbed_git_env_follows_the_platform__SEC_093(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_git: Path
+) -> None:
+    """`build_git_call` applies this system's rules (U3-F3): on Windows the home variables
+    `USERPROFILE`, `HOMEDRIVE` and `HOMEPATH` and the interpreter's `SYSTEMROOT`; on POSIX none
+    of them, even when set."""
+    windows_names = {"USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT"}
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
+    monkeypatch.setenv("HOMEDRIVE", "C:")
+    monkeypatch.setenv("HOMEPATH", "\\profile")
+    if not WINDOWS:
+        monkeypatch.setenv("SYSTEMROOT", "not-a-posix-name")
+    _, env = build_git_call(["config", "--get", "core.bare"], hooks_dir=tmp_path / "hooks")
+    present = {name.upper() for name in env} & windows_names
+    if WINDOWS:
+        assert present == windows_names
+        upper = {name.upper(): value for name, value in env.items()}
+        assert upper["USERPROFILE"] == str(tmp_path / "profile")
+        assert upper["SYSTEMROOT"] == os.environ["SYSTEMROOT"]
+    else:
+        assert present == set()
+
+
+def _plant_git(folder: Path, marker: Path) -> Path:
+    """A `git` in ``folder`` that a search of the working directory would run: a script that
+    writes ``marker`` on POSIX; on Windows a `git.exe` that is not a program, so running it
+    fails the call."""
+    if WINDOWS:
+        planted = folder / "git.exe"
+        planted.write_bytes(b"not a program")
+        return planted
+    return _write_script(folder / "git", marker)
+
+
+def test_git_is_resolved_from_absolute_path_entries_only__SEC_093(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_git: Path
+) -> None:
+    """U3-F8: `git` is found only in absolute `PATH` entries other than the working directory;
+    an empty, `.` or relative entry is never searched, and with none left `git` is missing."""
+    cwd = tmp_path / "server-cwd"
+    (cwd / "rel-bin").mkdir(parents=True)
+    _plant_git(cwd, tmp_path / "planted-ran")
+    _plant_git(cwd / "rel-bin", tmp_path / "planted-ran")
+    monkeypatch.chdir(cwd)
+    bin_dir = str(fake_git.parent)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", "rel-bin", str(cwd), bin_dir]))
+    argv, _ = build_git_call(["config", "--get", "core.bare"], hooks_dir=tmp_path / "hooks")
+    assert argv[0] == str(fake_git)
+    assert git_available()
+
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", str(cwd)]))
+    assert not git_available()
+    with pytest.raises(FileNotFoundError):
+        build_git_call(["config", "--get", "core.bare"], hooks_dir=tmp_path / "hooks")
+    with pytest.raises(ValueError):  # a refused call is refused before git is looked for
+        build_git_call(["status"], hooks_dir=tmp_path / "hooks")
+
+
+@pytest.mark.slow
+@needs_git
+def test_git_in_the_working_directory_is_not_run__SEC_093(
+    tmp_path: Path, home: Path, spy: _Spy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """U3-F8: a cloned repository that is the server's working directory and the call's `cwd`
+    holds a `git` at its top and in `tools/`; with `.`, an empty entry and `tools` first on
+    `PATH`, the real git runs."""
+    real = shutil.which("git")  # before the change of directory: Windows searches it first
+    assert real is not None
+    real_dir = os.path.dirname(os.path.abspath(real))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _setup_git(repo, "init", "-q")
+    marker = tmp_path / "planted-ran"
+    (repo / "tools").mkdir()
+    _plant_git(repo, marker)
+    _plant_git(repo / "tools", marker)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", "tools", real_dir]))
+    spy.calls.clear()
+
+    result = run_git(["config", "--get", "core.bare"], cwd=repo, hooks_dir=tmp_path / "hooks")
+
+    assert not marker.exists()
+    assert (result.returncode, result.stdout.strip()) == (0, b"false"), result.stderr
+    program = Path(spy.calls[-1][0][0])
+    assert program.is_absolute() and program.parent != repo
