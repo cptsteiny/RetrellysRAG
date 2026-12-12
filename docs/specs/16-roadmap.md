@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-10 (CH-051) |
+| Last changed | 2026-12-11 (CH-056) |
 | Implements decisions | D-007, D-034, D-036, D-041, D-042, D-043, D-044, D-045, D-046, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-082, D-083; D-093, D-095; D-099; D-110 to D-113 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -314,11 +314,11 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | STO | 153 | 153 | M1 | processes notice epoch (parts) |
 | STO | 154 | 154 | M5 | graph generation |
 | STO | 155 | 159 | M1 | relocation |
-| STO | 160 | 168 | M0 | jobs (parts: STO-160's `enqueue_in`, `append_in`, `release_in` and `deferred` start, STO-162's unit detail, `unit_details` and checkpoint deletion after the run report, STO-164's control applied at the open-failure and busy requeues, STO-166's count of STO-341's open failures, STO-167's hash and processing fingerprint of a `document` failure and STO-168's report built from the unit details are M1) |
+| STO | 160 | 168 | M0 | jobs (parts: STO-160's `enqueue_in`, `deferred` start and consent fields, STO-162's unit detail, `unit_details` and checkpoint deletion in the transaction that writes the run report, STO-164's control applied at the open-failure and busy requeues, STO-166's count of STO-341's open failures, STO-167's hash and processing fingerprint of a `document` failure and STO-168's report built from the unit details are M1) |
 | STO | 169 | 169 | M4 | work items |
-| STO | 170 | 281 | M0 | lease; multi-process; migrations; query-log db; checks (parts: STO-255, enqueuing the rebuild job and lexical search reporting itself unavailable, is M1; so are the vector-file clauses of STO-195, STO-197, STO-198 and STO-230 under `worker.lock`, STO-197's fence on `append_in` and `release_in`, STO-191's busy hold, STO-288's `STO_DB_READONLY`, the additive cases of STO-252, the read path of STO-253, STO-279's skip of moved originals and vector temporary files, STO-280's separate report of `tmp/purge-*` files, the test of STO-257 for the M1 migration that creates `chunk_fts`, and STO-281's report of moved objects) |
+| STO | 170 | 281 | M0 | lease; multi-process; migrations; query-log db; checks (parts: STO-255, enqueuing the rebuild job and lexical search reporting itself unavailable, is M1; so are the vector-file clauses of STO-195, STO-197, STO-198 and STO-230 under `worker.lock`, STO-197's fence read before a purge moves files aside, STO-191's busy hold, the additive cases of STO-252, the read path of STO-253, STO-279's skip of moved originals and vector temporary files, STO-280's separate report of `tmp/purge-*` files, the test of STO-257 for the M1 migration that creates `chunk_fts`, and STO-281's report of moved objects) |
 | STO | 282 | 284 | M1 | orphan collection; index rebuilds |
-| STO | 285 | 300 | M0 | repair; copy primitive |
+| STO | 285 | 300 | M0 | repair; copy primitive (parts: STO-288's `STO_DB_READONLY` is M1) |
 | STO | 301 | 319 | M1 | disk usage; counts |
 | STO | 320 | 320 | M0 | Protocols (parts) |
 | STO | 321 | 340 | M1 | benchmarks |
@@ -352,7 +352,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | TIR | 013 | 014 | M5 | no `ner` or `summarize` |
 | TIR | 015 | 015 | M6 | no `extract` |
 | TIR | 016 | 020 | M4 | no `query_assist`; LLM artifact validity |
-| TIR | 021 | 070 | M1 | indexing; T0; keyword; dense; embed job; `rrf` (parts: TIR-062, the embed job's `fingerprint` for a `building` space is M3; TIR-063, the re-embed job for a `building` space is M3) |
+| TIR | 021 | 070 | M1 | indexing; T0; keyword; dense; embed job; `rrf` (parts: TIR-062, the embed job's `fingerprint` for a `building` space is M3; TIR-063, the re-embed marks of a `building` or `retired` space are M3) |
 | TIR | 071 | 073 | M3 | `convex`; calibration |
 | TIR | 074 | 089 | M1 | hybrid; parent expansion |
 | TIR | 090 | 100 | M2 | rerank; multi-phrasing (parts) |
@@ -579,7 +579,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | OPS | 039 | 039 | M1 | budgets and pre-approval set by a person (parts) |
 | OPS | 040 | 079 | M4 | ledger; caps; per-query ceiling |
 | OPS | 080 | 087 | M1 | approvals |
-| OPS | 088 | 089 | M1 | approval kinds and waits (parts: kinds `consent` and `cloud_permission` M4) |
+| OPS | 088 | 089 | M1 | approval kinds and waits (parts: kind `consent` for a `cpu-heavy` job is M1; kind `consent` for `paid` and `delegated` jobs with its `overrun` wait, and kind `cloud_permission`, are M4) |
 | OPS | 090 | 134 | M1 | audit; export; import |
 | OPS | 135 | 135 | M3 | import with `embedding = reembed` |
 | OPS | 136 | 179 | M1 | import; snapshots (parts: the `before_drop_asset` reason of OPS-156 is M4) |
@@ -714,7 +714,7 @@ sys.exit(1 if dupes or missing or problems else 0)
 
 Each requirement below is delivered in parts and placed at its first part; its map row says `parts`. A later part is exercised by its milestone's exit criteria, not by a second placement.
 
-DAT-003, STO-053, STO-055, STO-061, STO-143, STO-160, STO-162, STO-164, STO-166, STO-167, STO-168, STO-191, STO-195, STO-197, STO-198, STO-230, STO-252, STO-253, STO-255, STO-257, STO-279, STO-280, STO-281, STO-288 (their M1 parts as spec 02 section 21 lists), SEC-301 (its clause for bundled runtime libraries, its CNRI-Python entry and its licence override are M1), CFG-053 (its relative-redirect clause is M1, STO-344), CFG-057 (its `RETRELLYSRAG_DEFAULT_PROVIDER` clause is M4), STO-151, STO-153, STO-320, DAT-032 (its `git_file` clause is M7), ING-011, ING-016, ING-032, ING-043, ING-045, ING-061, ING-153, ING-181, ING-242, ING-292, ING-311, ING-334 (their git, URL and extras clauses are M7, as spec 03 section 21 lists), COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089, the rows `OPS 136-179`, SEC-043 (each prompt builder's call arrives with that builder, M4 and later), SEC-093 (its git commands beyond `ls-files` and `config --get`, with its exit test, are M7), SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906, MOD-252 (`cryptography` is M3; the Anthropic and OpenAI SDKs and `keyring` are M4).
+DAT-003, STO-053, STO-055, STO-061, STO-143, STO-160, STO-162, STO-164, STO-166, STO-167, STO-168, STO-191, STO-195, STO-197, STO-198, STO-230, STO-252, STO-253, STO-255, STO-257, STO-279, STO-280, STO-281, STO-288 (their M1 parts as spec 02 section 21 lists), SEC-301 (its clause for bundled runtime libraries, its CNRI-Python entry and its licence override are M1), CFG-053 (its relative-redirect clause is M1, STO-344), CFG-057 (its `RETRELLYSRAG_DEFAULT_PROVIDER` clause is M4), STO-151, STO-153, STO-320, DAT-032 (its `git_file` clause is M7), ING-011, ING-016, ING-032, ING-043, ING-045, ING-061, ING-153, ING-181, ING-242, ING-292, ING-311, ING-334 (their git, URL and extras clauses are M7, as spec 03 section 21 lists), COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089 (kind `consent` for a `cpu-heavy` job is M1; for `paid` and `delegated` jobs, and kind `cloud_permission`, M4), the rows `OPS 136-179`, SEC-043 (each prompt builder's call arrives with that builder, M4 and later), SEC-093 (its git commands beyond `ls-files` and `config --get`, with its exit test, are M7), SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906, MOD-252 (`cryptography` is M3; the Anthropic and OpenAI SDKs and `keyring` are M4).
 
 ## 12. Not planned
 

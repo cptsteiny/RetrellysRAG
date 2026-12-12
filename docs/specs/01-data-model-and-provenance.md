@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-10 (CH-050) |
+| Last changed | 2026-12-11 (CH-054) |
 | Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-030, D-037 (provenance parts); D-075, D-077; D-101, D-109 |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
@@ -58,7 +58,7 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | | `ingested_at`, `superseded_at`, `removed_at`, `expired_at` | timestamps | Set when the status changes. |
 | | `replaced_by` | id, null | The version that superseded this one. |
 | | `parser_name`, `parser_version`, `extracted_text_sha256` | text, hex | Producer and hash of the extracted text. |
-| | `processing_fingerprint` | text | Parser and version, special-object toggles, chunker version, chunk-sizing tokenizer, and the secret and injection rule sets with the corpus's allow-list and rule overrides, in force when this version was processed (MST-126, SEC-045, SEC-064). |
+| | `processing_fingerprint` | text | Parser and version, special-object toggles, the ingestion settings that change stored output, chunker version, chunk-sizing tokenizer, and the secret and injection rule sets with the corpus's allow-list and rule overrides, in force when this version was processed (MST-126, SEC-045, SEC-064; bytes in spec 03, section 4). |
 | | `parse_status` | enum | `ok`, `partial`, `failed`, `no_text`. A failed version is on the dead-letter list and has no chunks. `no_text` is a file that parsed but has no text to extract (a scanned PDF without the OCR extra, ING-153): empty extracted text, no chunks, and not a failure. |
 | | `doc_properties` | json | Author, language and other document properties found at ingestion (spec 03). |
 | | `scope_hints` | json | Scope qualifiers for this version (MST-202), populated by spec 03 and used by spec 08. |
