@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import importlib.resources
 import inspect
+import json
 import math
 import re
 import time
@@ -214,6 +215,71 @@ def test_each_assigned_keyword_is_a_finding__SEC_060() -> None:
     assert scan("username = s3cr3tvalue", DEFAULT) == []
 
 
+def spec_keywords() -> list[str]:
+    """The names of spec 15 section 5.1's `secret.assigned` row, in order."""
+    text = SPEC_15.read_text(encoding="utf-8")
+    row = re.search(r"^\| `secret\.assigned` \|.*$", text, flags=re.MULTILINE)
+    assert row is not None
+    names = row.group().split("A name containing", 1)[1].split("then", 1)[0]
+    return re.findall(r"`([a-z_]+)`", names)
+
+
+def test_keyword_list_is_the_spec_list_and_each_keyword_counts__SEC_060__SEC_061() -> None:
+    keywords = spec_keywords()
+    assert len(keywords) == 9 and "credential" in keywords and "pwd" in keywords
+    assert rule_file()["keywords"] == keywords
+    # The line check finds one keyword per start, which needs no keyword to begin another.
+    assert not [(a, b) for a in keywords for b in keywords if a != b and b.startswith(a)]
+    uuid = "123e4567-e89b-42d3-a456-" + gen(12, HEX, "kwuuid")
+    hexes = rules(rules__extra=[{"id": "x.hex", "regex": "[0-9a-f-]{32,64}"}])
+    tok24 = token_of(NONHEX[:16], NONHEX[16:20])
+    assert entropy_findings(f"the value is {tok24} here") == []
+    for kw in keywords:
+        # The assignment rule finds each name, and each name lifts SEC-061's exclusions.
+        assert values(
+            f"{kw} = s3cr3tvalue", scan(f"{kw} = s3cr3tvalue", DEFAULT), "secret.assigned"
+        )
+        assert values(f"{kw} = {uuid}", scan(f"{kw} = {uuid}", DEFAULT), "secret.assigned") == [
+            uuid
+        ], kw
+        line = f"my {kw} for {uuid}"
+        assert values(line, scan(line, hexes), "x.hex") == [uuid], kw
+        # Each name is the entropy rule's keyword too.
+        assert entropy_findings(f"the {kw} is {tok24} here") == [tok24], kw
+
+
+def test_thresholds_hold_at_their_exact_bounds__SEC_060() -> None:
+    # `secret.assigned`: a value of 8 or more characters.
+    assert values(
+        "password = hunter22", scan("password = hunter22", DEFAULT), "secret.assigned"
+    ) == ["hunter22"]
+    assert scan("password = hunter2", DEFAULT) == []
+    # `secret.entropy`: 20 or more characters with a keyword (inclusive).
+    tok20 = token_of(NONHEX[:20])
+    assert len(tok20) == 20 and shannon(tok20) >= 4.0
+    assert entropy_findings(f"the token is {tok20} here") == [tok20]
+    # Without a keyword: 40 or more characters (inclusive).
+    tok40 = token_of(NONHEX[:31] + "abcdef012")
+    assert len(tok40) == 40 and shannon(tok40) >= 4.5
+    assert entropy_findings(f"plain {tok40} text") == [tok40]
+    # `sk-ant-` plus 20 or more characters.
+    ant20 = "sk-ant-" + gen(20, ALNUM, "ant20")
+    ant19 = "sk-ant-" + gen(19, ALNUM, "ant19")
+    line = f"key {ant20} end"
+    assert values(line, scan(line, DEFAULT), "secret.model_api_key") == [ant20]
+    assert "secret.model_api_key" not in ids(scan(f"key {ant19} end", DEFAULT))
+
+
+def test_assigned_accepts_walrus_and_arrow_operators__SEC_060() -> None:
+    for line in (
+        'password := "hunter2hunter2"',
+        "'password' => 'hunter2hunter2',",
+        'password => "hunter2hunter2"',
+    ):
+        assert values(line, scan(line, DEFAULT), "secret.assigned") == ["hunter2hunter2"], line
+    assert scan('if password == "hunter2hunter2":', DEFAULT) == []
+
+
 @pytest.mark.parametrize(
     "rule_id, text",
     [
@@ -356,6 +422,50 @@ def test_exclusions_and_placeholders_are_never_findings__SEC_061() -> None:
     assert ids(scan(f"token for {uuid}", hexes)) == {"x.hex"}
 
 
+def long_prefix_tokens() -> dict[str, tuple[str, str]]:
+    """Name -> (rule id, a listed token long enough to fill a 76-character line alone)."""
+    return {
+        "sk_ant": ("secret.model_api_key", "sk-ant-api03-" + gen(95, ALNUM + "-_", "antl")),
+        "sk_proj": ("secret.model_api_key", "sk-proj-" + gen(156, ALNUM + "-_", "projl")),
+        "github_pat": ("secret.vcs_token", "github_pat_" + gen(82, ALNUM + "_", "patl")),
+        "pypi": (
+            "secret.registry_token",
+            "pypi-" + "AgEIcHlwaS5vcmc" + gen(160, ALNUM + "-_", "pypil"),
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", ["sk_ant", "sk_proj", "github_pat", "pypi"])
+def test_prefix_token_alone_on_a_long_line_is_found__SEC_060__SEC_061__SEC_080(name: str) -> None:
+    rule_id, token = long_prefix_tokens()[name]
+    assert len(token) >= 76
+    text = f"My key:\n{token}\n"
+    assert values(text, scan(text, DEFAULT), rule_id) == [token]
+    assert mask_text(token) == "*" * len(token)
+    assert mask_text(text) == "My key:\n" + "*" * len(token) + "\n"
+
+
+def test_encoded_data_exclusions_hold_only_for_entropy_and_extra_rules__SEC_061() -> None:
+    # A prefix rule's finding is a secret by its prefix: a 76-character line of standard base64
+    # characters that is one listed token, or a token just after a data URI's comma, is found.
+    google = "AIza" + gen(72, ALNUM, "goog")
+    assert len(google) == 76
+    text = f"Key:\n{google}\n"
+    assert values(text, scan(text, DEFAULT), "secret.service_token") == [google]
+    gh = "ghp_" + gen(36, ALNUM, "uri")
+    uri = f"see data:text/plain,{gh} end"
+    assert values(uri, scan(uri, DEFAULT), "secret.vcs_token") == [gh]
+    # Entropy and extra-rule findings stay excluded on a base64 line.
+    b64_line = base64.b64encode(gen(57, ALNUM, "b64").encode()).decode()
+    wide = rules(rules__extra=[{"id": "x.wide", "regex": "[A-Za-z0-9+/]{60,}"}])
+    assert scan(b64_line, wide) == []
+    assert ids(scan(b64_line[:75], wide)) == {"x.wide", "secret.entropy"}
+    # SEC-061's line is standard base64: a base64url line (with `-` or `_`) is not excluded.
+    url_line = gen(80, ALNUM + "-_", "b64url")
+    assert set(url_line) & {"-", "_"}
+    assert ids(scan(url_line, DEFAULT)) == {"secret.entropy"}
+
+
 # --- SEC-063: allow-list, marker, disabled and extra rules ------------------------------------
 
 
@@ -433,6 +543,21 @@ def test_invalid_rule_settings_are_refused__SEC_063(settings: dict[str, object])
         rules(**settings)
 
 
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"rules__extra": [{"id": "x", "regex": "(a+)+b"}]},
+        {"rules__extra": [{"id": "x", "regex": "x(?:y|z*)*"}]},
+        {"allowlist": [{"reason": "r", "regex": "^(?:ab+)+$"}]},
+    ],
+)
+def test_nested_quantifier_in_a_user_regex_is_refused__SEC_063__SEC_065(
+    settings: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="nested quantifier"):
+        rules(**settings)
+
+
 # --- SEC-064: the rule-set fingerprint --------------------------------------------------------
 
 GOLDEN_BYTES = (
@@ -507,6 +632,27 @@ def test_rule_fingerprint_golden_vector__SEC_064() -> None:
     assert secret_rules_array(with_extra)[4] == [{"group": None, "id": "x.a", "regex": "abc"}]
 
 
+# SHA-256 of the rule file's tables (comments left out) for each rule-set version. An edit to
+# `secret_rules.toml` that can change a finding bumps its `version` and adds the new hash here.
+RULE_TABLES_SHA256 = {
+    "1": "9338fcbf69b5d2c20c8959ed4b9a2db8bb90e2574c85d5533ef0fcd7df711b27",
+}
+
+
+def rule_tables_digest() -> str:
+    data = json.dumps(rule_file(), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def test_rule_file_content_is_tied_to_its_version__SEC_064() -> None:
+    version = rule_file()["version"]
+    assert load_rules().version == version
+    assert RULE_TABLES_SHA256.get(version) == rule_tables_digest(), (
+        "secret_rules.toml changed under the same version: bump `version` and pin the new hash "
+        "in RULE_TABLES_SHA256 (SEC-064, SEC-073)"
+    )
+
+
 # --- SEC-065: no catastrophic backtracking, long lines, the scan rate -------------------------
 
 
@@ -520,8 +666,9 @@ def test_patterns_have_no_nested_quantifier__SEC_065() -> None:
     patterns = []
     for rule in data["rules"]:
         patterns.append(rule["regex"])
-        if "keyword_line" in rule:
-            patterns.append(rule["keyword_line"])
+        for key in ("keyword_line", "end"):
+            if key in rule:
+                patterns.append(rule[key])
     assert [r["id"] for r in data["rules"]] == spec_rule_ids()
     for pattern in patterns:
         assert_no_nested_quantifier(pattern)
@@ -538,6 +685,77 @@ def test_known_limit_overlapping_alternation_passes__SEC_065() -> None:
 
 def test_known_limit_adjacent_repeats_pass__SEC_065() -> None:
     assert nested_quantifier("a*a*b") is None
+
+
+def test_known_limit_lazy_run_before_missing_literal_passes__SEC_065() -> None:
+    assert nested_quantifier(r"BEGIN[\s\S]*?END") is None
+
+
+def test_private_key_header_pairs_with_the_next_footer__SEC_060__SEC_065() -> None:
+    block, body = private_key_block()
+    head = "-----BEGIN RSA PRIVATE" + " KEY-----"
+    tail = "-----END RSA PRIVATE" + " KEY-----"
+    # A header with no footer of its own does not reach to the next block's footer.
+    text = head + "\nonly a header, shown in a tutorial\n" + block
+    assert values(text, scan(text, DEFAULT), "secret.private_key") == [body]
+    # A legacy encrypted PEM body holds hyphens; it is still the value.
+    enc_body = (
+        "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,"
+        + gen(32, HEX.upper(), "iv")
+        + "\n\n"
+        + gen(64, B64, "enc")
+        + "\n"
+    )
+    enc = head + enc_body + tail
+    assert values(enc, scan(enc, DEFAULT), "secret.private_key") == [enc_body]
+    # Two blocks give two findings; a footer with no header gives none.
+    two = block + "\n" + block
+    assert values(two, scan(two, DEFAULT), "secret.private_key") == [body, body]
+    lone = tail + "\n" + gen(64, B64, "lone") + "\n" + tail
+    assert "secret.private_key" not in ids(scan(lone, DEFAULT))
+
+
+def best_time(run: object, repeat: int = 3) -> float:
+    """The shortest of ``repeat`` timed calls of ``run``."""
+    best = math.inf
+    for _ in range(repeat):
+        start = time.perf_counter()
+        run()  # type: ignore[operator]
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def assert_linear(scan_small: object, scan_large: object, factor: int) -> None:
+    """The scan of a text ``factor`` times longer takes well under ``factor`` squared times as
+    long: a scan linear in the text gives about ``factor``, a quadratic one about its square."""
+    ratio = best_time(scan_large) / best_time(scan_small)
+    assert ratio < factor * 2.5, f"time grew {ratio:.1f} times for {factor} times the text"
+
+
+def many_findings_line(n: int) -> str:
+    units = (f"ghp_{gen(36, ALNUM, f'lin{i}')} {gen(40, B64, f'aws{i}')}" for i in range(n))
+    # The names sit at the end, so a line search for them reads the whole line.
+    return " ".join(units) + " aws_secret_access_key token"
+
+
+def test_one_long_line_with_many_findings_scans_in_linear_time__SEC_065() -> None:
+    # The entropy pass runs on the line too, so every rule's per-finding work is measured.
+    wide = rules(max_line_chars=10_000_000)
+    small, large = many_findings_line(300), many_findings_line(2400)
+    found = scan(large, wide)
+    assert Counter(f.rule_id for f in found)["secret.vcs_token"] == 2400
+    assert Counter(f.rule_id for f in found)["secret.aws_secret"] == 2400
+    assert_linear(lambda: scan(small, wide), lambda: scan(large, wide), 8)
+
+
+def unclosed_headers(n: int) -> str:
+    return ("-----BEGIN RSA PRIVATE" + " KEY-----\nplain words here\n") * n
+
+
+def test_unclosed_private_key_headers_scan_in_linear_time__SEC_065() -> None:
+    small, large = unclosed_headers(500), unclosed_headers(4000)
+    assert scan(large, DEFAULT) == []
+    assert_linear(lambda: scan(small, DEFAULT), lambda: scan(large, DEFAULT), 8)
 
 
 def test_scan_of_long_lines_skips_entropy__SEC_065() -> None:

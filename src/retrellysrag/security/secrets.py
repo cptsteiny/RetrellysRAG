@@ -14,8 +14,20 @@ Choices within the spec, each stated where it acts:
 - "Without a keyword" (SEC-061) and the entropy rule's keyword (SEC-060) look at the finding's
   line outside the finding itself, so a keyword spelled by chance inside a random token does
   not count.
-- Exclusions and placeholders (SEC-061) apply to the findings of every rule, extra rules
-  included. A placeholder is tested on the value with surrounding white space removed.
+- Placeholders and the UUID and digest exclusions (SEC-061) apply to the findings of every
+  rule. The encoded-data exclusions (a base64 line, a data URI) apply to `secret.entropy` and
+  extra rules only: a bundled prefix rule's finding is a secret by its prefix, and a listed
+  token alone on a line is itself 76 or more base64-like characters. A base64 line is standard
+  base64 (`A-Z`, `a-z`, `0-9`, `+`, `/`, up to two `=`), as SEC-061 says. A placeholder is
+  tested on the value with surrounding white space removed.
+- A block rule (`end` in the rule file; the private key) pairs each footer with the nearest
+  header before it that no earlier footer took: two linear searches and one pass, so a header
+  with no footer costs nothing more (SEC-065). The value is the text between the two lines.
+- Work per finding is bounded by the finding: each line's keyword positions, marker and
+  base64 test are computed once, so one long line with many findings scans in linear time
+  (SEC-065).
+- Regexes a user writes (extra rules, allow-list `regex`) are refused at `load_rules` when
+  they hold a nested quantifier (`nested_quantifier`, SEC-065).
 - An allow-list `path_glob` is matched with `fnmatch.fnmatchcase` against the path as given (a
   `*` also crosses `/`), and needs a path; `regex` is searched for in the value (`re.search`);
   `value_sha256` is compared without regard to case.
@@ -38,6 +50,8 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from re import _constants as _re_constants  # type: ignore[attr-defined]
+from re import _parser as _re_parser  # type: ignore[attr-defined]
 
 from retrellysrag.model.ids import canonical_json
 
@@ -127,6 +141,8 @@ class _Rule:
     pattern: re.Pattern[str]
     group: str | int | None
     keyword_line: re.Pattern[str] | None
+    end: re.Pattern[str] | None = None  # a block rule's footer; `pattern` is its header
+    encoded_exclusions: bool = False  # SEC-061's base64-line and data-URI exclusions apply
 
 
 @dataclass(frozen=True)
@@ -154,12 +170,14 @@ def _bundle() -> _Bundle:
             entropy_token = pattern
             continue
         keyword_line = table.get("keyword_line")
+        end = table.get("end")
         rules.append(
             _Rule(
                 table["id"],
                 pattern,
                 table.get("group"),
                 re.compile(keyword_line) if keyword_line else None,
+                re.compile(end) if end else None,
             )
         )
     if entropy_token is None:
@@ -198,11 +216,90 @@ def _group_of(pattern: re.Pattern[str], group: str | None, what: str) -> str | i
     return group
 
 
+_REPEATS = frozenset(
+    op
+    for op in (
+        getattr(_re_constants, "MAX_REPEAT", None),
+        getattr(_re_constants, "MIN_REPEAT", None),
+        getattr(_re_constants, "POSSESSIVE_REPEAT", None),
+    )
+    if op is not None
+)
+
+
+def _subpatterns(av: object) -> list[object]:
+    """Every parsed sub-pattern held in an opcode's argument, at any depth of tuples."""
+    found: list[object] = []
+    if isinstance(av, _re_parser.SubPattern):
+        found.append(av)
+    elif isinstance(av, tuple | list):
+        for item in av:
+            found.extend(_subpatterns(item))
+    return found
+
+
+def _contains_repeat(sub: object) -> bool:
+    for op, av in sub:  # type: ignore[attr-defined]
+        if op in _REPEATS:
+            return True
+        if any(_contains_repeat(inner) for inner in _subpatterns(av)):
+            return True
+    return False
+
+
+def _find_nested(sub: object) -> str | None:
+    for op, av in sub:  # type: ignore[attr-defined]
+        if op in _REPEATS:
+            low, high, body = av
+            if high > 1 and _contains_repeat(body):
+                top = "" if high == _re_constants.MAXREPEAT else high
+                return f"a repeat {{{low},{top}}} holds a repeat"
+            found = _find_nested(body)
+        else:
+            found = None
+            for inner in _subpatterns(av):
+                found = _find_nested(inner)
+                if found:
+                    break
+        if found:
+            return found
+    return None
+
+
+def nested_quantifier(pattern: str, flags: int = 0) -> str | None:
+    """A description of the first repeat inside a repeat in ``pattern``, or None (SEC-065).
+
+    The pattern is parsed with `re._parser` (present on Python 3.12 and 3.13). A repeat (`*`,
+    `+`, `{m,n}`, lazy or possessive) that holds another repeat anywhere inside it, through
+    groups, alternations and lookarounds, is the shape that backtracks catastrophically,
+    `(a+)+`. An outer repeat whose maximum is 1 (`?`, `{0,1}`) is not counted: `(?:a+)?` runs
+    its inner repeat at most once. Raises `re.error` for a pattern that does not compile.
+
+    Known limits (the check is a heuristic; each has a test in `tests/security/test_secrets.py`):
+    - an alternation under one repeat whose branches overlap, `(?:a|a)*`, also backtracks
+      exponentially and is not reported (`test_known_limit_overlapping_alternation_passes`);
+    - two adjacent unbounded repeats over the same characters, `a*a*b`, cost quadratic time and
+      are not reported (`test_known_limit_adjacent_repeats_pass`);
+    - an unbounded lazy run before a literal that may never come, `BEGIN[\\s\\S]*?END`, costs
+      the rest of the text from every start when the literal is missing, and is not reported
+      (`test_known_limit_lazy_run_before_missing_literal_passes`). The bundled rules keep such
+      runs bounded, behind a lookbehind, or split into a block rule's header and footer.
+    """
+    re.compile(pattern, flags)
+    return _find_nested(_re_parser.parse(pattern, flags))
+
+
 def _compile(regex: str, what: str) -> re.Pattern[str]:
+    """``regex`` compiled; a regex that does not compile or holds a nested quantifier is
+    refused, so a user's rule cannot make every scan backtrack without end (SEC-065)."""
     try:
-        return re.compile(regex)
+        compiled = re.compile(regex)
     except re.error as exc:
         raise ValueError(f"{what}: the regex does not compile ({exc.msg})") from None
+    problem = nested_quantifier(regex)
+    if problem is not None:
+        raise ValueError(f"{what}: the regex has a nested quantifier ({problem}); SEC-065")
+    return compiled
 
 
 def _allow_entry(raw: object) -> AllowEntry:
@@ -281,7 +378,7 @@ def load_rules(settings: Mapping[str, object] | None = None) -> RuleSet:
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _HEX = re.compile(r"[0-9a-fA-F]+")
-_BASE64_LINE = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
+_BASE64_LINE = re.compile(r"[A-Za-z0-9+/]+={0,2}")  # standard base64 only, SEC-061
 _DATA_URI_HEAD = re.compile(r"data:[A-Za-z0-9.+/;=-]{0,100},\Z")
 _EXCLUDED_HEX_LENGTHS = frozenset({32, 40, 64})
 _BASE64_LINE_MIN = 76  # [CAL], SEC-061
@@ -298,33 +395,83 @@ def _active_rules(rules: RuleSet) -> list[_Rule]:
         if extra.id in rules.disabled:
             continue
         pattern = _extra_pattern(extra.regex)
-        active.append(_Rule(extra.id, pattern, _group_of(pattern, extra.group, extra.id), None))
+        group = _group_of(pattern, extra.group, extra.id)
+        active.append(_Rule(extra.id, pattern, group, None, encoded_exclusions=True))
     return active
 
 
-class _Lines:
-    """Line lookup by offset."""
+@lru_cache(maxsize=4)
+def _keyword_finder(keywords: tuple[str, ...]) -> re.Pattern[str]:
+    """Every start of a keyword, overlaps included. No keyword of the list is a prefix of
+    another (`test_keyword_list_is_the_spec_list_and_each_keyword_counts`), so at most one
+    keyword matches at a start."""
+    return re.compile("(?=(" + "|".join(re.escape(k) for k in keywords) + "))", re.IGNORECASE)
 
-    def __init__(self, text: str) -> None:
+
+@dataclass(frozen=True)
+class _LineInfo:
+    """What the checks need of one line, computed once per line."""
+
+    start: int
+    end: int
+    first_keyword_end: int  # end of the earliest-ending keyword; past `end` when none
+    last_keyword_start: int  # start of the latest-starting keyword; -1 when none
+    marker: bool
+    base64: bool
+
+    def keyword_outside(self, start: int, end: int) -> bool:
+        """A keyword on this line wholly before ``start`` or wholly after ``end``."""
+        return self.first_keyword_end <= start or self.last_keyword_start >= end
+
+
+class _Lines:
+    """Line lookup by offset, with each line's facts computed at most once."""
+
+    def __init__(self, text: str, keywords: tuple[str, ...]) -> None:
         self.text = text
         self.starts = [0] + [m.end() for m in re.finditer("\n", text)]
+        self.finder = _keyword_finder(keywords)
+        self.infos: dict[int, _LineInfo] = {}
+        self.keyword_lines: dict[tuple[str, int], bool] = {}
 
-    def span(self, offset: int) -> tuple[int, int]:
-        index = bisect.bisect_right(self.starts, offset) - 1
+    def index(self, offset: int) -> int:
+        return bisect.bisect_right(self.starts, offset) - 1
+
+    def span(self, index: int) -> tuple[int, int]:
         start = self.starts[index]
-        end = self.text.find("\n", start)
-        return start, len(self.text) if end < 0 else end
+        end = self.starts[index + 1] - 1 if index + 1 < len(self.starts) else len(self.text)
+        return start, end
 
+    def info(self, index: int) -> _LineInfo:
+        found = self.infos.get(index)
+        if found is None:
+            start, end = self.span(index)
+            first_end, last_start = end + 1, -1
+            for match in self.finder.finditer(self.text, start, end):
+                first_end = min(first_end, match.end(1))
+                last_start = match.start(1)
+            stripped = self.text[start:end].strip()
+            found = _LineInfo(
+                start,
+                end,
+                first_end,
+                last_start,
+                self.text.find(ALLOW_MARKER, start, end) >= 0,
+                len(stripped) >= _BASE64_LINE_MIN and _BASE64_LINE.fullmatch(stripped) is not None,
+            )
+            self.infos[index] = found
+        return found
 
-def _has_keyword(line: str, keywords: tuple[str, ...]) -> bool:
-    lowered = line.lower()
-    return any(k in lowered for k in keywords)
-
-
-def _keyword_outside(text: str, line: tuple[int, int], start: int, end: int, b: _Bundle) -> bool:
-    """A keyword on the line of ``start``, outside ``[start, end)``."""
-    rest = text[line[0] : max(line[0], start)] + "\n" + text[min(end, line[1]) : line[1]]
-    return _has_keyword(rest, b.keywords)
+    def keyword_line(self, rule: _Rule, index: int) -> bool:
+        """``rule``'s line pattern is on line ``index``; searched once per rule and line."""
+        key = (rule.id, index)
+        found = self.keyword_lines.get(key)
+        if found is None:
+            start, end = self.span(index)
+            assert rule.keyword_line is not None
+            found = rule.keyword_line.search(self.text, start, end) is not None
+            self.keyword_lines[key] = found
+        return found
 
 
 def _entropy(token: str) -> float:
@@ -333,21 +480,19 @@ def _entropy(token: str) -> float:
     return -sum(c / n * math.log2(c / n) for c in counts.values())
 
 
-def _entropy_findings(text: str, rules: RuleSet, b: _Bundle) -> list[ScanFinding]:
+def _entropy_findings(text: str, rules: RuleSet, b: _Bundle, lines: _Lines) -> list[ScanFinding]:
     found: list[ScanFinding] = []
-    offset = 0
-    for line in text.split("\n"):
-        line_start = offset
-        offset += len(line) + 1
-        if len(line) > rules.max_line_chars:
+    for index in range(len(lines.starts)):
+        line_start, line_end = lines.span(index)
+        if line_end - line_start > rules.max_line_chars:
             continue  # SEC-065: no entropy analysis on very long lines
-        for match in b.entropy_token.finditer(line):
+        for match in b.entropy_token.finditer(text, line_start, line_end):
             token = match.group().rstrip("=")
             if len(token) < rules.entropy_min_length:
                 continue
-            start, end = line_start + match.start(), line_start + match.start() + len(token)
+            start, end = match.start(), match.start() + len(token)
             value = _entropy(token)
-            if _keyword_outside(text, (line_start, line_start + len(line)), start, end, b):
+            if lines.info(index).keyword_outside(start, end):
                 minimum = (
                     rules.entropy_hex_min if _HEX.fullmatch(token) else rules.entropy_base64_min
                 )
@@ -374,17 +519,18 @@ def _is_placeholder(value: str, b: _Bundle) -> bool:
     return v.startswith(b.placeholder_prefixes) or v in b.placeholder_words
 
 
-def _is_excluded(text: str, finding: ScanFinding, line: tuple[int, int]) -> bool:
-    """SEC-061's values that are never findings without a keyword."""
-    value = text[finding.start : finding.end]
+def _is_excluded(text: str, value: str, start: int, line: _LineInfo, encoded: bool) -> bool:
+    """SEC-061's values that are never findings without a keyword. ``encoded``: the base64-line
+    and data-URI exclusions apply to this finding's rule."""
     if _UUID.fullmatch(value):
         return True
     if len(value) in _EXCLUDED_HEX_LENGTHS and _HEX.fullmatch(value):
         return True
-    line_text = text[line[0] : line[1]].strip()
-    if len(line_text) >= _BASE64_LINE_MIN and _BASE64_LINE.fullmatch(line_text):
+    if not encoded:
+        return False
+    if line.base64:
         return True
-    head = text[max(line[0], finding.start - 120) : finding.start]
+    head = text[max(line.start, start - 120) : start]
     return _DATA_URI_HEAD.search(head) is not None
 
 
@@ -403,33 +549,54 @@ def _allowed(entry: AllowEntry, finding: ScanFinding, value: str, path: str | No
     return entry.regex is None or _extra_pattern(entry.regex).search(value) is not None
 
 
+def _block_spans(rule: _Rule, text: str) -> list[tuple[int, int]]:
+    """A block rule's values: each footer with the nearest header before it that no earlier
+    footer took; the value runs from the header's end to the footer's start. One pass over the
+    two pattern's matches, so unclosed headers cost no more than any other text (SEC-065)."""
+    assert rule.end is not None
+    heads = list(rule.pattern.finditer(text))
+    spans: list[tuple[int, int]] = []
+    i = 0
+    for foot in rule.end.finditer(text):
+        head = None
+        while i < len(heads) and heads[i].end() <= foot.start():
+            head = heads[i]
+            i += 1
+        if head is not None:
+            spans.append((head.end(), foot.start()))
+    return spans
+
+
+def _rule_spans(rule: _Rule, text: str) -> list[tuple[int, int]]:
+    if rule.end is not None:
+        return _block_spans(rule, text)
+    return [match.span(rule.group or 0) for match in rule.pattern.finditer(text)]
+
+
 def _scan(text: str, rules: RuleSet, path: str | None, honour_marker: bool) -> list[ScanFinding]:
     b = _bundle()
-    lines = _Lines(text)
-    raw: list[ScanFinding] = []
+    lines = _Lines(text, b.keywords)
+    raw: list[tuple[ScanFinding, bool]] = []
     for rule in _active_rules(rules):
-        for match in rule.pattern.finditer(text):
-            start, end = match.span(rule.group or 0)
+        for start, end in _rule_spans(rule, text):
             if start < 0 or start == end:
                 continue
-            if rule.keyword_line is not None:
-                line_start, line_end = lines.span(start)
-                if not rule.keyword_line.search(text, line_start, line_end):
-                    continue
-            raw.append(ScanFinding(start, end, rule.id))
+            if rule.keyword_line is not None and not lines.keyword_line(rule, lines.index(start)):
+                continue
+            raw.append((ScanFinding(start, end, rule.id), rule.encoded_exclusions))
     if ENTROPY_RULE not in rules.disabled:
-        raw.extend(_entropy_findings(text, rules, b))
+        raw.extend((f, True) for f in _entropy_findings(text, rules, b, lines))
 
     kept: set[ScanFinding] = set()
-    for finding in raw:
+    for finding, encoded in raw:
         value = text[finding.start : finding.end]
-        line = lines.span(finding.start)
-        if honour_marker and ALLOW_MARKER in text[line[0] : line[1]]:
+        line = lines.info(lines.index(finding.start))
+        if honour_marker and line.marker:
             continue
         if _is_placeholder(value, b):
             continue
-        if not _keyword_outside(text, line, finding.start, finding.end, b) and _is_excluded(
-            text, finding, line
+        if not line.keyword_outside(finding.start, finding.end) and _is_excluded(
+            text, value, finding.start, line, encoded
         ):
             continue
         if any(_allowed(entry, finding, value, path) for entry in rules.allowlist):
@@ -439,8 +606,12 @@ def _scan(text: str, rules: RuleSet, path: str | None, honour_marker: bool) -> l
 
 
 def scan(text: str, rules: RuleSet, *, path: str | None = None) -> list[ScanFinding]:
-    """The findings of ``rules`` in ``text`` (spec 15 section 5.1), sorted by offset. ``path``
-    is the source's path, matched by allow-list `path_glob` entries."""
+    """The findings of ``rules`` in ``text`` (spec 15 section 5.1), sorted by offset.
+
+    ``path`` is the source's path, matched by allow-list `path_glob` entries. Pass it relative
+    to the corpus root with `/` separators on every system (`docs/notes/a.md`), the form the
+    allow-list is written in; a Windows path with `\\` never matches a glob such as `docs/*`.
+    """
     return _scan(text, rules, path, honour_marker=True)
 
 
