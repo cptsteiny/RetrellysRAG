@@ -99,7 +99,7 @@ before its notification arrives; update the state below after every sub-agent, a
 |---|---|
 | P1 Storage and records | Closed (CH-016, CH-038). Lessons in `docs/plans/m1-lessons.md` |
 | I1 Test and CI foundation | Closed (CH-041). Suite about 80 s on 8 workers in six capability suites, budgeted (RDM-224); CI runs the full matrix on every code push |
-| P2 Ingestion | Plan approved by the coordinator after plan review (`docs/plans/reviews/m1-p2-plan-review.md`); implementation next, wave 1 |
+| P2 Ingestion | Implementing: wave 0 committed (`SUITE_TABLE`), wave 1 in flight |
 | P3 to P7 | Not started; P3's plan is written at P2's check-in C2 |
 
 ### P2 tasks
@@ -112,10 +112,10 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 1 Spec clarifications | Done in planning | spec-reviewer | Done |
 | 2 Review of the parser packages (SEC-302) | Done in planning | coordinator | Done |
 | 3 OS download metadata | Done in planning | spec-reviewer | Done |
-| 4 Secret scan and mask | Not started | U1 | — |
-| 5 Add the parser dependencies | Not started | U2 | — |
-| 8 Process, git and archive hardening | Not started | U3 | — |
-| 11 Gitignore-style matcher | Not started | U3 | — |
+| 4 Secret scan and mask | In progress (implementer) | U1 | — |
+| 5 Add the parser dependencies | In progress (implementer) | U2 | — |
+| 8 Process, git and archive hardening | In progress (implementer) | U3 | — |
+| 11 Gitignore-style matcher | In progress (implementer) | U3 | — |
 | 6 Injection check | Not started | U4 | — |
 | 9 Ingestion keys and error codes | Not started | U4 | — |
 | 10 Schema additions and ingestion records | Not started | U5 | — |
@@ -217,7 +217,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** P2 plan approved; wave 0 (commit the `SUITE_TABLE` lines the plan names), then wave 1 (Tasks 4, 5, 8, 11).
+**Resume here:** wave 1 (Tasks 4, 5, 8, 11) in flight: re-dispatch a stopped task from its report and the files on disk; then U1 to U3 reviews and wave 2.
 
 ## The next step
 
