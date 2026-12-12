@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-12 (CH-066) |
+| Last changed | 2026-12-12 (CH-068) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-092 for the end-of-run `embed` job and the consent of a `cpu-heavy` run (ING-290); D-101 and D-103 for the processing fingerprint's bytes; D-108; D-114 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -108,7 +108,7 @@ What each class triggers: `added`, a new source and version through steps 2 to 9
 
 Settings that choose the parser (`ingest.layout.*`, `ingest.parsers.<format_id>`) enter through `parser_name` and `parser_version`; the chunk settings and `ingest.code.max_error_fraction` through `chunker_version` (ING-207); `ingest.chunk.tokenizer` through `sizing_tokenizer`; the secret allow-list and rule lists through `secret_rules_fingerprint`.
 
-**Secret rules fingerprint.** `secret_rules_fingerprint` is the full lowercase hex SHA-256 of the UTF-8 bytes of the compact JSON array `["secret_rules", rules_version, allowlist, disabled, extra]`, written as D-101 writes identifiers (D-114). It is the one value through which the secret rule set enters the processing fingerprint (SEC-064), and the rule-set key of a skip record (ING-093; spec 02, `ingest_skips.rules_fingerprint`).
+**Secret rules fingerprint.** `secret_rules_fingerprint` is the full lowercase hex SHA-256 of the UTF-8 bytes of the compact JSON array `["secret_rules", rules_version, allowlist, disabled, extra]`, written as D-101 writes identifiers (D-114). It is the one value through which the secret rule set enters the processing fingerprint (SEC-064), and so reaches the key of a skip record (ING-093; spec 02, `ingest_skips.processing_fingerprint`).
 
 | Element | JSON value |
 |---|---|
@@ -195,7 +195,7 @@ Detection rules, the mask and the injection check belong to spec 15. This spec c
 | ING-090 | The scan runs on the version's assembled extracted text, in memory, after parsing and special-object handling have produced it and before anything is persisted. Every other string taken from the document and stored (table cells, figure captions, the title, the author and other document properties, date `raw_text`, tags read from the document) passes through the same scan and mask when it is produced, before any write (SEC-071). In `mask` mode no unmasked text reaches the database. |
 | ING-091 | Masking keeps `\n` characters in place, so length, offsets and line numbers are unchanged (MST-124, DAT-100). |
 | ING-092 | In `report` and `mask` the version's `original_has_secret` is set when any finding exists; the original is stored byte for byte (MST-125, DAT-059). |
-| ING-093 | In `skip` mode nothing of the document reaches the originals store: a skipped document's copy is deleted from `tmp/` (ING-060). If the file was a current source, the previous version stays current and the document is reported `skipped_secret`. The skip record holds the file's content hash, the `secret_rules_fingerprint` of section 4 and the scan mode. A sync consults it only while `ingest.secrets.mode` is `skip`: then a file with the same hash and rule-set fingerprint is skipped again without parsing (as ING-046). Any other outcome for the file deletes the record. |
+| ING-093 | In `skip` mode nothing of the document reaches the originals store: a skipped document's copy is deleted from `tmp/` (ING-060). If the file was a current source, the previous version stays current and the document is reported `skipped_secret`. The skip record holds the file's content hash, the processing fingerprint of section 4 for the file's format (which holds the `secret_rules_fingerprint` and every secret-scan setting) and the scan mode. A sync consults it only while `ingest.secrets.mode` is `skip`: then a file with the same hash and processing fingerprint is skipped again without parsing (as ING-046), so a change of the rules or of any scan setting scans the file again (CH-068). Any other outcome for the file deletes the record. |
 | ING-094 | Each finding is stored with its version as a secret-finding row, and the version records the scan mode and the rule-set version (DAT-060); no value is stored. In `skip` mode no version exists, so findings appear in the run report only. The run report counts findings per rule and per document. A scan failure sends that document to the dead-letter list with `ING_SCAN_FAILED` rather than storing unscanned text. |
 | ING-095 | Hidden content is dropped at parse and counted: HTML `script`, `style`, comments, and elements with `hidden` or inline `display:none` or `visibility:hidden`; Word runs marked hidden. A chunk is affected when its span holds the place where content was dropped; affected chunks carry `native.flags = ["hidden_text_dropped"]`. Spec 15's injection check runs on each chunk's text in step 10, when chunks are formed (SEC-040). Where `injection_check` returns `suspected` true (SEC-040), the chunk gets `injection_suspected` in `native.flags` and the matching rule identifiers in `native.injection_rules` (SEC-040). Plain-text formats are never altered (DAT-126). |
 
