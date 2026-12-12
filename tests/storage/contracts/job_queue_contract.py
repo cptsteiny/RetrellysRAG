@@ -107,6 +107,49 @@ class JobQueueContract:
         with pytest.raises(JobFinal):
             queue.resume(job.job_id)
 
+    def test_a_job_that_is_not_running_under_the_lease_cannot_finish__STO_164(
+        self, queue, lease_token
+    ) -> None:  # type: ignore[no-untyped-def]
+        """The job-level guard of `finish`, apart from the corpus fence: the lease is current,
+        yet the job is final or was requeued, so a second `finish` changes nothing."""
+        from retrellysrag.storage.corpus import LeaseLost
+
+        _hold(queue, lease_token)
+        queue.enqueue("noop", {}, "free")
+        queue.enqueue("noop", {}, "free", priority=-1)
+        job = queue.claim_next(lease_token)
+        assert job is not None
+        queue.finish(lease_token, job.job_id, "succeeded", result={"ok": True}, report=REPORT)
+        with pytest.raises(LeaseLost):  # the same holder, the same generation
+            queue.finish(
+                lease_token, job.job_id, "failed", result=None, report={"counts": {"x": 1}},
+                error_code="STO_JOB_CRASH_LOOP",
+            )  # fmt: skip
+        done = queue.get(job.job_id)
+        assert (done.state, done.result, done.error_code) == ("succeeded", {"ok": True}, None)
+
+        # Preemption put the second job back in the queue: a finish after it is refused.
+        other = queue.claim_next(lease_token)
+        assert other is not None and other.job_id != job.job_id
+        queue.requeue(lease_token, other.job_id)
+        assert queue.get(other.job_id).state == "queued"
+        with pytest.raises(LeaseLost):
+            queue.finish(lease_token, other.job_id, "succeeded", result=None, report=REPORT)
+        assert queue.get(other.job_id).state == "queued"
+
+    def test_resume_of_a_consent_wait_clears_its_fields__STO_160__STO_164(self, queue) -> None:  # type: ignore[no-untyped-def]
+        """A resumed job waits on no approval: `wait_for` and `approval_id` go together, so a
+        later `set_consent_wait` with `expected` null can store the next request."""
+        approval = new_id("ap")
+        job = queue.enqueue(
+            "noop", {}, "paid", needs_consent=True, wait_for="cost", approval_id=approval
+        )
+        assert (job.state, job.wait_for, job.approval_id) == ("paused", "cost", approval)
+        resumed = queue.resume(job.job_id)
+        assert (resumed.state, resumed.pause_reason) == ("queued", None)
+        assert (resumed.wait_for, resumed.approval_id) == (None, None)
+        assert queue.get(job.job_id).approval_id is None
+
     def test_control_of_a_queued_job_acts_at_once__STO_164(self, queue) -> None:  # type: ignore[no-untyped-def]
         paused = queue.enqueue("noop", {}, "free")
         assert queue.set_control(paused.job_id, "pause").state == "paused"
@@ -483,6 +526,8 @@ class JobQueueContract:
         unit(lease_token, "record:1", {"batch": 1})
         unit(lease_token, "recordX", {"near": "miss"})  # no colon: not of the prefix
         unit(lease_token, "RECORD:9", {"upper": True})  # another case: not of the prefix
+        unit(lease_token, "doc:1:record:x", {"inner": 1})  # holds the prefix later: not of it
+        unit(lease_token, "x:record:9", {"inner": 2})
 
         # The next holder (generation 2) recovers the job, claims it again and adds more.
         newer = LeaseToken(lease_token.corpus_uid, "wk_next", lease_token.generation + 1)
@@ -507,4 +552,6 @@ class JobQueueContract:
         assert queue.unit_details(job.job_id, "%") == []
         assert queue.unit_details(job.job_id, "record:%") == []
         assert queue.unit_details(other.job_id, "record:") == []
-        assert queue.unit_details(job.job_id, "doc:") == []
+        assert queue.unit_details(job.job_id, "none:") == []
+        assert queue.unit_details(job.job_id, "doc:") == [("doc:1:record:x", {"inner": 1})]
+        assert queue.unit_details(job.job_id, "x:") == [("x:record:9", {"inner": 2})]

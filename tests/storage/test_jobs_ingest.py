@@ -14,6 +14,7 @@ timing key is involved.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,6 +105,46 @@ def test_enqueue_in_opens_no_transaction__STO_160(fx: Fx, monkeypatch: pytest.Mo
     with fx.store.read() as txn:  # a read transaction cannot carry a write
         with pytest.raises(TypeError):
             fx.queue.enqueue_in(txn, "embed", {}, "free")  # type: ignore[arg-type]
+
+
+def test_enqueue_in_logs_no_info_before_the_commit__STO_160(
+    fx: Fx, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A job written in the caller's transaction may never exist: `enqueue_in` says nothing at
+    info (an info line names a job that a rollback removes); `enqueue`, which commits its own
+    transaction, logs the info line."""
+    caplog.set_level(logging.DEBUG, logger="retrellysrag.storage.jobs")
+    with pytest.raises(LookupError):
+        with fx.store.write(name="caller", lease=fx.token(), content=True) as txn:
+            lost = fx.queue.enqueue_in(txn, "embed", {"fingerprint": FP}, "free")
+            raise LookupError("roll back")
+    assert fx.sql("SELECT count(*) FROM jobs WHERE job_id = ?", (lost,)) == [(0,)]
+    infos = [r for r in caplog.records if r.name == "retrellysrag.storage.jobs"]
+    assert not [r for r in infos if r.levelno >= logging.INFO]
+
+    caplog.clear()
+    job = fx.queue.enqueue("embed", {"fingerprint": FP}, "free")
+    assert any(
+        r.levelno == logging.INFO and job.job_id in r.getMessage()
+        for r in caplog.records
+        if r.name == "retrellysrag.storage.jobs"
+    )
+
+
+def test_a_second_finish_keeps_the_first_report__STO_164__STO_168(fx: Fx) -> None:
+    """With the lease current, `finish(succeeded)` then `finish(failed)` is refused: the job
+    stays `succeeded` and its run report is the first one."""
+    fx.queue.enqueue("ingest", {}, "free")
+    gen1 = fx.token(1)
+    job = fx.queue.claim_next(gen1)
+    assert job is not None
+    fx.queue.finish(gen1, job.job_id, "succeeded", result={}, report={"first": True})
+    with pytest.raises(LeaseLost):
+        fx.queue.finish(gen1, job.job_id, "failed", result=None, report={"second": True})
+    assert fx.sql("SELECT state FROM jobs WHERE job_id = ?", (job.job_id,)) == [("succeeded",)]
+    rows = fx.sql("SELECT report_json FROM run_reports WHERE job_id = ?", (job.job_id,))
+    reports = [json.loads(r[0]) for r in rows]
+    assert len(reports) == 1 and reports[0]["first"] is True and "second" not in reports[0]
 
 
 def test_present_job_with_a_pending_cancel_is_not_present__STO_160(fx: Fx) -> None:

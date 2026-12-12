@@ -424,7 +424,13 @@ class SqliteJobQueue:
             approval_id=approval_id,
             requested_by=requested_by,
         )
-        log.info("job enqueued: corpus_uid=%s job_id=%s kind=%s", self._uid, job_id, kind)
+        # No info line: the row commits with the caller, who may roll it back (STO-160).
+        log.debug(
+            "job row written in the caller's transaction: corpus_uid=%s job_id=%s kind=%s",
+            self._uid,
+            job_id,
+            kind,
+        )
         return job_id
 
     def find_present_in(
@@ -1004,7 +1010,8 @@ class SqliteJobQueue:
         return record
 
     def resume(self, job_id: str) -> JobRecord:
-        """STO-164: a `paused` job becomes `queued`; a request to pause a running job is
+        """STO-164: a `paused` job becomes `queued`, waiting on no approval (`wait_for` and
+        `approval_id` are cleared with its `pause_reason`); a request to pause a running job is
         withdrawn with its reason. A queued or running job with nothing to withdraw is returned
         as it is."""
         with self._store.write(name="job.resume") as txn:
@@ -1014,7 +1021,7 @@ class SqliteJobQueue:
             if job.state == "paused":
                 txn.execute(
                     "UPDATE jobs SET state = 'queued', pause_reason = NULL, wait_for = NULL,"
-                    " control = 'none' WHERE job_id = ?",
+                    " approval_id = NULL, control = 'none' WHERE job_id = ?",
                     (job_id,),
                 )
             elif job.state == "running" and job.control == "pause":
