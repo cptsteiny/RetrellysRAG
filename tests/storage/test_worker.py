@@ -1106,7 +1106,18 @@ LOOP_LAUNCHES = {"subprocess_exec", "subprocess_shell"}  # methods of an asyncio
 BARE_LAUNCHES = {
     "Popen", "Process", "Pool", "Manager", "check_output", "check_call", "ProcessPoolExecutor",
 }  # fmt: skip
-ALLOWED_LAUNCHES: dict[str, str] = {}  # "path/in/src.py" -> why its child cannot outlive us
+# "path/in/src.py" -> why its child cannot outlive us (M1 P2 plan choices 4 and 10)
+ALLOWED_LAUNCHES: dict[str, str] = {
+    "retrellysrag/ingest/parse_pool.py": (
+        "parser children read requests on stdin and exit when it closes, carry their own "
+        "watchdog, and are killed tree and all (security.subproc.kill_tree) on a timeout, on "
+        "replacement and when the pool closes; on Windows a kill-on-close job object holds them"
+    ),
+    "retrellysrag/security/gitcmd.py": (
+        "run_git waits for its git call to end and, on its timeout, kills the call's process "
+        "tree (security.subproc.kill_tree) before returning"
+    ),
+}
 
 
 def _launcher(module: str, name: str) -> bool:

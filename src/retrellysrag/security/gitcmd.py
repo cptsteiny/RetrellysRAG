@@ -1,0 +1,158 @@
+"""Every `git` call, with the fixed arguments and environment of SEC-093 (ING-081, choice 10).
+
+A repository's own configuration, or the global one, can name programs that git runs even for
+read-only commands. Each call therefore carries `-c` overrides, placed before the subcommand
+where they win over the system, global and repository configuration:
+
+- `--no-pager`: a pager program.
+- `--no-optional-locks`: index refreshes written by a read (ING-081).
+- `-c core.fsmonitor=false`: an `fsmonitor` hook program, which `ls-files` runs.
+- `-c core.hooksPath=<an empty plugin directory>`: hooks in `.git/hooks` or a configured path.
+- `-c log.showSignature=false`: `gpg.program`.
+- `-c protocol.allow=never`: the transport of a protocol with no policy of its own.
+- `-c protocol.<name>.allow=never` for each of SEC-093's protocols: that transport, which a
+  repository setting such as `protocol.ssh.allow=always` would otherwise reopen, so a promisor
+  remote's lazy fetch (and its `core.sshCommand`) never starts.
+
+The environment is the scrubbed one of SEC-090 plus `GIT_TERMINAL_PROMPT=0`,
+`GIT_NO_LAZY_FETCH=1` and the home variables git reads its global configuration and global
+excludes from (ING-015), each only when set. No other `GIT_*` variable is passed.
+
+In M1 only `ls-files` and `config --get` run (`--get` plus at most `--null`, `--type=<t>` or
+`--path`, and one name); every other command is refused before a process starts until the git
+roots of M7 (CH-051). `ls-files` options are not checked: `--modified` and `--deleted` compare
+file contents and run a configured clean filter, which no fixed argument switches off (spec 15
+open point 16); the only M1 caller, discovery, uses neither.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from retrellysrag.security.files import private_dir
+from retrellysrag.security.subproc import kill_tree, scrub
+
+GIT_READ_COMMANDS = frozenset({"ls-files", "config"})
+PROTOCOLS = ("file", "git", "ssh", "http", "https", "ftp", "ftps", "ext")
+CONFIG_TYPES = frozenset({"bool", "int", "bool-or-int", "path", "expiry-date", "color"})
+_HOME_NAMES = frozenset({"HOME", "XDG_CONFIG_HOME"})
+_WINDOWS_HOME_NAMES = frozenset({"USERPROFILE", "HOMEDRIVE", "HOMEPATH"})
+_KILL_WAIT_S = 10.0  # [CAL] how long a killed call's pipes are drained after its tree is killed
+
+
+@dataclass(frozen=True)
+class GitResult:
+    """What a `git` call returned."""
+
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+
+
+def _check_config(args: Sequence[str]) -> None:
+    """Refuse a `config` call that is not `--get` plus at most `--null`, `--type=<t>` and
+    `--path`, each once, and one name."""
+    seen: set[str] = set()
+    names: list[str] = []
+    for arg in args:
+        if arg.startswith("--type="):
+            flag = "--type"
+            if arg.removeprefix("--type=") not in CONFIG_TYPES:
+                raise ValueError("git config: unknown --type")
+        elif arg in {"--get", "--null", "--path"}:
+            flag = arg
+        elif arg.startswith("-"):
+            raise ValueError("git config: only --get, --null, --type=<t> and --path are allowed")
+        else:
+            names.append(arg)
+            continue
+        if flag in seen:
+            raise ValueError(f"git config: {flag} given twice")
+        seen.add(flag)
+    if "--get" not in seen:
+        raise ValueError("git config runs only with --get")
+    if len(names) != 1:
+        raise ValueError("git config --get takes exactly one name")
+
+
+def _check_command(args: Sequence[str]) -> None:
+    """Refuse, before any process starts, a command M1 does not run (SEC-093)."""
+    if not args or args[0] not in GIT_READ_COMMANDS:
+        raise ValueError("git command refused: M1 runs only ls-files and config --get")
+    if args[0] == "config":
+        _check_config(args[1:])
+
+
+def git_env(source: Mapping[str, str], *, windows: bool) -> dict[str, str]:
+    """The environment of a `git` call built from ``source`` (SEC-093)."""
+    env = scrub(source, windows=windows)
+    homes = _HOME_NAMES | _WINDOWS_HOME_NAMES if windows else _HOME_NAMES
+    for name, value in source.items():
+        if (name.upper() if windows else name) in homes:
+            env[name] = value
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
+
+
+def build_git_call(args: Sequence[str], *, hooks_dir: Path) -> tuple[list[str], dict[str, str]]:
+    """The argument list and environment of a `git` call (SEC-093, ING-081).
+
+    Raises `ValueError` for a command M1 does not run.
+    """
+    _check_command(args)
+    overrides = [
+        "core.fsmonitor=false",
+        f"core.hooksPath={Path(hooks_dir).absolute().as_posix()}",
+        "log.showSignature=false",
+        "protocol.allow=never",
+        *(f"protocol.{name}.allow=never" for name in PROTOCOLS),
+    ]
+    argv = ["git", "--no-pager", "--no-optional-locks"]
+    for override in overrides:
+        argv += ["-c", override]
+    argv += list(args)
+    return argv, git_env(dict(os.environ), windows=sys.platform == "win32")
+
+
+def run_git(
+    args: Sequence[str], *, cwd: Path, hooks_dir: Path, timeout_s: float = 60.0
+) -> GitResult:
+    """Run one `git` call of `build_git_call` in ``cwd``.
+
+    ``hooks_dir`` is the plugin's empty hooks directory: made when absent, and a directory
+    holding anything is refused with `ValueError` before a process starts. A call that outlives
+    ``timeout_s`` has its process tree killed and raises `subprocess.TimeoutExpired`; a missing
+    `git` raises `FileNotFoundError` (callers check `git_available` first).
+    """
+    argv, env = build_git_call(args, hooks_dir=hooks_dir)
+    private_dir(Path(hooks_dir))
+    if any(Path(hooks_dir).iterdir()):
+        raise ValueError("the plugin's git hooks directory is not empty")
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc.pid)
+        proc.communicate(timeout=_KILL_WAIT_S)
+        raise
+    return GitResult(proc.returncode, stdout, stderr)
+
+
+def git_available() -> bool:
+    """True when `git` is on `PATH`."""
+    return shutil.which("git") is not None
