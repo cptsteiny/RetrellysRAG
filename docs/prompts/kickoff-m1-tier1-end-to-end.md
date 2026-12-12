@@ -113,12 +113,12 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 2 Review of the parser packages (SEC-302) | Done in planning | coordinator | Done |
 | 3 OS download metadata | Done in planning | spec-reviewer | Done |
 | 4 Secret scan and mask | Done (`5fa1d94`); `RuleSet` gains four entropy and line settings with defaults, outside the fingerprint (CH-067) | U1 | FB-U1 done (`1da52f3`, SEC-061 worded by CH-072); re-review in flight; F7 settled by CH-068 |
-| 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | FB-U2 committed (`44e1058`, D-119, D-120); its D-120 round (crate notices) in flight. CH-066 to CH-072 await one `spec-reviewer` pass |
-| 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | Reviewed: 3 major, 5 minor; FB-U3 fixing all; SEC-093 and ING-018 clarified (CH-069) |
+| 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | FB-U2 rounds 1 and 2 committed (`44e1058`, `364e831`; D-119 to D-121); round 3 (tree-sitter notices) in flight; then re-review. CH-066 to CH-074 await one `spec-reviewer` pass |
+| 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | FB-U3 done (`52f7122`); re-review in flight |
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Reviewed with Task 8; FB-U3 |
 | 6 Injection check | Not started | U4 | — |
-| 9 Ingestion keys and error codes | Not started | U4 | — |
-| 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | Reviewed: 1 major, 3 minor; FB-U5 fixing; plan and spec 02 updated (CH-073) |
+| 9 Ingestion keys and error codes | In progress (implementer) | U4 | — |
+| 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | FB-U5 done (`52e4cd9`); short re-review next |
 | 15 Block model, assembler, decoding, registry, plain text | Not started | U6 | — |
 | 7 Redaction | Not started | U7 | — |
 | 12 Roots and source identity | Not started | U8 | — |
@@ -218,7 +218,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** wave 1 done, Task 10 done; FB-U1, FB-U2, FB-U3 and the U5 review in flight; then a `spec-reviewer` pass on CH-066 to CH-070, Task 9, re-reviews of the fix batches; Task 9 next, Task 6 after U1, Task 15 after U2: re-dispatch a stopped task from its report and the files on disk; then U1 to U3 reviews and wave 2.
+**Resume here:** waves 1 and 2 partly done (Tasks 4, 5, 8, 10, 11 committed; Task 9 in flight); in flight: U1 and U3 re-reviews, FB-U2 round 3; next: the U5 and U2 re-reviews, the `spec-reviewer` pass on CH-066 to CH-074, then Task 6 (after U1) and Task 15 (after U2); re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
