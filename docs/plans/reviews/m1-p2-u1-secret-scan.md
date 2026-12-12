@@ -178,3 +178,147 @@ Counts: 1 blocker, 3 major, 4 minor.
 | U1-F7 | Confirmed; settled as a spec clarification inside ING-093 without changing D-114: the skip record is keyed by the processing fingerprint (CH-068), applied by Task 10 to `ingest_skips`. The owner is told |
 | U1-F8 | Confirmed. Fix now, FB-U1 |
 | Deviation 1 (four `RuleSet` settings outside the fingerprint) | Agreed; in the plan's Interfaces (CH-067) |
+
+## Re-review FB-U1
+
+Unit: fix batch FB-U1, commit 1da52f3 (`security/secrets.py`, `security/secret_rules.toml`,
+`tests/support/regex_check.py`, `tests/security/test_secrets.py`, SEC-061 as worded by CH-072).
+Report: `docs/plans/reports/m1-p2-fb-u1.md`. Requirements: SEC-060 to SEC-066, SEC-070, SEC-073,
+SEC-080, spec 15 section 5.1, D-112.
+
+Method: read the diff, the report, the fixed code, the tests and SEC-060 to SEC-070 and SEC-080
+in full. Probes ran under `tests/_review_u1rr/` (removed afterwards). Planted faults ran in a
+uniquely named scratch worktree at 1da52f3 (removed afterwards), each as a one-line change, with
+the project venv's Python, `PYTHONPATH` set to the worktree's `src` and root, and
+`python -m pytest -n 0 -q -p no:cacheprovider -p no:randomly --tb=no --timeout=40 <tests>`; the
+baseline gave `55 passed`, and the import resolved to the worktree's `secrets.py`. The same
+worktree, with the three files of 1da52f3's parent written in, ran the block and operator probes
+against the pre-fix code. The reviewed files are unchanged at the time of writing (HEAD 364e831).
+
+Counts: 0 blocker, 0 major, 5 minor (U1-F9 to U1-F13). Every finding of the first round that was
+to be fixed is fixed, and each fix's test fails when the fix alone is undone.
+
+### The first round's findings, checked
+
+| Finding | Fixed | Planted fault (one line) and result |
+|---|---|---|
+| U1-F1 | Yes: standard alphabet, encoded-data exclusions only for `secret.entropy` and extra rules; SEC-061 says so (CH-072) | Alphabet back to `[A-Za-z0-9+/_-]`: encoded-data test fails, the 4 prefix-token items pass. Bundled rules given the exclusions (`rule.encoded_exclusions` to `True`): encoded-data test fails, the 4 items pass. Both faults together: the 4 items fail |
+| U1-F2 | Yes: line starts once, line facts and line patterns cached per line | `self.infos[index] = found` removed: long-line test fails (timeout at 40 s); `self.keyword_lines[key] = found` removed: fails in 25 s |
+| U1-F3 | Yes: block rule, header and footer paired in one pass | Old lazy single regex restored in the rule file: unclosed-headers and pairing tests fail; `head = head or heads[i]`: pairing test fails |
+| U1-F4 | Yes | `sk-ant-` `{19,}`: thresholds test fails. One-below widenings, not in the report, are caught by older tests: entropy minimum length 19 (`test_entropy_rule_needs_keyword_or_length`), no-keyword minimum 39 (same, and the version test), assigned value `{7,}` (fixture, thresholds and version tests) |
+| U1-F5 | Yes, with the limits in U1-F10 and U1-F11 | `if problem is not None:` to `if False:`: the 3 items fail |
+| U1-F6 | Yes | Operator back to `[:=]`: operator test fails |
+| U1-F8 | Yes for the rule file, with the gap in U1-F13 | `glpat-` `{21,}` under the same version: version test fails |
+
+The four prefix-token tests fail only when both U1-F1 guards are gone, as the report says. Each
+guard alone has a test: `test_encoded_data_exclusions_hold_only_for_entropy_and_extra_rules__SEC_061`
+fails on either fault (its 76-character `AIza` line and its data-URI `ghp_` case pin the rule
+scope; its 80-character base64url line pins the alphabet). That is enough; the prefix-token items
+are defence in depth and say so.
+
+### U1-F9 (minor): a footer discards every header it skips, not only the one it takes; a truncated block before a full one leaves lines unmasked
+
+| Field | Content |
+|---|---|
+| ID | U1-F9 |
+| Severity | minor |
+| Status | confirmed (probe, against the fixed and the pre-fix code) |
+| Requirement | Spec 15 section 5.1 (`secret.private_key`: "a `-----BEGIN ... PRIVATE KEY-----` line through its `-----END` line"), SEC-060, SEC-065; the stated pairing rule |
+| Where | `src/retrellysrag/security/secrets.py:552-567` (`_block_spans`); the rule it claims at `secrets.py:23-25`, `secrets.py:553-555` and `secret_rules.toml:12-14` |
+| Scenario | The docstring and the rule file say each footer pairs with "the nearest header before it that no earlier footer took". The loop advances past every header before a footer and keeps only the last, so the earlier headers can never be taken. (1) `H1 b1 H2 b2 F b3 F`: the first footer takes H2; per the stated rule the second takes H1 (no footer took it); the code gives it none, so b1 and b3 have no block finding. (2) A key whose footer was lost (a truncated paste), then a full key: `H1 b1 H2 b2 F2`. The pre-fix lazy regex masked from H1 to F2; now b1 is left to the entropy rule, which catches its 64-character lines but not its short last line. |
+| Evidence | Probe: a truncated RSA body of three 64-character lines and one 28-character line, then a full block, passed through `mask_text`: the 28-character line is in the output unmasked on the fixed code, and masked on the pre-fix code (the same probe in the scratch worktree with the parent's files). For case (1) only b2 is a `secret.private_key` value; b1 and b3 are covered only because their lines are 64 characters (entropy). No test pins the behaviour of a skipped header. |
+| Suggested fix | Decide the rule and make code and text agree: either keep "nearest header" and reword the three texts to "the last header since the previous footer", or pair a footer with the nearest header no footer took, keeping skipped headers open on a stack (still one pass), and pair a footer that finds the stack empty with nothing. If erring toward masking is wanted for case (2), an unclosed header can also mask up to the next header, still linear; add a test for whichever rule is chosen. |
+
+### U1-F10 (minor): `load_rules` refuses linear-time user rules with a fixed-count repeat inside a repeat
+
+| Field | Content |
+|---|---|
+| ID | U1-F10 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | SEC-063 (`ingest.secrets.rules.extra` adds rules), SEC-065 |
+| Where | `secrets.py:250-256` (`_find_nested` counts any inner repeat), `secrets.py:292-302` (`_compile`) |
+| Scenario | A user adds a vendor key rule in the usual grouped form, `(?:[0-9a-f]{4}-){3}[0-9a-f]{4}`, or `acme_(?:-?[A-Z0-9])+`. Both are refused with "the regex has a nested quantifier (a repeat {3,3} holds a repeat)". The first cannot backtrack at all: a fixed-count inner repeat has one way to match. The config key is refused, and the message points at SEC-065 for a pattern that is not catastrophic. |
+| Evidence | Probe: `load_rules({"ingest.secrets.rules.extra": [{"id": "u", "regex": r}]})` raised `ValueError` for `(?:[0-9a-f]{4}-){3}[0-9a-f]{4}`, `acme_(?:-?[A-Z0-9])+` and `(?:[A-Z]+_)+KEY`; `x{2}` was accepted. |
+| Suggested fix | Do not count an inner repeat whose minimum equals its maximum (`{n}`), with a test that `(?:[0-9a-f]{4}-){3}` is accepted and `(?:[0-9a-f]{1,4}-)+` still refused; state in the spec 12 key help that a user regex with a repeat inside a repeat is refused, with the rewrite (spell the groups out). |
+
+### U1-F11 (minor): a user rule with an overlapping alternation under a repeat still backtracks exponentially; `_compile` says it cannot
+
+| Field | Content |
+|---|---|
+| ID | U1-F11 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | SEC-065 ("A scan completes without catastrophic backtracking"), SEC-063; the first round's U1-F5 |
+| Where | `secrets.py:292-294` (docstring: "so a user's rule cannot make every scan backtrack without end"); the known limit at `secrets.py:279-280` |
+| Scenario | A user approves an extra rule such as `(?:[A-Za-z]|[A-Za-z0-9])+_key` (overlapping branches under one repeat). `load_rules` accepts it, and every scan of a file holding a long run of letters without `_key` backtracks exponentially; the sync stalls on that file, as in U1-F5. The bundled rules are reviewed by hand against this limit; user rules now rely on the check alone. |
+| Evidence | Probe with the extra rule `(?:a|a)*b` on `"a" * n + "!"`: 0.002 s at n = 16, 0.009 s at 18, 0.038 s at 20, 0.153 s at 22 (four times per two characters; about 40 s at 30). |
+| Suggested fix | For user regexes only, also refuse an alternation inside an unbounded repeat (or one whose branches can begin with the same character), with a test; at least correct the docstring to name the remaining limit and carry it to the spec 12 key help. |
+
+### U1-F12 (minor): `password==value` written without spaces is a `secret.assigned` finding
+
+| Field | Content |
+|---|---|
+| ID | U1-F12 |
+| Severity | minor |
+| Status | confirmed (probe; present before the fix too) |
+| Requirement | Spec 15 section 5.1 `secret.assigned` ("then `:` or `=`, then a value"), SEC-066; U1-F6's test |
+| Where | `secret_rules.toml:88` (`(?::=|=>|[:=])` then a value class that admits `=`); `tests/security/test_secrets.py`, `test_assigned_accepts_walrus_and_arrow_operators__SEC_060` (checks only the spaced `==`) |
+| Scenario | Code such as `if password==stored_password_hash:` or `token==expected_token_value` is indexed: `[:=]` takes the first `=` and the value `=stored_password_hash:` is masked, so a comparison is corrupted in stored text. `<=`, `>=` and `!=` give nothing, spaced or not, and spaced `==` gives nothing. |
+| Evidence | Probe: `scan("password==hunter2hunter2")` gives the `secret.assigned` value `=hunter2hunter2`; the pre-fix code gives the same. The new operator test passes because it only tries `password == "..."`. |
+| Suggested fix | Use `(?::=|=>|:|=(?!=))` and add the unspaced `==` (and `===`) to the operator test's negatives. |
+
+### U1-F13 (minor): the version pin covers the rule file, not the scan constants in `secrets.py` that change findings
+
+| Field | Content |
+|---|---|
+| ID | U1-F13 |
+| Severity | minor |
+| Status | confirmed (planted fault) |
+| Requirement | SEC-064 ("a new rule masks old text the same way"), SEC-073, spec 03 section 4 (`rules_version` is the only code-side input of `secret_rules_fingerprint`); the first round's U1-F8 |
+| Where | `secrets.py:381-384` (`_BASE64_LINE`, `_DATA_URI_HEAD`, `_EXCLUDED_HEX_LENGTHS`, `_BASE64_LINE_MIN = 76  # [CAL]`), `secrets.py:399` and `:586-588` (which rules get the encoded-data exclusions); `test_rule_file_content_is_tied_to_its_version__SEC_064` |
+| Scenario | Spec 14's fixtures calibrate SEC-061's 76-character line (`[CAL]`); the value lives in `secrets.py`, not the rule file. A calibration to 100 updates the boundary tests and leaves `version = "1"`: the version test still passes, `secret_rules_fingerprint` is unchanged, no version turns `stale_processing`, and entropy findings on 76- to 99-character base64 lines in already stored text are never masked. FB-U1's own U1-F1 change (alphabet and rule scope, in code) was of this kind. |
+| Evidence | Planted `_BASE64_LINE_MIN = 80`: the version test passes; only the two boundary tests fail, which a deliberate calibration would edit. |
+| Suggested fix | Pin findings, not only the file: a fixed fixture text (the existing fixtures plus the exclusion and boundary cases) whose findings digest, `(rule_id, start, end)` sorted, is pinned per version, failing with the same "bump `version`" message; or move the `[CAL]` scan constants into the rule file's tables. |
+
+### Checked and found sound
+
+- Linear time on the new paths, by comparing two sizes (8 times the text) in a probe: headers
+  then footers, header and footer pairs, footers alone, 40 spaces after `-----BEGIN ` repeated,
+  one line of keywords, one line of `data:` heads with tokens, many short lines with findings,
+  `eyJ` runs, `password=>` runs: every ratio 7.9 to 8.2. The data-URI head search is bounded to
+  120 characters per finding; values of one rule do not overlap, so per-value work sums to the
+  text.
+- Block rule: CRLF bodies are found, the mask keeps the length and every `\n`, and the header
+  and footer stay readable; a footer inside the header's own dashes is not paired; an unclosed
+  header before a block does not stretch the value; two blocks give two values; a lone footer
+  gives none. The marker on the header line drops the block, as before.
+- `keyword_outside` by positions equals "a keyword wholly before or wholly after the finding",
+  given the tested rule that no keyword begins another; the lookahead finder sees no text past
+  the line end.
+- `:=` and `=>` are found; `<=`, `>=`, `!=` and spaced `==` are not (unspaced `==`: U1-F12).
+- `nested_quantifier` moved without change (`_find_nested` equals the old `_find`);
+  `tests/support/regex_check.py` re-exports it; `tests/security` collects (143 items); the
+  error messages name the setting and the shape, never a value or the pattern text.
+- The version pin hashes parsed tables, so comments and line endings (a Windows checkout) do not
+  count; the rule-file edits of this batch stay under version `"1"` before any release, as the
+  first round allowed.
+- The two scaling tests: best-of-3 ratio under 20 for 8 times the text, 0.26 s and 0.12 s calls,
+  no sleeps; ten runs on 4 workers beside 8 CPU-bound processes all passed. Their faults show as
+  a hang to pytest-timeout (F2a) or a 25 s run (F2b), which is a failure, not a pass.
+- SEC-061 as worded by CH-072 matches the code: UUID and digest exclusions for every rule,
+  encoded-data exclusions for `secret.entropy` and extra rules, standard alphabet. No other spec
+  or plan text states the old scope.
+- `uv run pytest tests/security/test_secrets.py -n 0`: 55 passed in 2.02 s.
+
+## Audit of the re-review
+
+| Finding | Outcome |
+|---|---|
+| U1-F9 | Confirmed (a secret left unmasked, a regression of FB-U1). Fix now, FB-U1b |
+| U1-F10 | Confirmed. Fix now, FB-U1b: bounded repeats that cannot backtrack are allowed |
+| U1-F11 | Confirmed. Fix now, FB-U1b: a repeat over an alternation whose branches can match the same text is refused, and the `_compile` docstring corrected |
+| U1-F12 | Confirmed. Fix now, FB-U1b |
+| U1-F13 | Confirmed. Fix now, FB-U1b: the version pin covers the finding-changing constants in `secrets.py` too |
+
+All five are minor; FB-U1b is the second fix round on this unit, so its re-review applies "two rounds, then stop".
