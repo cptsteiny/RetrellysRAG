@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-12 (CH-067) |
+| Last changed | 2026-12-12 (CH-070) |
 | Implements decisions | D-007, D-034, D-036, D-041, D-042, D-043, D-044, D-045, D-046, D-047, D-048, D-049, D-053; D-061, D-065; D-072, D-074, D-079; D-082, D-083; D-093, D-095; D-099; D-110 to D-113 |
 | Requirement prefix | `RDM` |
 | Depends on | 00 to 15 (every spec; this file only places their requirements) |
@@ -628,7 +628,7 @@ One row per range. `Milestone` is `M0` to `M7` or `not planned`. `parts` means t
 | SEC | 181 | 181 | M1 | skill sentence |
 | SEC | 182 | 182 | M4 | never-cloud advice |
 | SEC | 183 | 299 | M1 | approvals; credentials; data at rest; export gate |
-| SEC | 300 | 305 | M0 | supply chain (parts: SEC-301's clause for bundled runtime libraries, its register and NOTICE entries for `numpy`, `lxml`, `pypdfium2` and `Pillow` and the release bundle's licence texts and source offer, is M1; so are its CNRI-Python entry, its licence override for `pypdfium2`, the GCC runtime of `pypdfium2`'s musllinux wheels (D-117) and the `hf-xet` exclusion (D-118)) |
+| SEC | 300 | 305 | M0 | supply chain (parts: SEC-301's clause for bundled runtime libraries, its register and NOTICE entries for `numpy`, `lxml`, `pypdfium2` and `Pillow` and the release bundle's licence texts and source offer, is M1; so are its CNRI-Python entry, its licence override for `pypdfium2`, the GCC runtime of `pypdfium2`'s musllinux wheels (D-117) and the NOTICE entry for `hf-xet`'s MPL-2.0 crates (D-119)) |
 | SEC | 306 | 329 | M1 | release build; poisoning guidance |
 | SEC | 330 | 999 | M2 | strict provenance |
 | RDM | 001 | 109 | M0 | rules; completion rule; M0 exit |
@@ -714,7 +714,7 @@ sys.exit(1 if dupes or missing or problems else 0)
 
 Each requirement below is delivered in parts and placed at its first part; its map row says `parts`. A later part is exercised by its milestone's exit criteria, not by a second placement.
 
-DAT-003, STO-053, STO-055, STO-061, STO-143, STO-160, STO-162, STO-164, STO-166, STO-167, STO-168, STO-191, STO-195, STO-197, STO-198, STO-230, STO-252, STO-253, STO-255, STO-257, STO-279, STO-280, STO-281, STO-288 (their M1 parts as spec 02 section 21 lists), SEC-301 (its clause for bundled runtime libraries, its CNRI-Python entry, its licence override and its `hf-xet` exclusion are M1), CFG-053 (its relative-redirect clause is M1, STO-344), CFG-057 (its `RETRELLYSRAG_DEFAULT_PROVIDER` clause is M4), STO-151, STO-153, STO-320, DAT-032 (its `git_file` clause is M7), ING-011, ING-016, ING-032, ING-043, ING-045, ING-061, ING-153, ING-181, ING-242, ING-292, ING-311, ING-334 (their git, URL and extras clauses are M7, as spec 03 section 21 lists), COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089 (kind `consent` for a `cpu-heavy` job is M1; for `paid` and `delegated` jobs, and kind `cloud_permission`, M4), the rows `OPS 136-179`, SEC-043 (each prompt builder's call arrives with that builder, M4 and later), SEC-093 (its git commands beyond `ls-files` and `config --get`, with its exit test, are M7), SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906, MOD-252 (`cryptography` is M3; the Anthropic and OpenAI SDKs and `keyring` are M4).
+DAT-003, STO-053, STO-055, STO-061, STO-143, STO-160, STO-162, STO-164, STO-166, STO-167, STO-168, STO-191, STO-195, STO-197, STO-198, STO-230, STO-252, STO-253, STO-255, STO-257, STO-279, STO-280, STO-281, STO-288 (their M1 parts as spec 02 section 21 lists), SEC-301 (its clause for bundled runtime libraries, its CNRI-Python entry, its licence override and its `hf-xet` NOTICE entry are M1), CFG-053 (its relative-redirect clause is M1, STO-344), CFG-057 (its `RETRELLYSRAG_DEFAULT_PROVIDER` clause is M4), STO-151, STO-153, STO-320, DAT-032 (its `git_file` clause is M7), ING-011, ING-016, ING-032, ING-043, ING-045, ING-061, ING-153, ING-181, ING-242, ING-292, ING-311, ING-334 (their git, URL and extras clauses are M7, as spec 03 section 21 lists), COR-063, COR-084, TIR-007, TIR-062, TIR-090 to TIR-100, TIR-105, TIR-275, QRY-040, QRY-077, QRY-078, the rows `ESC 023-044`, ESC-100, ESC-180 to ESC-182, MST-089, API-071 to API-098, API-100, API-101, API-180 to API-182, the rows `API 183-999`, OPS-039, OPS-088, OPS-089 (kind `consent` for a `cpu-heavy` job is M1; for `paid` and `delegated` jobs, and kind `cloud_permission`, M4), the rows `OPS 136-179`, SEC-043 (each prompt builder's call arrives with that builder, M4 and later), SEC-093 (its git commands beyond `ls-files` and `config --get`, with its exit test, are M7), SEC-112, SEC-116, PLG-265 (row `PLG 215-267`), PLG-903, PLG-905, PLG-906, CFG-900, CFG-903, CFG-906, MOD-252 (`cryptography` is M3; the Anthropic and OpenAI SDKs and `keyring` are M4).
 
 ## 12. Not planned
 

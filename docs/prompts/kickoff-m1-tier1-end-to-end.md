@@ -39,7 +39,7 @@ Come to the owner only for:
 ## Start here
 
 1. Read `CLAUDE.md`, `docs/README.md`, `docs/specs/README.md`, `docs/changes.md`, the whole
-   decision log (D-001 to D-118 and the working agreements; the next entry is D-119), every
+   decision log (D-001 to D-119 and the working agreements; the next entry is D-120), every
    `docs/plans/m*-lessons.md`, and `.claude/rules/`.
 2. Read the P2 plan in full: its choices, interfaces, waves, check-ins, error boundaries,
    review units and requirement map. Then the specs it names, starting with spec 03.
@@ -156,7 +156,7 @@ reads the owner's identity with `git config --global`.
 
 Owner points of the P2 plan (its "Owner points" section) are answered:
 
-- Task 5's findings: the GCC runtime bundled by `pypdfium2`'s musllinux wheels is accepted (D-117); `hf-xet` is excluded from both locks (D-118).
+- Task 5's findings: the GCC runtime bundled by `pypdfium2`'s musllinux wheels is accepted (D-117); `hf-xet` stays in every install, its MPL-2.0 crates named in NOTICE (D-119, superseding D-118 after the U2 review).
 - Licences: `CNRI-Python` joins the allow-list for `regex` (D-115); the native libraries
   bundled by `pypdfium2` and `Pillow` are accepted with NOTICE entries and a reviewed licence
   override for `pypdfium2` (D-116). Task 5 carries them out; a bundled component whose licence
