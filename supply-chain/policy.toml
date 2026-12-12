@@ -14,6 +14,7 @@ allow = [
     "PSF-2.0",
     "Zlib",
     "CC0-1.0",
+    "CNRI-Python",  # D-115: regex (Apache-2.0 AND CNRI-Python), a dependency of dateparser
 ]
 
 # Package names that fail whatever licence they declare. Names are compared after PEP 503
@@ -49,6 +50,18 @@ deny = [
 [mpl_approved]
 certifi = "MPL-2.0. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains it carries its notice and a link to its source (MPL-2.0 section 3.2)."
 tqdm = "MPL-2.0 AND MIT. Allowed only while unmodified, not vendored and installed from the hashed lock; a release bundle that contains it carries its notice and a link to its source (MPL-2.0 section 3.2)."
+
+# Reviewed licence overrides (SEC-301, D-116). A package that declares neither an SPDX
+# expression nor a licence classifier is `unknown` and fails, unless an entry here names it. The
+# scan reads `licence` in place of the missing expression, checks it against `allow`, and does so
+# only while the installed version equals `version`, the version the reviewer read; a new
+# version fails as unknown until the entry is reviewed again. Key: the package name. Each entry
+# needs `version`, `licence`, `reason` and `reviewed` (date). A new override is an owner decision.
+[licence_override.pypdfium2]
+version = "5.15.2"
+licence = "BSD-3-Clause OR Apache-2.0"
+reason = "The License field reads 'BSD-3-Clause, Apache-2.0, dependency licenses' (no SPDX expression) and no licence classifier is declared. The package is dual licensed BSD-3-Clause or Apache-2.0 (its LICENSES directory holds both texts); the libraries its wheels bundle are named in the register entry and in NOTICE (D-116)."
+reviewed = 2026-12-12
 
 # Advisory ignore list read by tools/supply_chain/advisory_audit.py (SEC-304, R4-F10 a).
 # An advisory with no severity word and no CVSS v3 score, and a fixed version above the

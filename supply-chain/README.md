@@ -6,7 +6,7 @@ SEC-305). The checks are standard-library scripts under `tools/supply_chain/`; C
 
 | File | Holds | Checked by |
 |---|---|---|
-| `policy.toml` | The licence allow-list, the deny list, the owner-approved MPL-2.0 packages (SEC-301, D-045), the reviewed `[licence_unscanned]` packages and the reviewed `[advisory_ignore]` advisories | `licence_scan.py`, `lock_checks.py`, `advisory_audit.py` |
+| `policy.toml` | The licence allow-list, the deny list, the owner-approved MPL-2.0 packages (SEC-301, D-045), the reviewed `[licence_unscanned]` packages, the reviewed `[licence_override]` licences and the reviewed `[advisory_ignore]` advisories | `licence_scan.py`, `lock_checks.py`, `advisory_audit.py` |
 | `register.toml` | One review entry per direct dependency (SEC-302) | `register_check.py` |
 | `../uv.lock` | Every runtime and dev package, pinned with hashes (SEC-300) | `lock_checks.py`, `advisory_audit.py`, `licence_scan.py` |
 | `../plugin/runtime/uv.lock` | The locked set users install from through the launcher (PLG-032) | the same three scripts; `lock_checks.py` also compares it with the root lock |
@@ -42,7 +42,7 @@ Each prints its problems and a summary line, and exits 1 when there is a problem
 The locks are updated by a deliberate refresh, never as a side effect. A release younger than
 7 days is not adopted, so a compromised release has time to be found.
 
-Lock refresh date: 2026-11-29
+Lock refresh date: 2026-12-12
 
 The line above records the date of the last refresh. `lock_checks.py` reads it and fails when
 `exclude-newer` is less than 7 days before it (or before today, if the date is wrong), when an
@@ -54,7 +54,9 @@ in the same commit as the lock.
    refresh on 2026-11-20), and update the `Lock refresh date` line above.
 2. Run `uv lock --upgrade`, then `uv lock --project plugin/runtime --upgrade`. The runtime lock
    must hold the same releases and hashes as the root lock; `lock_checks.py` compares them.
-   Build the first-party wheel first when its version changed (see the limit below).
+   Build the first-party wheel first when its version changed or its requirements changed (see
+   the limit below); a plain `uv lock --project plugin/runtime` does not re-read the wheel, so
+   use `--upgrade-package retrellysrag` after a rebuild.
 3. Run the four scripts above and `uv run pytest`. A new package needs a licence the policy
    allows; one that does not is an owner decision, and the allow-list is not widened to
    make a check pass.
@@ -101,6 +103,13 @@ false and is printed. A package reached on at least one system is scanned there.
 none, such as `httpx2-jsfetch` (marker `sys_platform == 'emscripten'`), needs an entry. When CI
 syncs extras or another group, change `CI_GROUPS` and the sync command together.
 
+### Packages kept out of both locks
+
+`[tool.uv] exclude-dependencies` in both `pyproject.toml` files removes a package from
+resolution, so neither lock holds it (D-118: `hf-xet`). `override-dependencies` with a marker no
+platform meets does not do this: uv keeps the package and its hashes in the lock. A test checks
+that both projects exclude it and that neither lock holds it.
+
 ### Adding a reviewed entry
 
 Both lists are in `policy.toml` and every entry is a human review. Read the source, then add:
@@ -125,3 +134,17 @@ expires = 2027-02-21                    # last day it applies; afterwards the au
   package. It never covers a high or critical one. Keep `expires` short (a quarter at most);
   an expired entry is printed and no longer applies.
 * An incomplete entry makes the script exit 2.
+
+A package that declares no SPDX expression and no licence classifier needs a reviewed
+`[licence_override.<package>]` entry (D-116; an owner decision):
+
+```toml
+[licence_override.some-package]
+version = "1.2.3"                 # the version the reviewer read; a new version fails as unknown
+licence = "MIT OR Apache-2.0"     # the SPDX expression the reviewer read; checked against `allow`
+reason = "the License field reads 'MIT, Apache' (no expression), no classifier"
+reviewed = 2026-12-12
+```
+
+The scan reads `licence` in place of the missing expression, only while the installed version
+equals `version`; a real expression is never replaced; the deny list still wins.

@@ -4,6 +4,12 @@ Reads each installed distribution's SPDX expression (`License-Expression`, else 
 field that is an SPDX expression, else the `License ::` classifiers) and checks it against
 `supply-chain/policy.toml`. Run: `uv run python tools/supply_chain/licence_scan.py`.
 
+A package that declares no expression and no licence classifier passes only through a reviewed
+per-package override in `[licence_override]` of the policy (D-116, SEC-301). The override names
+the version it was checked at and applies only while the installed version equals it; its
+expression is checked against the allow-list like any other. A real expression is never
+replaced by an override.
+
 Packages the lock names for another operating system (for example `pywin32`) are not
 installed here and cannot be read; they are listed, and the scan on the system that
 installs them covers them (CI runs on Windows, macOS and Linux).
@@ -42,6 +48,7 @@ from _sc_markers import ci_installed  # noqa: E402
 
 __all__ = [
     "Finding",
+    "Override",
     "Policy",
     "PolicyError",
     "Unscanned",
@@ -87,11 +94,22 @@ class Unscanned:
 
 
 @dataclass(frozen=True)
+class Override:
+    """A reviewed licence expression for a package that declares none (D-116)."""
+
+    version: str  # the version the reviewer read; the override applies only to it
+    licence: str  # an SPDX expression the reviewer read, checked against the allow-list
+    reason: str
+    reviewed: datetime.date
+
+
+@dataclass(frozen=True)
 class Policy:
     allow: frozenset[str]
     deny: frozenset[str]  # PEP 503 normalised names
     mpl_approved: dict[str, str]  # normalised name -> condition text
     unscanned: dict[str, Unscanned] = field(default_factory=dict)  # normalised name -> entry
+    overrides: dict[str, Override] = field(default_factory=dict)  # normalised name -> entry
 
 
 @dataclass(frozen=True)
@@ -126,14 +144,32 @@ def _load_unscanned(raw: object) -> dict[str, Unscanned]:
     return entries
 
 
+def _load_overrides(raw: object) -> dict[str, Override]:
+    if not isinstance(raw, dict):
+        raise PolicyError("licence_override must be a table keyed by package name")
+    entries = {}
+    for name, entry in raw.items():
+        where = f"licence_override.{name}"
+        reviewed = entry.get("reviewed") if isinstance(entry, dict) else None
+        entries[normalize_name(name)] = Override(
+            version=policy_text(entry, where, "version"),
+            licence=policy_text(entry, where, "licence"),
+            reason=policy_text(entry, where, "reason"),
+            reviewed=policy_date(reviewed, where, "reviewed"),
+        )
+    return entries
+
+
 def load_policy(path: Path | None = None) -> Policy:
-    """Read the policy; raises `PolicyError` for an incomplete `[licence_unscanned]` entry."""
+    """Read the policy; raises `PolicyError` for an incomplete `[licence_unscanned]` or
+    `[licence_override]` entry."""
     raw = load_toml(path or DEFAULT_POLICY)
     return Policy(
         allow=frozenset(raw["allow"]),
         deny=frozenset(normalize_name(n) for n in raw["deny"]),
         mpl_approved={normalize_name(n): text for n, text in raw["mpl_approved"].items()},
         unscanned=_load_unscanned(raw.get("licence_unscanned", {})),
+        overrides=_load_overrides(raw.get("licence_override", {})),
     )
 
 
@@ -340,11 +376,14 @@ def evaluate(
     name: str,
     policy: Policy,
     licence_text: str | None = None,
+    version: str | None = None,
 ) -> Verdict:
     """Apply SEC-301 to one package.
 
     `licence_text` is the free-text `License` field. It is consulted only when there is no
     expression: text that names a licence the classifiers do not is `unknown` and fails.
+    `version` is the installed version: with no expression, a reviewed override of the policy
+    stands in for the missing expression while the version equals the one it names (D-116).
     """
     if normalize_name(name) in policy.deny:
         return Verdict(False, f"denied: {name} is on the deny list")
@@ -357,6 +396,9 @@ def evaluate(
         if reasons:
             return Verdict(False, "; ".join(dict.fromkeys(reasons)))
         return Verdict(True, f"expression {expression}")
+    override = policy.overrides.get(normalize_name(name))
+    if override is not None:
+        return _override_verdict(override, name, version, policy)
     contradiction = text_contradiction(licence_text, classifiers)
     if contradiction:
         return Verdict(False, contradiction)
@@ -379,6 +421,27 @@ def evaluate(
     return Verdict(True, "classifiers " + ", ".join(licence_classifiers))
 
 
+def _override_verdict(
+    override: Override, name: str, version: str | None, policy: Policy
+) -> Verdict:
+    if version != override.version:
+        return Verdict(
+            False,
+            "unknown: no licence expression, and the reviewed override of the policy names "
+            f"version {override.version}, not {version or 'an unread version'}; review it again",
+        )
+    try:
+        tree = parse_expression(override.licence)
+    except _ParseError as error:
+        return Verdict(False, f"unparsable override expression {override.licence!r}: {error}")
+    reasons = _tree_verdict(tree, name, policy)
+    if reasons:
+        return Verdict(False, "override " + "; ".join(dict.fromkeys(reasons)))
+    return Verdict(
+        True, f"reviewed override {override.licence} (checked at version {override.version})"
+    )
+
+
 def scan_environment(policy: Policy) -> list[Finding]:
     """Scan every installed distribution."""
     findings: dict[str, Finding] = {}
@@ -395,7 +458,12 @@ def scan_environment(policy: Policy) -> list[Finding]:
             continue
         expression, classifiers = read_licence(metadata, metadata.get_all("Classifier") or [])
         verdict = evaluate(
-            expression, classifiers, name, policy, licence_text=metadata.get("License")
+            expression,
+            classifiers,
+            name,
+            policy,
+            licence_text=metadata.get("License"),
+            version=dist.version,
         )
         key = normalize_name(name)
         if key in findings:  # the same name twice: keep the worse verdict, never hide a failure

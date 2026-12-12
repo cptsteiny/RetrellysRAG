@@ -114,7 +114,7 @@ Settled by the owner before this plan, and the points this plan raises.
 | `lxml` with its bundled libiconv | Accepted (D-108). Task 5 writes its register entry and NOTICE entry |
 | Licences outside SEC-301's allow-list (Task 2's "Needs the owner" list) | **Decided by the owner:** `CNRI-Python` joins the allow-list for `regex` (D-115); the native libraries bundled by `pypdfium2` and `Pillow` are accepted with a NOTICE entry per component, and `pypdfium2` gets a reviewed licence override in `policy.toml` (D-116). SEC-301 says so (CH-052), and that the override holds only while the locked version equals the one it names, a new override needing an owner decision (CH-054); Task 5 carries them out |
 | Task 2's "Needs the owner" items 4 and 5 | Item 4 (the lock cutoff) is Task 5's first step: the cutoff on or after 2026-11-30 so `lxml` 6.2.1 is eligible. Item 5 (the Hub client stack in the base install) is settled by MOD-252, which puts `tokenizers` in the base install; its `huggingface-hub` dependency stays unimported (Task 5's scan) |
-| A bundled component under a copyleft licence found by Task 5 (a GCC runtime in a `pypdfium2` wheel, Task 2's report section 10.1, or an unread component) | **Decided by the owner:** the GCC runtime bundled by `pypdfium2`'s musllinux wheels is accepted with register and NOTICE entries (D-117); `hf-xet`, whose crates include MPL-2.0 code, is overridden out of both locks (D-118). Any other copyleft component still goes to the owner before the lock is committed |
+| A bundled component under a copyleft licence found by Task 5 (a GCC runtime in a `pypdfium2` wheel, Task 2's report section 10.1, or an unread component) | **Decided by the owner:** the GCC runtime bundled by `pypdfium2`'s musllinux wheels is accepted with register and NOTICE entries (D-117); `hf-xet`, whose crates include MPL-2.0 code, is excluded from both locks (D-118). Any other copyleft component still goes to the owner before the lock is committed |
 | How the re-embed list survives and is consumed (spec review of specs 02 to 16, M1) | **Decided by the owner: durable re-embed marks** (owner, 2026-12-11, replacing the held re-embed jobs of 2026-12-10): `index_changes` writes a `reembed_marks` row per space in the document transaction, and the end of the run runs spec 04 section 5.3's write step, which writes one bounded `embed` job per space when none is present (choice 1; CH-054, CH-056) |
 | Approval kind `consent` for a `cpu-heavy` job above `budgets.consent.cpu_heavy_ask_minutes` | **Decided by the owner: in M1, built in P3** with pending approvals and `retrellys approve` (CH-055). P2 reaches it only through the `ConsentGate` seam (choice 6), faked in P2's tests |
 | A `cpu-heavy` `ingest` or `sync` run over `budgets.consent.cpu_heavy_ask_minutes` | Asks before its job is written, decided by the coordinator within D-092 (ING-290, OPS-020; CH-058); the owner is told |
@@ -169,12 +169,12 @@ licence (SEC-302) and the owner has answered any point Task 2 raises.
 | `python-oxmsg` | MIT | `.msg` | brings `olefile` |
 | `nbformat` | BSD-3-Clause | Jupyter | brings `fastjsonschema`, `jsonschema`, `referencing`, `rpds-py` (native), `jupyter-core`, `traitlets`, `platformdirs` (and `pywin32` on Windows, PSF-2.0) |
 | `ruamel.yaml` | MIT | YAML | `ruamel.yaml.clib` is an optional extra of it and is not installed |
-| `tree-sitter` and the grammar wheels of spec 03 section 12 | MIT | code | Task 2 checks each grammar wheel for Windows, macOS arm64 and Linux on 3.12 and 3.13 (spec 03 open point 1) |
+| `tree-sitter` and the grammar wheels of spec 03 section 12 | MIT | code | Task 2 checks each grammar wheel for Windows, macOS arm64 and Linux on 3.12 and 3.13 (spec 03 section 12, CH-066) |
 | `charset-normalizer` | MIT | decoding (ING-104) | |
 | `puremagic` | MIT | sniffing (ING-021) | |
 | `py3langid` | BSD-3-Clause | language (ING-172) | ships its model data; no download; floor `>=0.4.0,<0.5`, from which it loads its model with `np.load(..., allow_pickle=False)` (Task 2's report, section 8) |
 | `dateparser` | BSD-3-Clause | body dates (ING-160) | brings `regex` (`Apache-2.0 AND CNRI-Python`, D-115), `python-dateutil` 4.x (no `six`), `pytz`, `tzlocal`, `tzdata`; not in the phase map's list, added here because spec 03 section 10.1 names it |
-| `tokenizers` | Apache-2.0 | sizing tokenizer (MOD-075) | brings `huggingface-hub` (and through it `fsspec`, `tqdm`, `click`, `pyyaml` and `httpx2`; no `requests` or `certifi`); `tqdm` is on the MPL list (D-045). Kept offline in the parent, where the sizing tokenizer runs, by `Tokenizer.from_file` only, Task 5's scan that `src/` imports no `huggingface_hub` and calls no `from_pretrained`, and Task 13's test that no socket opens. The server process setting `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` at start is SEC-121's (P3); the scrubbed child environment carries those two flags (SEC-090, Task 8) and no other `HF_*` variable `hf-xet` is overridden out of both locks (D-118) |
+| `tokenizers` | Apache-2.0 | sizing tokenizer (MOD-075) | brings `huggingface-hub` (and through it `fsspec`, `tqdm`, `click`, `pyyaml` and `httpx2`; no `requests` or `certifi`); `tqdm` is on the MPL list (D-045). Kept offline in the parent, where the sizing tokenizer runs, by `Tokenizer.from_file` only, Task 5's scan that `src/` imports no `huggingface_hub` and calls no `from_pretrained`, and Task 13's test that no socket opens. The server process setting `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` at start is SEC-121's (P3); the scrubbed child environment carries those two flags (SEC-090, Task 8) and no other `HF_*` variable `hf-xet` is excluded from both locks (D-118) |
 
 No optional extra is added in P2 (`[codepack]` and `[sentences]` are M7), so M0's R-56 item
 (the first extra installed and licence-scanned in CI) stays open for the phase that adds one.
@@ -260,6 +260,8 @@ class ExtraRule: id: str; regex: str; group: str | None
 class RuleSet:
     version: str                                                   # from secret_rules.toml
     allowlist: tuple[AllowEntry, ...]; disabled: frozenset[str]; extra: tuple[ExtraRule, ...]
+    entropy_min_length: int; entropy_base64_min: float; entropy_hex_min: float; max_line_chars: int
+                                        # ingest.secrets settings with defaults, outside the fingerprint (CH-067)
     def fingerprint(self) -> str        # secret_rules_fingerprint, spec 03 section 4 (D-114; SEC-064):
                                         # SHA-256 of model.ids.canonical_json(secret_rules_array(self))
 def secret_rules_array(rules: RuleSet) -> list   # spec 03 section 4's `secret_rules` array; Task 37 imports it
@@ -980,7 +982,7 @@ The owner answered Task 2's "Needs the owner" list (D-115, D-116); read Task 2's
   whether the locked `pypdfium2` wheels for each platform link a GCC runtime (Task 2's report,
   section 10.1); a copyleft component, with or without a runtime exception, stops the task and
   goes to the owner (D-116). The GCC runtime of the musllinux `pypdfium2` wheels is named in the register entry and
-  `NOTICE` (D-117); `hf-xet` is overridden out of both projects (D-118). `NOTICE`: `lxml` with
+  `NOTICE` (D-117); `hf-xet` is excluded from both projects with `[tool.uv] exclude-dependencies` (D-118). `NOTICE`: `lxml` with
   libiconv (D-108), `regex` with its CNRI part (D-115), and each bundled native component of
   `pypdfium2` and `Pillow` (D-116).
 - [ ] Tests: `tests/tools/test_supply_chain.py::test_parser_packages_pass_licence_scan__ING_121`
@@ -1001,14 +1003,14 @@ The owner answered Task 2's "Needs the owner" list (D-115, D-116); read Task 2's
   `tests/tools/test_supply_chain.py::test_grammar_wheels_load__ING_121`: each grammar wheel of
   spec 03 section 12 imports and gives a `Language` in the locked `tree-sitter`, `tsx` from
   `tree-sitter-typescript` and both PHP grammars included (Task 2's report, sections 7 and 14
-  item 5); spec 03 open point 1 (wheels on every platform) is settled by Task 2's matrix and
-  this test, recorded in spec 03 with a CH row.
+  item 5); spec 03 section 12 states the wheels on every platform from Task 2's matrix and this
+  test (CH-066).
   `tests/tools/test_supply_chain.py::test_language_model_loads_without_pickle__ING_121`: the
   installed `py3langid` model file begins with the zip magic of an `.npz` and loads with
   `numpy.load(..., allow_pickle=False)`, keeping SEC-110's intent tested (Task 2's report,
   section 8).
   `tests/tools/test_supply_chain.py::test_hf_xet_overridden_out_of_both_locks__SEC_301`: both
-  `pyproject.toml` files override `hf-xet` out and neither lock holds it (D-118); a planted lock
+  `pyproject.toml` files exclude `hf-xet` and neither lock holds it (D-118); a planted lock
   entry fails.
   `tests/tools/test_supply_chain.py::test_no_model_hub_import_in_src__ING_121`: an AST scan of
   `src/` finds no import of `huggingface_hub` and no `from_pretrained` call (`tokenizers` loads

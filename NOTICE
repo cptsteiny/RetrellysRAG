@@ -44,3 +44,28 @@ the licence texts of the bundled libraries.
   wheels bundle OpenBLAS (BSD-3-Clause), LAPACK (BSD-3-Clause-Open-MPI) and the GCC
   Fortran runtime libgfortran (GPL-3.0-or-later WITH GCC-exception-3.1). Its macOS
   arm64 wheel uses Apple Accelerate. Decision D-107.
+
+- lxml (BSD-3-Clause). Its binary wheels statically link libiconv (LGPL-2.1), libxml2
+  and libxslt (MIT) and zlib. A release that ships a bundle containing the wheel carries
+  the LGPL-2.1 text and the offer of libiconv's source. Decision D-108.
+- regex (Apache-2.0 AND CNRI-Python), a dependency of dateparser. The code derived from
+  CPython's re module is under the CNRI Python 1.6 licence (CNRI-Python); the additions
+  are Apache-2.0. Decision D-115.
+- pypdfium2 (BSD-3-Clause or Apache-2.0). Its wheels bundle PDFium and the libraries it
+  builds with, each under the licence in the wheel's BUILD_LICENSES directory: PDFium
+  (BSD-3-Clause), abseil and highway (Apache-2.0), FreeType (FreeType License), libjpeg-turbo
+  (IJG and BSD-3-Clause), libpng (PNG Reference Library License v2), libtiff (libtiff
+  licence), ICU (Unicode License V3), Anti-Grain Geometry 2.3 (a permissive notice),
+  HarfBuzz (Old MIT), lcms (MIT), OpenJPEG (BSD-2-Clause), dragonbox (Boost Software
+  License 1.0 or Apache-2.0 WITH LLVM-exception), fast_float and simdutf (MIT), zlib,
+  brotli (MIT), libyuv (BSD-3-Clause) and llvm-libc (Apache-2.0 WITH LLVM-exception). Decision
+  D-116. Its musllinux wheels (x86_64 and aarch64) also bundle the GCC runtime libraries
+  libgcc_s and libstdc++ (GPL-3.0-or-later WITH GCC-exception-3.1), unmodified, in
+  pypdfium2.libs; its manylinux wheels link the system libgcc_s dynamically and its Windows
+  and macOS wheels use no GCC runtime. Decision D-117.
+- Pillow (MIT-CMU), a dependency of python-pptx. Its wheels bundle FreeType (FreeType
+  License), libjpeg-turbo (IJG and BSD-3-Clause), libpng (PNG Reference Library License
+  v2), libtiff (libtiff licence), HarfBuzz (Old MIT), liblzma (public domain), zstd (BSD),
+  libavif and AOM and dav1d (BSD-2-Clause), Raqm (MIT), libwebp (BSD-3-Clause), libyuv
+  (BSD-3-Clause), Brotli (MIT), lcms2 (MIT), OpenJPEG (BSD-2-Clause), libxcb (X11), zlib-ng
+  (zlib), and, in some wheels, bzip2 and Tcl/Tk under their own licences. Decision D-116.

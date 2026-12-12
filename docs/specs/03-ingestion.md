@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-11 (CH-060) |
+| Last changed | 2026-12-12 (CH-066) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-092 for the end-of-run `embed` job and the consent of a `cpu-heavy` run (ING-290); D-101 and D-103 for the processing fingerprint's bytes; D-108; D-114 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -402,7 +402,7 @@ Algorithm (input: the ordered, masked blocks of one version).
 
 Syntax-aware chunking with file and line attribution. No symbol table, call graph or import graph; identifiers are ordinary text.
 
-**Bundled grammars** (about 15, individual MIT wheels, offline): Python, JavaScript, TypeScript, TSX, Java, C, C++, C#, Go, Rust, Ruby, PHP, Bash, SQL, Kotlin. The all-in-one grammar pack is only the `[codepack]` extra because it downloads grammars at first use, which fails offline (research 04, section 4.4, risk 6).
+**Bundled grammars** (about 15, individual MIT wheels, offline): Python, JavaScript, TypeScript, TSX, Java, C, C++, C#, Go, Rust, Ruby, PHP, Bash, SQL, Kotlin. Each has a wheel on PyPI (`tree-sitter-<language>`, with `tree-sitter-c-sharp` for C#; TSX is in `tree-sitter-typescript` and the PHP variants in `tree-sitter-php`) for Windows x64, macOS arm64 and Linux x64 and arm64 on Python 3.12 and 3.13, and each loads in the locked `tree-sitter` (a test loads all 15 on every system, CH-066). The all-in-one grammar pack is only the `[codepack]` extra because it downloads grammars at first use, which fails offline (research 04, section 4.4, risk 6).
 
 Algorithm per code file.
 
@@ -587,7 +587,6 @@ What this spec needs from other specs. These are agreed requirements on those sp
 
 To be verified when M1 is implemented:
 
-1. Wheels for the Ruby, PHP and Kotlin grammar packages (section 12). Research verified only Python, TypeScript, Rust, Go, Java, C++, C#, SQL and Bash.
 2. How completely `python-docx`, `python-pptx` and `openpyxl` expose footnotes, text boxes and comments (ING-333).
 
-(Numbers 3 and 4 were used; they are not reused.)
+(Numbers 1, 3 and 4 were used; they are not reused.)

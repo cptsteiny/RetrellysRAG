@@ -156,7 +156,7 @@ reads the owner's identity with `git config --global`.
 
 Owner points of the P2 plan (its "Owner points" section) are answered:
 
-- Task 5's findings: the GCC runtime bundled by `pypdfium2`'s musllinux wheels is accepted (D-117); `hf-xet` is overridden out of both locks (D-118).
+- Task 5's findings: the GCC runtime bundled by `pypdfium2`'s musllinux wheels is accepted (D-117); `hf-xet` is excluded from both locks (D-118).
 - Licences: `CNRI-Python` joins the allow-list for `regex` (D-115); the native libraries
   bundled by `pypdfium2` and `Pillow` are accepted with NOTICE entries and a reviewed licence
   override for `pypdfium2` (D-116). Task 5 carries them out; a bundled component whose licence

@@ -116,15 +116,6 @@ planned = true
 reviewed = 2026-11-29
 note = "MIT read from pyproject.toml (no LICENSE file in the repository). Its own dependencies' licences are read by the licence scan when it is added."
 
-[lxml]
-licence = "BSD-3-Clause"
-maintainer = "lxml project"
-release_history_checked = true
-runs_code_at_install = false
-planned = true
-reviewed = 2026-11-29
-note = "Owner decision before it becomes a dependency: its binary wheels bundle libiconv under LGPL-2.1 (lxml LICENSES.txt), besides libxml2 and libxslt (MIT) and zlib. Four advisories were published on 2026-11-27; the advisory audit checks the locked version when it is added."
-
 [pytest-xdist]
 licence = "MIT"
 maintainer = "pytest-dev organisation"
@@ -142,3 +133,339 @@ runs_code_at_install = false
 size_bytes = 40708
 reviewed = 2026-12-06
 note = "2.1.2 (uploaded 2025-11-12), Trusted Publishing with attestations on the wheel; transitive dependency of pytest-xdist, no runtime dependencies of its own. Evidence in docs/research/supply-chain/2026-12-xdist-release-history.md. No yanks among the 12 newest releases; no advisories found."
+
+# P2 parsers (spec 03 section 8.3, section 12; ING-121; reviewed in docs/research/supply-chain/2026-12-p2-parser-packages.md and docs/plans/reports/m1-p2-task-05.md). Transitive
+# packages that bundle components or were read after that report (pillow, regex, huggingface-hub, fsspec) have entries too.
+
+[pypdfium2]
+licence = "BSD-3-Clause OR Apache-2.0"
+maintainer = "pypdfium2-team GitHub organisation (one individual PyPI owner account)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 3710813
+reviewed = 2026-12-12
+note = "5.15.2 (uploaded 2026-11-09), attested from pypdfium2-team/pypdfium2 main.yaml; evidence in docs/research/supply-chain/2026-12-p2-parser-packages.md and docs/plans/reports/m1-p2-task-05.md. The PyPI License field is not an SPDX expression and there is no classifier, so supply-chain/policy.toml holds a reviewed override for this version (D-116). Bundled components, read from the wheel's BUILD_LICENSES: PDFium (BSD-3-Clause), abseil and highway (Apache-2.0), FreeType (FreeType License), libjpeg-turbo (IJG, BSD-3-Clause, zlib), libpng (PNG Reference Library License v2), libtiff (libtiff licence), ICU (Unicode License V3), Anti-Grain Geometry 2.3 (custom permissive notice), HarfBuzz (Old MIT), lcms (MIT), OpenJPEG (BSD-2-Clause), dragonbox (Boost Software License 1.0 or Apache-2.0 WITH LLVM-exception), fast_float and simdutf (MIT), zlib, brotli (MIT), libyuv (BSD-3-Clause), llvm-libc (Apache-2.0 WITH LLVM-exception); none is copyleft (D-116). The musllinux wheels (musllinux_1_2 x86_64 and aarch64; no CI system installs them) also bundle the GCC runtime libgcc_s and libstdc++ in pypdfium2.libs under GPL-3.0 WITH GCC-exception-3.1, accepted by the owner (D-117); the manylinux wheels link the system libgcc_s.so.1 dynamically and bundle none, and the Windows and macOS wheels use no GCC runtime."
+
+[pypdf]
+licence = "BSD-3-Clause"
+maintainer = "py-pdf organisation (three individual PyPI owners)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 428449
+reviewed = 2026-12-12
+note = "7.2.0 (uploaded 2026-11-26); 7.1.1 was read as attested from py-pdf/pypdf publish-to-pypi.yaml, the attestation of 7.2.0 was not re-read. Seven releases in five weeks with resource-limit hardening; no runtime dependencies on Python 3.12 or 3.13."
+
+[python-docx]
+licence = "MIT"
+maintainer = "python-openxml project (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 252987
+reviewed = 2026-12-12
+note = "1.2.0 (uploaded 2025-06-16); no attestation. Needs lxml (D-108) and typing_extensions."
+
+[python-pptx]
+licence = "MIT"
+maintainer = "scanny (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 472788
+reviewed = 2026-12-12
+note = "1.0.2 (uploaded 2024-08-07); no attestation; no release in 16 months. Needs Pillow (MIT-CMU, bundled image libraries listed in the research file), XlsxWriter (BSD-2-Clause), lxml, typing-extensions."
+
+[openpyxl]
+licence = "MIT"
+maintainer = "openpyxl project (two individual PyPI owners; source on foss.heptapod.net)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 250910
+reviewed = 2026-12-12
+note = "3.1.5 (uploaded 2024-06-28); no attestation; no release in 29 months. Needs et-xmlfile (MIT)."
+
+[beautifulsoup4]
+licence = "MIT"
+maintainer = "Leonard Richardson (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 109924
+reviewed = 2026-12-12
+note = "4.15.0 (uploaded 2026-06-07); no attestation. Needs soupsieve (MIT, one owner, attested) and typing-extensions."
+
+[lxml]
+licence = "BSD-3-Clause"
+maintainer = "lxml project"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 8801769
+reviewed = 2026-12-12
+note = "6.2.1 (uploaded 2026-11-29); the floor is 6.2.1 because 6.1.3 has High advisories fixed in 6.2.0 and 6.2.1 (2026-11-27, 2026-11-29). Accepted with its bundled libiconv (LGPL-2.1), libxml2, libxslt (MIT) and zlib by D-108; the Linux wheels (manylinux, x86_64 and aarch64) link only libc, libm, librt and libpthread. Wheel for CPython 3.13 on macOS is the universal2 wheel; no attestation found. Evidence in docs/research/supply-chain/2026-12-p2-parser-packages.md and 2026-11-lxml-libiconv.md."
+
+[markdown-it-py]
+licence = "MIT"
+maintainer = "executablebooks organisation (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 96951
+reviewed = 2026-12-12
+note = "4.3.0 (uploaded 2026-11-10), attested from executablebooks/markdown-it-py tests.yml. Needs mdurl (MIT)."
+
+[python-frontmatter]
+licence = "MIT"
+maintainer = "eyeseast (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 10562
+reviewed = 2026-12-12
+note = "1.3.0 (uploaded 2026-05-20); no attestation. Three releases in 2026 after a gap; all by the same publisher. Needs PyYAML (MIT; wheel bundles LibYAML)."
+
+[striprtf]
+licence = "BSD-3-Clause"
+maintainer = "joshy (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 8448
+reviewed = 2026-12-12
+note = "0.0.35 (uploaded 2026-10-24); no attestation; no dependencies."
+
+[python-oxmsg]
+licence = "MIT"
+maintainer = "scanny (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 31455
+reviewed = 2026-12-12
+note = "0.0.2 (uploaded 2025-02-03); no attestation. Needs click (locked), olefile (BSD, last release 2023-12), typing_extensions."
+
+[nbformat]
+licence = "BSD-3-Clause"
+maintainer = "Jupyter organisation on PyPI (nine individual owners)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 79849
+reviewed = 2026-12-12
+note = "5.11.1 (uploaded 2026-08-17); no attestation. Needs fastjsonschema (BSD-3-Clause), jsonschema (locked), jupyter-core and traitlets (BSD-3-Clause), platformdirs (MIT, attested)."
+
+["ruamel.yaml"]
+licence = "MIT"
+maintainer = "Anthon van der Neut (one individual PyPI owner; hosted on SourceForge)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 118102
+reviewed = 2026-12-12
+note = "0.19.1 (uploaded 2026-01-02); no attestation. Pure Python; the C speed-up packages are extras and are not installed."
+
+[tree-sitter]
+licence = "MIT"
+maintainer = "tree-sitter organisation (two individual PyPI owners)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 147595
+reviewed = 2026-12-12
+note = "0.27.0 (uploaded 2026-11-23, 0.26.1 was read in the research); no attestation. Wheel contains the tree-sitter C runtime (MIT); every grammar wheel of this register loads in it (tests/tools/test_supply_chain.py)."
+
+[charset-normalizer]
+licence = "MIT"
+maintainer = "jawah organisation (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 386082
+reviewed = 2026-12-12
+note = "3.5.3 (uploaded 2026-11-23); 3.5.2 was read as attested from jawah/charset_normalizer cd.yml, the attestation of 3.5.3 was not re-read. Wheel for CPython 3.13 on macOS is universal2. Compiled (mypyc), no external library; the Linux wheels link only libc and libpthread."
+
+[puremagic]
+licence = "MIT"
+maintainer = "cdgriffith (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 73366
+reviewed = 2026-12-12
+note = "2.3.0 (uploaded 2026-11-16), attested from cdgriffith/puremagic pythonpublish.yml; requires Python 3.12 or later; no dependencies."
+
+[py3langid]
+licence = "BSD-3-Clause"
+maintainer = "adbar (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 4600605
+reviewed = 2026-12-12
+note = "0.4.0 (uploaded 2026-09-02); no attestation. The 0.4.0 loader opens the bundled model with numpy allow_pickle=False; models up to 0.3.0 were pickles, so the floor is 0.4.0. Needs numpy (locked)."
+
+[dateparser]
+licence = "BSD-3-Clause"
+maintainer = "scrapinghub (Zyte) organisation (six owners)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 376770
+reviewed = 2026-12-12
+note = "1.5.1 (uploaded 2026-11-17), attested from scrapinghub/dateparser publish.yml. Needs regex (Apache-2.0 AND CNRI-Python, D-115), python-dateutil 4.x (BSD-3-Clause), pytz (MIT), tzlocal (MIT), tzdata (Apache-2.0)."
+
+[tokenizers]
+licence = "Apache-2.0"
+maintainer = "Hugging Face (two owner accounts)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 3101381
+reviewed = 2026-12-12
+note = "0.23.3 (uploaded 2026-10-09), attested from huggingface/tokenizers python-release.yml; pre-release 1.0.0rc5 is not taken. Rust wheel; its SBOM (127 crates) lists permissive licences only (MIT, Apache-2.0, Unlicense, Zlib, BSD-2-Clause, Unicode-3.0), no MPL, GPL or LGPL; bundles Oniguruma and esaxx-rs C++; the Linux wheels link the system libgcc_s and libstdc++ dynamically. Needs huggingface-hub (which brings fsspec, tqdm (MPL-2.0 AND MIT, approved), click and httpx2); hf-xet is excluded from resolution (D-118). Nothing here calls a hub: tokenizers loads a local file only."
+
+[tree-sitter-python]
+licence = "MIT"
+maintainer = "tree-sitter organisation; PyPI owner amaanq (individual)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 76691
+reviewed = 2026-12-12
+note = "0.25.0 (2025-09-11), abi3 wheel for 3.12 and 3.13 on all four platforms; no attestation."
+
+[tree-sitter-javascript]
+licence = "MIT"
+maintainer = "tree-sitter organisation; PyPI owner amaanq (individual)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 66440
+reviewed = 2026-12-12
+note = "0.25.0 (2025-09-01); no attestation."
+
+[tree-sitter-typescript]
+licence = "MIT"
+maintainer = "tree-sitter organisation; PyPI owner amaanq (individual)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 302008
+reviewed = 2026-12-12
+note = "0.23.2 (2024-11-11); no attestation; expected to carry the TSX grammar too (unverified)."
+
+[tree-sitter-java]
+licence = "MIT"
+maintainer = "tree-sitter organisation; PyPI owner amaanq (individual)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 62288
+reviewed = 2026-12-12
+note = "0.23.5 (2024-12-21); no attestation."
+
+[tree-sitter-c]
+licence = "MIT"
+maintainer = "tree-sitter organisation"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 86213
+reviewed = 2026-12-12
+note = "0.24.2 (2026-04-22); no attestation."
+
+[tree-sitter-cpp]
+licence = "MIT"
+maintainer = "tree-sitter organisation"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 315513
+reviewed = 2026-12-12
+note = "0.23.4 (2024-11-11); no attestation."
+
+[tree-sitter-c-sharp]
+licence = "MIT"
+maintainer = "tree-sitter organisation; PyPI owner amaanq (individual)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 479142
+reviewed = 2026-12-12
+note = "0.24.0 (2026-11-18, 17 days before the 2026-12-05 cutoff); no attestation."
+
+[tree-sitter-go]
+licence = "MIT"
+maintainer = "tree-sitter organisation; PyPI owner amaanq (individual)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 48674
+reviewed = 2026-12-12
+note = "0.25.0 (2025-08-29); no attestation."
+
+[tree-sitter-rust]
+licence = "MIT"
+maintainer = "tree-sitter organisation; PyPI owner amaanq (individual)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 136812
+reviewed = 2026-12-12
+note = "0.24.2 (2026-03-27); no attestation."
+
+[tree-sitter-ruby]
+licence = "MIT"
+maintainer = "tree-sitter organisation; PyPI owner amaanq (individual)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 195069
+reviewed = 2026-12-12
+note = "0.23.1 (2024-11-11); wheels exist for all four platforms; no attestation."
+
+[tree-sitter-php]
+licence = "MIT"
+maintainer = "tree-sitter organisation"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 233270
+reviewed = 2026-12-12
+note = "0.25.2 (2026-11-19, 16 days before the 2026-12-05 cutoff); wheels exist for all four platforms; no attestation."
+
+[tree-sitter-bash]
+licence = "MIT"
+maintainer = "tree-sitter organisation"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 202659
+reviewed = 2026-12-12
+note = "0.25.1 (2025-12-02); no attestation."
+
+[tree-sitter-sql]
+licence = "MIT"
+maintainer = "Derek Stride (author; repository derekstride/tree-sitter-sql)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 1052361
+reviewed = 2026-12-12
+note = "0.3.13 (2026-11-10), the PyPI name of the SQL grammar; no attestation; ownership roles not read."
+
+[tree-sitter-kotlin]
+licence = "MIT"
+maintainer = "tree-sitter-grammars organisation; PyPI owner amaanq (individual)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 337016
+reviewed = 2026-12-12
+note = "1.1.0 (2025-01-09), the PyPI name of the Kotlin grammar; wheels exist for all four platforms; no attestation."
+
+[pillow]
+licence = "MIT-CMU"
+maintainer = "Pillow organisation on PyPI (four individual owners: aclark, hugovk, radarhere, wiredfool)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 4852187
+reviewed = 2026-12-12
+note = "13.0.0 (uploaded 2026-10-16), attested from python-pillow/Pillow wheels.yml; comes in through python-pptx. Accepted with its bundled native libraries by D-116, read from the wheel's LICENSE (which holds one section per library): FreeType (FreeType License, not its GPLv2 alternative), libjpeg-turbo (IJG, BSD-3-Clause), libpng (PNG Reference Library License v2), libtiff (libtiff licence), HarfBuzz (Old MIT), liblzma (public domain; the GPL and LGPL parts of xz belong to its command-line tools and scripts, not the library), zstd (BSD), libavif (BSD-2-Clause), AOM (BSD-2-Clause), dav1d (BSD-2-Clause), Raqm (MIT), bzip2 (bzip2 licence) and Tcl/Tk (Tcl/Tk licence) where a wheel carries them, libwebp (BSD-3-Clause), libyuv (BSD-3-Clause), Brotli (MIT), lcms2 (MIT), OpenJPEG (BSD-2-Clause), libxcb, libXau and libXdmcp (X11 licences), zlib-ng (zlib). Its SBOM marks FriBiDi (LGPL-2.1-or-later, loaded at run time from the system if present) and libimagequant (GPL-3.0-or-later) optional and neither is in the wheels; the Linux wheels link the system libgcc_s and libstdc++ dynamically."
+
+[regex]
+licence = "Apache-2.0 AND CNRI-Python"
+maintainer = "mrabarnett (one individual PyPI owner)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 298485
+reviewed = 2026-12-12
+note = "2026.12.2 (uploaded 2026-12-02); comes in through dateparser. Release history read on deps.dev: frequent releases from 2026.11.9 (2026.11.9, 2026.11.15, 2026.11.18, 2026.11.19, 2026.11.23 to 2026.11.25, 2026.11.30, 2026.12.2, then 2026.12.6, 2026.12.8 and 2026.12.10 after the cutoff), none deprecated; the same single owner throughout; exact name absent from the OpenSSF malicious-packages repository (404). No attestation. Own C extension, no external library; the Linux wheels link libc only. Licence file (mrab-regex LICENSE.txt, read): the code derived from CPython's re is under CNRI's Python 1.6 licence and all additions and alterations are Apache-2.0; named here and in NOTICE with its CNRI part (D-115)."
+
+[huggingface-hub]
+licence = "Apache-2.0"
+maintainer = "Hugging Face organisation (five PyPI owners)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 867114
+reviewed = 2026-12-12
+note = "2.6.0 (uploaded 2026-12-04); comes in through tokenizers. Release history read on deps.dev: 2.2.0 (2026-10-08), 2.3.0 (2026-10-23), 2.4.0 (2026-10-29), 2.5.0 (2026-11-26), 2.6.0 (2026-12-04), 2.7.0 (2026-12-10, after the cutoff), each release candidate followed by its release the same day; none deprecated; exact name absent from the OpenSSF malicious-packages repository (404). Task 2 read 2.4.0 as attested. Pure Python. Needs click, filelock, fsspec, httpx2, packaging, pyyaml, tqdm and typing-extensions; its hf-xet dependency is excluded from resolution (D-118). Nothing in this project imports it or calls a hub (tests/tools/test_supply_chain.py scans src/)."
+
+[fsspec]
+licence = "BSD-3-Clause"
+maintainer = "fsspec organisation (two individual PyPI owners: mdurant, tomaugspurger)"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 221738
+reviewed = 2026-12-12
+note = "2026.9.0 (uploaded 2026-09-18); comes in through huggingface-hub. Release history read on deps.dev: a release about every month since 2025.5.1 (2025.7.0, 2025.9.0, 2025.10.0, 2025.12.0, 2026.1.0 to 2026.4.0, 2026.6.0, 2026.7.0, 2026.9.0), none deprecated; two early 2022 releases were yanked for bugs; same two owners throughout; exact name absent from the OpenSSF malicious-packages repository (404). Pure Python, no runtime dependencies."

@@ -4,7 +4,10 @@ The lock-file checks (hashes, wheels, cutoff, closure) are in test_lock_checks.p
 """
 
 import ast
+import dataclasses
+import datetime
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -23,6 +26,7 @@ if str(SC_DIR) not in sys.path:
 
 import advisory_audit  # noqa: E402
 import licence_scan  # noqa: E402
+import lock_checks  # noqa: E402
 import register_check  # noqa: E402
 
 # --- licence rules (SEC-301, MST-022, ING-122, TIR-282, D-045) -------------------------------
@@ -46,6 +50,10 @@ LICENCE_CASES = [
     ("Apache-2.0 OR BSD-3-Clause", [], "foo", True, None),
     ("MIT-0", [], "foo", True, None),
     ("PSF-2.0", [], "foo", True, None),
+    # D-115: regex's own expression passes; CNRI-Python alone and beside a failing part
+    ("Apache-2.0 AND CNRI-Python", [], "regex", True, None),
+    ("CNRI-Python", [], "foo", True, None),
+    ("CNRI-Python AND GPL-3.0-only", [], "foo", False, "GPL-3.0-only"),
     ("GPL-2.0-only WITH Classpath-exception-2.0", [], "foo", False, None),
     ("LicenseRef-Proprietary", [], "foo", False, None),
     ("MPL-2.0", [], "foo", False, "MPL-2.0"),
@@ -103,7 +111,7 @@ def test_licence_rules__SEC_301(policy, expression, classifiers, name, ok, fragm
 def test_policy_lists_match_the_specs__SEC_301__ING_122__TIR_282__SEC_302(policy):
     assert policy.allow == {
         "MIT", "MIT-0", "MIT-CMU", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "ISC",
-        "PSF-2.0", "Zlib", "CC0-1.0",
+        "PSF-2.0", "Zlib", "CC0-1.0", "CNRI-Python",
     }  # fmt: skip
     assert set(policy.mpl_approved) == {"certifi", "tqdm"}  # D-045
     for name in (
@@ -859,3 +867,459 @@ def test_register_planned_entry_needs_no_size_until_it_is_a_dependency__SEC_302(
     register.write_text(base + foo.replace("size_bytes = 1\n", "planned = true\n") + named)
     assert register_check.main(args) == 1
     assert "foo: planned entry for a direct dependency" in capsys.readouterr().out
+
+
+# --- the parser packages (ING-121, SEC-301, D-108, D-115, D-116) -------------------------------
+
+# Every package Task 5 adds that every CI system installs (direct, grammar wheel, transitive).
+DIRECT_PARSER_PACKAGES = (
+    "pypdfium2", "pypdf", "python-docx", "python-pptx", "openpyxl", "beautifulsoup4", "lxml",
+    "markdown-it-py", "python-frontmatter", "striprtf", "python-oxmsg", "nbformat",
+    "ruamel.yaml", "tree-sitter", "charset-normalizer", "puremagic", "py3langid", "dateparser",
+    "tokenizers",
+)  # fmt: skip
+GRAMMAR_PACKAGES = (
+    "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-java",
+    "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-c-sharp", "tree-sitter-go",
+    "tree-sitter-rust", "tree-sitter-ruby", "tree-sitter-php", "tree-sitter-bash",
+    "tree-sitter-sql", "tree-sitter-kotlin",
+)  # fmt: skip
+TRANSITIVE_PARSER_PACKAGES = (
+    "pillow", "xlsxwriter", "et-xmlfile", "soupsieve", "mdurl", "pyyaml", "olefile",
+    "fastjsonschema", "jupyter-core", "traitlets", "platformdirs", "regex", "python-dateutil",
+    "pytz", "tzlocal", "tzdata", "huggingface-hub", "fsspec", "tqdm",
+)  # fmt: skip
+
+
+def test_parser_packages_pass_licence_scan__ING_121(environment_findings):
+    findings = {licence_scan.normalize_name(f.name): f for f in environment_findings}
+    expected = [
+        licence_scan.normalize_name(n)
+        for n in (*DIRECT_PARSER_PACKAGES, *GRAMMAR_PACKAGES, *TRANSITIVE_PARSER_PACKAGES)
+    ]
+    assert len(expected) == len(set(expected)) == 19 + 14 + 19
+    assert [n for n in expected if n not in findings] == [], "installed and scanned"
+    assert [(n, findings[n].reason) for n in expected if not findings[n].ok] == []
+    assert [f.name for f in environment_findings if not f.ok] == []
+
+
+def test_parser_dependencies_are_declared_with_their_floors__ING_121():
+    pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = {
+        licence_scan.normalize_name(re.split(r"[<>=!~ ;\[]", r, maxsplit=1)[0]): r.replace(" ", "")
+        for r in pyproject["project"]["dependencies"]
+    }
+    for name in (*DIRECT_PARSER_PACKAGES, *GRAMMAR_PACKAGES):
+        assert licence_scan.normalize_name(name) in declared, name
+    # lxml 6.2.1 carries the fixes of the 6.2.0 advisories; py3langid 0.4.0 is the first
+    # release that loads its model without pickle (Task 2's report, sections 6 and 8).
+    assert declared["lxml"].startswith("lxml>=6.2.1")
+    assert declared["py3langid"] == "py3langid>=0.4.0,<0.5"
+    # the locks hold at least those releases
+    for lock_path in (REPO / "uv.lock", RUNTIME_LOCK):
+        lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+        versions = {p["name"]: p["version"] for p in lock["package"]}
+        assert tuple(int(x) for x in versions["lxml"].split(".")) >= (6, 2, 1), lock_path.name
+        assert versions["py3langid"].startswith("0.4."), lock_path.name
+
+
+def test_no_unlisted_licence_in_locked_parser_packages__ING_122():
+    # ING-122: a package the deny list names is not in either lock (pathspec is the trap: a
+    # parser library may bring it in).
+    for lock_path in (REPO / "uv.lock", RUNTIME_LOCK):
+        lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+        locked = {licence_scan.normalize_name(p["name"]) for p in lock["package"]}
+        assert locked.isdisjoint(licence_scan.load_policy().deny), lock_path.name
+
+
+def test_planted_pathspec_in_a_lock_fails_the_scan__ING_122(tmp_path):
+    lock_text = (
+        'version = 1\n\n[[package]]\nname = "pathspec"\nversion = "1.0.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+    )
+    lock = tomllib.loads(lock_text)
+    policy = licence_scan.load_policy()
+    problems = lock_checks.check_denied(lock, sorted(policy.deny))
+    assert any(p.startswith("pathspec: on the deny list") for p in problems), problems
+    assert (
+        lock_checks.check_denied({"package": [{"name": "dateparser"}]}, sorted(policy.deny)) == []
+    )
+    # the licence scan refuses the name whatever licence it declares
+    assert licence_scan.evaluate("MIT", [], "pathspec", policy).ok is False
+
+
+# --- the reviewed licence override (D-116) ---------------------------------------------------
+
+PYPDFIUM2_TEXT = "BSD-3-Clause, Apache-2.0, dependency licenses"
+
+
+def _override_policy(policy, **overrides):
+    return dataclasses.replace(
+        policy,
+        overrides={
+            licence_scan.normalize_name(n): licence_scan.Override(
+                version=v, licence=lic, reason="planted", reviewed=datetime.date(2026, 12, 12)
+            )
+            for n, (v, lic) in overrides.items()
+        },
+    )
+
+
+def test_licence_override_applies_only_to_its_package_and_version__SEC_301(policy):
+    entry = policy.overrides["pypdfium2"]
+    assert entry.licence == "BSD-3-Clause OR Apache-2.0"
+    # the version the override names is the locked one (both locks)
+    for lock_path in (REPO / "uv.lock", RUNTIME_LOCK):
+        lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+        locked = {p["name"]: p["version"] for p in lock["package"]}
+        assert locked["pypdfium2"] == entry.version, lock_path.name
+
+    def verdict(name, version, pol=policy, text=PYPDFIUM2_TEXT):
+        return licence_scan.evaluate(None, [], name, pol, licence_text=text, version=version)
+
+    # at the named version the override makes pypdfium2 pass, and the reason says why
+    ok = verdict("pypdfium2", entry.version)
+    assert ok.ok and "override" in ok.reason, ok.reason
+    assert verdict("PyPDFium2", entry.version).ok  # names compare after normalisation
+    # without the override the same metadata is unknown (the guard's counterpart)
+    bare = dataclasses.replace(policy, overrides={})
+    assert not verdict("pypdfium2", entry.version, bare).ok
+    # another version fails as unknown, naming both versions
+    other = verdict("pypdfium2", "99.0.0")
+    assert not other.ok and "unknown" in other.reason and entry.version in other.reason
+    assert not verdict("pypdfium2", None).ok  # no version read: no override
+    # another package with the same metadata and no override fails as unknown
+    assert "unknown" in verdict("some-other-package", entry.version).reason
+    assert not verdict("some-other-package", entry.version).ok
+    # an override whose expression is outside `allow` fails, at its own version
+    bad = _override_policy(policy, planted=("1.0", "GPL-3.0-only"))
+    refused = verdict("planted", "1.0", bad)
+    assert not refused.ok and "GPL-3.0-only" in refused.reason
+    mixed = _override_policy(policy, planted=("1.0", "MIT AND LicenseRef-Unknown"))
+    assert not verdict("planted", "1.0", mixed).ok
+    # a real expression is not replaced by an override
+    gpl = licence_scan.evaluate(
+        "GPL-3.0-only",
+        [],
+        "planted",
+        _override_policy(policy, planted=("1.0", "MIT")),
+        version="1.0",
+    )
+    assert not gpl.ok
+    # the deny list wins over an override
+    denied = _override_policy(policy, pathspec=("1.0", "MIT"))
+    assert "denied" in verdict("pathspec", "1.0", denied).reason
+
+
+def test_licence_override_reaches_the_environment_scan__SEC_301(policy, monkeypatch):
+    entry = policy.overrides["pypdfium2"]
+
+    class FakeMetadata(dict):
+        def get_all(self, key, default=None):
+            return self.get(key, default)
+
+    def dist(version):
+        class FakeDist:
+            metadata = FakeMetadata({"Name": "pypdfium2", "License": PYPDFIUM2_TEXT})
+
+        FakeDist.version = version
+        return FakeDist()
+
+    for version, expected in ((entry.version, True), ("99.0.0", False)):
+        monkeypatch.setattr(
+            licence_scan.importlib.metadata, "distributions", lambda v=version: [dist(v)]
+        )
+        findings = licence_scan.scan_environment(policy)
+        assert [f.ok for f in findings] == [expected], version
+
+
+def test_incomplete_licence_override_is_a_policy_error__SEC_301(tmp_path):
+    base = (REPO / "supply-chain" / "policy.toml").read_text(encoding="utf-8")
+    raw = tomllib.loads(base)
+    assert list(raw["licence_override"]) == ["pypdfium2"]
+    for field in ("version", "licence", "reason", "reviewed"):
+        entry = dict(raw["licence_override"]["pypdfium2"])
+        del entry[field]
+        text = base.split("[licence_override.pypdfium2]")[0] + "[licence_override.pypdfium2]\n"
+        text += "".join(f'{k} = "{v}"\n' for k, v in entry.items() if k != "reviewed")
+        text += f"reviewed = {entry['reviewed']}\n" if "reviewed" in entry else ""
+        path = tmp_path / f"policy-{field}.toml"
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(licence_scan.PolicyError, match=field):
+            licence_scan.load_policy(path)
+
+
+# --- bundled components in the register and NOTICE (D-107, D-108, D-115, D-116) ----------------
+
+# The lists of Task 2's report, section 10, read again against the wheels (Task 5's report).
+BUNDLED_COMPONENTS = {
+    "lxml": ["libiconv", "LGPL-2.1", "libxml2", "libxslt", "zlib"],
+    "regex": ["CNRI-Python", "Apache-2.0", "Python 1.6"],
+    "pypdfium2": [
+        "PDFium", "abseil", "highway", "FreeType", "libjpeg-turbo", "libpng", "libtiff", "ICU",
+        "Anti-Grain Geometry", "HarfBuzz", "lcms", "OpenJPEG", "dragonbox", "fast_float",
+        "simdutf", "zlib", "brotli", "libyuv", "llvm-libc",
+        # D-117: the GCC runtime of the musllinux wheels, with the platforms that carry it
+        "libgcc_s", "libstdc++", "GCC-exception-3.1", "musllinux",
+    ],
+    "pillow": [
+        "FreeType", "libjpeg-turbo", "libpng", "libtiff", "HarfBuzz", "liblzma", "zstd",
+        "libavif", "AOM", "Raqm", "bzip2", "Tcl/Tk", "dav1d", "libwebp", "libyuv", "Brotli",
+        "lcms2", "OpenJPEG", "libxcb", "zlib-ng",
+    ],
+}  # fmt: skip
+
+
+def _register_text(name: str) -> str:
+    register = tomllib.loads((REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8"))
+    entries = {licence_scan.normalize_name(k): v for k, v in register.items()}
+    entry = entries[name]
+    return " ".join(str(v) for v in entry.values())
+
+
+def _notice_text(name: str) -> str:
+    """The bullet of NOTICE's third-party list that starts with the package name."""
+    notice = (REPO / "NOTICE").read_text(encoding="utf-8")
+    bullets = re.split(r"\n(?=- )", notice.split("Third-party components of dependencies", 1)[1])
+    for bullet in bullets:
+        if bullet.lower().startswith(f"- {name}"):
+            return " ".join(bullet.split())
+    return ""
+
+
+def _missing(text: str, components: list[str]) -> list[str]:
+    folded = " ".join(text.split()).lower()
+    return [c for c in components if c.lower() not in folded]
+
+
+def test_bundled_components_in_register_and_notice__SEC_301():
+    for package, components in BUNDLED_COMPONENTS.items():
+        register_text, notice_text = _register_text(package), _notice_text(package)
+        assert notice_text, f"NOTICE has no entry for {package}"
+        assert _missing(register_text, components) == [], f"register entry of {package}"
+        assert _missing(notice_text, components) == [], f"NOTICE entry of {package}"
+        # a planted removal of one component fails the check, in the register and in NOTICE
+        for component in components:
+            stripped = re.sub(re.escape(component), "", register_text, flags=re.I)
+            assert component in _missing(stripped, components), (package, component)
+            stripped = re.sub(re.escape(component), "", notice_text, flags=re.I)
+            assert component in _missing(stripped, components), (package, component)
+    # the decisions are named where a reader looks
+    assert "D-108" in _notice_text("lxml") and "D-115" in _notice_text("regex")
+    assert "D-116" in _notice_text("pypdfium2") and "D-116" in _notice_text("pillow")
+    assert "D-117" in _notice_text("pypdfium2") and "D-117" in _register_text("pypdfium2")
+    # D-117 names the runtime with the platforms that bundle it, in one sentence of each text;
+    # a bare mention (the manylinux wheels link the system libgcc_s) does not count
+    for text in (_register_text("pypdfium2"), _notice_text("pypdfium2")):
+        folded = " ".join(text.split())
+        assert re.search(r"musllinux.{0,150}bundle.{0,100}libgcc_s.{0,30}libstdc\+\+", folded)
+    notice = (REPO / "NOTICE").read_text(encoding="utf-8")
+    assert "numpy" in notice  # D-107 stays
+
+
+def test_lxml_register_entry_is_no_longer_planned__SEC_302():
+    register = tomllib.loads((REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8"))
+    assert "planned" not in register["lxml"]
+    assert isinstance(register["lxml"]["size_bytes"], int) and register["lxml"]["size_bytes"] > 0
+
+
+# --- grammar wheels (spec 03 section 12, open point 1) -----------------------------------------
+
+GRAMMAR_FUNCTIONS = {
+    "tree_sitter_python": ["language"],
+    "tree_sitter_javascript": ["language"],
+    "tree_sitter_typescript": ["language_typescript", "language_tsx"],
+    "tree_sitter_java": ["language"],
+    "tree_sitter_c": ["language"],
+    "tree_sitter_cpp": ["language"],
+    "tree_sitter_c_sharp": ["language"],
+    "tree_sitter_go": ["language"],
+    "tree_sitter_rust": ["language"],
+    "tree_sitter_ruby": ["language"],
+    "tree_sitter_php": ["language_php", "language_php_only"],
+    "tree_sitter_bash": ["language"],
+    "tree_sitter_sql": ["language"],
+    "tree_sitter_kotlin": ["language"],
+}
+
+
+@pytest.mark.parametrize(
+    ("module", "function"),
+    [(m, f) for m, fs in GRAMMAR_FUNCTIONS.items() for f in fs],
+)
+def test_grammar_wheels_load__ING_121(module, function):
+    import importlib
+
+    import tree_sitter
+
+    grammar = importlib.import_module(module)
+    language = tree_sitter.Language(getattr(grammar, function)())
+    assert language.abi_version >= tree_sitter.MIN_COMPATIBLE_LANGUAGE_VERSION
+    assert language.abi_version <= tree_sitter.LANGUAGE_VERSION
+    # the locked tree-sitter accepts the grammar: a parser takes it and parses an empty file
+    parser = tree_sitter.Parser(language)
+    assert parser.parse(b"").root_node is not None
+
+
+def test_every_grammar_wheel_is_in_the_register_and_the_lock__ING_121():
+    register = tomllib.loads((REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((REPO / "uv.lock").read_text(encoding="utf-8"))
+    locked = {licence_scan.normalize_name(p["name"]) for p in lock["package"]}
+    for name in GRAMMAR_PACKAGES:
+        assert name in register, name
+        assert name in locked, name
+    # each module of GRAMMAR_FUNCTIONS belongs to a listed wheel (distribution name = module
+    # name with `_` as `-`)
+    assert {m.replace("_", "-") for m in GRAMMAR_FUNCTIONS} == set(GRAMMAR_PACKAGES)
+
+
+# --- the language model loads without pickle (SEC-110's intent) --------------------------------
+
+
+def test_language_model_loads_without_pickle__ING_121():
+    import importlib.resources
+    import io
+    import lzma
+
+    import numpy
+
+    data = importlib.resources.files("py3langid") / "data"
+    models = [p for p in data.iterdir() if p.name.startswith("model")]
+    assert models, "py3langid ships no model file"
+    for model in models:
+        raw = model.read_bytes()
+        if model.name.endswith(".xz"):
+            raw = lzma.decompress(raw)
+        assert raw[:4] == b"PK\x03\x04", f"{model.name} is not an .npz (zip magic)"
+        with numpy.load(io.BytesIO(raw), allow_pickle=False) as arrays:
+            assert len(arrays.files) > 0
+
+
+# --- no model hub in src/ (MOD-075, ING-121) ---------------------------------------------------
+
+
+def scan_model_hub_use(root: Path) -> list[str]:
+    """Findings: an import of `huggingface_hub` (any form), a `from_pretrained` call or
+    attribute, a dynamic import of the package by a literal name, `getattr(x, "from_pretrained")`.
+
+    Known limits (each has a test): a name built at run time is not seen.
+    """
+    problems = []
+    for path in sorted(root.rglob("*.py")):
+        where = path.relative_to(root).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=where)
+        for node in ast.walk(tree):
+            line = f"{where}:{getattr(node, 'lineno', 0)}"
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] == "huggingface_hub":
+                        problems.append(f"{line}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                if (node.module or "").split(".")[0] == "huggingface_hub":
+                    problems.append(f"{line}: from {node.module} import")
+            elif isinstance(node, ast.Attribute) and node.attr == "from_pretrained":
+                problems.append(f"{line}: from_pretrained")
+            elif isinstance(node, ast.Name) and node.id == "from_pretrained":
+                problems.append(f"{line}: from_pretrained")
+            elif isinstance(node, ast.Call):
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                literals = [
+                    a.value
+                    for a in node.args
+                    if isinstance(a, ast.Constant) and isinstance(a.value, str)
+                ]
+                if name in {"import_module", "__import__"} and any(
+                    v.split(".")[0] == "huggingface_hub" for v in literals
+                ):
+                    problems.append(f"{line}: dynamic import of huggingface_hub")
+                if name == "getattr" and "from_pretrained" in literals:
+                    problems.append(f"{line}: getattr from_pretrained")
+    return problems
+
+
+def test_no_model_hub_import_in_src__ING_121(tmp_path):
+    assert python_files(SRC), "src/ holds no module, so the scan would pass for nothing"
+    assert scan_model_hub_use(SRC) == []
+    planted = {
+        "a.py": "import huggingface_hub\n",
+        "b.py": "from huggingface_hub import hf_hub_download\n",
+        "c.py": "from huggingface_hub.utils import tqdm\n",
+        "d.py": "import huggingface_hub.file_download as f\n",
+        "e.py": "from tokenizers import Tokenizer\nt = Tokenizer.from_pretrained('x')\n",
+        "f.py": "load = tok.from_pretrained\n",
+        "g.py": "import importlib\nm = importlib.import_module('huggingface_hub.utils')\n",
+        "h.py": "m = __import__('huggingface_hub')\n",
+        "i.py": "f = getattr(Tokenizer, 'from_pretrained')\n",
+    }
+    for name, source in planted.items():
+        write_module(tmp_path, f"pkg/{name}", source)
+    write_module(
+        tmp_path, "pkg/ok.py", "from tokenizers import Tokenizer\nT = Tokenizer.from_file(p)\n"
+    )
+    found = scan_model_hub_use(tmp_path)
+    for name in planted:
+        assert any(line.startswith(f"pkg/{name}:") for line in found), (name, found)
+    assert not any(line.startswith("pkg/ok.py") for line in found)
+    # known limit: a name built at run time passes
+    write_module(
+        tmp_path,
+        "pkg/z.py",
+        "import importlib\nm = importlib.import_module('hugging' + 'face_hub')\n",
+    )
+    assert not any(line.startswith("pkg/z.py") for line in scan_model_hub_use(tmp_path))
+
+
+# --- hf-xet is never installed (D-118) ---------------------------------------------------------
+
+RUNTIME_PYPROJECT = REPO / "plugin" / "runtime" / "pyproject.toml"
+
+
+def hf_xet_problems(pyproject: dict, lock: dict) -> list[str]:
+    """What keeps `hf-xet` in a project: it is not in `[tool.uv] exclude-dependencies`, the lock
+    does not record the exclusion, or the lock holds the package. (`override-dependencies` with
+    a marker no platform meets leaves the package locked, so it does not count.)"""
+    problems = []
+    excluded = pyproject.get("tool", {}).get("uv", {}).get("exclude-dependencies", [])
+    if "hf-xet" not in {licence_scan.normalize_name(n) for n in excluded}:
+        problems.append("hf-xet is not in exclude-dependencies")
+    recorded = lock.get("manifest", {}).get("excludes", [])
+    if "hf-xet" not in {licence_scan.normalize_name(n) for n in recorded}:
+        problems.append("the lock does not record the exclusion of hf-xet")
+    if any(licence_scan.normalize_name(p["name"]) == "hf-xet" for p in lock.get("package", [])):
+        problems.append("the lock holds hf-xet")
+    return problems
+
+
+def test_hf_xet_overridden_out_of_both_locks__SEC_301():
+    for pyproject_path, lock_path in (
+        (REPO / "pyproject.toml", REPO / "uv.lock"),
+        (RUNTIME_PYPROJECT, RUNTIME_LOCK),
+    ):
+        pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+        assert hf_xet_problems(pyproject, lock) == [], pyproject_path.parent.name
+    # the packages that need it still resolve: huggingface-hub and tokenizers are locked
+    lock = tomllib.loads((REPO / "uv.lock").read_text(encoding="utf-8"))
+    locked = {p["name"] for p in lock["package"]}
+    assert {"huggingface-hub", "tokenizers"} <= locked
+    # a planted lock entry, a missing exclusion and a marker override all fail
+    pyproject = {"tool": {"uv": {"exclude-dependencies": ["hf-xet"]}}}
+    recorded = {"manifest": {"excludes": ["hf-xet"]}}
+    assert hf_xet_problems(pyproject, recorded) == []
+    planted = {**recorded, "package": [{"name": "hf_xet", "version": "1.8.0"}]}
+    assert hf_xet_problems(pyproject, planted) == ["the lock holds hf-xet"]
+    assert hf_xet_problems({}, recorded) == ["hf-xet is not in exclude-dependencies"]
+    assert hf_xet_problems(pyproject, {}) == ["the lock does not record the exclusion of hf-xet"]
+    marker_only = {"tool": {"uv": {"override-dependencies": ["hf-xet; sys_platform == 'never'"]}}}
+    assert hf_xet_problems(marker_only, planted) != []
+
+
+def test_hub_clients_import_without_hf_xet__SEC_301():
+    # D-118: the sizing tokenizer's package and the hub client import with no hf-xet installed
+    import importlib
+    import importlib.util
+
+    assert importlib.util.find_spec("hf_xet") is None
+    for module in ("tokenizers", "huggingface_hub"):
+        importlib.import_module(module)

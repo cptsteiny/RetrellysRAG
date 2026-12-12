@@ -72,7 +72,14 @@ def test_runtime_closure_permissive__MOD_253(lock):
         expression, classifiers = licence_scan.read_licence(
             dist.metadata, dist.metadata.get_all("Classifier") or []
         )
-        verdict = licence_scan.evaluate(expression, classifiers, name, policy)
+        verdict = licence_scan.evaluate(
+            expression,
+            classifiers,
+            name,
+            policy,
+            licence_text=dist.metadata.get("License"),
+            version=dist.version,
+        )
         assert verdict.ok, (name, verdict.reason)
         checked += 1
     assert checked >= 20
