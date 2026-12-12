@@ -114,8 +114,8 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 3 OS download metadata | Done in planning | spec-reviewer | Done |
 | 4 Secret scan and mask | Done (`5fa1d94`); `RuleSet` gains four entropy and line settings with defaults, outside the fingerprint (CH-067) | U1 | Reviewed: 1 blocker, 3 major, 4 minor; FB-U1 fixing F1 to F6 and F8; F7 settled by CH-068 |
 | 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | In review; spec 03 CH-066 and CH-067 edits await a `spec-reviewer` pass |
-| 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | In review (with Task 8's `ls-files --modified` clean-filter question) |
-| 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | In review |
+| 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | Reviewed: 3 major, 5 minor; FB-U3 fixing all; SEC-093 and ING-018 clarified (CH-069) |
+| 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Reviewed with Task 8; FB-U3 |
 | 6 Injection check | Not started | U4 | — |
 | 9 Ingestion keys and error codes | Not started | U4 | — |
 | 10 Schema additions and ingestion records | In progress (implementer) | U5 | — |
