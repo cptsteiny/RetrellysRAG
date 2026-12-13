@@ -14,6 +14,7 @@ SPECS = REPO_ROOT / "docs" / "specs"
 
 MASTER_SPEC = SPECS / "00-master-spec.md"
 STORAGE_SPEC = SPECS / "02-storage.md"
+INGEST_SPEC = SPECS / "03-ingestion.md"
 CONFIG_SPEC = SPECS / "12-configuration.md"
 
 
@@ -68,6 +69,40 @@ def master_roles() -> list[str]:
     """Model role names of master section 7."""
     rows = table_rows(section_lines(MASTER_SPEC, "## 7. "))
     return [code_names(r[0])[0] for r in rows if len(r) >= 3 and code_names(r[0])]
+
+
+def _ingest_row(req_id: str) -> str:
+    for line in section_lines(INGEST_SPEC, "### 8.1 ") + section_lines(INGEST_SPEC, "### 8.3 "):
+        if line.startswith(f"| {req_id} |"):
+            return line
+    raise AssertionError(f"{req_id} not found in spec 03 section 8")
+
+
+def ingest_extensions() -> dict[str, list[str]]:
+    """ING-117: each `format_id` and its extensions as written, `code:<language>` expanded to
+    one id per bundled grammar (M1 P2 Tasks 14 and 15)."""
+    row = _ingest_row("ING-117")
+    head, code = row.split("`code:<language>`", 1)
+    found: dict[str, list[str]] = {}
+    for m in re.finditer(r"`([a-z]+)`: ((?:`\.[^`]+`(?:, )?)+)", head):
+        found[m.group(1)] = code_names(m.group(2))
+    grammars = code.split("(section 12):", 1)[1].split(". The `[codepack]`", 1)[0]
+    for item in grammars.split(";"):
+        names = code_names(item)
+        found[f"code:{names[0]}"] = names[1:]
+    return found
+
+
+def ingest_format_ids() -> list[str]:
+    """ING-100's `format_id` list, in order, with `code:<language>` expanded to the bundled
+    grammars of ING-117."""
+    row = _ingest_row("ING-100")
+    listed = code_names(row.split("maps a `format_id` (", 1)[1].split(")", 1)[0])
+    languages = [k for k in ingest_extensions() if k.startswith("code:")]
+    out: list[str] = []
+    for name in listed:
+        out.extend(languages if name == "code:<language>" else [name])
+    return out
 
 
 def master_conflict_types() -> list[str]:
@@ -133,10 +168,9 @@ M1_KEYS = frozenset(
 )
 
 # Keys of milestone M1 that phase P2 adds (the `ingest.*` keys of spec 12 section 5.3 that section
-# 13 places in M1, less P1's `ingest.history.*` and `ingest.parsers.<format_id>`, which waits
-# for the `<format_id>` placeholder check of CFG-043). An explicit list, like `M1_KEYS`, so a key
-# of M7 (layout, the other OCR keys, watch, schedule) added to `keys_ingest` fails the checks
-# that use it.
+# 13 places in M1, less P1's `ingest.history.*`). An explicit list, like `M1_KEYS`, so a key of
+# M7 (layout, the other OCR keys, watch, schedule) added to `keys_ingest` fails the checks that
+# use it.
 P2_INGEST_KEYS = frozenset(
     {
         "ingest.sources",
@@ -198,5 +232,6 @@ P2_INGEST_KEYS = frozenset(
         "ingest.injection.allow_paths",
         "ingest.limits.max_archive_bytes",
         "ingest.limits.max_archive_ratio",
+        "ingest.parsers.<format_id>",  # T9-1: the `<format_id>` check of CFG-043 (Task 15)
     }
 )

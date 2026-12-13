@@ -1,0 +1,607 @@
+"""The format table and the parser registry (M1 P2 Task 15; spec 03 section 8.1, ING-100 to
+ING-102, ING-105; plan choice 7: the format table is written once)."""
+
+from __future__ import annotations
+
+import ast
+import codecs
+import importlib.metadata
+import importlib.util
+import json
+import math
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import pytest
+
+from retrellysrag.ingest import formats as formats_module
+from retrellysrag.ingest.assemble import assemble
+from retrellysrag.ingest.blocks import (
+    Block,
+    Figure,
+    ParseResult,
+    RawDate,
+    Region,
+    TableCell,
+    TableGrid,
+    from_json,
+    to_json,
+)
+from retrellysrag.ingest.formats import (
+    CAPABILITIES,
+    FORMATS,
+    IngestSettings,
+    ParseOptions,
+)
+from retrellysrag.ingest.parsers import (
+    ENTRY_POINT_GROUP,
+    ParserExtra,
+    choose_parser,
+    parser_for,
+    registry,
+)
+from retrellysrag.model.errors import RagError
+from tests.support.spec_tables import REPO_ROOT, ingest_extensions, ingest_format_ids
+
+# --- ING-100: the format table ------------------------------------------------------------------
+
+
+def test_registry_covers_every_format_id__ING_100() -> None:
+    ids = ingest_format_ids()
+    assert len(ids) == 32 and "text" in ids and "code:kotlin" in ids  # the parse is not vacuous
+    assert sorted(FORMATS) == sorted(ids)
+    extensions = ingest_extensions()
+    for format_id, entry in FORMATS.items():
+        assert entry.format_id == format_id
+        # An entry declares extensions (ING-117, lower case), sniff rule, capabilities, the
+        # module of its parser and the providing extra.
+        assert list(entry.extensions) == [e.lower() for e in extensions[format_id]], format_id
+        assert isinstance(entry.capabilities, frozenset), format_id
+        assert entry.capabilities <= CAPABILITIES, format_id
+        assert entry.module.startswith("retrellysrag.ingest.parsers."), format_id
+        assert entry.sniff is None or entry.sniff in formats_module.SNIFF_RULES, format_id
+    # Only image files need an extra in M1 (ING-153: the OCR extra).
+    assert {f for f, e in FORMATS.items() if e.extra is not None} == {"image"}
+    assert FORMATS["image"].extra == "ocr"
+    # No extension belongs to two formats.
+    seen = [ext for entry in FORMATS.values() for ext in entry.extensions]
+    assert len(seen) == len(set(seen))
+    # Capabilities the spec ties to formats (spec 01 section 7.2; spec 03 section 9.2).
+    assert {"has_page", "has_regions"} <= FORMATS["pdf"].capabilities
+    assert "has_tables" not in FORMATS["pdf"].capabilities  # ING-146
+    assert "has_page" not in FORMATS["docx"].capabilities  # DAT-120
+    assert (
+        "has_tables" in FORMATS["csv"].capabilities and "has_tables" in FORMATS["xlsx"].capabilities
+    )
+    for fmt in ("text", "markdown", "csv", "json", "yaml", "xml", "code:python"):
+        assert "has_char_offsets" in FORMATS[fmt].capabilities, fmt  # ING-111
+
+
+def test_registry_holds_formats_whose_parser_module_exists__ING_100(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    available = registry()
+    assert "text" in available
+    for format_id, entry in FORMATS.items():
+        present = importlib.util.find_spec(entry.module) is not None
+        assert (format_id in available) == present, format_id
+    assert "image" not in available  # no base parser: the OCR extra provides one (ING-153)
+    # A format whose module is absent is unsupported until its task lands (choice 7).
+    absent = replace(FORMATS["text"], module="retrellysrag.ingest.parsers.no_such_module")
+    monkeypatch.setitem(formats_module.FORMATS, "text", absent)
+    assert "text" not in registry()
+    with pytest.raises(RagError) as exc:
+        parser_for("text", ParseOptions())
+    assert exc.value.code == "ING_UNSUPPORTED_FORMAT"
+
+
+def test_every_table_module_has_a_static_import__ING_100__SEC_305() -> None:
+    """SEC-305's scan allows no import by computed name outside `engine/`, so the registry
+    imports each parser module of the format table with a static `from . import <name>`; every
+    module the table names has one, and the loader imports nothing else. That no import by
+    computed name remains is the SEC-305 scan's (`tests/tools/test_supply_chain.py`)."""
+    path = REPO_ROOT / "src" / "retrellysrag" / "ingest" / "parsers" / "__init__.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    loader = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_load_module"
+    )
+    imported = {
+        alias.name
+        for node in ast.walk(loader)
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module is None
+        for alias in node.names
+    }
+    named = {entry.module.rsplit(".", 1)[1] for entry in FORMATS.values()}
+    assert named == imported
+
+
+def test_unknown_format_is_unsupported__ING_100() -> None:
+    for bad in ("docx2", "PDF", "code:cobol", ""):
+        with pytest.raises(RagError) as exc:
+            parser_for(bad, ParseOptions())
+        assert exc.value.code == "ING_UNSUPPORTED_FORMAT", bad
+
+
+# --- ING-101: one protocol, own types only ------------------------------------------------------
+
+# The libraries the parsers wrap (spec 03 section 8.3; plan Task 15). Each is imported under
+# `ingest/parsers/` only, except the four wrapped once in their own `ingest/` module (MST-041).
+PARSER_LIBRARIES = (
+    "pypdfium2",
+    "pypdf",
+    "docx",
+    "pptx",
+    "openpyxl",
+    "bs4",
+    "lxml",
+    "markdown_it",
+    "frontmatter",
+    "striprtf",
+    "oxmsg",
+    "nbformat",
+    "ruamel",
+    "tree_sitter",  # and every `tree_sitter_*` grammar
+    "charset_normalizer",
+    "puremagic",
+    "py3langid",
+    "dateparser",
+)
+WRAPPERS = {
+    "charset_normalizer": "decode.py",
+    "puremagic": "sniff.py",
+    "py3langid": "metadata.py",
+    "dateparser": "metadata.py",
+}
+INGEST_DIR = Path("src") / "retrellysrag" / "ingest"
+
+
+def _library(module: str) -> str | None:
+    top = module.split(".")[0]
+    if top.startswith("tree_sitter"):
+        return "tree_sitter"
+    return top if top in PARSER_LIBRARIES else None
+
+
+def parser_library_imports(root: Path) -> list[tuple[str, str]]:
+    """(file, library) for each import of a parser library in `ingest/` outside
+    `ingest/parsers/` and outside the library's one wrapper module, under ``root`` (the
+    repository root; paths are walked relative to it).
+
+    Seen: `import x`, `import x.y as z`, `from x import y`, `from x.y import z`, at any depth
+    (inside a function, a class or an `if TYPE_CHECKING:` block). Known limits, each tested in
+    `test_import_scan_forms_and_limits__ING_101`: a dynamic import (`importlib.import_module`,
+    `__import__`) is not seen; a relative import (`from . import docx`) is the project's own
+    module and is not counted.
+    """
+    found: list[tuple[str, str]] = []
+    base = root / INGEST_DIR
+    for path in sorted(base.rglob("*.py")):
+        rel = path.relative_to(base)
+        if rel.parts[0] == "parsers":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(rel))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module]
+            for name in names:
+                lib = _library(name)
+                if lib is not None and WRAPPERS.get(lib) != rel.as_posix():
+                    found.append((rel.as_posix(), lib))
+    return found
+
+
+def _plant(root: Path, rel: str, text: str) -> None:
+    path = root / INGEST_DIR / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_import_scan_forms_and_limits__ING_101(tmp_path: Path) -> None:
+    forms = {
+        "a.py": "import pypdf\n",
+        "b.py": "import docx.shared as shared\n",
+        "c.py": "from bs4 import BeautifulSoup\n",
+        "d.py": "from lxml.etree import XMLParser\n",
+        "e.py": "def f():\n    import tree_sitter_python\n",
+        "f.py": "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import openpyxl\n",
+        "g.py": "class C:\n    from ruamel.yaml import YAML\n",
+        "h.py": "import charset_normalizer\n",  # a wrapped library outside its wrapper
+        "sub/i.py": "import nbformat\n",
+    }
+    for rel, text in forms.items():
+        _plant(tmp_path, rel, text)
+    assert parser_library_imports(tmp_path) == [
+        ("a.py", "pypdf"),
+        ("b.py", "docx"),
+        ("c.py", "bs4"),
+        ("d.py", "lxml"),
+        ("e.py", "tree_sitter"),
+        ("f.py", "openpyxl"),
+        ("g.py", "ruamel"),
+        ("h.py", "charset_normalizer"),
+        ("sub/i.py", "nbformat"),
+    ]
+    other = tmp_path / "other"
+    allowed = {
+        "parsers/pdf.py": "import pypdfium2\n",  # parser modules may import their library
+        "decode.py": "import charset_normalizer\n",  # the one wrapper of each wrapped library
+        "sniff.py": "import puremagic\n",
+        "metadata.py": "import py3langid\nimport dateparser\n",
+        "rel.py": "from . import docx\nfrom .parsers import pdf\n",  # the project's own modules
+        "dyn.py": "import importlib\nimportlib.import_module('pypdf')\n__import__('lxml')\n",
+    }
+    for rel, text in allowed.items():
+        _plant(other, rel, text)
+    # The dynamic imports in `dyn.py` are the scan's stated limit: not seen.
+    assert parser_library_imports(other) == []
+
+
+def test_parser_protocol_returns_only_own_types__ING_101() -> None:
+    # Outside `ingest/parsers/`, no ingestion module imports a parser library (each wrapped
+    # library only in its one wrapper module).
+    assert parser_library_imports(REPO_ROOT) == []
+    # Every field of a result survives the JSON round trip, which carries only JSON types.
+    region = Region(
+        page=2,
+        x0=1.0,
+        y0=2.5,
+        x1=30.0,
+        y1=40.0,
+        coord_origin="bottom_left",
+        unit="pt",
+        page_width=612.0,
+        page_height=792.0,
+        char_start=0,
+        char_end=4,
+    )
+    grid = TableGrid(
+        rows=2,
+        columns=2,
+        header_rows=1,
+        caption="Prices",
+        cells=(
+            TableCell(row=0, column=0, text="a", is_header=True),
+            TableCell(row=0, column=1, text="b", is_header=True, box=(1.0, 2.0, 3.0, 4.0)),
+            TableCell(row=1, column=0, text="1", col_span=2),
+        ),
+    )
+    result = ParseResult(
+        blocks=(
+            Block(
+                kind="heading",
+                text="Intro",
+                level=1,
+                heading_path=(),
+                page_start=2,
+                page_end=2,
+                page_label="ii",
+                regions=(region,),
+                source_kind="text_layer",
+            ),
+            Block(
+                kind="table",
+                text="| a | b |\n| 1 | 1 |",
+                table_id="t1",
+                table=grid,
+                heading_path=("Intro",),
+                native={"sheet": "S", "range": [1, 2], "x": None},
+            ),
+            Block(
+                kind="figure",
+                text="",
+                figure_id="f1",
+                figure=Figure(
+                    caption="c", alt_text="alt", page=2, box=(0.0, 0.0, 1.0, 1.0), image_ref="img1"
+                ),
+                ocr_confidence=0.75,
+                source_kind="ocr",
+            ),
+            Block(
+                kind="code",
+                text="def f(): pass",
+                symbol_path="f",
+                byte_start=3,
+                byte_end=16,
+                code_language="python",
+                char_start=0,
+                char_end=13,
+            ),
+        ),
+        text=None,
+        title="T",
+        author="A",
+        date_candidates=(RawDate(kind="embedded_created", raw_text="D:2020", found_in="pdf_info"),),
+        page_count=3,
+        properties={"producer": "x", "n": 2, "nested": {"k": [True, 1.5]}},
+        capabilities=frozenset({"has_page", "has_regions"}),
+        warnings=("w1",),
+        parse_status="partial",
+    )
+    wire = to_json(result)
+    text = json.dumps(wire, allow_nan=False, sort_keys=True)
+    assert from_json(json.loads(text)) == result
+    assert from_json(to_json(ParseResult(blocks=()))) == ParseResult(blocks=())
+
+    # A value of a type the protocol does not hold is refused, never passed through.
+    class Foreign:
+        pass
+
+    for bad_result in (
+        replace(result, properties={"obj": Foreign()}),
+        replace(result, properties={"nan": math.nan}),
+        replace(result, properties={1: "non-text key"}),
+        replace(result, blocks=(Block(kind="paragraph", text="x", native={"o": Foreign()}),)),
+    ):
+        with pytest.raises(ValueError):
+            to_json(bad_result)
+    # A wrong shape is refused.
+    for bad in _wrong_shapes(wire):
+        with pytest.raises(ValueError):
+            from_json(bad)
+
+
+def _wrong_shapes(wire: dict) -> Iterator[object]:  # type: ignore[type-arg]
+    def with_(path: tuple[object, ...], value: object, *, drop: bool = False) -> dict:  # type: ignore[type-arg]
+        doc = json.loads(json.dumps(wire))
+        node = doc
+        for step in path[:-1]:
+            node = node[step]
+        if drop:
+            del node[path[-1]]
+        else:
+            node[path[-1]] = value
+        return doc
+
+    yield "not an object"
+    yield [wire]
+    yield None
+    yield with_(("extra_key",), 1)
+    yield with_(("blocks",), None, drop=True)
+    yield with_(("blocks",), "x")
+    yield with_(("parse_status",), "great")
+    yield with_(("capabilities",), ["has_magic"])
+    yield with_(("capabilities",), "has_page")
+    yield with_(("warnings",), [1])
+    yield with_(("page_count",), True)  # a boolean is not an integer
+    yield with_(("page_count",), 1.5)
+    yield with_(("title",), 5)
+    yield with_(("date_candidates", 0, "raw_text"), None)
+    yield with_(("date_candidates", 0, "extra"), "x")
+    yield with_(("blocks", 0, "kind"), "sidebar")
+    yield with_(("blocks", 0, "source_kind"), "guess")
+    yield with_(("blocks", 0, "level"), "1")
+    yield with_(("blocks", 0, "heading_path"), [1])
+    yield with_(("blocks", 0, "regions", 0, "x0"), "1")
+    yield with_(("blocks", 0, "regions", 0, "page"), None, drop=True)
+    yield with_(("blocks", 1, "table", "cells", 0, "row"), -1 + 0.5)
+    yield with_(("blocks", 1, "table", "cells", 1, "box"), [1, 2, 3])
+    yield with_(("blocks", 1, "native"), ["not", "an", "object"])
+    yield with_(("blocks", 2, "figure", "box"), "box")
+    yield with_(("blocks", 2, "ocr_confidence"), "high")
+    yield with_(("blocks", 3, "char_start"), "0")
+    yield with_(("blocks", 3, "byte_end"), False)
+
+
+# --- ING-102: pins and extras --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _FakeParser:
+    name: str
+    version: str = "9"
+
+    def parse(self, data: bytes, options: ParseOptions) -> ParseResult:
+        return ParseResult(blocks=(), text="", warnings=(self.name,))
+
+
+@dataclass(frozen=True)
+class _FakeEntryPoint:
+    name: str
+    loaded: object
+    group: str = ENTRY_POINT_GROUP
+
+    def load(self) -> object:
+        if isinstance(self.loaded, BaseException):
+            raise self.loaded
+        return self.loaded
+
+
+LAYOUT = "ingest.layout.enabled"
+
+
+def _extra(name: str, formats: frozenset[str], switch: str = LAYOUT) -> ParserExtra:
+    return ParserExtra(
+        name=name, formats=formats, switch=switch, create=lambda fid: _FakeParser(name)
+    )
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, *eps: _FakeEntryPoint) -> list[str]:
+    groups: list[str] = []
+
+    def entry_points(*, group: str) -> list[_FakeEntryPoint]:
+        groups.append(group)
+        return [ep for ep in eps if ep.group == group]
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+    return groups
+
+
+def _opts(*, switch: bool = False, pins: dict[str, str] | None = None) -> ParseOptions:
+    return ParseOptions(settings={LAYOUT: switch}, pins=pins or {})
+
+
+def test_pinned_parser_and_entry_point_extra__ING_102(monkeypatch: pytest.MonkeyPatch) -> None:
+    base = parser_for("text", ParseOptions())
+    assert base.name == "text"
+    groups = _install(
+        monkeypatch,
+        _FakeEntryPoint("fancy", _extra("fancy-text", frozenset({"text"}))),
+        _FakeEntryPoint("pdfonly", _extra("aa-pdf-layout", frozenset({"pdf"}))),
+        _FakeEntryPoint("elsewhere", _extra("x", frozenset({"text"})), group="other.group"),
+    )
+    # An extra for the format replaces the base parser only while its corpus switch is on.
+    assert parser_for("text", _opts(switch=False)).name == "text"
+    assert parser_for("text", _opts(switch=True)).name == "fancy-text"
+    assert groups and set(groups) == {ENTRY_POINT_GROUP}
+    # An extra for another format is never used for this one, though its name sorts first and
+    # its switch is the same.
+    assert parser_for("text", _opts(switch=True)).name != "aa-pdf-layout"
+    # A pin names the parser of a format (`ingest.parsers.<format_id>`): it wins over the
+    # switch, either way.
+    assert parser_for("text", _opts(switch=True, pins={"text": "text"})).name == "text"
+    assert parser_for("text", _opts(switch=False, pins={"text": "fancy-text"})).name == (
+        "fancy-text"
+    )
+    # A pin for another format leaves this one alone.
+    assert parser_for("text", _opts(switch=False, pins={"pdf": "fancy-text"})).name == "text"
+    # A pin that names no installed parser degrades to the unpinned choice and says so
+    # (MST-102); the parser the pin would have chosen is not invented.
+    choice = choose_parser("text", _opts(switch=False, pins={"text": "missing-parser"}))
+    assert choice.parser.name == "text"
+    assert any("missing-parser" in w for w in choice.warnings)
+    assert choose_parser("text", _opts()).warnings == ()
+    # The pin and the switch reach a parse child: the options survive their JSON form.
+    opts = _opts(switch=True, pins={"text": "fancy-text", "code:python": "p"})
+    wire = json.loads(json.dumps(opts.to_json()))
+    assert ParseOptions.from_json(wire) == opts
+    for bad in (
+        "x",
+        {"settings": {}},
+        {"settings": [], "pins": {}},
+        {"settings": {}, "pins": {"a": 1}},
+    ):
+        with pytest.raises(ValueError):
+            ParseOptions.from_json(bad)
+
+
+def test_pins_and_switches_come_from_the_settings__ING_102() -> None:
+    class View:
+        def __init__(self, values: dict[str, object]) -> None:
+            self.values = values
+
+        def get(self, key: str) -> object:
+            return self.values.get(key)
+
+    view = View(
+        {
+            "ingest.parsers.text": "fancy-text",
+            'ingest.parsers."code:python"': "py-alt",
+            "ingest.special.tables": False,
+            "ingest.tables.wide_columns": 7,
+            "ingest.secrets.mode": "mask",
+        }
+    )
+    settings = IngestSettings.from_view(view)
+    assert settings.get("ingest.tables.wide_columns") == 7
+    assert settings.get("ingest.secrets.mode") == "mask"
+    assert settings.pins == {"text": "fancy-text", "code:python": "py-alt"}
+    options = settings.parse_options()
+    assert options.pins == {"text": "fancy-text", "code:python": "py-alt"}
+    assert options.get("ingest.special.tables") is False
+    assert options.get("ingest.tables.wide_columns") == 7
+    # The secret-scan settings stay in the parent: a parse child never receives them.
+    assert all(not k.startswith("ingest.secrets.") for k in options.settings)
+
+
+def test_extra_that_fails_to_load_degrades_and_others_propagate__ING_102(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An extra whose package cannot be imported, or whose entry point is not a parser extra,
+    # is skipped with a warning (MST-102): the base parser is used.
+    _install(
+        monkeypatch,
+        _FakeEntryPoint("broken", ModuleNotFoundError("No module named 'fancy'")),
+        _FakeEntryPoint("wrong", object()),
+    )
+    choice = choose_parser("text", _opts(switch=True))
+    assert choice.parser.name == "text"
+    assert len(choice.warnings) == 2
+    assert any("broken" in w for w in choice.warnings) and any(
+        "wrong" in w for w in choice.warnings
+    )
+    # Any other error while loading is a defect and propagates.
+    _install(monkeypatch, _FakeEntryPoint("boom", RuntimeError("defect")))
+    with pytest.raises(RuntimeError):
+        choose_parser("text", _opts(switch=True))
+
+
+# --- ING-105: deterministic extraction -----------------------------------------------------------
+
+# One fixture per format with a parser so far; each parser task adds its own formats' fixtures.
+FIXTURES: dict[str, tuple[str, bytes]] = {
+    "text_paragraphs": ("text", b"alpha beta\ngamma\n\n\ndelta\r\nepsilon\r\rzeta\n"),
+    "text_latin1": (
+        "text",
+        ("Grüße aus München! Die Straße führt über die Brücke.\n\n" * 6).encode("latin-1"),
+    ),
+    "text_utf16": ("text", codecs.BOM_UTF16_LE + "one\n\ntwo \U0001f600\n".encode("utf-16-le")),
+    "text_undecodable": ("text", codecs.BOM_UTF8 + b"bad \xff\xfe bytes\n\nmore"),
+}
+
+_CHILD = """
+import json, sys
+from retrellysrag.ingest.assemble import assemble
+from retrellysrag.ingest.blocks import to_json
+from retrellysrag.ingest.formats import ParseOptions
+from retrellysrag.ingest.parsers import parser_for
+spec = json.loads(open(sys.argv[1], encoding="utf-8").read())
+out = {}
+for name, (format_id, path) in sorted(spec.items()):
+    data = open(path, "rb").read()
+    parser = parser_for(format_id, ParseOptions())
+    result = parser.parse(data, ParseOptions())
+    out[name] = {"parser": [parser.name, parser.version], "result": to_json(result),
+                 "text": assemble(result).text}
+sys.stdout.write(json.dumps(out, sort_keys=True, ensure_ascii=True))
+"""
+
+
+def _in_process(spec: dict[str, tuple[str, str]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for name, (format_id, path) in sorted(spec.items()):
+        parser = parser_for(format_id, ParseOptions())
+        result = parser.parse(Path(path).read_bytes(), ParseOptions())
+        out[name] = {
+            "parser": [parser.name, parser.version],
+            "result": to_json(result),
+            "text": assemble(result).text,
+        }
+    return json.loads(json.dumps(out, sort_keys=True, ensure_ascii=True))
+
+
+@pytest.mark.slow
+def test_same_bytes_same_result__ING_105(tmp_path: Path) -> None:
+    assert {fmt for fmt, _ in FIXTURES.values()} <= set(registry())
+    spec: dict[str, tuple[str, str]] = {}
+    for name, (format_id, data) in FIXTURES.items():
+        path = tmp_path / f"{name}.bin"
+        path.write_bytes(data)
+        spec[name] = (format_id, str(path))
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    outputs: list[str] = []
+    for seed in ("1", "2"):
+        env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONUTF8="1")
+        done = subprocess.run(
+            [sys.executable, "-c", _CHILD, str(spec_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=str(tmp_path),
+            timeout=120,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        outputs.append(done.stdout)
+    assert outputs[0] == outputs[1]
+    assert json.loads(outputs[0]) == _in_process(spec)

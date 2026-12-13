@@ -2,9 +2,11 @@
 
 ``KeySpec`` records what CFG-100 lists for a key or key pattern. ``KeyRegistry.validate``
 is the one code path that checks a value for every layer and every writer (CFG-100,
-CFG-120, CFG-121). Placeholder segments (``<role>``, ``<switch>``, ``<type>``, ``<name>``)
-are checked as CFG-043 says; ``<corpus_id>`` and ``<format_id>`` apply from M1 and are
-refused here.
+CFG-120, CFG-121). Placeholder segments (``<role>``, ``<switch>``, ``<type>``, ``<name>``,
+``<format_id>``) are checked as CFG-043 says; ``<corpus_id>`` applies with corpora and is
+refused here. ``<format_id>`` matches a format id of spec 03's format table
+(``retrellysrag.ingest.formats.FORMAT_IDS``), read when the check first runs, so loading the
+registry imports nothing of ``retrellysrag.ingest``.
 """
 
 from __future__ import annotations
@@ -93,13 +95,23 @@ CONFLICT_TYPES: tuple[str, ...] = (
 
 _BARE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
+
 # Placeholder name -> test of one segment. `conflicts.detection` is the `conflicts` key of
 # that name, not a `tiers.switches` key (CFG-041), so `<switch>` does not match it.
+def _is_format_id(segment: str) -> bool:
+    """A format id of spec 03 (ING-100, ING-117). The format table is imported here, at the
+    first check, not with the registry: the `ingest` package imports storage."""
+    from retrellysrag.ingest.formats import FORMAT_IDS
+
+    return segment in FORMAT_IDS
+
+
 _PLACEHOLDERS: dict[str, Callable[[str], bool]] = {
     "role": lambda s: s in ROLES,
     "switch": lambda s: s in SWITCHES and s != "conflicts.detection",
     "type": lambda s: s in CONFLICT_TYPES,
     "name": lambda s: bool(s) and all(c in _BARE_CHARS for c in s),
+    "format_id": _is_format_id,
 }
 
 _MAX_KEY_IN_MESSAGE = 100
@@ -178,7 +190,7 @@ class KeySpec:
             if seg.startswith("<") and seg.endswith(">"):
                 name = seg[1:-1]
                 if name not in _PLACEHOLDERS:
-                    raise ValueError(f"{self.key}: placeholder {seg} is not checked before M1")
+                    raise ValueError(f"{self.key}: placeholder {seg} is not checked yet")
 
     @property
     def segments(self) -> tuple[str, ...]:

@@ -3,8 +3,8 @@ CFG-061, CFG-102, CFG-103, CFG-116).
 
 Spec 12 section 13 puts every `ingest.*` key in M1 except the M7 keys: layout, the OCR keys other
 than `ingest.ocr.min_chars_per_page`, watch and schedule. `ingest.history.*` is registered by
-`keys_m1` (P1). `ingest.parsers.<format_id>` waits for the `<format_id>` placeholder check of
-CFG-043, which the registry does not have yet.
+`keys_m1` (P1). `ingest.parsers.<format_id>` pins a parser per format (ING-102); its placeholder
+matches a format id of spec 03 (CFG-043), and its default is unset (no pin).
 
 Defaults are `[CAL]` as the rows mark them. Ranges follow CFG-102 (counts, sizes and durations at
 least 0; the two fractions 0 to 1); the owner states no other bound, so none is registered, except
@@ -248,6 +248,7 @@ INGEST_SPECS: tuple[KeySpec, ...] = (
     _key("ingest.pdf.strip_running_headers", "bool", True),
     _key("ingest.pdf.heading_size_ratio", "number", 1.15, minimum=0),
     _key("ingest.notebook.include_outputs", "bool", False),
+    _key("ingest.parsers.<format_id>", "text", Derived("unset", lambda ctx: None)),
     # --- metadata (sections 10) --------------------------------------------------------------
     _count("ingest.dates.body_scan_chars", 20000),
     _count("ingest.dates.body_max_candidates", 10),

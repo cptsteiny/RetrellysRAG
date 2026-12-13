@@ -8,12 +8,14 @@ section 13's milestone table) and from the owner tables (spec 03 section 20, spe
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
 import pytest
 
 from retrellysrag import __version__
+from retrellysrag.config.keys import canonical_key
 from retrellysrag.config.keys_ingest import INGEST_SPECS
 from retrellysrag.config.keys_m1 import M1_SPECS
 from retrellysrag.config.registry import Derived, KeySpec, default_registry
@@ -26,8 +28,10 @@ from tests.support.config_fixtures import write_config
 from tests.support.spec_tables import (
     CONFIG_SPEC,
     P2_INGEST_KEYS,
+    REPO_ROOT,
     SPECS,
     code_names,
+    ingest_format_ids,
     section_lines,
 )
 
@@ -52,9 +56,6 @@ M7_KEYS = frozenset(
         "ingest.schedule.interval_minutes",
     }
 )
-# `ingest.parsers.<format_id>` needs the `<format_id>` placeholder check of CFG-043, which the
-# registry does not have yet (the report of this task names the decision it waits on).
-PENDING_PLACEHOLDER_KEYS = frozenset({"ingest.parsers.<format_id>"})
 # P1 registered these (`keys_m1`), from spec 01 section 14.
 P1_INGEST_KEYS = frozenset(s.key for s in M1_SPECS if s.key.startswith("ingest."))
 
@@ -209,11 +210,12 @@ def _expected_default(key: str, row: dict[str, object]) -> object:
 DERIVED_ROWS = {
     "ingest.url.user_agent": "RetrellysRAG/<version>",
     "ingest.chunk.tokenizer": "embedder's at creation",
+    "ingest.parsers.<format_id>": "unset",  # no pin: the registry's choice (ING-102)
 }
 
 
 def expected_keys() -> set[str]:
-    return set(spec_12_rows()) - M7_KEYS - PENDING_PLACEHOLDER_KEYS - P1_INGEST_KEYS
+    return set(spec_12_rows()) - M7_KEYS - P1_INGEST_KEYS
 
 
 def _letter(layer: str) -> str:
@@ -679,7 +681,9 @@ def test_key_specs_are_well_formed__CFG_100() -> None:
         assert not isinstance(spec.default, Derived) or spec.type == "text", spec.key
     registry = default_registry()
     for spec in INGEST_SPECS:
-        assert registry.lookup(spec.key) is spec
+        # A pattern key is looked up through a key it matches.
+        key = spec.key.replace("<format_id>", "text")
+        assert registry.lookup(key) is spec, spec.key
 
 
 def test_default_excludes_are_those_of_the_matcher__ING_017() -> None:
@@ -718,3 +722,64 @@ def test_pattern_validators_do_not_swallow_unknown_errors__CFG_103(
     assert registry.validate(
         "ingest.secrets.allowlist", [{"reason": "r", "path_glob": "a"}], "user"
     )
+
+
+def _pin_key(format_id: str) -> str:
+    return canonical_key(("ingest", "parsers", format_id))
+
+
+def test_parser_pin_keys_accept_each_format_id__CFG_043__CFG_104(data_home: Path) -> None:
+    """`ingest.parsers.<format_id>` (spec 03 section 20, ING-102): the placeholder matches a
+    format id of spec 03 (CFG-043, CFG-104), read from ING-100 with `code:<language>` expanded
+    by ING-117, and nothing else (T9-1)."""
+    registry = default_registry()
+    ids = ingest_format_ids()
+    assert len(ids) == 32 and "code:python" in ids and "image" in ids
+    spec = registry.lookup("ingest.parsers.text")
+    assert spec is not None and spec.key == "ingest.parsers.<format_id>"
+    assert spec.type == "text" and spec.layers == frozenset({"default", "user", "corpus"})
+    for format_id in ids:
+        key = _pin_key(format_id)
+        assert registry.lookup(key) is spec, key
+        assert registry.default_for(key, _NoValues()) == (None, "derived"), key  # unset
+        for layer in ("user", "corpus"):
+            assert registry.validate(key, "some-parser", layer) == "some-parser", key
+        with pytest.raises(RagError) as exc:
+            registry.validate(key, 5, "user")
+        assert exc.value.code == "CFG_VALUE_INVALID", key
+        with pytest.raises(RagError) as exc:
+            registry.validate(key, "p", "project")
+        assert exc.value.code == "CFG_KEY_NOT_WRITABLE", key
+    # A segment that is not a format id of spec 03 is an unknown key: the case differs, the
+    # language has no bundled grammar, the placeholder itself, a bare `code` prefix.
+    for bad in ("PDF", "docx2", "code:cobol", "code", "code:", "code:<language>", "<format_id>"):
+        key = _pin_key(bad)
+        assert registry.lookup(key) is None, key
+        with pytest.raises(RagError) as exc:
+            registry.validate(key, "p", "user")
+        assert exc.value.code == "CFG_KEY_UNKNOWN", key
+    # The keys load from a config file; an unknown format id is ignored as an unknown key.
+    write_config(
+        data_home,
+        '[ingest.parsers]\ntext = "fancy"\n"code:python" = "py"\nbogus = "x"\n',
+    )
+    snap = ConfigService(data_home / "config.toml", registry, NoticeLog()).snapshot()
+    assert snap.get("ingest.parsers.text") == "fancy"
+    assert snap.get(_pin_key("code:python")) == "py"
+    assert snap.get("ingest.parsers.pdf") is None
+    found = {(i.key, i.reason) for i in snap.user_layer.ignored}
+    assert found == {("ingest.parsers.bogus", "unknown")}
+
+
+def test_config_registry_imports_no_ingest_module_at_load__CFG_043() -> None:
+    """The `<format_id>` check reads the format table when it runs, so loading the key
+    registry imports nothing of `retrellysrag.ingest` (parsers, storage)."""
+    path = REPO_ROOT / "src" / "retrellysrag" / "config" / "registry.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    top_level = [node for node in tree.body if isinstance(node, ast.Import | ast.ImportFrom)]
+    names = [
+        (n.module or "") if isinstance(n, ast.ImportFrom) else a.name
+        for n in top_level
+        for a in (n.names if isinstance(n, ast.Import) else [n.names[0]])
+    ]
+    assert names and not [n for n in names if n.startswith("retrellysrag.ingest")]

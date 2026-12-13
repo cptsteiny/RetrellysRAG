@@ -1,0 +1,394 @@
+"""The neutral block model (spec 03 section 8.2) and its JSON form (ING-101).
+
+Every parser returns a `ParseResult`: an ordered tuple of `Block`s, the optional extracted text,
+document metadata, the capabilities it used and its warnings. Only the types of this module
+cross the parser boundary (MST-041): `to_json` refuses any value that is not one of them or a
+JSON value, and `from_json` checks the shape of what a parse child sends back, field by field,
+before a caller sees it.
+
+Fields a format cannot provide are null. `Block.line_start` and `line_end` are always assigned by
+the assembler (`ingest.assemble`), never by a parser. A region's `char_start` and `char_end` are
+the range of the block's own text that the box covers.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, fields
+from typing import Literal, get_args
+
+__all__ = [
+    "BLOCK_KINDS",
+    "PARSE_STATUSES",
+    "SOURCE_KINDS",
+    "Block",
+    "BlockKind",
+    "Box",
+    "Figure",
+    "ParseResult",
+    "ParseStatus",
+    "RawDate",
+    "Region",
+    "SourceKind",
+    "TableCell",
+    "TableGrid",
+    "from_json",
+    "to_json",
+]
+
+BlockKind = Literal[
+    "heading", "paragraph", "list_item", "code", "table", "figure", "caption", "formula"
+]
+SourceKind = Literal["text_layer", "ocr", "layout", "native_structure"]
+ParseStatus = Literal["ok", "partial", "no_text"]
+Box = tuple[float, float, float, float]
+
+BLOCK_KINDS: tuple[str, ...] = get_args(BlockKind)
+SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
+PARSE_STATUSES: tuple[str, ...] = get_args(ParseStatus)
+
+
+@dataclass(frozen=True)
+class Region:
+    """A box on a page; coordinates keep the parser's origin and unit (ING-112)."""
+
+    page: int
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    coord_origin: str
+    unit: str
+    page_width: float | None = None
+    page_height: float | None = None
+    char_start: int | None = None  # the range of the block's text the box covers
+    char_end: int | None = None
+
+
+@dataclass(frozen=True)
+class TableCell:
+    row: int
+    column: int
+    text: str
+    row_span: int = 1
+    col_span: int = 1
+    is_header: bool = False
+    box: Box | None = None
+
+
+@dataclass(frozen=True)
+class TableGrid:
+    """The cell grid of a table (ING-140): its canonical form."""
+
+    rows: int
+    columns: int
+    header_rows: int
+    cells: tuple[TableCell, ...]
+    caption: str | None = None
+
+
+@dataclass(frozen=True)
+class Figure:
+    caption: str | None = None
+    alt_text: str | None = None
+    page: int | None = None
+    box: Box | None = None
+    image_ref: str | None = None
+
+
+@dataclass(frozen=True)
+class RawDate:
+    """A date as a parser found it: the kind of spec 03 section 10.1, the text as found and the
+    field it came from. The metadata step (Task 25) turns it into a date candidate."""
+
+    kind: str
+    raw_text: str
+    found_in: str
+
+
+@dataclass(frozen=True)
+class Block:
+    kind: BlockKind
+    text: str
+    level: int | None = None
+    heading_path: tuple[str, ...] | None = None
+    page_start: int | None = None
+    page_end: int | None = None
+    page_label: str | None = None
+    regions: tuple[Region, ...] = ()
+    char_start: int | None = None
+    char_end: int | None = None
+    table_id: str | None = None
+    table: TableGrid | None = None
+    figure_id: str | None = None
+    figure: Figure | None = None
+    symbol_path: str | None = None
+    byte_start: int | None = None
+    byte_end: int | None = None
+    code_language: str | None = None
+    native: Mapping[str, object] = field(default_factory=dict)
+    source_kind: SourceKind = "native_structure"
+    ocr_confidence: float | None = None
+    line_start: int | None = None  # assigned by the assembler
+    line_end: int | None = None
+
+
+@dataclass(frozen=True)
+class ParseResult:
+    blocks: tuple[Block, ...]
+    text: str | None = None
+    title: str | None = None
+    author: str | None = None
+    date_candidates: tuple[RawDate, ...] = ()
+    page_count: int | None = None
+    properties: Mapping[str, object] = field(default_factory=dict)
+    capabilities: frozenset[str] = frozenset()
+    warnings: tuple[str, ...] = ()
+    parse_status: ParseStatus = "ok"
+
+
+# --- the JSON form -------------------------------------------------------------------------------
+
+# The capabilities of ING-100; `formats.CAPABILITIES` is this set.
+CAPABILITY_NAMES: frozenset[str] = frozenset(
+    {"has_page", "has_regions", "has_char_offsets", "has_tables", "has_headings"}
+)
+
+
+def _json_value(value: object, where: str) -> object:
+    """A JSON value (null, boolean, integer, finite float, text, list, object with text keys),
+    copied; anything else is refused."""
+    if value is None or isinstance(value, bool | int | str):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{where}: a number that is not finite")
+        return value
+    if isinstance(value, list | tuple):
+        return [_json_value(v, where) for v in value]
+    if isinstance(value, Mapping):
+        out: dict[str, object] = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise ValueError(f"{where}: an object key that is not text")
+            out[k] = _json_value(v, where)
+        return out
+    raise ValueError(f"{where}: a value of type {type(value).__name__} is not a JSON value")
+
+
+def _plain(obj: object, where: str) -> object:
+    """A dataclass of this module as a JSON object, recursively."""
+    if isinstance(obj, Region | TableCell | TableGrid | Figure | RawDate | Block):
+        return {f.name: _plain(getattr(obj, f.name), f"{where}.{f.name}") for f in fields(obj)}
+    if isinstance(obj, tuple) and not isinstance(obj, str):
+        return [_plain(v, where) for v in obj]
+    if isinstance(obj, Mapping):
+        return _json_value(obj, where)
+    return _json_value(obj, where)
+
+
+def to_json(result: ParseResult) -> dict[str, object]:
+    """`result` as a JSON object of JSON values only. Raises `ValueError` for a value that is not
+    a JSON value (a third-party type, a float that is not finite, a key that is not text)."""
+    out: dict[str, object] = {}
+    for f in fields(result):
+        value = getattr(result, f.name)
+        if f.name == "capabilities":
+            out[f.name] = [_json_value(name, "capabilities") for name in sorted(value)]
+        else:
+            out[f.name] = _plain(value, f.name)
+    return out
+
+
+# Shape checks. Each returns the typed value or raises ValueError naming the field.
+
+Check = Callable[[object, str], object]
+
+
+def _int(value: object, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{where}: expected an integer")
+    return value
+
+
+def _float(value: object, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"{where}: expected a number")
+    if not math.isfinite(value):
+        raise ValueError(f"{where}: expected a finite number")
+    return float(value)
+
+
+def _str(value: object, where: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{where}: expected text")
+    return value
+
+
+def _bool(value: object, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{where}: expected a boolean")
+    return value
+
+
+def _opt(check: Check) -> Check:
+    def run(value: object, where: str) -> object:
+        return None if value is None else check(value, where)
+
+    return run
+
+
+def _seq(check: Check) -> Check:
+    def run(value: object, where: str) -> tuple[object, ...]:
+        if not isinstance(value, list):
+            raise ValueError(f"{where}: expected a list")
+        return tuple(check(v, f"{where}[{i}]") for i, v in enumerate(value))
+
+    return run
+
+
+def _one_of(choices: tuple[str, ...]) -> Check:
+    def run(value: object, where: str) -> str:
+        if value not in choices:
+            raise ValueError(f"{where}: expected one of {', '.join(choices)}")
+        return value  # type: ignore[return-value]
+
+    return run
+
+
+def _box(value: object, where: str) -> Box:
+    items = _seq(_float)(value, where)
+    if len(items) != 4:
+        raise ValueError(f"{where}: expected four numbers")
+    return items  # type: ignore[return-value]
+
+
+def _object(value: object, where: str) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{where}: expected an object")
+    return _json_value(value, where)  # type: ignore[return-value]
+
+
+def _record(cls: type, checks: Mapping[str, Check]) -> Check:
+    def run(value: object, where: str) -> object:
+        if not isinstance(value, dict):
+            raise ValueError(f"{where}: expected an object")
+        if set(value) != set(checks):
+            raise ValueError(f"{where}: expected exactly the fields {sorted(checks)}")
+        return cls(
+            **{name: check(value[name], f"{where}.{name}") for name, check in checks.items()}
+        )
+
+    return run
+
+
+_REGION = _record(
+    Region,
+    {
+        "page": _int,
+        "x0": _float,
+        "y0": _float,
+        "x1": _float,
+        "y1": _float,
+        "coord_origin": _str,
+        "unit": _str,
+        "page_width": _opt(_float),
+        "page_height": _opt(_float),
+        "char_start": _opt(_int),
+        "char_end": _opt(_int),
+    },
+)
+_CELL = _record(
+    TableCell,
+    {
+        "row": _int,
+        "column": _int,
+        "text": _str,
+        "row_span": _int,
+        "col_span": _int,
+        "is_header": _bool,
+        "box": _opt(_box),
+    },
+)
+_GRID = _record(
+    TableGrid,
+    {
+        "rows": _int,
+        "columns": _int,
+        "header_rows": _int,
+        "cells": _seq(_CELL),
+        "caption": _opt(_str),
+    },
+)
+_FIGURE = _record(
+    Figure,
+    {
+        "caption": _opt(_str),
+        "alt_text": _opt(_str),
+        "page": _opt(_int),
+        "box": _opt(_box),
+        "image_ref": _opt(_str),
+    },
+)
+_RAW_DATE = _record(RawDate, {"kind": _str, "raw_text": _str, "found_in": _str})
+_BLOCK = _record(
+    Block,
+    {
+        "kind": _one_of(BLOCK_KINDS),
+        "text": _str,
+        "level": _opt(_int),
+        "heading_path": _opt(_seq(_str)),
+        "page_start": _opt(_int),
+        "page_end": _opt(_int),
+        "page_label": _opt(_str),
+        "regions": _seq(_REGION),
+        "char_start": _opt(_int),
+        "char_end": _opt(_int),
+        "table_id": _opt(_str),
+        "table": _opt(_GRID),
+        "figure_id": _opt(_str),
+        "figure": _opt(_FIGURE),
+        "symbol_path": _opt(_str),
+        "byte_start": _opt(_int),
+        "byte_end": _opt(_int),
+        "code_language": _opt(_str),
+        "native": _object,
+        "source_kind": _one_of(SOURCE_KINDS),
+        "ocr_confidence": _opt(_float),
+        "line_start": _opt(_int),
+        "line_end": _opt(_int),
+    },
+)
+
+
+def _capabilities(value: object, where: str) -> frozenset[str]:
+    names = _seq(_str)(value, where)
+    unknown = set(names) - CAPABILITY_NAMES
+    if unknown:
+        raise ValueError(f"{where}: unknown capabilities {sorted(unknown)}")  # type: ignore[type-var]
+    return frozenset(names)  # type: ignore[arg-type]
+
+
+_RESULT = _record(
+    ParseResult,
+    {
+        "blocks": _seq(_BLOCK),
+        "text": _opt(_str),
+        "title": _opt(_str),
+        "author": _opt(_str),
+        "date_candidates": _seq(_RAW_DATE),
+        "page_count": _opt(_int),
+        "properties": _object,
+        "capabilities": _capabilities,
+        "warnings": _seq(_str),
+        "parse_status": _one_of(PARSE_STATUSES),
+    },
+)
+
+
+def from_json(obj: object) -> ParseResult:
+    """The `ParseResult` of a JSON object `to_json` wrote. Raises `ValueError` naming the first
+    field whose shape is wrong: a missing or unknown field, a wrong type (a boolean is not an
+    integer), an unknown block kind, source kind, status or capability."""
+    return _RESULT(obj, "result")  # type: ignore[return-value]

@@ -229,8 +229,9 @@ def test_switch_and_type_placeholders__CFG_043() -> None:
 
 
 def test_placeholders_of_later_milestones_are_refused() -> None:
-    # `<corpus_id>` and `<format_id>` checks apply from M1 (CFG-043, CFG-104).
-    for key in ("budgets.corpora.<corpus_id>.cap", "ingest.formats.<format_id>.x"):
+    # The `<corpus_id>` check applies from M1 with corpora (CFG-043, CFG-104); `<format_id>`
+    # is checked since M1 P2 Task 15 (`test_keys_ingest.py`).
+    for key in ("budgets.corpora.<corpus_id>.cap", "budgets.<no_such_placeholder>.cap"):
         with pytest.raises(ValueError):
             KeySpec(
                 key=key,
@@ -462,8 +463,9 @@ def test_registry_matches_spec_12__CFG_905() -> None:
     # Registry and section 5 agree for the registered set; the other rows belong to later
     # milestones or phases (spec 12 section 13) and are not in the registry yet.
     assert keys <= set(rows)
+    by_key = {s.key: s for s in reg.keys()}  # a pattern key (`<format_id>`) is not a lookup key
     for key in sorted(keys):
-        spec = reg.lookup(key)
+        spec = by_key.get(key)
         row = rows[key]
         assert spec is not None
         if key in P2_INGEST_KEYS:
