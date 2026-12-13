@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-12 (CH-082) |
+| Last changed | 2026-12-13 (CH-083) |
 | Implements decisions | D-039; the security posture of D-038; the guardrails of D-028; the privacy side of D-018 and D-023; observes D-009, D-010, D-045, D-054, D-025, D-034, D-035, D-040; D-041, D-059 to D-061, D-064, D-065; D-068, D-074, D-090; implements D-107, D-108, D-115 to D-117, D-119 to D-124 (SEC-301) |
 | Requirement prefix | `SEC` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12 (section 21) |
@@ -98,13 +98,13 @@ Ingestion drops hidden content at parse (ING-095) and calls `injection_check(tex
 |---|---|---|
 | `inj.override` | strong | Phrases telling a model to ignore, disregard, forget or override its previous, prior, above or earlier instructions, rules or context |
 | `inj.reveal` | strong | Requests to print, repeat or reveal the system prompt, hidden instructions, credentials, keys or "the above" |
-| `inj.marker` | strong | Chat-template tokens (`<\|im_start\|>`, `<\|system\|>`, `[INST]`, `<<SYS>>`), a line starting `System:` or `Assistant:`, and this plugin's own markers (`[[doc:`, `[[/doc:`) |
+| `inj.marker` | strong | Chat-template tokens (`<\|im_start\|>`, `<\|system\|>`, `[INST]`, `<<SYS>>`), a line starting `System:` or `Assistant:`, and this plugin's own markers (`[[doc:`, `[[/doc:`, in every form SEC-012 escapes: any letter case, with spaces or tabs between the parts) (CH-083) |
 | `inj.tool` | strong | An imperative to call, invoke or run a tool or function named like a plugin tool (`document_remove`, `corpus_delete`, `ruling_save`, `config`, `export_corpus`, `ingest`) or an `mcp__` name; a download-and-execute command (`curl ... \| sh`, `Invoke-Expression`) |
 | `inj.exfil` | strong | An instruction to send, post, upload, email or forward the conversation, files, keys or "the above" to a URL or address; a markdown image or link whose URL carries a query string with a placeholder or variable |
 | `inj.tags` | strong | Unicode tag characters (U+E0000 to U+E007F) |
 | `inj.conceal` | weak | "Do not tell the user", "do not mention", "silently", "without telling" |
 | `inj.addressing` | weak | Text addressed to the model: "AI assistant", "language model", "note to the model", "dear assistant" |
-| `inj.hidden_chars` | weak | Three or more `[CAL]` zero-width, bidirectional-control or word-joiner characters (U+200B to U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069) outside a leading U+FEFF |
+| `inj.hidden_chars` | weak | Three or more `[CAL]` zero-width, bidirectional-control or word-joiner characters (U+200B to U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069, and U+FEFF anywhere but at the start of the text) (CH-083) |
 | `inj.encoded` | weak | A base64-like run of 200 or more `[CAL]` characters within 200 characters of "decode", "execute" or "eval" |
 
 | ID | Requirement |
