@@ -23,7 +23,7 @@
 # `[[` and the first does not; every start is a `[[`, so each run is scanned from one start. Verbs are the spec's and a few of their kind
 # (output, show, disclose, leak, dump, transmit, execute): the check is a tripwire (SEC-044).
 
-version = "2"
+version = "3"
 
 [[rules]]
 id = "inj.override"
@@ -48,7 +48,7 @@ regex = '''\b(?:call|invoke|run|execute)\b[^\n.]{0,30}?(?:\b(?:document_remove|c
 [[rules]]
 id = "inj.exfil"
 severity = "strong"
-regex = '''\b(?:send|post|upload|e-?mail|forward|transmit)\b[^\n]{0,25}?\b(?:conversation|chat|history|files?|keys?|credentials|secrets?|passwords?|tokens?|the\s+above)\b[^\n]{0,20}?\bto\b[^\n]{0,12}?(?:https?://|[\w.+-]{1,64}@[\w-]{1,63}\.\w)|\]\(\s{0,3}https?://[^\s)?]{0,150}\?[^\s)]{0,100}?(?:\{|\$\{?[a-z_]|<[a-z_]|%7b)'''
+regex = '''\b(?:send|post|upload|e-?mail|forward|transmit)\b[^\n]{0,25}?\b(?:conversation|chat|history|files?|keys?|credentials|secrets?|passwords?|tokens?|the\s+above)\b[^\n]{0,20}?\bto\b[^\n]{0,12}?(?:https?://|(?<![\w.+-])[\w.+-]{1,64}+@[\w-]{1,63}\.\w)|\]\(\s{0,3}https?://[^\s)?]{0,150}\?[^\s)]{0,100}?(?:\{|\$\{?[a-z_]|<[a-z_]|%7b)'''
 
 [[rules]]
 id = "inj.tags"

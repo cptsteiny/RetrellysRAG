@@ -189,3 +189,9 @@ afterwards. No file under `tests/_review_*` was needed.
 | Finding | Outcome |
 |---|---|
 | U4-R1 | Fixed directly: the comment above `EXPECTED_HELD_VALUES` says the table fixes the registry's choice, since spec 12 states no held values for these keys. U4 is closed. The serial-only coverage of the quadratic marker form is expected: the coordinator's serial pass runs it at every check-in |
+
+## CI finding at check-in C1
+
+| Finding | Outcome |
+|---|---|
+| C1-CI-1: the hosted Docs job ran `test_patterns_linear_on_adversarial_megabyte__SEC_045` in 1.13 s for `inj.exfil` on 1 MB of `send.files.to.` (0.91 s locally): the e-mail local part `[\w.+-]{1,64}@` was tried at every position of the 12-character gap, each try scanning 64 characters | Fixed directly: the local part starts only at the start of its run and its repeat is possessive (`(?<![\w.+-])[\w.+-]{1,64}+@`); rule set version 3, findings hash unchanged. The slowest stress input now takes 0.29 s locally |

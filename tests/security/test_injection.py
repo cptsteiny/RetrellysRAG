@@ -623,6 +623,7 @@ def tables_digest() -> str:
 RULE_TABLES_SHA256 = {
     "1": "1ebd60cbe60904fab4b16b1c7ece5aea2ad6249ca5cb1611abde8484ca2f0676",
     "2": "6019852f90204f76b5fb855d63894b34a2b9414841f44a8c43624f07f7ed7261",
+    "3": "04c7a8084db6a22f2494697c46abebf0ac3dd641358c732b482e02ab0cf3aa7b",
 }
 
 
@@ -655,6 +656,7 @@ def behaviour_digest() -> str:
 BEHAVIOUR_SHA256 = {
     "1": "546f74172e49a65ced0f312736adf2f6cc6f3213c9f961a866b68664b8b6751b",
     "2": "f060facc174701066d55e25cb18db758f49863d033950a3d0eb274386922940d",
+    "3": "f060facc174701066d55e25cb18db758f49863d033950a3d0eb274386922940d",
 }
 
 
