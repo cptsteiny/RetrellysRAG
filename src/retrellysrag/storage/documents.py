@@ -286,6 +286,20 @@ class DocumentRepo:
         )
         return _source_from(rows[0], self._corpus_uid()) if rows else None
 
+    def has_source_with_uri_prefix(self, prefix: str) -> bool:
+        """True when any source, active or removed, has a canonical URI starting with `prefix`
+        (ING-014: a root's name is fixed once it has sources). One index seek: the URIs that
+        start with `prefix` sort together from `prefix` on, so the first URI at or after it
+        decides."""
+        if not prefix:
+            raise ValueError("the prefix is a non-empty string")
+        rows = self._txn.query(
+            "SELECT canonical_uri FROM sources WHERE canonical_uri >= ?"
+            " ORDER BY canonical_uri LIMIT 1",
+            (prefix,),
+        )
+        return bool(rows) and str(rows[0][0]).startswith(prefix)
+
     def update_source(self, source_id: str, changes: Mapping[str, object]) -> None:
         """Change fields of `SOURCE_MUTABLE`. A field outside it raises `ValueError` naming it
         and nothing is written."""
