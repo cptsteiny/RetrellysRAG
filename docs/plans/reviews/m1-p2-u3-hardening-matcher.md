@@ -321,3 +321,102 @@ same mutants; the first Windows CI run after the next push is that evidence.
 | U3-F10 | Confirmed. Fix now, FB-U3b |
 | U3-F11 | Spec texts aligned with the code (SEC-093 `config` form, ING-018 matching; CH-076) |
 | `monkeypatch.chdir` | Allowed in `testing.md` when restored at teardown (CH-076) |
+
+## Re-review of FB-U3b
+
+| | |
+|---|---|
+| Fix batch | FB-U3b, commit 4f31ba5; report `docs/plans/reports/m1-p2-fb-u3b.md` |
+| Requirements | ING-018 (CH-069, CH-076), ING-015, SEC-093; D-112 |
+| Result | U3-F9 and U3-F10 closed; 0 must-fix, 0 should-fix, 1 minor (U3-F12, untested clause); no new defect |
+
+Run on macOS, git 2.54.0, Python 3.13. `uv run pytest tests/ingest/test_ignore.py tests/security`:
+342 passed. Mutants ran in a scratch worktree at HEAD (removed afterwards); no probe file was
+left under `tests/`.
+
+### Verdicts
+
+| Finding | Verdict | Evidence |
+|---|---|---|
+| U3-F9 (`***` segments, empty segments) | Fixed | Differential against real git, my own script: 9,000 random rule sets (one or two lines over 27 atoms: `*`, `**`, `***`, `****`, `?`, `/`, `//`, `\/`, classes, `!`, `/**`, `**/`, escaped stars and spaces; 19 paths, 5 directories; `check-ignore --stdin` against `IgnoreStack.ignored`), 3 seeds: 0 disagreements. Case-variant paths left out because git on macOS folds case by default (core.ignorecase), which this probe does not set |
+| U3-F10 (a) cwd gone | Fixed | `os.getcwd()` failure leaves `cwd = None`; relative entries are still skipped before `abspath`. Mutant `except ZeroDivisionError`: 2 failed (`removed`, `patched`) |
+| U3-F10 (b) `X_OK` untested | Fixed | Mutant `X_OK` check replaced by `True`: 1 failed; `isfile` replaced by `exists`: 1 failed (the directory case) |
+
+### Mutants run (each a one-line change to `src/`; both files, 248 passed unmutated)
+
+| Guard | Mutant | Result |
+|---|---|---|
+| star run is `**` | `return seg == "**"` | 7 failed |
+| star run before a quoted `/` | `if segs[-1] == "**":` | 1 failed (`***\/b`) |
+| star run in the collapse | `if seg == "**":` | 6 failed |
+| empty segment matches nothing | empty segments filtered out again | 9 failed |
+| leading `/` strip | strip removed | 19 failed |
+| trailing `/` strip | strip removed | 10 failed |
+| cwd guard | `except ZeroDivisionError` | 2 failed |
+| `git_available` catches `OSError` | `except ValueError` only | 2 failed |
+| `git_available` does not swallow a defect | `except Exception` | 2 failed (the `RuntimeError` branch) |
+| `git_available` catches `ValueError` | `except OSError` only | **248 passed** (see U3-F12) |
+| execute bit, `isfile` | as above | 1 failed each |
+
+### Matcher against git on the earlier rounds' cases
+
+The 147 documentation and stack rows, the fold rows, the escaped-slash rows, the unclosed `[` rows
+and the linear-cost tests all pass unchanged. The random differential above includes `\/` in
+every position, `!` rules, trailing and leading `/`, `/**` and `**/`: 0 disagreements. The known
+limit `a[x/]b` is still stated in the module docstring and pinned by a test whose git half is
+checked against the installed git. No loop was added (`_is_dstar` is one `fullmatch` per segment at
+parse time), so the cost bound of U3-F1 stands.
+
+### `git_available()` catching `OSError` and `ValueError`
+
+Sound. "Never raises" in the finding was a requirement on the call for a missing or unusable git;
+`.claude/rules/python.md` says an unknown error is not swallowed, and the fix reads both as: an
+operating-system error from the search is "git cannot be used"; a `RuntimeError` or `TypeError`
+is a defect and propagates (tested). What can come out of the PATH search in practice:
+`os.getcwd()` raises `OSError` (`FileNotFoundError`, `PermissionError` when a parent is not
+searchable), now handled inside `find_git`. `os.path.isfile` swallows `OSError` and `ValueError`
+itself; `os.access` is reached only after `isfile` is true; `abspath` and `normcase` do not raise on
+a string path. `os.environ` cannot hold an embedded NUL, so the `ValueError` the report names
+("a NUL in a path entry") is not reachable from the environment on POSIX, and on Windows `ntpath.abspath`
+falls back on both classes. No other class (`RuntimeError`, `UnicodeError` outside `ValueError`,
+`MemoryError`) can realistically come from the search. The `ValueError` clause is therefore dead
+defence, harmless.
+
+### U3-F12: the `ValueError` clause of `git_available` has no test
+
+| Field | Content |
+|---|---|
+| ID | U3-F12 |
+| Severity | minor |
+| Status | confirmed (mutant) |
+| Requirement | SEC-093, D-112 (every guard has a test that fails without it) |
+| Where | `src/retrellysrag/security/gitcmd.py` (`git_available`, `except (OSError, ValueError)`); `tests/security/test_gitcmd.py::test_git_available_is_false_when_the_search_cannot_run__SEC_093` (parametrised with `OSError` and `PermissionError` only) |
+| Scenario | The clause is written and documented as part of the boundary ("`ValueError` ... `False`"), and the report's table lists it, but no item raises a `ValueError` |
+| Evidence | Mutant `except OSError:` only: 248 passed. Not a must-fix: the clause is unreachable from the real search (above), so it guards nothing today |
+| Suggested fix | Add `ValueError("embedded null byte")` to the parametrised errors (one line), or drop `ValueError` from the clause and the report's boundary table |
+
+### Checked and found sound
+
+- `_compile_rule`: one leading and one trailing empty segment stripped, any other empty segment
+  drops the rule (not an `invalid` line, later lines still apply); `/`, `//`, `x/` and `/x` still
+  right; `anchored` is computed from the line, not the stripped segments, as before.
+- `_is_dstar` before a quoted `/` and in the collapse; `***` alone is `**` as a last segment (needs
+  one segment or more), as git does.
+- The git-agreement test is `slow`, skips without git, isolates the user's config
+  (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`), and its tree uses lower-case names only, so macOS
+  and Windows case folding cannot change an answer. The table rows fail on the old matcher
+  (report's red run); the matcher rows run without git.
+- `test_git_is_found_when_the_working_directory_is_gone`: `monkeypatch.chdir` is restored at
+  teardown; the `removed` case asserts the premise (`getcwd` raises) first; the Windows branch
+  patches `getcwd`. Windows and the file-mode branch of the executable test are still CI evidence.
+- No fixed port, file name outside `tmp_path`, or process-wide state left behind; the slowest new test
+  is 0.19 s. Scratch worktree removed; nothing under `tests/` left.
+
+## Audit of the re-review of FB-U3b
+
+U3-F9 and U3-F10 are closed; the unit is closed.
+
+| Finding | Outcome |
+|---|---|
+| U3-F12 | Fixed directly: the parametrised errors of `test_git_available_is_false_when_the_search_cannot_run__SEC_093` gain `ValueError("embedded null byte")`. Planted fault `except OSError:` alone: 1 failed, 2 passed |
+| Windows and POSIX file-mode branches | Read, not run; CI on the C1 push is their evidence |

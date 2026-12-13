@@ -687,9 +687,12 @@ def test_a_git_that_cannot_run_is_skipped__SEC_093(
         assert git_available() is False, kind
 
 
-@pytest.mark.parametrize("error", [OSError(5, "I/O error"), PermissionError(13, "denied")])
+@pytest.mark.parametrize(
+    "error",
+    [OSError(5, "I/O error"), PermissionError(13, "denied"), ValueError("embedded null byte")],
+)
 def test_git_available_is_false_when_the_search_cannot_run__SEC_093(
-    error: OSError, monkeypatch: pytest.MonkeyPatch, fake_git: Path
+    error: Exception, monkeypatch: pytest.MonkeyPatch, fake_git: Path
 ) -> None:
     """U3-F10: `git_available` answers a boolean for ING-015's fallback: an operating-system
     error from the search is `False` (git cannot be used), where a mistake in the code
