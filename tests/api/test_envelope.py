@@ -162,6 +162,7 @@ def test_notice_key_once_per_session_across_tools__API_036(data_home: Path) -> N
     assert engine.registry is not None
     engine.registry.create_corpus("c1")
     engine.registry.create_corpus("c2")
+    engine.registry.pending_notices()  # the creation notices (MOD-075) are not this test's
     session = Session()
     echo = {"text": "x", "left": "l", "notice": True, "corpus": "c1"}
 

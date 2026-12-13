@@ -54,6 +54,7 @@ from retrellysrag.model.records import (
     RediscoverReport,
 )
 from retrellysrag.model.timefmt import utc_now
+from retrellysrag.models.sizing import CHARS4, chars4_notice, parse_fact
 from retrellysrag.security.files import private_dir
 from retrellysrag.storage.corpus import CORPUS_SUBDIRS, LeaseToken, SqliteCorpusStore
 from retrellysrag.storage.migrate import Migrator
@@ -300,10 +301,19 @@ class SqliteRegistry:
 
     # --- creating, registering, deleting ---------------------------------------------------
 
-    def create_corpus(self, corpus_id: str) -> CorpusRecord:
-        """STO-017: create the directory and database, then insert the row."""
+    def create_corpus(self, corpus_id: str, *, sizing_tokenizer: str | None = None) -> CorpusRecord:
+        """STO-017: create the directory and database, then insert the row.
+
+        `sizing_tokenizer` is the corpus's fixed sizing tokenizer fact (MST-127, MOD-075):
+        `chars4` or `<name>@<sha256>`, as `models.sizing.fix_sizing_tokenizer` makes it. It is
+        written with the identity rows, once, and nothing changes it afterwards (COR-003).
+        `None` records `chars4` and raises the notice `MOD_SIZING_CHARS4` (the default
+        embedder's tokenizer is P3's to pass). A string that is not a fact is a `ValueError`,
+        raised before anything is created."""
         self._require_writable()
         validate_corpus_id(corpus_id)
+        fact = CHARS4 if sizing_tokenizer is None else sizing_tokenizer
+        parse_fact(fact)
         if self._id_taken(corpus_id):
             raise make_error("COR_ID_EXISTS")
         directory = self.data_home / "corpora" / corpus_id
@@ -313,12 +323,16 @@ class SqliteRegistry:
         self._check_dir(directory)
         for name in CORPUS_SUBDIRS:
             private_dir(directory / name)  # SEC-220
-        self._make_database(directory, uid, corpus_id, now)
+        self._make_database(directory, uid, corpus_id, now, fact)
         record = CorpusRecord(uid, corpus_id, directory, "home", "active", now, now)
         self._insert_corpus_row(record)
+        if sizing_tokenizer is None:
+            self._notices.append(chars4_notice(None, corpus=corpus_id))
         return record
 
-    def _make_database(self, directory: Path, uid: str, corpus_id: str, now: str) -> None:
+    def _make_database(
+        self, directory: Path, uid: str, corpus_id: str, now: str, sizing_tokenizer: str
+    ) -> None:
         migrator = Migrator("corpus")
         known = migrator.known()
         conn = migrator.open_for_write(
@@ -332,7 +346,12 @@ class SqliteRegistry:
             ):
                 conn.executemany(
                     "INSERT INTO corpus_meta (key, value) VALUES (?, ?)",
-                    [("corpus_uid", uid), ("corpus_id", corpus_id), ("created_at", now)],
+                    [
+                        ("corpus_uid", uid),
+                        ("corpus_id", corpus_id),
+                        ("created_at", now),
+                        ("sizing_tokenizer", sizing_tokenizer),
+                    ],
                 )
         finally:
             conn.close()

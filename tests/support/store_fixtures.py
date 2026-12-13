@@ -57,7 +57,12 @@ def make_corpus(registry: SqliteRegistry, corpus_id: str) -> CorpusRecord:
     try:
         conn.executemany(
             "INSERT INTO corpus_meta (key, value) VALUES (?, ?)",
-            [("corpus_uid", uid), ("corpus_id", corpus_id), ("created_at", now)],
+            [
+                ("corpus_uid", uid),
+                ("corpus_id", corpus_id),
+                ("created_at", now),
+                ("sizing_tokenizer", "chars4"),  # what `create_corpus` records with no tokenizer
+            ],
         )
     finally:
         conn.close()

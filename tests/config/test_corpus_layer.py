@@ -303,7 +303,7 @@ def test_fixed_and_meta_facts_read_only__CFG_037(env) -> None:  # type: ignore[n
     # The facts of `corpus_meta` show as read-only entries of layer corpus.
     with store.write(name="plant") as txn:
         txn.execute(
-            "INSERT INTO corpus_meta (key, value) VALUES ('sizing_tokenizer', 'tok-a'),"
+            "INSERT OR REPLACE INTO corpus_meta (key, value) VALUES ('sizing_tokenizer', 'tok-a'),"
             ' (\'embed_assignment\', \'{"provider": "local", "model": "m-1"}\')'
         )
     with store.read() as txn:
