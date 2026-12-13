@@ -16,6 +16,7 @@ from retrellysrag.model.errors import RagError
 from retrellysrag.model.notices import NoticeLog
 from tests.support.config_fixtures import config_test_registry, write_config
 from tests.support.procs import finish, read_line, run_py, send_line, stop
+from tests.support.spec_tables import P2_INGEST_KEYS
 
 _SECRET_NAME = re.compile(r"token|secret|password|passphrase|api_?key|credential", re.IGNORECASE)
 
@@ -68,7 +69,11 @@ def test_no_credential_written__CFG_032(data_home: Path) -> None:
     # key whose name says it holds a credential may exist in either registry.
     registry = config_test_registry()
     for checked in (default_registry(), registry):
-        assert [s.key for s in checked.keys() if _SECRET_NAME.search(s.key)] == []
+        named = [s.key for s in checked.keys() if _SECRET_NAME.search(s.key)]
+        # The keys of `ingest.secrets.*` and `ingest.chunk.*_tokens` have such words in their
+        # names and hold patterns, hashes and counts (spec 15 section 20: the allow-list holds
+        # `value_sha256`, never the secret); only those keys, listed in `P2_INGEST_KEYS`.
+        assert [k for k in named if k not in P2_INGEST_KEYS] == []
     svc = _svc(data_home)
     secret = "sk-ant-api03-abcdefghijklmnop"
     with pytest.raises(RagError) as exc:

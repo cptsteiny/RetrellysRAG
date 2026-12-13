@@ -15,7 +15,7 @@ from pathlib import Path
 from retrellysrag.config.registry import KeyRegistry, default_registry
 from retrellysrag.mcp.catalog import PRODUCTION_CATALOG
 from retrellysrag.mcp.toolspec import Catalog, ToolSpec
-from tests.support.spec_tables import M0_KEYS, M1_KEYS, SPECS, section_lines
+from tests.support.spec_tables import M0_KEYS, M1_KEYS, P2_INGEST_KEYS, SPECS, section_lines
 
 API_SPEC = SPECS / "10-mcp-api.md"
 _ROW = re.compile(r"^\| `([a-z_]+)` \|(?:[^|]*\|){5}\s*(M\d)\s*\|$")
@@ -35,7 +35,7 @@ EXTRA_PACKAGES = (
     "openvino",
 )
 
-ALLOWED_KEYS = M0_KEYS | M1_KEYS
+ALLOWED_KEYS = M0_KEYS | M1_KEYS | P2_INGEST_KEYS
 
 
 def tool_milestones() -> dict[str, str]:

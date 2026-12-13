@@ -18,6 +18,7 @@ from tests.support import repo_parse
 from tests.support.spec_tables import (
     CONFIG_SPEC,
     M1_KEYS,
+    P2_INGEST_KEYS,
     SPECS,
     STORAGE_SPEC,
     code_names,
@@ -200,7 +201,8 @@ def test_m1_keys_match_spec_12_rows__CFG_100() -> None:
     registry = default_registry()
     names = [s.key for s in registry.keys()]
     assert len(names) == len(set(names))  # every key exactly once
-    assert set(names) == {s.key for s in M0_SPECS} | P1_KEYS
+    # P2's `ingest.*` keys (`keys_ingest`) are checked by `test_keys_ingest.py`.
+    assert set(names) == {s.key for s in M0_SPECS} | P1_KEYS | P2_INGEST_KEYS
 
 
 def test_every_registered_key_takes_effect_as_spec_12_says__CFG_007() -> None:

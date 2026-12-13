@@ -1,0 +1,305 @@
+"""The `ingest.*` keys that phase P2 of milestone M1 reads (spec 12 section 5.3, CFG-060,
+CFG-061, CFG-102, CFG-103, CFG-116).
+
+Spec 12 section 13 puts every `ingest.*` key in M1 except the M7 keys: layout, the OCR keys other
+than `ingest.ocr.min_chars_per_page`, watch and schedule. `ingest.history.*` is registered by
+`keys_m1` (P1). `ingest.parsers.<format_id>` waits for the `<format_id>` placeholder check of
+CFG-043, which the registry does not have yet.
+
+Defaults are `[CAL]` as the rows mark them. Ranges follow CFG-102 (counts, sizes and durations at
+least 0; the two fractions 0 to 1); the owner states no other bound, so none is registered, except
+the rule of CFG-103 on `ingest.chunk.overlap_tokens` (at most 10 % of `target_tokens`).
+
+The security keys (class S: `ingest.secrets.*`, `ingest.injection.*`,
+`ingest.limits.max_archive_*`, `ingest.url.allow_private`) are restrictive (CFG-116). While one is
+held, ingestion, sync and URL fetching of the corpus are refused (spec 12 section 6.1), so a held
+value is never used to scan or fetch. Where a key has a stricter direction its held value is that
+one (mode `skip`, no private hosts); a list holds nothing (no allow-list entry, rule or exempt
+path); a numeric tuning key holds its default, since no owner states a stricter value.
+
+The shape and validity of the pattern lists is the scan's: `ingest.secrets.allowlist` and
+`.rules.extra` are checked by `security.secrets.load_rules`, the code that reads them, so a value
+the registry accepts is a value the scan loads. A message never carries the value (CFG-123).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+
+from retrellysrag import __version__
+from retrellysrag.config.keys import KeyType
+from retrellysrag.config.registry import (
+    CrossKeyRule,
+    Derived,
+    EffectiveView,
+    KeyClass,
+    KeySpec,
+    Layer,
+)
+
+_USER: frozenset[Layer] = frozenset({"default", "user"})
+_USER_CORPUS: frozenset[Layer] = frozenset({"default", "user", "corpus"})
+_CORPUS: frozenset[Layer] = frozenset({"default", "corpus"})
+_SPEC_03 = "spec 03 section 20; spec 12 section 5.3"
+_SPEC_01 = "spec 01 section 14; spec 12 section 5.3"
+_SPEC_15 = "spec 15 section 20; spec 12 section 5.3"
+_SPEC_03_15 = "spec 03 section 20; spec 15 section 20; spec 12 section 5.3"
+
+KB = 1024
+
+# Spec 03 section 20: "at most 10 % `[CAL]` of target" (CFG-103).
+OVERLAP_MAX_PERCENT = 10
+OVERLAP_KEY = "ingest.chunk.overlap_tokens"
+TARGET_KEY = "ingest.chunk.target_tokens"
+
+# ING-017, in the spec's order.
+DEFAULT_EXCLUDES: tuple[str, ...] = (
+    ".git/",
+    "node_modules/",
+    ".venv/",
+    "venv/",
+    "__pycache__/",
+    ".DS_Store",
+    "Thumbs.db",
+    "~$*",
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "id_rsa*",
+)
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _overlap_within_target(view: EffectiveView) -> bool:
+    overlap, target = view.get(OVERLAP_KEY), view.get(TARGET_KEY)
+    if not (_is_count(overlap) and _is_count(target)):
+        return True  # a value that is not a count is refused by its own key's check
+    return overlap * 100 <= target * OVERLAP_MAX_PERCENT  # type: ignore[operator]
+
+
+OVERLAP_RULE = CrossKeyRule(
+    keys=(OVERLAP_KEY, TARGET_KEY),
+    holds=_overlap_within_target,
+    expected=(
+        f"{OVERLAP_KEY} at most {OVERLAP_MAX_PERCENT} % of {TARGET_KEY} (spec 03 section 20)"
+    ),
+    owner="spec 03 section 20",
+)
+
+
+def _scan_rules_problem(key: str, expected: str) -> Callable[[object, EffectiveView], str | None]:
+    """A validator that loads ``key`` through the scan's own loader (`load_rules`)."""
+
+    def check(value: object, view: EffectiveView) -> str | None:
+        from retrellysrag.security.secrets import load_rules
+
+        try:
+            load_rules({key: value})
+        # ValueError: the scan's own refusal. RecursionError and OverflowError: `re.compile` on a
+        # pattern nested or counted beyond what the parser holds (the scan does not catch them).
+        # Anything else is a defect and propagates.
+        except (ValueError, RecursionError, OverflowError):
+            return expected
+        return None
+
+    return check
+
+
+_ALLOWLIST_EXPECTED = (
+    "list of tables, each with reason and at least one of rule, path_glob, value_sha256 "
+    "(64 hex characters) or regex (one that compiles, with no nested quantifier)"
+)
+_EXTRA_EXPECTED = (
+    "list of tables, each with id, regex (one that compiles, with no nested quantifier) and "
+    "optional group (a group the regex has)"
+)
+
+
+def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
+    """`ingest.scope.path_rules` (ING-181): each entry is a table; a `regex` is text that
+    compiles."""
+    assert isinstance(value, list)
+    for entry in value:
+        if not isinstance(entry, Mapping):
+            return "list of tables"
+        for field in ("regex", "glob"):
+            if field in entry and not isinstance(entry[field], str):
+                return f"list of tables whose {field} is text"
+        pattern = entry.get("regex")
+        if pattern is not None:
+            try:
+                re.compile(pattern)
+            except (re.error, RecursionError, OverflowError):
+                return "list of tables whose regex compiles"
+    return None
+
+
+def _key(
+    key: str,
+    type_: KeyType,
+    default: object,
+    *,
+    owner: str = _SPEC_03,
+    layers: frozenset[Layer] = _USER_CORPUS,
+    klass: KeyClass = "B",
+    **kw: object,
+) -> KeySpec:
+    numeric = isinstance(default, int | float) and not isinstance(default, bool)
+    return KeySpec(
+        key=key,
+        type=type_,
+        default=default,
+        basis="CAL" if numeric else "none",
+        layers=layers,
+        klass=klass,
+        aq=False,
+        takes_effect="job",  # CFG-007: `ingest.*` takes effect at the next job
+        owner=owner,
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+def _count(key: str, default: int, **kw: object) -> KeySpec:
+    # CFG-102: counts, sizes and durations are at least 0.
+    return _key(key, "int", default, minimum=0, **kw)
+
+
+def _fraction(key: str, default: float, **kw: object) -> KeySpec:
+    # CFG-102: a share or fraction the owner writes as a 0-to-1 number is 0 to 1.
+    return _key(key, "number", default, minimum=0, maximum=1, **kw)
+
+
+def _secure(
+    key: str, type_: KeyType, default: object, held: object, *, owner: str = _SPEC_15, **kw: object
+) -> KeySpec:
+    return _key(
+        key, type_, default, owner=owner, klass="S", restrictive=True, held_value=held, **kw
+    )
+
+
+def _secure_count(key: str, default: int, *, owner: str = _SPEC_15) -> KeySpec:
+    return _secure(key, "int", default, default, owner=owner, minimum=0)
+
+
+INGEST_SPECS: tuple[KeySpec, ...] = (
+    # --- sources and originals (spec 03 section 3; spec 01 section 14) -----------------------
+    _key("ingest.sources", "list", [], layers=_CORPUS, item_type="table"),
+    _key("ingest.originals.store", "bool", True, owner=_SPEC_01),
+    _count("ingest.originals.warn_bytes", 10 * KB**3, owner=_SPEC_01, layers=_USER, klass="A"),
+    _key("ingest.origin.read_os_metadata", "bool", True, owner=_SPEC_01, layers=_USER, klass="A"),
+    _key("ingest.origin.redact_query", "bool", False, owner=_SPEC_01, layers=_USER, klass="A"),
+    _count("ingest.locator.affix_chars", 32, owner=_SPEC_01, layers=_USER, klass="A"),
+    _key("ingest.ignore.default_excludes", "list", list(DEFAULT_EXCLUDES), item_type="text"),
+    _key("ingest.unknown_text_as_plaintext", "bool", True),
+    _key("ingest.language.detect", "bool", True),
+    # --- limits, workers, retries ------------------------------------------------------------
+    _count("ingest.limits.max_file_bytes", 100 * KB**2),
+    _count("ingest.limits.parse_timeout_s", 300),
+    _count("ingest.parse_workers", 0),  # 0 = automatic (ING-103)
+    _count("ingest.retries", 2),
+    # --- sync (ING-041) ----------------------------------------------------------------------
+    _key("ingest.sync.on_removed", "enum", "remove", enum=("remove", "report")),
+    _fraction("ingest.sync.max_removed_fraction", 0.5),
+    _count("ingest.sync.min_removed_for_guard", 20),
+    # --- URL and git (ING-071, ING-076, ING-085) ---------------------------------------------
+    _count("ingest.url.max_bytes", 50 * KB**2),
+    _count("ingest.url.max_redirects", 5),
+    _count("ingest.url.min_refetch_minutes", 60),
+    _secure(
+        "ingest.url.allow_private",
+        "bool",
+        False,
+        False,
+        owner=_SPEC_03_15,
+        layers=_USER,
+    ),
+    _key(
+        "ingest.url.user_agent",
+        "text",
+        Derived("RetrellysRAG/<version>", lambda ctx: f"RetrellysRAG/{__version__}"),
+    ),
+    _count("ingest.git.max_history_commits", 20000),
+    # --- special objects and parsers (section 9) ---------------------------------------------
+    _key("ingest.special.tables", "bool", True),
+    _key("ingest.special.figures_extract", "bool", False),
+    _key("ingest.special.figures_describe", "bool", False),
+    _key("ingest.special.ocr", "enum", "auto", enum=("auto", "off", "force")),
+    _key("ingest.special.formulas", "enum", "auto", enum=("auto", "on", "off")),
+    _count("ingest.ocr.min_chars_per_page", 20),  # M1: the base PDF parser reads it (CH-047)
+    _count("ingest.tables.wide_columns", 12),
+    _count("ingest.tables.summary_rows", 3),
+    _key("ingest.pdf.strip_running_headers", "bool", True),
+    _key("ingest.pdf.heading_size_ratio", "number", 1.15, minimum=0),
+    _key("ingest.notebook.include_outputs", "bool", False),
+    # --- metadata (sections 10) --------------------------------------------------------------
+    _count("ingest.dates.body_scan_chars", 20000),
+    _count("ingest.dates.body_max_candidates", 10),
+    _key(
+        "ingest.scope.path_rules",
+        "list",
+        [],
+        item_type="table",
+        validator=_scope_rules_problem,
+    ),
+    _key("ingest.scope.metadata_keys", "list", [], item_type="text"),
+    _key("ingest.scope.use_git_tag", "bool", True),
+    _key("ingest.tags.path_rules", "list", [], item_type="table"),
+    # --- chunking (section 11) ---------------------------------------------------------------
+    # Fixed at creation (CFG-037, CFG-122); the derived default is the `chars4` counter that
+    # MOD-075 gives a corpus whose tokenizer file is not on disk, until spec 09's profile (P3)
+    # supplies the embedder's.
+    _key(
+        "ingest.chunk.tokenizer",
+        "text",
+        Derived("embedder's at creation", lambda ctx: "chars4"),
+        layers=_CORPUS,
+        klass="F",
+    ),
+    _count(TARGET_KEY, 350, rules=(OVERLAP_RULE,)),
+    _count(OVERLAP_KEY, 0, rules=(OVERLAP_RULE,)),
+    _count("ingest.chunk.max_tokens", 512),
+    _count("ingest.chunk.min_tokens", 60),
+    _key("ingest.chunk.sentence_splitter", "enum", "builtin", enum=("builtin", "pysbd")),
+    _fraction("ingest.code.max_error_fraction", 0.3),
+    _count("ingest.refresh.startup_check_budget_ms", 1500),
+    # --- security keys (spec 15 section 20; CFG-116) -----------------------------------------
+    _secure(
+        "ingest.secrets.mode",
+        "enum",
+        "mask",
+        "skip",
+        owner=_SPEC_03_15,
+        enum=("off", "report", "mask", "skip"),
+    ),
+    _secure(
+        "ingest.secrets.allowlist",
+        "list",
+        [],
+        [],
+        item_type="table",
+        validator=_scan_rules_problem("ingest.secrets.allowlist", _ALLOWLIST_EXPECTED),
+    ),
+    _secure("ingest.secrets.rules.disabled", "list", [], [], item_type="text"),
+    _secure(
+        "ingest.secrets.rules.extra",
+        "list",
+        [],
+        [],
+        item_type="table",
+        validator=_scan_rules_problem("ingest.secrets.rules.extra", _EXTRA_EXPECTED),
+    ),
+    _secure_count("ingest.secrets.entropy.min_length", 20),
+    _secure("ingest.secrets.entropy.base64_min", "number", 4.0, 4.0, minimum=0),
+    _secure("ingest.secrets.entropy.hex_min", "number", 3.0, 3.0, minimum=0),
+    _secure_count("ingest.secrets.max_line_chars", 100000),
+    _secure("ingest.injection.mode", "enum", "flag", "flag", enum=("flag", "off")),
+    _secure("ingest.injection.allow_paths", "list", [], [], item_type="text"),
+    _secure_count("ingest.limits.max_archive_bytes", KB**3),
+    _secure_count("ingest.limits.max_archive_ratio", 100),
+)

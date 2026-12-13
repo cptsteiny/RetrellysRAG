@@ -102,9 +102,11 @@ def catalog() -> Mapping[str, ErrorDef]:
     # file. No dynamic import (SEC-305).
     from retrellysrag.cli import codes as cli_codes
     from retrellysrag.config import codes as config_codes
+    from retrellysrag.ingest import codes as ingest_codes
     from retrellysrag.mcp import codes as mcp_codes
     from retrellysrag.model import codes_shared
     from retrellysrag.storage import codes as storage_codes
+    from retrellysrag.tiers import codes as tiers_codes
 
     return _merge(
         [
@@ -113,6 +115,8 @@ def catalog() -> Mapping[str, ErrorDef]:
             config_codes.CODES,
             mcp_codes.CODES,
             cli_codes.CODES,
+            ingest_codes.CODES,
+            tiers_codes.CODES,
         ]
     )
 

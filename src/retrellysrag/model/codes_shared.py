@@ -51,6 +51,15 @@ CODES: tuple[ErrorDef, ...] = (
         "Nothing was changed; ask the user before trying again",
         "The user declined the request, or it was not answered in time.",
     ),
+    # Spec 13 OPS-080: a gated action recorded as a pending approval, and a job written
+    # `paused` for consent (OPS-017; spec 04 TIR-061, ING-251).
+    ErrorDef(
+        "OPS_APPROVAL_PENDING",
+        "notice",
+        False,
+        "Ask the user to run `retrellys approve` for the approval id shown",
+        "Approval {approval_id} is waiting for the user (estimate: {estimate}); nothing was done.",
+    ),
     # Spec 14: EVL-003 (a query-log write failure); STO-346 raises it from the storage layer.
     ErrorDef(
         "EVL_LOG_WRITE_FAILED",

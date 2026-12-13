@@ -5,6 +5,7 @@ from datetime import date
 
 import pytest
 
+from retrellysrag.config.keys_ingest import INGEST_SPECS
 from retrellysrag.config.keys_m1 import M1_SPECS
 from retrellysrag.config.registry import (
     CONFLICT_TYPES,
@@ -21,6 +22,7 @@ from tests.support.key_fixtures import TEST_KEY_SPECS, registry_with_test_keys
 from tests.support.spec_tables import (
     CONFIG_SPEC,
     M0_KEYS,
+    P2_INGEST_KEYS,
     SPECS,
     STORAGE_SPEC,
     code_names,
@@ -31,8 +33,9 @@ from tests.support.spec_tables import (
     table_rows,
 )
 
-# The keys registered so far: M0's and those M1 P1 adds (`keys_m1`, spec 12 section 13).
-REGISTERED_KEYS = M0_KEYS | {s.key for s in M1_SPECS}
+# The keys registered so far: M0's and those M1 adds (`keys_m1` for P1, `keys_ingest` for P2;
+# spec 12 section 13).
+REGISTERED_KEYS = M0_KEYS | {s.key for s in M1_SPECS} | {s.key for s in INGEST_SPECS}
 DATA_SPEC = SPECS / "01-data-model-and-provenance.md"
 
 
@@ -66,10 +69,22 @@ def _split_top(cell: str) -> list[str]:
 
 
 def _expand_keys(cell: str) -> list[str]:
-    names = code_names(cell)
-    first = names[0]
-    prefix = first.rsplit(".", 1)[0] + "."
-    return [first] + [prefix + n.lstrip(".") if n.startswith(".") else n for n in names[1:]]
+    """A `.x` name takes the prefix of the name before it; a `.a.b` name whose first segment
+    ends that prefix (`.rules.extra` after `ingest.secrets.rules.disabled`) replaces it."""
+    names: list[str] = []
+    prefix = ""
+    for name in code_names(cell):
+        if name.startswith("."):
+            relative = name[1:]
+            first = relative.split(".")[0]
+            base = prefix
+            if "." in relative and prefix.endswith(first + "."):
+                base = prefix[: -len(first) - 1]
+            names.append(base + relative)
+        else:
+            names.append(name)
+            prefix = name.rsplit(".", 1)[0] + "."
+    return names
 
 
 def _parse_type(cell: str) -> tuple[str, tuple[str, ...] | None, str | None]:
@@ -451,6 +466,8 @@ def test_registry_matches_spec_12__CFG_905() -> None:
         spec = reg.lookup(key)
         row = rows[key]
         assert spec is not None
+        if key in P2_INGEST_KEYS:
+            continue  # rows of shapes this parser does not read: `test_keys_ingest.py` checks them
         assert spec.type == row["type"], key
         if row["enum"] is not None:
             assert spec.enum == row["enum"], key
@@ -508,6 +525,8 @@ def test_owner_table_decides__CFG_061() -> None:
     rows_02 = {**_spec_02_rows(), **_spec_01_rows()}
     for spec in reg.keys():
         assert re.search(r"spec (01|02|12) section", spec.owner), spec.key
+        if spec.key in P2_INGEST_KEYS:
+            continue  # owned by specs 01, 03 and 15: `test_keys_ingest.py` reads those tables
         type_02, default_02, _ = rows_02[spec.key]
         assert spec.type == type_02, spec.key
         if isinstance(spec.default, Derived):

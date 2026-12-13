@@ -131,3 +131,72 @@ M1_KEYS = frozenset(
         "data.worker.max_busy_s",  # STO-347 (D-110), read by the P1 worker loop
     }
 )
+
+# Keys of milestone M1 that phase P2 adds (the `ingest.*` keys of spec 12 section 5.3 that section
+# 13 places in M1, less P1's `ingest.history.*` and `ingest.parsers.<format_id>`, which waits
+# for the `<format_id>` placeholder check of CFG-043). An explicit list, like `M1_KEYS`, so a key
+# of M7 (layout, the other OCR keys, watch, schedule) added to `keys_ingest` fails the checks
+# that use it.
+P2_INGEST_KEYS = frozenset(
+    {
+        "ingest.sources",
+        "ingest.originals.store",
+        "ingest.originals.warn_bytes",
+        "ingest.origin.read_os_metadata",
+        "ingest.origin.redact_query",
+        "ingest.locator.affix_chars",
+        "ingest.ignore.default_excludes",
+        "ingest.unknown_text_as_plaintext",
+        "ingest.language.detect",
+        "ingest.limits.max_file_bytes",
+        "ingest.limits.parse_timeout_s",
+        "ingest.parse_workers",
+        "ingest.retries",
+        "ingest.sync.on_removed",
+        "ingest.sync.max_removed_fraction",
+        "ingest.sync.min_removed_for_guard",
+        "ingest.url.max_bytes",
+        "ingest.url.max_redirects",
+        "ingest.url.min_refetch_minutes",
+        "ingest.url.allow_private",
+        "ingest.url.user_agent",
+        "ingest.git.max_history_commits",
+        "ingest.special.tables",
+        "ingest.special.figures_extract",
+        "ingest.special.figures_describe",
+        "ingest.special.ocr",
+        "ingest.special.formulas",
+        "ingest.ocr.min_chars_per_page",
+        "ingest.tables.wide_columns",
+        "ingest.tables.summary_rows",
+        "ingest.pdf.strip_running_headers",
+        "ingest.pdf.heading_size_ratio",
+        "ingest.notebook.include_outputs",
+        "ingest.dates.body_scan_chars",
+        "ingest.dates.body_max_candidates",
+        "ingest.scope.path_rules",
+        "ingest.scope.metadata_keys",
+        "ingest.scope.use_git_tag",
+        "ingest.tags.path_rules",
+        "ingest.chunk.tokenizer",
+        "ingest.chunk.target_tokens",
+        "ingest.chunk.overlap_tokens",
+        "ingest.chunk.max_tokens",
+        "ingest.chunk.min_tokens",
+        "ingest.chunk.sentence_splitter",
+        "ingest.code.max_error_fraction",
+        "ingest.refresh.startup_check_budget_ms",
+        "ingest.secrets.mode",
+        "ingest.secrets.allowlist",
+        "ingest.secrets.rules.disabled",
+        "ingest.secrets.rules.extra",
+        "ingest.secrets.entropy.min_length",
+        "ingest.secrets.entropy.base64_min",
+        "ingest.secrets.entropy.hex_min",
+        "ingest.secrets.max_line_chars",
+        "ingest.injection.mode",
+        "ingest.injection.allow_paths",
+        "ingest.limits.max_archive_bytes",
+        "ingest.limits.max_archive_ratio",
+    }
+)

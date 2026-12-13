@@ -1,0 +1,694 @@
+"""The `ingest.*` keys that phase P2 of milestone M1 reads (M1 P2 Task 9; spec 12 section 5.3,
+CFG-060, CFG-061, CFG-102, CFG-103, CFG-116).
+
+Every expectation is parsed from spec 12 (section 5.3's rows, section 6.1's restrictive table,
+section 13's milestone table) and from the owner tables (spec 03 section 20, spec 15 section
+20), so the registry and the specs cannot drift.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from retrellysrag import __version__
+from retrellysrag.config.keys_ingest import INGEST_SPECS
+from retrellysrag.config.keys_m1 import M1_SPECS
+from retrellysrag.config.registry import Derived, KeySpec, default_registry
+from retrellysrag.config.service import ConfigService
+from retrellysrag.model.errors import RagError
+from retrellysrag.model.notices import NoticeLog
+from tests.config.test_keys_m1 import expected_takes_effect, takes_effect_table
+from tests.support import repo_parse
+from tests.support.config_fixtures import write_config
+from tests.support.spec_tables import (
+    CONFIG_SPEC,
+    P2_INGEST_KEYS,
+    SPECS,
+    code_names,
+    section_lines,
+)
+
+DATA_SPEC = SPECS / "01-data-model-and-provenance.md"
+INGEST_SPEC = SPECS / "03-ingestion.md"
+SECURITY_SPEC = SPECS / "15-security-and-privacy.md"
+
+# Spec 12 section 13, row M7: "Layout, OCR (except `ingest.ocr.min_chars_per_page`, M1), watch
+# and schedule keys enter the registry" (the plan's Task 9: "layout, the other OCR keys, watch,
+# schedule").
+M7_KEYS = frozenset(
+    {
+        "ingest.layout.enabled",
+        "ingest.layout.formats",
+        "ingest.layout.max_pages_per_file",
+        "ingest.ocr.engine",
+        "ingest.ocr.min_confidence",
+        "ingest.watch.enabled",
+        "ingest.watch.debounce_ms",
+        "ingest.watch.reconcile_minutes",
+        "ingest.watch.poll_seconds",
+        "ingest.schedule.interval_minutes",
+    }
+)
+# `ingest.parsers.<format_id>` needs the `<format_id>` placeholder check of CFG-043, which the
+# registry does not have yet (the report of this task names the decision it waits on).
+PENDING_PLACEHOLDER_KEYS = frozenset({"ingest.parsers.<format_id>"})
+# P1 registered these (`keys_m1`), from spec 01 section 14.
+P1_INGEST_KEYS = frozenset(s.key for s in M1_SPECS if s.key.startswith("ingest."))
+
+KB = 1024
+GIB = KB**3
+
+# --- reading the spec tables ------------------------------------------------------------------
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _split_top(cell: str) -> list[str]:
+    """Split on commas outside parentheses and backticks."""
+    parts: list[str] = []
+    depth = 0
+    tick = False
+    cur = ""
+    for ch in cell:
+        if ch == "`":
+            tick = not tick
+        elif ch == "(" and not tick:
+            depth += 1
+        elif ch == ")" and not tick:
+            depth -= 1
+        if ch == "," and depth == 0 and not tick:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur.strip())
+    return parts
+
+
+def _key_names(cell: str) -> list[str]:
+    """The keys of a row's first cell. A `.x` name takes the prefix of the name before it; a
+    `.a.b` name whose first segment ends that prefix (`.rules.extra` after
+    `ingest.secrets.rules.disabled`) replaces it."""
+    names: list[str] = []
+    prefix = ""
+    for name in code_names(cell.split(" (")[0]):
+        if name.startswith("."):
+            relative = name[1:]
+            first = relative.split(".")[0]
+            base = (
+                prefix[: -len(first) - 1]
+                if "." in relative and prefix.endswith(first + ".")
+                else prefix
+            )
+            names.append(base + relative)
+        else:
+            names.append(name)
+            prefix = name.rsplit(".", 1)[0] + "."
+    return names
+
+
+def _type_of(text: str) -> tuple[str, tuple[str, ...] | None]:
+    text = text.strip()
+    if text.startswith("enum"):
+        return "enum", tuple(code_names(text))
+    if text.startswith("list"):
+        return "list", None
+    if text == "float":
+        return "number", None
+    if text == "integer":
+        return "int", None
+    return text, None
+
+
+def _per_key(cell: str, count: int) -> list[str]:
+    """One piece of a cell per key: split on `;`, else on top-level commas; a cell that holds
+    one piece for several keys is repeated."""
+    if cell.startswith("enum") and ";" not in cell:
+        parts = [cell]
+    elif ";" in cell:
+        parts = [p.strip() for p in cell.split(";")]
+    else:
+        parts = _split_top(cell)
+    return parts * count if len(parts) == 1 else parts
+
+
+_NOT_READ = object()
+
+
+def _value(text: str) -> object:
+    """A default cell piece as a value, or `_NOT_READ` when the piece is prose (`unset`, a
+    reference to another requirement) that each key's own check covers."""
+    text = re.sub(r"`\[(?:LIT|CAL)\]`", "", text)
+    text = re.sub(r"\([^)]*\)", "", text).strip()
+    if text == "empty":
+        return []
+    if text in ("true", "false"):
+        return text == "true"
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if re.fullmatch(r"-?\d+\.\d+", text):
+        return float(text)
+    unit = re.fullmatch(r"(\d+) (MiB|GiB)", text)
+    if unit:
+        return int(unit[1]) * KB ** {"MiB": 2, "GiB": 3}[unit[2]]
+    if re.fullmatch(r"`[^`]+`", text) and "[" not in text:
+        return text.strip("`")
+    return _NOT_READ
+
+
+@repo_parse.cached_on(CONFIG_SPEC)
+def spec_12_rows() -> dict[str, dict[str, object]]:
+    """Every key row of section 5.3: type, enum values, default piece, layers, class, aq."""
+    rows: dict[str, dict[str, object]] = {}
+    for line in section_lines(CONFIG_SPEC, "### 5.3 "):
+        if not line.startswith("| `"):
+            continue
+        cells = _cells(line)
+        keys = _key_names(cells[0])
+        types = _per_key(cells[1], len(keys))
+        defaults = _per_key(cells[2], len(keys))
+        assert len(types) == len(keys) == len(defaults), line
+        layers = set(re.findall(r"\b[UCPQ]\b", cells[3].split("(")[0]))
+        for key, type_cell, default_cell in zip(keys, types, defaults, strict=True):
+            type_, enum = _type_of(type_cell)
+            rows[key] = {
+                "type": type_,
+                "enum": enum,
+                "default": _value(default_cell),
+                "default_text": default_cell,
+                "layers": layers,
+                "class": cells[4].split()[0],
+                "aq": cells[5],
+            }
+    return rows
+
+
+def _ing_017_excludes() -> list[str]:
+    for line in section_lines(INGEST_SPEC, "## 3. ") + section_lines(INGEST_SPEC, "## 2. "):
+        if line.startswith("| ING-017 |"):
+            head = line.split("The last six")[0]
+            return code_names(head.split("`ingest.ignore.default_excludes`:")[1])
+    raise AssertionError("ING-017 not found")
+
+
+def _expected_default(key: str, row: dict[str, object]) -> object:
+    """The default a row states; the rows whose cell is prose are read from their owner text."""
+    if row["default"] is not _NOT_READ:
+        return row["default"]
+    if key == "ingest.ignore.default_excludes":
+        return _ing_017_excludes()  # "ING-017"
+    raise AssertionError(f"{key}: default cell {row['default_text']!r} is not read")
+
+
+# Rows whose default is a derived rule (CFG-014), by the rule text the row states.
+DERIVED_ROWS = {
+    "ingest.url.user_agent": "RetrellysRAG/<version>",
+    "ingest.chunk.tokenizer": "embedder's at creation",
+}
+
+
+def expected_keys() -> set[str]:
+    return set(spec_12_rows()) - M7_KEYS - PENDING_PLACEHOLDER_KEYS - P1_INGEST_KEYS
+
+
+def _letter(layer: str) -> str:
+    return {"user": "U", "corpus": "C", "project": "P", "call": "Q"}[layer]
+
+
+class _NoValues:
+    def get(self, key: str) -> object:
+        return None
+
+
+# --- the tests --------------------------------------------------------------------------------
+
+
+def test_spec_12_parse_is_not_vacuous__CFG_060() -> None:
+    rows = spec_12_rows()
+    assert rows["ingest.limits.max_file_bytes"]["default"] == 104857600
+    assert rows["ingest.url.min_refetch_minutes"]["default"] == 60
+    assert rows["ingest.sync.on_removed"]["enum"] == ("remove", "report")
+    assert rows["ingest.sync.max_removed_fraction"]["type"] == "number"
+    assert rows["ingest.refresh.startup_check_budget_ms"]["default"] == 1500
+    assert rows["ingest.schedule.interval_minutes"]["default"] == 0
+    assert rows["ingest.special.ocr"]["enum"] == ("auto", "off", "force")
+    assert rows["ingest.special.formulas"]["enum"] == ("auto", "on", "off")
+    assert rows["ingest.secrets.entropy.base64_min"]["default"] == 4.0
+    assert rows["ingest.originals.warn_bytes"]["default"] == 10 * GIB
+    assert rows["ingest.url.allow_private"]["layers"] == {"U"}
+    assert rows["ingest.chunk.tokenizer"]["layers"] == {"C"}
+    assert rows["ingest.secrets.mode"]["class"] == "S"
+    assert len(rows) >= 70
+    assert len(_ing_017_excludes()) == 14
+    table = takes_effect_table()
+    assert expected_takes_effect("ingest.chunk.target_tokens", table) == "job"
+
+
+def test_ingest_keys_match_spec_12_table__CFG_060() -> None:
+    rows = spec_12_rows()
+    table = takes_effect_table()
+    specs = {s.key: s for s in INGEST_SPECS}
+    assert len(specs) == len(INGEST_SPECS)  # each key once
+    # Every key of section 5.3 that section 13 places in M1 is registered, and no other:
+    # the M7 keys (layout, the other OCR keys, watch, schedule) are not.
+    assert set(specs) == expected_keys()
+    assert not set(specs) & M7_KEYS
+    assert set(specs) == P2_INGEST_KEYS
+    for key, spec in sorted(specs.items()):
+        row = rows[key]
+        assert spec.type == row["type"], key
+        if row["enum"] is not None:
+            assert spec.enum == row["enum"], key
+        assert {_letter(layer) for layer in spec.layers - {"default"}} == row["layers"], key
+        assert spec.klass == row["class"], key
+        assert ("y" if spec.aq else "n") == row["aq"], key
+        assert spec.takes_effect == expected_takes_effect(key, table), key
+        assert spec.owner, key
+        if key in DERIVED_ROWS:
+            assert isinstance(spec.default, Derived), key
+            assert spec.default.rule == DERIVED_ROWS[key], key
+            assert spec.basis == "none", key
+            continue
+        assert not isinstance(spec.default, Derived), key
+        want = _expected_default(key, row)
+        assert spec.default == want, key
+        assert type(spec.default) is type(want), key
+        if spec.type in ("int", "number"):
+            assert spec.basis == "CAL", key  # "A default shown without a mark is [CAL]"
+        else:
+            assert spec.basis == "none", key
+
+    registry = default_registry()
+    names = [s.key for s in registry.keys()]
+    assert len(names) == len(set(names))
+    assert set(specs) <= set(names)
+
+
+def test_derived_defaults_of_the_ingest_keys__CFG_014() -> None:
+    specs = {s.key: s for s in INGEST_SPECS}
+    agent = specs["ingest.url.user_agent"].default
+    assert isinstance(agent, Derived)
+    assert agent.compute(_NoValues()) == f"RetrellysRAG/{__version__}"
+    registry = default_registry()
+    assert registry.default_for("ingest.url.user_agent", _NoValues()) == (
+        f"RetrellysRAG/{__version__}",
+        "derived",
+    )
+    # A user value replaces it.
+    assert registry.validate("ingest.url.user_agent", "mybot/1", "user") == "mybot/1"
+    # MOD-075: a corpus whose tokenizer file is not on disk has the `chars4` counter; the
+    # derived rule of this key answers with it until spec 09's embedder profile exists (P3).
+    tokenizer = specs["ingest.chunk.tokenizer"].default
+    assert isinstance(tokenizer, Derived) and tokenizer.compute(_NoValues()) == "chars4"
+
+
+def test_m7_keys_are_not_registered__CFG_060() -> None:
+    names = {s.key for s in default_registry().keys()}
+    assert not names & M7_KEYS
+    assert "ingest.ocr.min_chars_per_page" in names  # M1 (CH-047)
+    # The milestone row the exclusion is read from says so.
+    row = next(line for line in section_lines(CONFIG_SPEC, "## 13. ") if line.startswith("| M7 |"))
+    for phrase in ("Layout, OCR", "ingest.ocr.min_chars_per_page", "watch and schedule"):
+        assert phrase in row, phrase
+    m1 = next(line for line in section_lines(CONFIG_SPEC, "## 13. ") if line.startswith("| M1 |"))
+    assert "`ingest.*` except the M7 keys" in m1
+
+
+def _owner_rows(path: Path, heading: str = "## 20. ") -> dict[str, tuple[str, str, str]]:
+    """Type piece, default piece and whole default cell per key of an owner's `## 20` table."""
+    rows: dict[str, tuple[str, str, str]] = {}
+    for line in section_lines(path, heading):
+        if not line.startswith("| `"):
+            continue
+        cells = _cells(line)
+        keys = _key_names(cells[0])
+        if not keys or not keys[0].startswith("ingest."):
+            continue
+        type_cell = cells[1]
+        if re.fullmatch(r"`[^`]+`(, `[^`]+`)+", type_cell):  # an enumeration written bare
+            type_cell = "enum " + type_cell
+        types = _per_key(type_cell, len(keys))
+        defaults = _per_key(cells[2], len(keys))
+        for key, type_, default in zip(keys, types, defaults, strict=True):
+            rows[key] = (type_, default, cells[2])
+    return rows
+
+
+def test_ingest_keys_match_owner_tables__CFG_061() -> None:
+    """The owner decides name, type and default (CFG-061): spec 03 section 20 and spec 15
+    section 20, for every key that table states in a form this check can read."""
+    owners = {
+        **_owner_rows(DATA_SPEC, "## 14. "),
+        **_owner_rows(INGEST_SPEC),
+        **_owner_rows(SECURITY_SPEC),
+    }
+    checked = 0
+    for spec in INGEST_SPECS:
+        type_text, default_text, cell_text = owners.get(spec.key, (None, None, None))
+        if type_text is None:
+            continue  # a key no owner table lists (the check below counts what it read)
+        type_, enum = _type_of(type_text)
+        assert spec.type == type_, spec.key
+        if enum is not None:
+            assert spec.enum == enum, spec.key
+        value = _value(default_text)
+        if value is not _NOT_READ and not isinstance(spec.default, Derived):
+            assert spec.default == value, spec.key
+            assert type(spec.default) is type(value), spec.key
+            checked += 1
+        if spec.type in ("int", "number"):
+            # The label stands on the cell (spec 15 writes "20, 4.0, 3.0 `[CAL]`" for three keys).
+            labelled = "`[CAL]`" in cell_text or "`[LIT]`" in cell_text
+            assert labelled or spec.key == "ingest.parse_workers", f"{spec.key}: no label"
+    assert checked >= 40, checked
+
+
+def test_ingest_key_ranges__CFG_102() -> None:
+    """CFG-102: counts, sizes and durations are at least 0; fractions are 0 to 1. The owner
+    states no other bound, so none is registered, except the cross-key rule of CFG-103."""
+    registry = default_registry()
+    fractions = {"ingest.sync.max_removed_fraction", "ingest.code.max_error_fraction"}
+    checked = 0
+    for spec in INGEST_SPECS:
+        if spec.type not in ("int", "number"):
+            continue
+        checked += 1
+        layer = "corpus" if "corpus" in spec.layers else "user"
+        assert spec.minimum == 0, spec.key
+        assert spec.maximum == (1 if spec.key in fractions else None), spec.key
+        with pytest.raises(RagError) as exc:
+            registry.validate(spec.key, -1, layer)
+        assert exc.value.code == "CFG_VALUE_INVALID", spec.key
+        assert registry.validate(spec.key, 0, layer) == 0, spec.key
+        if spec.key in fractions:
+            assert registry.validate(spec.key, 1, layer) == 1
+            with pytest.raises(RagError):
+                registry.validate(spec.key, 1.5, layer)
+        elif spec.type == "int":
+            with pytest.raises(RagError):
+                registry.validate(spec.key, 0.5, layer)  # a fractional value for an integer
+    assert checked >= 30
+    # An enumeration refuses a value outside it, and every ingest enum is exact.
+    for key, bad in (
+        ("ingest.sync.on_removed", "delete"),
+        ("ingest.special.ocr", "on"),
+        ("ingest.special.formulas", "force"),
+        ("ingest.chunk.sentence_splitter", "spacy"),
+        ("ingest.secrets.mode", "block"),
+        ("ingest.injection.mode", "mask"),
+    ):
+        with pytest.raises(RagError) as exc:
+            registry.validate(key, bad, "user")
+        assert exc.value.code == "CFG_VALUE_INVALID", key
+
+
+def test_layers_and_writers_of_the_ingest_keys__CFG_002() -> None:
+    registry = default_registry()
+    # `ingest.sources` is a corpus key only; the user layer refuses it.
+    assert registry.validate("ingest.sources", [], "corpus") == []
+    with pytest.raises(RagError) as exc:
+        registry.validate("ingest.sources", [], "user")
+    assert exc.value.code == "CFG_KEY_NOT_WRITABLE"
+    # `ingest.url.allow_private` is read from user configuration only (spec 15 section 20).
+    assert registry.validate("ingest.url.allow_private", True, "user") is True
+    with pytest.raises(RagError) as exc:
+        registry.validate("ingest.url.allow_private", True, "corpus")
+    assert exc.value.code == "CFG_KEY_NOT_WRITABLE"
+    # A user-only key of class A refuses the corpus layer.
+    with pytest.raises(RagError):
+        registry.validate("ingest.originals.warn_bytes", 1, "corpus")
+    assert registry.validate("ingest.chunk.target_tokens", 400, "corpus") == 400
+    # No key of the section is writable in the project or call layers.
+    for spec in INGEST_SPECS:
+        assert not spec.layers & {"project", "call"}, spec.key
+
+
+def test_overlap_tokens_at_most_ten_percent_of_target__CFG_103(data_home: Path) -> None:
+    key_o, key_t = "ingest.chunk.overlap_tokens", "ingest.chunk.target_tokens"
+    registry = default_registry()
+    # The row's own defaults: target 350, overlap 0.
+    assert registry.default_for(key_t, _NoValues())[0] == 350
+    data_home.mkdir(parents=True)
+    path = data_home / "config.toml"
+    svc = ConfigService(path, registry, NoticeLog())
+    # At write: 40 is above 10 % of 350 and is refused with nothing written.
+    with pytest.raises(RagError) as exc:
+        svc.write_user(key_o, 40, actor="t")
+    assert exc.value.code == "CFG_VALUE_INVALID" and exc.value.retryable is False
+    assert "ingest.chunk.overlap_tokens" in str((exc.value.detail or {})["expected"])
+    assert not path.exists()
+    with pytest.raises(RagError):
+        registry.validate(key_o, 36, "user")  # one above 10 %
+    # The boundary is allowed: exactly 10 % of 350.
+    svc.write_user(key_o, 35, actor="t")
+    assert svc.snapshot().get(key_o) == 35
+    # Lowering the target below the rule is refused, on the value the write would produce.
+    with pytest.raises(RagError) as exc:
+        svc.write_user(key_t, 349, actor="t")
+    assert exc.value.code == "CFG_VALUE_INVALID"
+    assert svc.snapshot().get(key_t) == 350
+    svc.write_user(key_t, 700, actor="t")
+    svc.write_user(key_o, 70, actor="t")
+    # A corpus-layer write is checked on the same rule (CFG-103 reads the effective view).
+    with pytest.raises(RagError):
+        registry.validate(key_o, 80, "corpus", view=svc.snapshot())
+
+
+def test_overlap_rule_at_load_ignores_both_keys__CFG_103(data_home: Path) -> None:
+    key_o, key_t = "ingest.chunk.overlap_tokens", "ingest.chunk.target_tokens"
+    write_config(
+        data_home,
+        "[ingest.chunk]\ntarget_tokens = 350\noverlap_tokens = 40\n"
+        "[data.jobs]\nretention_days = 7\n",
+    )
+    svc = ConfigService(data_home / "config.toml", default_registry(), NoticeLog())
+    snap = svc.snapshot()
+    # Both keys of the broken pair are ignored; the defaults supply them; the unrelated key
+    # of the layer is applied.
+    assert (snap.get(key_t), snap.get(key_o)) == (350, 0)
+    assert snap.source(key_t) == "default" and snap.source(key_o) == "default"
+    assert snap.get("data.jobs.retention_days") == 7
+    found = {(i.key, i.layer, i.reason) for i in snap.user_layer.ignored}
+    assert found == {(k, "user", "invalid_value") for k in (key_t, key_o)}
+    # A pair that holds is applied.
+    write_config(data_home, "[ingest.chunk]\ntarget_tokens = 350\noverlap_tokens = 35\n")
+    snap = ConfigService(data_home / "config.toml", default_registry(), NoticeLog()).snapshot()
+    assert (snap.get(key_t), snap.get(key_o)) == (350, 35)
+    assert snap.user_layer.ignored == ()
+
+
+def _refused(key: str, value: object, layer: str = "user") -> RagError:
+    with pytest.raises(RagError) as exc:
+        default_registry().validate(key, value, layer)  # type: ignore[arg-type]
+    assert exc.value.code == "CFG_VALUE_INVALID", (key, value)
+    assert exc.value.retryable is False
+    return exc.value
+
+
+MARK = "zzmarkerzz"
+
+
+def test_pattern_keys_refuse_values_that_do_not_compile__CFG_103() -> None:
+    registry = default_registry()
+    # --- ingest.secrets.allowlist (SEC-063): `regex` is matched against the value ---------
+    allow = "ingest.secrets.allowlist"
+    ok = [{"reason": "fixture", "path_glob": "docs/*"}, {"reason": "r", "regex": "tok_[a-z]{8}"}]
+    assert registry.validate(allow, ok, "user") == ok
+    assert registry.validate(allow, ok, "corpus") == ok
+    assert registry.validate(allow, [], "user") == []
+    for bad in (
+        [{"reason": "r", "regex": f"({MARK}"}],  # does not compile
+        [{"reason": "r", "regex": "(a+)+$"}],  # a nested quantifier (SEC-065)
+        [{"reason": "r"}],  # nothing to match: it would drop every finding
+        [{"regex": "x"}],  # no reason
+        [{"reason": "r", "regex": "x", "unknown": 1}],
+        ["not a table"],
+        [{"reason": "r", "value_sha256": "abc"}],  # not 64 hex characters
+        # `re.compile` raises these two for a pattern past what the parser holds; the scan's
+        # loader does not catch them, so the registry's check maps them to a refusal.
+        [{"reason": "r", "regex": "(" * 5000}],  # RecursionError
+        [{"reason": "r", "regex": "a{99999999999}"}],  # OverflowError
+    ):
+        err = _refused(allow, bad)
+        assert MARK not in err.message and MARK not in str(err.detail)  # CFG-123
+    # --- ingest.secrets.rules.extra (SEC-063): id, regex, optional group --------------------
+    extra = "ingest.secrets.rules.extra"
+    good = [{"id": "my.token", "regex": "tok_(?P<v>[a-z]{8})", "group": "v"}]
+    assert registry.validate(extra, good, "user") == good
+    for bad in (
+        [{"id": "x", "regex": f"[{MARK}"}],
+        [{"id": "x", "regex": "(a*)*"}],
+        [{"id": "x", "regex": "abc", "group": "nope"}],  # the pattern has no such group
+        [{"regex": "abc"}],  # no id
+        [{"id": "x"}],  # no regex
+        [{"id": "x", "regex": "a", "other": 1}],
+        [{"id": "x", "regex": "(" * 5000}],  # RecursionError
+        [{"id": "x", "regex": "a{99999999999}"}],  # OverflowError
+    ):
+        err = _refused(extra, bad)
+        assert MARK not in err.message and MARK not in str(err.detail)
+    # --- ingest.scope.path_rules (ING-181): a regular expression over the relative path ----
+    scope = "ingest.scope.path_rules"
+    rule = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": "1"}
+    assert registry.validate(scope, [rule], "user") == [rule]
+    assert registry.validate(scope, [{"glob": "docs/**", "key": "k", "value": "v"}], "corpus")
+    for bad in (
+        [{"regex": f"(?P<version>{MARK}", "key": "version", "value": "1"}],
+        [{"regex": "[a-", "key": "k", "value": "v"}],
+        [{"regex": 5, "key": "k", "value": "v"}],
+        [{"glob": 5, "key": "k", "value": "v"}],
+        [{"regex": "(" * 5000, "key": "k", "value": "v"}],  # RecursionError
+        [{"regex": "a{99999999999}", "key": "k", "value": "v"}],  # OverflowError
+        ["docs/**"],
+    ):
+        err = _refused(scope, bad)
+        assert MARK not in err.message and MARK not in str(err.detail)
+
+
+def test_pattern_key_unreadable_at_load_is_ignored_and_held__CFG_110(data_home: Path) -> None:
+    """A stored allow-list whose regex no longer compiles is an invalid value at load: ignored,
+    and, the key being restrictive, held (CFG-110, CFG-116)."""
+    write_config(
+        data_home,
+        '[[ingest.secrets.allowlist]]\nreason = "r"\nregex = "("\n'
+        "[ingest.chunk]\ntarget_tokens = 400\n",
+    )
+    svc = ConfigService(data_home / "config.toml", default_registry(), NoticeLog())
+    snap = svc.snapshot()
+    found = {(i.key, i.layer, i.reason) for i in snap.user_layer.ignored}
+    assert found == {("ingest.secrets.allowlist", "user", "invalid_value")}
+    assert snap.held("ingest.secrets.allowlist") is True
+    assert snap.get("ingest.chunk.target_tokens") == 400
+
+
+def _restrictive_names_from_spec() -> list[str]:
+    for line in section_lines(CONFIG_SPEC, "### 6.1 "):
+        if line.startswith("| Ingest security |"):
+            return code_names(_cells(line)[1])
+    raise AssertionError("the Ingest security row of section 6.1 is missing")
+
+
+def _matches(pattern: str, key: str) -> bool:
+    return key.startswith(pattern[:-1]) if pattern.endswith("*") else key == pattern
+
+
+def test_security_keys_are_restrictive_with_held_values__CFG_116(data_home: Path) -> None:
+    patterns = _restrictive_names_from_spec()
+    assert "ingest.url.allow_private" in patterns and len(patterns) == 4
+    registry = default_registry()
+    restrictive = {s.key for s in INGEST_SPECS if s.restrictive}
+    klass_s = {s.key for s in INGEST_SPECS if s.klass == "S"}
+    from_spec = {s.key for s in INGEST_SPECS if any(_matches(p, s.key) for p in patterns)}
+    # The table of section 6.1 and class S name the same keys, and each is flagged (CFG-116).
+    assert restrictive == klass_s == from_spec
+    assert len(restrictive) == 13
+    # With a config file that does not parse, each takes its held value (CFG-112, CFG-116) and
+    # that value is itself valid for the key.
+    write_config(data_home, "this is [not toml")
+    snap = ConfigService(data_home / "config.toml", registry, NoticeLog()).snapshot()
+    for spec in INGEST_SPECS:
+        if not spec.restrictive:
+            continue
+        assert snap.held(spec.key), spec.key
+        assert snap.get(spec.key) == spec.held_value, spec.key
+        assert registry.validate(spec.key, spec.held_value, "user") == spec.held_value, spec.key
+    # The held value of the one boolean is the stricter one: no private hosts.
+    assert snap.get("ingest.url.allow_private") is False
+    # The stricter of the two modes stores nothing of a document with a secret (SEC-074).
+    assert snap.get("ingest.secrets.mode") == "skip"
+    assert snap.get("ingest.injection.mode") == "flag"
+    assert snap.get("ingest.secrets.allowlist") == []
+    # A key of another class is not held by a broken file.
+    assert not snap.held("ingest.chunk.target_tokens")
+
+
+def test_secret_scan_settings_agree_with_the_rule_set__SEC_060() -> None:
+    """`security/secrets.py` reads `ingest.secrets.*` by these names and defaults (SEC-060,
+    SEC-065); a key or default that drifts from `RuleSet` is caught here."""
+    from retrellysrag.security.secrets import load_rules
+
+    by_key = {s.key: s for s in INGEST_SPECS}
+    fields = {
+        "ingest.secrets.entropy.min_length": "entropy_min_length",
+        "ingest.secrets.entropy.base64_min": "entropy_base64_min",
+        "ingest.secrets.entropy.hex_min": "entropy_hex_min",
+        "ingest.secrets.max_line_chars": "max_line_chars",
+    }
+    plain = load_rules()
+    for key, field in fields.items():
+        spec = by_key[key]
+        assert getattr(plain, field) == spec.default, key
+        assert type(getattr(plain, field)) is type(spec.default), key
+        assert spec.klass == "S" and spec.restrictive, key
+        # The loader reads exactly this key name.
+        other = spec.default + (5 if spec.type == "int" else 1.5)  # type: ignore[operator]
+        assert getattr(load_rules({key: other}), field) == other, key
+    # The list keys and the mode are read by their registry names too.
+    rules = load_rules(
+        {
+            "ingest.secrets.allowlist": [{"reason": "r", "path_glob": "a/*"}],
+            "ingest.secrets.rules.disabled": ["secret.jwt"],
+            "ingest.secrets.rules.extra": [{"id": "x.y", "regex": "abc"}],
+        }
+    )
+    assert rules.allowlist and rules.disabled == {"secret.jwt"} and rules.extra
+    assert {
+        "ingest.secrets.mode",
+        "ingest.secrets.allowlist",
+        "ingest.secrets.rules.disabled",
+        "ingest.secrets.rules.extra",
+    } <= set(by_key)
+
+
+def test_key_specs_are_well_formed__CFG_100() -> None:
+    for spec in INGEST_SPECS:
+        assert isinstance(spec, KeySpec)
+        assert spec.owner.startswith("spec "), spec.key
+        assert "default" in spec.layers
+        assert not isinstance(spec.default, Derived) or spec.type == "text", spec.key
+    registry = default_registry()
+    for spec in INGEST_SPECS:
+        assert registry.lookup(spec.key) is spec
+
+
+def test_default_excludes_are_those_of_the_matcher__ING_017() -> None:
+    from retrellysrag.ingest.ignore import DEFAULT_EXCLUDES
+
+    default = default_registry().lookup("ingest.ignore.default_excludes").default  # type: ignore[union-attr]
+    assert default == _ing_017_excludes() == list(DEFAULT_EXCLUDES)
+
+
+def test_pattern_validators_do_not_swallow_unknown_errors__CFG_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checks map the errors they know (a refusal of the loader, a pattern past what `re`
+    holds) to `CFG_VALUE_INVALID`; any other error is a defect and propagates."""
+    import types
+
+    from retrellysrag.config import keys_ingest
+    from retrellysrag.security import secrets
+
+    def boom(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("a defect, not a refusal")
+
+    registry = default_registry()
+    with monkeypatch.context() as patch:
+        patch.setattr(secrets, "load_rules", boom)
+        for key in ("ingest.secrets.allowlist", "ingest.secrets.rules.extra"):
+            with pytest.raises(RuntimeError):
+                registry.validate(key, [{"id": "x", "regex": "a", "reason": "r"}], "user")
+    stub = types.SimpleNamespace(compile=boom, error=re.error)
+    with monkeypatch.context() as patch:
+        patch.setattr(keys_ingest, "re", stub)
+        with pytest.raises(RuntimeError):
+            registry.validate("ingest.scope.path_rules", [{"regex": "a"}], "user")
+    # Restored: the same values are checked normally again.
+    assert registry.validate("ingest.scope.path_rules", [{"regex": "a"}], "user")
+    assert registry.validate(
+        "ingest.secrets.allowlist", [{"reason": "r", "path_glob": "a"}], "user"
+    )

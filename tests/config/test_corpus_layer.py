@@ -3,7 +3,8 @@
 Requirements: CFG-003, CFG-006, CFG-035 to CFG-038, CFG-352, and STO-053's M1 part (an
 `index.lexical` settings write discards a keyword rebuild, STO-283, RR-7). Test-only keys are
 declared here, as `tests/support/key_fixtures.py` does in M0: P1 registers neither
-`ingest.chunk.tokenizer`, the embed assignment keys nor the switch keys (P3 does).
+the embed assignment keys nor the switch keys (P3 does); `ingest.chunk.tokenizer` is a real key
+since P2 (`keys_ingest`).
 
 `CorpusSettings` never opens or commits a transaction: each test writes inside
 `store.write(...)` itself.
@@ -82,7 +83,6 @@ T6_SPECS: tuple[KeySpec, ...] = (
     _spec("t6.restrictive", "bool", False, restrictive=True, held_value=True, klass="S"),
     _spec("t6.pair.low", "int", 1, rules=(PAIR_RULE,)),
     _spec("t6.pair.high", "int", 10, rules=(PAIR_RULE,)),
-    _spec("ingest.chunk.tokenizer", "text", "", layers=frozenset({"default", "corpus"}), klass="F"),
     _spec("models.assign.embed.provider", "text", "", aq=True, klass="T"),
     _spec("models.assign.embed.model", "text", "", aq=True, klass="T"),
     _spec("tiers.switches.<switch>", "bool", True, aq=True),
@@ -334,14 +334,18 @@ def test_fixed_and_meta_facts_read_only__CFG_037(env) -> None:  # type: ignore[n
 
 
 def test_facts_of_unregistered_keys_are_skipped__CFG_037() -> None:
-    # The default registry of P1 knows neither key, so the facts are skipped, not errors.
+    # The default registry does not know `models.assign.embed.*` before P3, so its fact is
+    # skipped, not an error.
     layer = corpus_layer(
         [],
         corpus_id="alpha",
         meta=META,
-        facts={"sizing_tokenizer": "tok-a", "embed_assignment": '{"provider": "p"}'},
+        facts={"embed_assignment": '{"provider": "p"}'},
     )
     assert dict(layer.values) == {} and layer.ignored == ()
+    # `ingest.chunk.tokenizer` is registered since P2 (`keys_ingest`), so its fact is read.
+    layer = corpus_layer([], corpus_id="alpha", meta=META, facts={"sizing_tokenizer": "tok-a"})
+    assert dict(layer.values) == {"ingest.chunk.tokenizer": "tok-a"} and layer.ignored == ()
 
 
 # --- CFG-038 ---------------------------------------------------------------------------------
