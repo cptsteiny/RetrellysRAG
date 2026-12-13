@@ -1109,14 +1109,13 @@ BUNDLED_COMPONENTS = {
         "tinystr", "writeable", "yoke", "yoke-derive", "zerofrom", "zerofrom-derive", "zerotrie",
         "zerovec", "zerovec-derive",
     ],
-    # D-120: the ICU4X crates of pydantic-core's SBOM and the OpenSSL that cryptography links
+    # D-120: the ICU4X crates of pydantic-core's SBOM
     "pydantic-core": [
         "icu_collections", "icu_locid", "icu_locid_transform", "icu_locid_transform_data",
         "icu_normalizer", "icu_normalizer_data", "icu_properties", "icu_properties_data",
         "icu_provider", "icu_provider_macros", "litemap", "tinystr", "writeable", "yoke",
         "yoke-derive", "zerofrom", "zerofrom-derive", "zerovec", "zerovec-derive",
     ],
-    "cryptography": ["OpenSSL"],
     # D-121: the ICU-derived UTF headers compiled into the tree-sitter runtime
     "tree-sitter": ["ICU", "ptypes.h", "umachine.h", "urename.h", "utf.h", "utf8.h", "utf16.h"],
     # D-122: pywin32's adodbapi (LGPL-2.1) and scintilla.dll (the Scintilla licence)
@@ -1129,7 +1128,6 @@ BUNDLED_TERMS = {
     "pillow": ["D-116"],
     "hf-xet": ["MPL-2.0", "D-119", "Unicode-3.0", "D-120"],
     "pydantic-core": ["Unicode-3.0", "D-120"],
-    "cryptography": ["Apache-2.0", "D-120"],
     "tree-sitter": ["Unicode-DFS-2016", "D-121"],
     "pywin32": ["LGPL-2.1", "Scintilla licence", "source offer", "D-122"],
 }
@@ -1342,6 +1340,12 @@ def _build_time_refs(document: dict) -> set[str]:
     return set(names) - seen
 
 
+def _is_root(component: dict, root: dict) -> bool:
+    """Whether a listed component is the SBOM's own root (`metadata.component`): the same
+    bom-ref or the same purl. A component that only has the root's name is not the root."""
+    return any(root.get(key) and component.get(key) == root[key] for key in ("bom-ref", "purl"))
+
+
 def bundled_licence_problems(
     sboms: dict[str, list[dict]],
     register_text,
@@ -1366,9 +1370,10 @@ def bundled_licence_problems(
     for wheel, documents in sboms.items():
         for document in documents:
             build_time = _build_time_refs(document)
+            root = document.get("metadata", {}).get("component", {})
             for component in document.get("components", []):
                 name = component.get("name", "")
-                if licence_scan.normalize_name(name) == wheel:
+                if _is_root(component, root):
                     continue  # the wheel itself (auditwheel's SBOM); the licence scan reads it
                 where = f"{wheel}: {name} {component.get('version')}"
                 absent = [NOT_IN_WHEEL.get((wheel, a)) for a in _alternatives(name)]
@@ -1592,7 +1597,8 @@ def test_bundled_licence_graph_and_decisions__SEC_301():
     assert run("pillow", jpeg, _named_text("libjpeg-turbo")) == []
     # the wheel itself in auditwheel's SBOM; libXau with no licence, at the version read
     xau = {"name": "libXau", "version": "1.0.9-3.el8", "licenses": []}
-    auditwheel = {"components": [{"name": "pillow", "version": "13.0.0"}, xau]}
+    pillow_root = {"name": "Pillow", "version": "13.0.0", "bom-ref": "pkg:pypi/pillow@13.0.0"}
+    auditwheel = {"metadata": {"component": pillow_root}, "components": [pillow_root, xau]}
     assert run("pillow", auditwheel, _named_text("libXau")) == []
     newer = {"components": [{**xau, "version": "1.0.12"}]}
     assert run("pillow", newer, _named_text("libXau"))
@@ -1717,6 +1723,166 @@ def test_pywin32_bundled_licences_are_the_ones_read__SEC_301():
     assert pywin32_licence_problems("313", read)
 
 
+def test_a_component_named_like_its_wheel_is_checked__SEC_301():
+    """R4-F2: only the SBOM's root component is skipped (the licence scan reads the wheel's own
+    licence); a component that merely has the wheel's name is checked like any other."""
+    policy = licence_scan.load_policy()
+
+    def run(wheel, document):
+        return bundled_licence_problems(
+            {wheel: [document]}, lambda w: "", lambda w: "", policy.mpl_bundled, policy.allow
+        )
+
+    root = {
+        "name": "hf_xet",
+        "version": "1.8.0",
+        "bom-ref": "ref:root",
+        "purl": "pkg:cargo/hf_xet@1",
+    }
+    gpl = _crate("hf-xet", "GPL-3.0-only", purl="pkg:cargo/hf-xet@1.8.0")
+    # a GPL crate named like the wheel, not the root, fails; so does one with no licence
+    assert run("hf-xet", {"metadata": {"component": root}, "components": [gpl]})
+    assert run("hf-xet", {"components": [gpl]})
+    for other in ("tokenizers", "pydantic-core", "rpds-py"):
+        crate = _crate(other, "GPL-3.0-only", purl=f"pkg:cargo/{other}@1.0.0")
+        assert run(other, {"metadata": {"component": root}, "components": [crate]})
+    assert run("hf-xet", {"metadata": {"component": root}, "components": [_crate("hf-xet", None)]})
+    # the root itself, listed among the components with no licence, by bom-ref or by purl
+    listed = {"name": "hf_xet", "version": "1.8.0", "bom-ref": "ref:root"}
+    assert run("hf-xet", {"metadata": {"component": root}, "components": [listed]}) == []
+    by_purl = {"name": "hf_xet", "version": "1.8.0", "purl": "pkg:cargo/hf_xet@1"}
+    assert run("hf-xet", {"metadata": {"component": root}, "components": [by_purl]}) == []
+    # a root with no bom-ref and no purl matches nothing
+    assert run("hf-xet", {"metadata": {"component": {"name": "hf_xet"}}, "components": [gpl]})
+
+
+def test_an_allow_list_component_is_not_named_in_notice__SEC_301():
+    """R4-F3, D-123: OpenSSL in `cryptography` is Apache-2.0, on the allow-list, so NOTICE does
+    not name it and no text claims a decision accepted it; the register note keeps the record
+    of what was read."""
+    assert _notice_text("cryptography") == ""
+    note = _register_text("cryptography")
+    assert "OpenSSL 4.0.3" in note and "Apache License 2.0" in note
+    assert "named under D-120" not in note and "accepted and named" not in note
+    assert "OpenSSL" not in (REPO / "NOTICE").read_text(encoding="utf-8")
+
+
+def test_register_notes_record_the_wheels_read_on_each_platform__SEC_302():
+    """R4-F4: the `cryptography` and Pillow notes say which platforms' wheels were read and
+    what the Linux wheels showed."""
+    crypto = " ".join(_register_text("cryptography").split())
+    assert "Only the macOS arm64 wheel was read" not in crypto
+    for word in ("macOS arm64", "win_amd64", "manylinux", "x86_64", "aarch64", "cp311-abi3"):
+        assert word in crypto, word
+    assert re.search(r"not read[^.]{0,200}(musllinux|ppc64le|armv7l|cp315)", crypto, re.I)
+    pillow = " ".join(_register_text("pillow").split())
+    for word in ("auditwheel.cdx.json", "libXau 1.0.9-3.el8", "X11", "win_amd64", "manylinux"):
+        assert word in pillow, word
+    assert re.search(r"not read[^.]{0,200}(macOS x86_64|cp312|win_arm64)", pillow, re.I)
+
+
+# --- the licence files of runtime wheels with compiled code and no SBOM (SEC-301, R4-F1) -----
+
+# Each runtime wheel that carries compiled code and no SBOM has its licence files read by hand,
+# at one version, recorded as `licence_files_read` in its register entry, or in policy.toml's
+# `[licence_files_read]` when the wheel is a transitive dependency with no register entry. A
+# new version fails until the files are read again. Read elsewhere: `pywin32` (its own test),
+# the 14 grammar wheels (their test reads the files of every installed wheel) and `pypdfium2`
+# (the licence override of policy.toml names its version).
+LICENCE_FILE_WHEELS = {
+    "numpy", "lxml", "psutil", "cffi", "pyyaml", "regex", "charset-normalizer", "tree-sitter",
+}  # fmt: skip
+LICENCE_FILES_READ_ELSEWHERE = {"pywin32", "pypdfium2", *GRAMMAR_PACKAGES}
+
+
+def _licence_files_read_record() -> dict[str, str]:
+    register = tomllib.loads((REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8"))
+    record = {
+        licence_scan.normalize_name(name): entry["licence_files_read"]
+        for name, entry in register.items()
+        if "licence_files_read" in entry
+    }
+    policy = tomllib.loads((REPO / "supply-chain" / "policy.toml").read_text(encoding="utf-8"))
+    for name, version in policy.get("licence_files_read", {}).items():
+        assert licence_scan.normalize_name(name) not in record, name  # one place per wheel
+        record[licence_scan.normalize_name(name)] = version
+    return record
+
+
+def licence_files_read_problems(
+    record: dict[str, str], lock_text: str, installed_native: set[str]
+) -> list[str]:
+    """`record` maps a wheel to the version whose licence files were read; `lock_text` is the
+    runtime lock; `installed_native` the installed runtime wheels with compiled code and no
+    SBOM. Each wheel of LICENCE_FILE_WHEELS is recorded and locked at the recorded version (a
+    lock holding another version, or two, fails); an installed wheel with compiled code and no
+    SBOM that nothing reads is a problem."""
+    locked: dict[str, set[str]] = {}
+    for package in tomllib.loads(lock_text).get("package", []):
+        locked.setdefault(licence_scan.normalize_name(package["name"]), set()).add(
+            package["version"]
+        )
+    problems = []
+    for name in sorted(LICENCE_FILE_WHEELS):
+        if name not in record:
+            problems.append(f"{name}: no licence_files_read version recorded")
+        elif name not in locked:
+            problems.append(f"{name}: recorded but not in the runtime lock")
+        elif locked[name] != {record[name]}:
+            problems.append(
+                f"{name}: licence files read at {record[name]}, locked at {sorted(locked[name])}"
+            )
+    for name in sorted(set(record) - LICENCE_FILE_WHEELS):
+        problems.append(f"{name}: recorded but not in LICENCE_FILE_WHEELS")
+    for name in sorted(installed_native - LICENCE_FILE_WHEELS - LICENCE_FILES_READ_ELSEWHERE):
+        problems.append(f"{name}: compiled code and no SBOM, and its licence files are not read")
+    return problems
+
+
+def _installed_native_wheels_without_sbom() -> set[str]:
+    native = re.compile(r"\.(?:so|pyd|dylib|dll)(?:\.|$)")
+    return {
+        name
+        for name, dist in _installed_runtime_wheels().items()
+        if not _sbom_documents(dist)
+        and any(
+            native.search(str(f).replace("\\", "/").rsplit("/", 1)[-1]) for f in dist.files or []
+        )
+    }
+
+
+def test_licence_files_of_wheels_without_an_sbom_are_read_at_the_locked_version__SEC_301():
+    record = _licence_files_read_record()
+    lock_text = RUNTIME_LOCK.read_text(encoding="utf-8")
+    installed = _installed_native_wheels_without_sbom()
+    assert licence_files_read_problems(record, lock_text, installed) == []
+    # the installed set holds the wheels the audit named (every one has compiled code here)
+    assert installed - LICENCE_FILES_READ_ELSEWHERE <= LICENCE_FILE_WHEELS
+    assert {"numpy", "lxml", "psutil", "regex", "charset-normalizer", "tree-sitter"} <= installed
+    # planted: one locked version bumped in a copy of the lock text, for each wheel
+    for name in sorted(LICENCE_FILE_WHEELS):
+        version = record[name]
+        header = f'name = "{name}"\nversion = "{version}"'
+        assert header in lock_text, name
+        bumped = lock_text.replace(header, header.replace(version, version + ".1"))
+        problems = licence_files_read_problems(record, bumped, installed)
+        assert [p for p in problems if p.startswith(f"{name}:")], (name, problems)
+        assert len(problems) == 1, problems
+    # planted: a wheel recorded at another version, a missing record, a stale record, a new
+    # compiled wheel nobody reads, a second locked version
+    assert licence_files_read_problems({**record, "numpy": "2.5.4"}, lock_text, installed)
+    assert licence_files_read_problems(
+        {k: v for k, v in record.items() if k != "lxml"}, lock_text, installed
+    )
+    assert licence_files_read_problems({**record, "extra-wheel": "1"}, lock_text, installed)
+    assert licence_files_read_problems(record, lock_text, installed | {"new-native-wheel"})
+    two = lock_text + '\n[[package]]\nname = "numpy"\nversion = "9.9.9"\n'
+    assert licence_files_read_problems(record, two, installed)
+    # a wheel the lock no longer holds
+    gone = lock_text.replace('name = "psutil"\n', 'name = "psutil-gone"\n')
+    assert licence_files_read_problems(record, gone, installed)
+
+
 GRAMMAR_WHEEL_FILES = re.compile(
     r"^(?:[\w.-]+\.dist-info/[\w.-]+(?:/[\w.-]+)?"  # dist-info files and licences
     r"|[\w-]+/(?:__init__\.pyi?|__pycache__/[\w.-]+\.pyc|py\.typed|binding\.c"
@@ -1834,6 +2000,118 @@ def test_every_grammar_wheel_is_in_the_register_and_the_lock__ING_121():
     # each module of GRAMMAR_FUNCTIONS belongs to a listed wheel (distribution name = module
     # name with `_` as `-`)
     assert {m.replace("_", "-") for m in GRAMMAR_FUNCTIONS} == set(GRAMMAR_PACKAGES)
+
+
+GRAMMAR_PLATFORMS = ("Windows x64", "macOS arm64", "Linux x64", "Linux arm64")
+GRAMMAR_PYTHONS = (12, 13)
+
+
+def _wheel_platforms(platform_tag: str) -> set[str]:
+    found = set()
+    for part in platform_tag.split("."):
+        if part in {"win_amd64"}:
+            found.add("Windows x64")
+        elif part == "universal2" or (part.startswith("macosx_") and part.endswith("_arm64")):
+            found.add("macOS arm64")
+        elif part.startswith("manylinux") and part.endswith("_x86_64"):
+            found.add("Linux x64")
+        elif part.startswith("manylinux") and part.endswith("_aarch64"):
+            found.add("Linux arm64")
+        elif part == "any":
+            found.update(GRAMMAR_PLATFORMS)
+    return found
+
+
+def _wheel_pythons(python_tag: str, abi_tag: str) -> set[int]:
+    """The minor versions of CPython 3 a wheel installs on: its own (`cp313-cp313`), every later
+    one for an `abi3` wheel of an earlier version (`cp310-abi3`), and all for `py3-none`."""
+    found = set()
+    for py in python_tag.split("."):
+        for abi in abi_tag.split("."):
+            if match := re.fullmatch(r"cp3(\d+)", py):
+                minor = int(match.group(1))
+                if abi == "abi3":
+                    found.update(v for v in GRAMMAR_PYTHONS if v >= minor)
+                elif abi == py and minor in GRAMMAR_PYTHONS:
+                    found.add(minor)
+            elif py in {"py3", "py30"} and abi == "none":
+                found.update(GRAMMAR_PYTHONS)
+    return found
+
+
+def grammar_wheel_gaps(lock_text: str) -> list[str]:
+    """ING-246: each grammar wheel of GRAMMAR_PACKAGES has, in the lock, a wheel for each of
+    GRAMMAR_PLATFORMS on each of GRAMMAR_PYTHONS. Returns one line per grammar, platform and
+    Python version that no locked wheel serves."""
+    covered: dict[str, set[tuple[str, int]]] = {n: set() for n in GRAMMAR_PACKAGES}
+    for package in tomllib.loads(lock_text).get("package", []):
+        name = licence_scan.normalize_name(package["name"])
+        if name not in covered:
+            continue
+        for wheel in package.get("wheels", []):
+            filename = wheel["url"].rsplit("/", 1)[-1]
+            if not filename.endswith(".whl"):
+                continue
+            _, python_tag, abi_tag, platform_tag = filename[: -len(".whl")].rsplit("-", 3)
+            covered[name].update(
+                (platform, minor)
+                for platform in _wheel_platforms(platform_tag)
+                for minor in _wheel_pythons(python_tag, abi_tag)
+            )
+    return [
+        f"{name}: no wheel for {platform}, Python 3.{minor}"
+        for name in GRAMMAR_PACKAGES
+        for platform in GRAMMAR_PLATFORMS
+        for minor in GRAMMAR_PYTHONS
+        if (platform, minor) not in covered[name]
+    ]
+
+
+@pytest.mark.parametrize("lock", [RUNTIME_LOCK, REPO / "uv.lock"], ids=["runtime", "root"])
+def test_every_grammar_has_a_locked_wheel_for_each_platform_and_python__ING_246(lock):
+    text = lock.read_text(encoding="utf-8")
+    assert grammar_wheel_gaps(text) == []
+    # planted: one platform's wheel entries removed from a copy of the lock text, for each
+    # platform; one removal per platform leaves the others, so only that platform is reported
+    wheel_line = re.compile(r"^    \{ url = \"[^\"]*tree_sitter_go-[^\"]*\.whl\".*\n", re.M)
+    lines = wheel_line.findall(text)
+    assert len(lines) >= 4, lines
+    for platform in GRAMMAR_PLATFORMS:
+        kept = text
+        for line in lines:
+            filename = line.split('"')[1].rsplit("/", 1)[-1][: -len(".whl")]
+            if platform in _wheel_platforms(filename.rsplit("-", 1)[-1]):
+                kept = kept.replace(line, "")
+        gaps = grammar_wheel_gaps(kept)
+        assert gaps and all(g.startswith("tree-sitter-go: ") and platform in g for g in gaps), (
+            platform,
+            gaps,
+        )
+        assert len(gaps) == len(GRAMMAR_PYTHONS), gaps
+    # a lock whose grammar wheels are cp313 builds only: every platform lacks Python 3.12
+    wheels = "".join(
+        f'    {{ url = "https://example.invalid/tree_sitter_go-0.25.0-cp313-cp313-{tag}.whl" }},\n'
+        for tag in (
+            "win_amd64",
+            "macosx_11_0_arm64",
+            "manylinux_2_17_x86_64",
+            "manylinux_2_17_aarch64",
+        )
+    )
+    only_313 = f'[[package]]\nname = "tree-sitter-go"\nversion = "0.25.0"\nwheels = [\n{wheels}]\n'
+    go_gaps = [g for g in grammar_wheel_gaps(only_313) if g.startswith("tree-sitter-go: ")]
+    assert go_gaps == [
+        f"tree-sitter-go: no wheel for {platform}, Python 3.12" for platform in GRAMMAR_PLATFORMS
+    ]
+    # a wheel for another Python only (cp311 without abi3) serves neither 3.12 nor 3.13
+    assert _wheel_pythons("cp311", "cp311") == set()
+    assert _wheel_pythons("cp310", "abi3") == {12, 13}
+    assert _wheel_pythons("cp313", "abi3") == {13}
+    assert _wheel_pythons("py3", "none") == {12, 13}
+    # musllinux alone is not a Linux x64 wheel for the glibc systems CI and users run
+    assert _wheel_platforms("musllinux_1_2_x86_64") == set()
+    assert _wheel_platforms("manylinux_2_17_x86_64.manylinux2014_x86_64") == {"Linux x64"}
+    assert _wheel_platforms("macosx_10_9_x86_64") == set()
 
 
 # --- the language model loads without pickle (SEC-110's intent) --------------------------------

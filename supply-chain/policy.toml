@@ -96,3 +96,12 @@ reviewed = 2026-12-12
 reason = "installs only on emscripten (marker sys_platform == 'emscripten' on httpx2); no CI system or supported platform installs it, so the scan cannot read it. Its licence was read from the package index metadata of version 1.0 on 2026-11-21: License-Expression BSD-3-Clause, classifier 'License :: OSI Approved :: BSD License'."
 licence = "BSD-3-Clause"
 reviewed = 2026-11-21
+
+# Licence files read by hand for runtime wheels that carry compiled code and no SBOM and that
+# have no register entry (transitive dependencies). Key: the package name; value: the version
+# whose dist-info licence files were read. The wheels that have a register entry record it as
+# `licence_files_read` there. A lock that moves the version fails the test until the files are
+# read again (SEC-301).
+[licence_files_read]
+cffi = "2.1.1"  # MIT-0 (LICENSE); libffi is MIT
+pyyaml = "6.0.4"  # MIT (LICENSE)

@@ -37,6 +37,8 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 129859
 reviewed = 2026-11-29
+licence_files_read = "7.2.2"
+note = "Licence file of the installed wheel read (dist-info/LICENSE, version in licence_files_read): BSD-3-Clause only; its compiled extension bundles no library licence."
 
 [tomlkit]
 licence = "MIT"
@@ -94,7 +96,8 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 5508218
 reviewed = 2026-11-29
-note = "2.5.5 (uploaded 2026-11-15), Trusted Publishing with attestations; evidence in docs/research/supply-chain/2026-11-numpy-register.md. Linux and Windows wheels bundle OpenBLAS (BSD-3-Clause), LAPACK (BSD-3-Clause-Open-MPI) and the GCC runtime libgfortran (GPL-3.0-or-later WITH GCC-exception-3.1), accepted by the owner (D-107); the macOS 14+ arm64 wheel uses Apple Accelerate. 2.4.0 was yanked for a compatibility bug. A typosquat, nhmpy, was malicious (MAL-2026-5302)."
+licence_files_read = "2.5.5"
+note = "2.5.5 (uploaded 2026-11-15), Trusted Publishing with attestations; evidence in docs/research/supply-chain/2026-11-numpy-register.md. Linux and Windows wheels bundle OpenBLAS (BSD-3-Clause), LAPACK (BSD-3-Clause-Open-MPI) and the GCC runtime libgfortran (GPL-3.0-or-later WITH GCC-exception-3.1), accepted by the owner (D-107); the macOS 14+ arm64 wheel uses Apple Accelerate. 2.4.0 was yanked for a compatibility bug. A typosquat, nhmpy, was malicious (MAL-2026-5302). Licence files of the installed wheel read (the 17 files under dist-info/licenses, version in licence_files_read; a lock that moves the version fails until they are read again): BSD-3-Clause for NumPy's own code and for Highway (as an alternative to Apache-2.0), x86-simd-sort, SVML, pocketfft, the ma module, the LAPACK lite code and Philox; Zlib (libdivide), 0BSD (pythoncapi-compat), MIT (dragon4, PCG64, SFC64, the ziggurat code from Julia), CC0-1.0 (SplitMix64, one Highway header), NCSA or BSD-3-Clause (numpy/random) and the GPL-3.0-or-later WITH GCC-exception-3.1 text of the GCC runtime of D-107. Nothing outside the allow-list and D-107."
 
 # Packages SEC-302 names that are not yet direct dependencies (planned).
 
@@ -106,7 +109,7 @@ runs_code_at_install = false
 planned = true
 size_bytes = 3914904
 reviewed = 2026-11-29
-note = "Already in uv.lock as a transitive dependency (50.0.2, through mcp, PyJWT's crypto extra). Its wheels link OpenSSL 4.0.3 statically (version and build flags from sboms/sbom.json of the macOS arm64 wheel; the SBOM gives no licence, and OpenSSL's LICENSE.txt at tag openssl-4.0.3 is the Apache License 2.0, read by web fetch), accepted and named under D-120. Its Rust SBOM (39 crates) holds no crate linked into the library outside the allow-list: unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0) is build-time only and target-lexicon (Apache-2.0 WITH LLVM-exception) has scope excluded. Only the macOS arm64 wheel was read; the SBOMs of the other platforms' wheels were not."
+note = "Already in uv.lock as a transitive dependency (50.0.2, through mcp, PyJWT's crypto extra). Its wheels link OpenSSL 4.0.3 statically (version and build flags from sboms/sbom.json of the macOS arm64 wheel; the SBOM gives no licence, and OpenSSL's LICENSE.txt at tag openssl-4.0.3 is the Apache License 2.0, read by web fetch), an allow-list licence, so NOTICE does not name it (D-123). Its Rust SBOM (39 crates) holds no crate linked into the library outside the allow-list: unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0) is build-time only and target-lexicon (Apache-2.0 WITH LLVM-exception) has scope excluded. Wheels read: the macOS arm64 wheel (cp311-abi3), and the win_amd64 and the manylinux x86_64 and aarch64 wheels (cp311-abi3); the SBOM test (every component's licence against the allow-list and D-120 to D-123) found no problem in any of them. Not read: the other locked wheels (musllinux, ppc64le, armv7l and the cp315 abi3t wheels), which no supported platform installs."
 
 [keyring]
 licence = "MIT"
@@ -199,7 +202,8 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 8801769
 reviewed = 2026-12-12
-note = "6.2.1 (uploaded 2026-11-29); the floor is 6.2.1 because 6.1.3 has High advisories fixed in 6.2.0 and 6.2.1 (2026-11-27, 2026-11-29). Accepted with its bundled libiconv (LGPL-2.1), libxml2, libxslt (MIT) and zlib by D-108; the Linux wheels (manylinux, x86_64 and aarch64) link only libc, libm, librt and libpthread. Wheel for CPython 3.13 on macOS is the universal2 wheel; no attestation found. Evidence in docs/research/supply-chain/2026-12-p2-parser-packages.md and 2026-11-lxml-libiconv.md."
+licence_files_read = "6.2.1"
+note = "6.2.1 (uploaded 2026-11-29); the floor is 6.2.1 because 6.1.3 has High advisories fixed in 6.2.0 and 6.2.1 (2026-11-27, 2026-11-29). Accepted with its bundled libiconv (LGPL-2.1), libxml2, libxslt (MIT) and zlib by D-108; the Linux wheels (manylinux, x86_64 and aarch64) link only libc, libm, librt and libpthread. Wheel for CPython 3.13 on macOS is the universal2 wheel; no attestation found. Evidence in docs/research/supply-chain/2026-12-p2-parser-packages.md and 2026-11-lxml-libiconv.md. Licence files of the installed wheel read (LICENSE.txt and LICENSES.txt under dist-info/licenses, version in licence_files_read): BSD-3-Clause, PSF-2.0 code derived from CPython (ElementTree, difflib), and for the binary wheels zlib, libiconv (LGPL-2.1, D-108), libxml2, libxslt and libexslt (MIT). LICENSES.txt also mentions test.py, a GPL file of the source distribution; the wheel holds no test.py."
 
 [markdown-it-py]
 licence = "MIT"
@@ -262,7 +266,8 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 147595
 reviewed = 2026-12-12
-note = "0.27.0 (uploaded 2026-11-23, 0.26.1 was read in the research); no attestation. Wheel contains the tree-sitter C runtime (MIT); every grammar wheel of this register loads in it (tests/tools/test_supply_chain.py). The runtime compiles in headers derived from ICU 58 and later, which are ptypes.h, umachine.h, urename.h, utf.h, utf8.h and utf16.h of lib/src/unicode, under Unicode-DFS-2016, accepted and named by D-121; a release bundle that contains the wheel carries the Unicode-DFS-2016 licence text. Read from upstream at tag v0.27.0 (lib/src/unicode/LICENSE, which opens with the ICU 58 and later notice and carries ICU's whole third-party list: the older ICU licence, word-break dictionary data, the time zone database and double-conversion; none of those is among the six headers, and the wheel's own dist-info holds only the MIT LICENSE). That the headers reach the binary rests on upstream's source (the lexer decodes UTF-8 and UTF-16 with them), not on a read of the compiled library."
+licence_files_read = "0.27.0"
+note = "0.27.0 (uploaded 2026-11-23, 0.26.1 was read in the research); no attestation. Wheel contains the tree-sitter C runtime (MIT); every grammar wheel of this register loads in it (tests/tools/test_supply_chain.py). The runtime compiles in headers derived from ICU 58 and later, which are ptypes.h, umachine.h, urename.h, utf.h, utf8.h and utf16.h of lib/src/unicode, under Unicode-DFS-2016, accepted and named by D-121; a release bundle that contains the wheel carries the Unicode-DFS-2016 licence text. Read from upstream at tag v0.27.0 (lib/src/unicode/LICENSE, which opens with the ICU 58 and later notice and carries ICU's whole third-party list: the older ICU licence, word-break dictionary data, the time zone database and double-conversion; none of those is among the six headers, and the wheel's own dist-info holds only the MIT LICENSE). That the headers reach the binary rests on upstream's source (the lexer decodes UTF-8 and UTF-16 with them), not on a read of the compiled library. Licence file of the installed wheel read (dist-info/licenses/LICENSE, version in licence_files_read): MIT only; the ICU-derived headers are in the wheel's compiled library, not in a licence file of it (D-121)."
 
 [charset-normalizer]
 licence = "MIT"
@@ -271,7 +276,8 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 386082
 reviewed = 2026-12-12
-note = "3.5.3 (uploaded 2026-11-23); 3.5.2 was read as attested from jawah/charset_normalizer cd.yml, the attestation of 3.5.3 was not re-read. Wheel for CPython 3.13 on macOS is universal2. Compiled (mypyc), no external library; the Linux wheels link only libc and libpthread."
+licence_files_read = "3.5.3"
+note = "3.5.3 (uploaded 2026-11-23); 3.5.2 was read as attested from jawah/charset_normalizer cd.yml, the attestation of 3.5.3 was not re-read. Wheel for CPython 3.13 on macOS is universal2. Compiled (mypyc), no external library; the Linux wheels link only libc and libpthread. Licence file of the installed wheel read (dist-info/licenses/LICENSE, version in licence_files_read): MIT only."
 
 [puremagic]
 licence = "MIT"
@@ -442,7 +448,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 4852187
 reviewed = 2026-12-12
-note = "13.0.0 (uploaded 2026-10-16), attested from python-pillow/Pillow wheels.yml; comes in through python-pptx. Accepted with its bundled native libraries by D-116, read from the wheel's LICENSE (which holds one section per library): FreeType (FreeType License, not its GPLv2 alternative), libjpeg-turbo (IJG, BSD-3-Clause), libpng (PNG Reference Library License v2), libtiff (libtiff licence), HarfBuzz (Old MIT), liblzma (public domain; the GPL and LGPL parts of xz belong to its command-line tools and scripts, not the library), zstd (BSD), libavif (BSD-2-Clause), AOM (BSD-2-Clause), dav1d (BSD-2-Clause), Raqm (MIT), bzip2 (bzip2 licence) and Tcl/Tk (Tcl/Tk licence) where a wheel carries them, libwebp (BSD-3-Clause), libyuv (BSD-3-Clause), Brotli (MIT), lcms2 (MIT), OpenJPEG (BSD-2-Clause), libxcb, libXau and libXdmcp (X11 licences), zlib-ng (zlib). Its SBOM marks FriBiDi (LGPL-2.1-or-later, loaded at run time from the system if present) and libimagequant (GPL-3.0-or-later) optional and neither is in the wheels; the Linux wheels link the system libgcc_s and libstdc++ dynamically."
+note = "13.0.0 (uploaded 2026-10-16), attested from python-pillow/Pillow wheels.yml; comes in through python-pptx. Accepted with its bundled native libraries by D-116, read from the wheel's LICENSE (which holds one section per library): FreeType (FreeType License, not its GPLv2 alternative), libjpeg-turbo (IJG, BSD-3-Clause), libpng (PNG Reference Library License v2), libtiff (libtiff licence), HarfBuzz (Old MIT), liblzma (public domain; the GPL and LGPL parts of xz belong to its command-line tools and scripts, not the library), zstd (BSD), libavif (BSD-2-Clause), AOM (BSD-2-Clause), dav1d (BSD-2-Clause), Raqm (MIT), bzip2 (bzip2 licence) and Tcl/Tk (Tcl/Tk licence) where a wheel carries them, libwebp (BSD-3-Clause), libyuv (BSD-3-Clause), Brotli (MIT), lcms2 (MIT), OpenJPEG (BSD-2-Clause), libxcb, libXau and libXdmcp (X11 licences), zlib-ng (zlib). Its SBOM marks FriBiDi (LGPL-2.1-or-later, loaded at run time from the system if present) and libimagequant (GPL-3.0-or-later) optional and neither is in the wheels; the Linux wheels link the system libgcc_s and libstdc++ dynamically. Wheels read: macOS arm64 (SBOM pillow-13.0.0.cdx.json), and the cp313 win_amd64 and manylinux x86_64 and aarch64 wheels. The Linux wheels carry an extra auditwheel SBOM (auditwheel.cdx.json) that lists libXau 1.0.9-3.el8 with no licence; it is read as X11 from the XAU section of Pillow's LICENSE, and the SBOM test accepts it at that version only. Not read: the cp312 wheels, macOS x86_64 and win_arm64."
 
 [regex]
 licence = "Apache-2.0 AND CNRI-Python"
@@ -451,7 +457,8 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 298485
 reviewed = 2026-12-12
-note = "2026.12.2 (uploaded 2026-12-02); comes in through dateparser. Release history read on deps.dev: frequent releases from 2026.11.9 (2026.11.9, 2026.11.15, 2026.11.18, 2026.11.19, 2026.11.23 to 2026.11.25, 2026.11.30, 2026.12.2, then 2026.12.6, 2026.12.8 and 2026.12.10 after the cutoff), none deprecated; the same single owner throughout; exact name absent from the OpenSSF malicious-packages repository (404). No attestation. Own C extension, no external library; the Linux wheels link libc only. Licence file (mrab-regex LICENSE.txt, read): the code derived from CPython's re is under CNRI's Python 1.6 licence and all additions and alterations are Apache-2.0; named here and in NOTICE with its CNRI part (D-115)."
+licence_files_read = "2026.12.2"
+note = "2026.12.2 (uploaded 2026-12-02); comes in through dateparser. Release history read on deps.dev: frequent releases from 2026.11.9 (2026.11.9, 2026.11.15, 2026.11.18, 2026.11.19, 2026.11.23 to 2026.11.25, 2026.11.30, 2026.12.2, then 2026.12.6, 2026.12.8 and 2026.12.10 after the cutoff), none deprecated; the same single owner throughout; exact name absent from the OpenSSF malicious-packages repository (404). No attestation. Own C extension, no external library; the Linux wheels link libc only. Licence file (mrab-regex LICENSE.txt, read): the code derived from CPython's re is under CNRI's Python 1.6 licence and all additions and alterations are Apache-2.0; named here and in NOTICE with its CNRI part (D-115). Licence file of the installed wheel read (dist-info/licenses/LICENSE.txt, version in licence_files_read): Apache-2.0 and CNRI-Python only."
 
 [huggingface-hub]
 licence = "Apache-2.0"

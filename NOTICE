@@ -90,8 +90,6 @@ the licence texts of the bundled libraries.
   icu_locid_transform_data, icu_normalizer, icu_normalizer_data, icu_properties,
   icu_properties_data, icu_provider, icu_provider_macros, litemap, tinystr, writeable, yoke,
   yoke-derive, zerofrom, zerofrom-derive, zerovec and zerovec-derive. Decision D-120.
-- cryptography (Apache-2.0 OR BSD-3-Clause), a dependency of PyJWT's crypto extra, which mcp
-  brings. Its wheels link OpenSSL (Apache-2.0) statically. Decision D-120.
 - pywin32 (PSF), a dependency of mcp on Windows. Its wheels bundle adodbapi (LGPL-2.1),
   unmodified, and scintilla.dll (the Scintilla licence). A release that ships a bundle
   containing the wheel carries the LGPL-2.1 text and a source offer for adodbapi, and the

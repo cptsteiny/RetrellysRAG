@@ -508,3 +508,161 @@ one does.
 | Files | Change | Why |
 |---|---|---|
 | `supply-chain/register.toml` (`pywin32`), `NOTICE` (`pywin32`), `tools/supply_chain/lock_checks.py`, `tests/tools/test_supply_chain.py`, `tests/tools/test_lock_checks.py` | `pywin32`'s `adodbapi` and `scintilla.dll` named; every SBOM component's licence of the installed runtime wheels is evaluated against the allow-list, D-120 to D-122 and the decided components; each runtime Rust wheel's SBOM is required; `pywin32`'s licence files are pinned; the grammar-wheel check accepts Windows `_binding.pyd`; the first-party requirement check compares extras | D-122, D-123; FBU2-F1 to F5 (`docs/plans/reviews/m1-p2-u2-dependencies.md`) |
+
+## Round 5
+
+Task: FB-U2 round 5, R4-F1 to R4-F4 as the audit of the re-review of round 4 states
+(`docs/plans/reviews/m1-p2-u2-dependencies.md`), plus S2 of
+`docs/specs/reviews/p2-impl-ch066-ch078.md` (second pass: ING-246's wheel matrix). Files changed:
+`tests/tools/test_supply_chain.py`, `supply-chain/register.toml`, `supply-chain/policy.toml`,
+`NOTICE`. No download; only installed files under `.venv` were read. Python 3.13.
+
+### Licence files read (R4-F1)
+
+Runtime wheels with compiled code and no SBOM, found by the installed files (`.so`, `.pyd`,
+`.dylib`, `.dll`) and no `sboms/` entry: `numpy`, `lxml`, `psutil`, `cffi`, `PyYAML`, `regex`,
+`charset-normalizer`, `tree-sitter`, and, read by their own tests, `pywin32`, `pypdfium2` (licence
+override names its version) and the 14 grammar wheels (their test reads every installed wheel's file
+list and `LICENSE`). Licence files of the eight read now, each at the version the runtime lock
+holds:
+
+| Wheel | Version | What the licence files show |
+|---|---|---|
+| numpy | 2.5.5 | 17 files: BSD-3-Clause, 0BSD, MIT, Zlib, CC0-1.0, Highway (Apache-2.0 or BSD-3-Clause), numpy/random (NCSA or BSD-3-Clause), and the GCC runtime text (D-107). Nothing outside the allow-list and D-107 |
+| lxml | 6.2.1 | BSD-3-Clause; PSF code; zlib, libiconv (LGPL-2.1, D-108), libxml2, libxslt, libexslt (MIT). `LICENSES.txt` names `test.py` (GPL) of the source distribution; the wheel holds no `test.py` |
+| psutil | 7.2.2 | BSD-3-Clause |
+| regex | 2026.12.2 | Apache-2.0 and CNRI-Python (D-115) |
+| charset-normalizer | 3.5.3 | MIT |
+| tree-sitter | 0.27.0 | MIT |
+| cffi | 2.1.1 | MIT-0 (libffi is MIT) |
+| PyYAML | 6.0.4 | MIT |
+
+No licence outside the allow-list and D-107, D-108, D-115 to D-124, so no stop item.
+
+Where it is recorded: `licence_files_read = "<version>"` in the register entry of `numpy`, `lxml`,
+`psutil`, `regex`, `charset-normalizer` and `tree-sitter` (a sentence in each note says what was
+read; `psutil` had no note). `cffi` and `PyYAML` are transitive and have no register entry, and an
+entry needs `release_history_checked = true`, which I could not honestly set without reading their
+release history (no network): their versions are in a new `[licence_files_read]` table of
+`supply-chain/policy.toml`, read by the test only (`load_policy` ignores unknown tables). The test
+refuses a wheel recorded in both places.
+
+Test `test_licence_files_of_wheels_without_an_sbom_are_read_at_the_locked_version__SEC_301`
+(helper `licence_files_read_problems`): each of the eight is recorded, locked, and locked at exactly
+the recorded version (two versions fail); a record for a wheel outside the set fails; an installed
+runtime wheel with compiled code and no SBOM that nothing reads fails (a new native wheel in a
+refresh). It runs on the wheels installed on each CI system.
+
+### Red run (before any fix)
+
+`uv run pytest -n 0 -q tests/tools/test_supply_chain.py -k "named_like_its_wheel or
+allow_list_component_is_not_named or record_the_wheels_read or licence_files_of_wheels"`: 4 failed.
+
+* `test_a_component_named_like_its_wheel_is_checked__SEC_301`: `assert []` for a GPL crate named
+  `hf-xet` in `hf-xet`'s SBOM (behaviour: the name skip let it through).
+* `test_an_allow_list_component_is_not_named_in_notice__SEC_301`: `assert '- cryptography
+  (Apache-2.0 OR BSD-3-Clause), ... OpenSSL (Apache-2.0) statically. Decision D-120.' == ''`.
+* `test_register_notes_record_the_wheels_read_on_each_platform__SEC_302`: `'Only the macOS arm64
+  wheel was read' not in ...` failed.
+* `test_licence_files_of_wheels_without_an_sbom_are_read_at_the_locked_version__SEC_301`: 8 problems,
+  first `cffi: no licence_files_read version recorded`.
+
+The grammar-matrix test (below) passes on the real locks from the start; its red is the planted
+removal of a wheel from the real lock (G1, G1b).
+
+### The fixes
+
+* R4-F2: `_is_root` skips a component only when its `bom-ref` or `purl` equals the SBOM's
+  `metadata.component`; the name skip is gone. The real SBOMs still pass: the `tokenizers` and
+  `hf-xet` crates (Apache-2.0) are now checked. The auditwheel case of the graph test now gives
+  the SBOM its root. Limit: the shape of Pillow's Linux `auditwheel.cdx.json` (whether its root is
+  also listed in `components`, and with which `bom-ref` or `purl`) was not read this round; if the
+  Linux root is listed with neither the root's `bom-ref` nor its `purl`, the Linux CI job reports it
+  as "no licence" and the match key needs widening. This is CI evidence to read on the first push.
+* R4-F3: the NOTICE `cryptography` bullet is removed (D-123); the test tables
+  `BUNDLED_COMPONENTS` and `BUNDLED_TERMS` lose `cryptography`; `READ_LICENCES` keeps OpenSSL 4.0.3
+  (the SBOM has no licence for it). The register note keeps what was read and now says NOTICE does
+  not name it (D-123). New test `test_an_allow_list_component_is_not_named_in_notice__SEC_301`.
+* R4-F4: the `cryptography` note lists the platforms read (macOS arm64, win_amd64, manylinux x86_64
+  and aarch64, all cp311-abi3) and those not read; the Pillow note records the Linux
+  `auditwheel.cdx.json` and its libXau 1.0.9-3.el8 (read as X11), the platforms read and not read.
+  Test `test_register_notes_record_the_wheels_read_on_each_platform__SEC_302`. The statements come
+  from round 4's reading (above, "What was read on the other platforms"); I did not re-read those
+  wheels (no download).
+
+### ING-246 wheel matrix (coordinator's addition)
+
+`test_every_grammar_has_a_locked_wheel_for_each_platform_and_python__ING_246` (runtime lock and
+root lock): for each of the 14 grammar wheels (15 grammars: TSX is in `tree-sitter-typescript`),
+the lock holds a wheel for Windows x64 (`win_amd64`), macOS arm64 (`macosx_*_arm64` or
+`universal2`), Linux x64 (`manylinux*_x86_64`) and Linux arm64 (`manylinux*_aarch64`; `musllinux`
+does not count) on Python 3.12 and 3.13 (`cpXY-abi3` counts for every version from X.Y, `py3-none`
+for all, `cp312-cp312` and `cp313-cp313` for their own). Helper `grammar_wheel_gaps(lock_text)`.
+Planted in the test: for each platform, `tree-sitter-go`'s wheel lines for that platform removed
+from a copy of the lock text (exactly that platform's two gaps reported); a lock of cp313-only
+wheels (every platform lacks 3.12); helper cases for abi3, cp311, py3, musllinux and macOS x86_64.
+
+### Planted faults (scratch worktree of HEAD, unique name, removed after)
+
+The four changed files copied in, the two locks restored from `git show HEAD:` after each fault;
+command `.venv/bin/python -m pytest -n 0 -q tests/tools/test_supply_chain.py -k <the test>`;
+baseline 147 passed. Each row: the fault, then the result.
+
+| Fault | Result |
+|---|---|
+| F1a: runtime lock `numpy` 2.5.5 to 2.5.6 | licence-files test fails |
+| F1b: `lxml`'s `licence_files_read` removed | licence-files test fails |
+| F1c: `cffi` removed from the policy table | licence-files test fails |
+| F1d: helper ignores the locked version | licence-files test fails (its planted bump, per wheel) |
+| F1e: helper ignores a native wheel nobody reads | licence-files test fails |
+| F1f: helper allows a second locked version | licence-files test fails |
+| F2: root skip also by name | named-like-its-wheel test fails |
+| F2b: any component named like the wheel skipped | named-like-its-wheel test fails |
+| F2c: nothing skipped | named-like-its-wheel and graph tests fail (the auditwheel root) |
+| F3: NOTICE `cryptography` bullet restored | NOTICE test fails |
+| F3b: register note says "accepted and named under D-120" | NOTICE test fails |
+| F4a: `cryptography` note back to "only macOS arm64" | notes test fails |
+| F4b: Pillow note loses `auditwheel.cdx.json` | notes test fails (the first version of the check passed this fault, since the word `auditwheel` was in the note twice; the check now requires the file name) |
+| F4c: Pillow note loses its "Not read" sentence | notes test fails |
+| G1: real runtime lock, `tree_sitter_go` win_amd64 wheel removed | matrix test fails (`[runtime]`) |
+| G1b: real root lock, `tree_sitter_kotlin` macOS arm64 wheel removed | matrix test fails (`[root]`) |
+| G2: abi3 wheel counts for its own Python only | matrix test fails (both) |
+| G3: musllinux counted as Linux x64 | matrix test fails (both) |
+| G4: platform ignored | matrix test fails (both) |
+| G5: Python version ignored | passed at first (the grammar wheels are abi3); the cp313-only lock case was added, now the matrix test fails (both) |
+
+Changed tests: `test_bundled_components_in_register_and_notice__SEC_301` loses the
+`cryptography` rows (D-123); the test no longer checks a clause that D-123 removed, and the other
+packages' clauses keep their faults (the earlier rounds' F3q, E1 to E6 are unchanged in code).
+`test_bundled_licence_graph_and_decisions__SEC_301`'s auditwheel case now has a root (F2c fails it).
+
+### Commands and results (Python 3.13)
+
+* `uv run pytest tests/tools`: 503 passed (497 before, plus 6: four new tests and the matrix test
+  with two parameters).
+* `uv run python tools/supply_chain/lock_checks.py`, `register_check.py`, `licence_scan.py`: exit 0
+  each (0 problems in 90 locked packages; register 0 problems; 0 failures in 95 distributions and 1
+  package no CI system installs).
+* `uv run ruff check tests/tools tools/supply_chain`: passed; `uv run ruff format --check`: 30 files
+  formatted (the new tests were reformatted once).
+* `uv run pytest tests/docs/test_publishable.py -n 0`: 167 passed.
+* Not run: the full parallel and serial runs and Python 3.12 (another agent works in the tree; the
+  coordinator runs them). New tests run in under 0.4 s each.
+
+### Deviations and assumptions
+
+* **"Every runtime wheel with no SBOM"** read as the wheels with compiled code (the audit's list),
+  not the roughly 70 pure-Python wheels, which bundle no compiled library. A pure-Python wheel that
+  vendors another package's code is not covered; the licence scan reads its declared licence.
+* **Where the version is recorded.** A register field for wheels with an entry; `policy.toml`
+  `[licence_files_read]` for `cffi` and `PyYAML` (no register entry, see above). The register's own
+  checks do not know the new field.
+* **Grammars, `pypdfium2`, `pywin32`** are not in the set; each is read by another test (named above).
+* **Linux auditwheel root**: see R4-F2 above; unread this round, CI evidence needed.
+* **The `-derive` crates** of the R4-F3 minor text were not touched (the audit names OpenSSL only).
+
+### Proposed CH row
+
+| Files | Change | Why |
+|---|---|---|
+| `supply-chain/register.toml`, `supply-chain/policy.toml`, `NOTICE`, `tests/tools/test_supply_chain.py` | `licence_files_read` version per runtime wheel with compiled code and no SBOM, compared with the runtime lock; only the SBOM root is skipped in the licence check; the `cryptography` bullet leaves NOTICE (OpenSSL, Apache-2.0); the `cryptography` and Pillow notes record the platforms read; a test that each grammar wheel has a locked wheel for each supported platform and Python | R4-F1 to R4-F4 (`docs/plans/reviews/m1-p2-u2-dependencies.md`), D-123; ING-246 (S2 of `docs/specs/reviews/p2-impl-ch066-ch078.md`) |

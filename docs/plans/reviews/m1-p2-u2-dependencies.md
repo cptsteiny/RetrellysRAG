@@ -364,3 +364,7 @@ Every case of the list holds except the accepted F2a gap. R4-F1 is a clause of t
 | R4-F3 | Fix now (round 5): OpenSSL in `cryptography` is Apache-2.0, on the allow-list; by D-123 it is not named in NOTICE, and the test stops requiring it |
 | R4-F4 | Fix now (round 5): the `cryptography` and `Pillow` register notes record what was read (platforms, the Linux auditwheel SBOM) |
 | F2a | Accepted: the source-offer sentence still names `adodbapi` |
+
+## Audit of round 5
+
+Round 5 fixes R4-F1 to R4-F4 and adds the ING-246 lock test (S2 of `docs/specs/reviews/p2-impl-ch066-ch078.md`); 20 planted faults each fail a test. Checked by the coordinator: `tests/tools` 503 passed, the three supply-chain tools exit 0. Accepted deviations: "a wheel with no SBOM" is read as one with compiled code (a pure-Python wheel bundles no native library); `cffi` and `PyYAML`, which have no register entry, record their read version in `policy.toml`'s `[licence_files_read]`. Left as CI evidence: the shape of `Pillow`'s Linux auditwheel SBOM root. The unit is closed.
