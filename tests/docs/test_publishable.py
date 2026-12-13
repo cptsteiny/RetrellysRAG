@@ -310,6 +310,7 @@ def _git_repo(path: Path, files: dict[str, bytes | str]) -> Path:
 # --- RDM-226 -----------------------------------------------------------------------------------
 
 
+@pytest.mark.slow  # a whole-tree scan: 0.6 s locally, 2.3 s on a hosted Linux runner (RDM-224)
 def test_tracked_files_are_publishable__RDM_226():
     findings = scan_tracked_files(ROOT)
     assert findings == [], "not publishable (path, kind): " + "; ".join(
