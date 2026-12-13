@@ -1119,6 +1119,8 @@ BUNDLED_COMPONENTS = {
     "cryptography": ["OpenSSL"],
     # D-121: the ICU-derived UTF headers compiled into the tree-sitter runtime
     "tree-sitter": ["ICU", "ptypes.h", "umachine.h", "urename.h", "utf.h", "utf8.h", "utf16.h"],
+    # D-122: pywin32's adodbapi (LGPL-2.1) and scintilla.dll (the Scintilla licence)
+    "pywin32": ["adodbapi", "scintilla.dll"],
 }  # fmt: skip
 BUNDLED_TERMS = {
     "lxml": ["LGPL-2.1", "D-108"],
@@ -1129,6 +1131,7 @@ BUNDLED_TERMS = {
     "pydantic-core": ["Unicode-3.0", "D-120"],
     "cryptography": ["Apache-2.0", "D-120"],
     "tree-sitter": ["Unicode-DFS-2016", "D-121"],
+    "pywin32": ["LGPL-2.1", "Scintilla licence", "source offer", "D-122"],
 }
 
 
@@ -1232,114 +1235,493 @@ def test_bundled_components_in_register_and_notice__SEC_301():
     assert "numpy" in notice  # D-107 stays
 
 
-# --- bundled components named from the wheels' own SBOMs (D-119, D-120) ------------------------
+# --- every licence in the wheels' own SBOMs (SEC-301, D-119 to D-123) -------------------------
 
-UNICODE_3 = "Unicode-3.0"
+# Licences SEC-301 accepts for a component bundled inside a wheel beyond the allow-list; such a
+# component is named in its wheel's register entry and NOTICE (D-120, D-121; D-122's Scintilla
+# licence has no SPDX identifier and `pywin32` carries no SBOM, see the pywin32 test).
+NAMED_LICENCES = (
+    "Unicode-3.0", "Unicode-DFS-2016", "BSL-1.0", "Unlicense", "Apache-2.0 WITH LLVM-exception",
+)  # fmt: skip
+# Components an owner decision accepts under a licence outside both lists, by wheel and
+# component (any `a / b` alternative of the SBOM's name): the licences accepted. Each is named.
+DECIDED_COMPONENTS = {
+    ("pillow", "FreeType"): {"FTL"},  # D-116
+    ("pillow", "libjpeg-turbo"): {"IJG"},  # D-116
+    ("pillow", "libtiff"): {"libtiff"},  # D-116
+    ("pillow", "libxcb"): {"X11"},  # D-116
+    ("pillow", "libXau"): {"X11"},  # D-116; Linux wheels, auditwheel's SBOM
+}
+# Components whose SBOM entry gives no licence, read from the component's own licence text, at
+# the version read (a new version fails until it is read again).
+READ_LICENCES = {
+    # cryptography's sbom.json; OpenSSL's LICENSE.txt at tag openssl-4.0.3 (register entry)
+    ("cryptography", "openssl", "4.0.3"): "Apache-2.0",
+    # auditwheel's SBOM of the Linux wheels (an AlmaLinux 8 package); Pillow's LICENSE, XAU
+    ("pillow", "libXau", "1.0.9-3.el8"): "X11",
+}
+# Components an SBOM lists that the wheel does not hold: the file-name fragment that would show
+# them. Pillow's SBOM lists its optional libraries; these two are in no wheel (register entry).
+NOT_IN_WHEEL = {("pillow", "FriBiDi"): "fribidi", ("pillow", "libimagequant"): "imagequant"}
+# Crates that are build-time only while the SBOM's graph reaches them from its root only through
+# the proc-macro toolchain (a proc-macro crate runs in the compiler and is not linked).
+BUILD_TIME_CRATES = {"unicode-ident"}
+PROC_MACRO_TOOLCHAIN = {"proc-macro2", "syn", "quote"}
+# Every runtime wheel built from Rust; each carries an SBOM (a maturin build writes one).
+RUST_WHEELS = {"hf-xet", "pydantic-core", "tokenizers", "cryptography", "rpds-py"}
+
+_RANK = {"allow": 0, "name": 1, "fail": 2}
 
 
-def _sbom_components(dist) -> list[dict]:
-    """The components of the CycloneDX SBOMs a wheel carries in `*.dist-info/sboms/`."""
-    components: list[dict] = []
+def _sbom_documents(dist) -> list[dict]:
+    """The CycloneDX SBOMs a wheel carries in `*.dist-info/sboms/`."""
+    documents = []
     for file in dist.files or []:
         parts = Path(str(file).replace("\\", "/")).parts
         if "sboms" in parts and parts[-1].endswith(".json"):
-            data = json.loads(dist.locate_file(file).read_text(encoding="utf-8"))
-            components += data.get("components", [])
-    return components
+            documents.append(json.loads(dist.locate_file(file).read_text(encoding="utf-8")))
+    return documents
 
 
-def _pure_licence(component: dict) -> str | None:
-    """The licence of a component that declares exactly one, as a plain identifier."""
-    licences = component.get("licenses", [])
-    if len(licences) != 1:
-        return None
-    entry = licences[0]
-    return entry.get("expression") or entry.get("license", {}).get("id")
+def _sbom_components(dist) -> list[dict]:
+    return [c for document in _sbom_documents(dist) for c in document.get("components", [])]
 
 
-def sbom_naming_problems(
-    sboms: dict[str, list[dict]], register_text, notice_text, mpl_bundled
+def _alternatives(name: str) -> list[str]:
+    return [part.strip() for part in name.split(" / ") if part.strip()]
+
+
+def _component_expression(wheel: str, component: dict) -> tuple[str | None, str]:
+    """The SPDX expression of a component's licences (several are read as AND), or None and
+    the reason it has none."""
+    parts = []
+    for entry in component.get("licenses", []):
+        if entry.get("expression"):
+            parts.append(entry["expression"])
+        elif entry.get("license", {}).get("id"):
+            parts.append(entry["license"]["id"])
+        else:
+            return None, f"a licence without an SPDX identifier ({entry.get('license')})"
+    if parts:
+        return " AND ".join(f"({p})" for p in parts), ""
+    for alternative in _alternatives(component.get("name", "")):
+        read = READ_LICENCES.get((wheel, alternative, component.get("version")))
+        if read:
+            return read, ""
+    return None, "no licence"
+
+
+def _licence_verdict(tree: tuple, accepted: dict[str, str]) -> tuple[str, set[str]]:
+    """`allow`, `name` (accepted, to be named, with the identifiers that make it so) or
+    `fail` for one expression; `accepted` maps a lower-cased identifier to its outcome."""
+    if tree[0] == "id":
+        outcome = accepted.get(tree[1].lower(), "fail")
+        return outcome, ({tree[1]} if outcome != "allow" else set())
+    results = [_licence_verdict(part, accepted) for part in tree[1]]
+    pick = min if tree[0] == "or" else max
+    outcome = pick((r[0] for r in results), key=_RANK.get)
+    return outcome, {i for r in results if r[0] == outcome for i in r[1]}
+
+
+def _build_time_refs(document: dict) -> set[str]:
+    """bom-refs the SBOM's graph does not reach from its root once the proc-macro toolchain and
+    every crate that depends on it are cut. With no graph or root, nothing is build-time."""
+    root = document.get("metadata", {}).get("component", {}).get("bom-ref")
+    graph = {e["ref"]: e.get("dependsOn", []) for e in document.get("dependencies", [])}
+    names = {c.get("bom-ref"): c.get("name") for c in document.get("components", [])}
+    if root is None or root not in graph:
+        return set()
+    toolchain = {r for r, n in names.items() if n in PROC_MACRO_TOOLCHAIN}
+    cut = toolchain | {r for r, deps in graph.items() if toolchain.intersection(deps)}
+    seen, stack = {root}, [root]
+    while stack:
+        for ref in graph.get(stack.pop(), []):
+            if ref not in seen and ref not in cut:
+                seen.add(ref)
+                stack.append(ref)
+    return set(names) - seen
+
+
+def bundled_licence_problems(
+    sboms: dict[str, list[dict]],
+    register_text,
+    notice_text,
+    mpl_bundled,
+    allow,
+    wheel_files: dict[str, list[str]] | None = None,
 ) -> list[str]:
-    """Components whose only licence is Unicode-3.0 (D-120) or MPL-2.0 (D-119) in a wheel's SBOM
-    that its register entry or NOTICE bullet does not name, or an MPL-2.0 component that is not
-    in `policy.mpl_bundled` for that wheel. Limits: only components with a single plain
-    licence are read (unicode-ident, `(MIT OR Apache-2.0) AND Unicode-3.0`, is build-time only
-    and not read); the SBOM of the installed platform's wheel is the one read."""
+    """Every component of each wheel's SBOMs against SEC-301 (D-119 to D-123): a licence on the
+    allow-list passes; one of NAMED_LICENCES, an MPL-2.0 crate in `mpl_bundled` for that wheel
+    or a licence an owner decision accepted for that component passes when the component is
+    named (whole name) in the wheel's register entry and NOTICE bullet; anything else fails, as
+    does a component with no licence. `OR` passes on its best side, `AND` takes its worst part,
+    `WITH` is one identifier. Not named (licence still checked): `scope: excluded` components
+    and BUILD_TIME_CRATES the graph shows build-time only. Not checked: NOT_IN_WHEEL entries,
+    while the wheel's files show no such library. Limits: the SBOMs of the wheels installed on
+    the system that runs the test (CI runs Windows, macOS and Linux); a wheel without an SBOM
+    is read by hand (register entries; the pywin32 and grammar tests)."""
     problems = []
-    for package, components in sboms.items():
-        for component in components:
-            licence, name = _pure_licence(component), component.get("name", "")
-            if licence == UNICODE_3:
-                for where, text in (
-                    ("register", register_text(package)),
-                    ("NOTICE", notice_text(package)),
-                ):
-                    if _missing(text, [name], [UNICODE_3]):
-                        problems.append(
-                            f"{package}: {name} ({licence}) is not named in its {where} text"
-                        )
-            elif licence == "MPL-2.0":
+    base = {a.lower(): "allow" for a in allow}
+    base.update({n.lower(): "name" for n in NAMED_LICENCES})
+    for wheel, documents in sboms.items():
+        for document in documents:
+            build_time = _build_time_refs(document)
+            for component in document.get("components", []):
+                name = component.get("name", "")
+                if licence_scan.normalize_name(name) == wheel:
+                    continue  # the wheel itself (auditwheel's SBOM); the licence scan reads it
+                where = f"{wheel}: {name} {component.get('version')}"
+                absent = [NOT_IN_WHEEL.get((wheel, a)) for a in _alternatives(name)]
+                if fragment := next((f for f in absent if f), None):
+                    files = (wheel_files or {}).get(wheel, [])
+                    shown = [f for f in files if fragment in f.lower()]
+                    if shown:
+                        problems.append(f"{where}: listed as not in the wheel, but {shown}")
+                    continue
+                accepted = dict(base)
+                for alternative in _alternatives(name):
+                    for licence in DECIDED_COMPONENTS.get((wheel, alternative), ()):
+                        accepted[licence.lower()] = "name"
                 entry = mpl_bundled.get(licence_scan.normalize_name(name))
-                if entry is None or entry.wheel != package:
-                    problems.append(f"{package}: {name} (MPL-2.0) is not in policy mpl_bundled")
-                for where, text in (
-                    ("register", register_text(package)),
-                    ("NOTICE", notice_text(package)),
+                if entry is not None and entry.wheel == wheel:
+                    accepted["mpl-2.0"] = "name"
+                expression, reason = _component_expression(wheel, component)
+                if expression is None:
+                    problems.append(f"{where}: {reason}")
+                    continue
+                try:
+                    tree = licence_scan.parse_expression(expression)
+                except ValueError as error:
+                    problems.append(f"{where}: unparsable licence {expression!r} ({error})")
+                    continue
+                outcome, ids = _licence_verdict(tree, accepted)
+                if outcome == "fail":
+                    problems.append(f"{where}: licence {expression} is not accepted")
+                    continue
+                if outcome == "allow" or component.get("scope") == "excluded":
+                    continue
+                if name in BUILD_TIME_CRATES and component.get("bom-ref") in build_time:
+                    continue
+                terms = sorted(i for i in ids if i.lower() in {n.lower() for n in NAMED_LICENCES})
+                terms += ["MPL-2.0"] if any(i.lower() == "mpl-2.0" for i in ids) else []
+                for label, text in (
+                    ("register", register_text(wheel)),
+                    ("NOTICE", notice_text(wheel)),
                 ):
-                    if _missing(text, [name], ["MPL-2.0"]):
-                        problems.append(
-                            f"{package}: {name} (MPL-2.0) is not named in its {where} text"
-                        )
+                    named = any(not _missing(text, [a]) for a in _alternatives(name))
+                    if not named or _missing(text, [], terms):
+                        problems.append(f"{where} ({expression}) is not named in its {label} text")
     return problems
 
 
-def test_wheel_sbom_components_are_named_in_register_and_notice__SEC_301():
+def _installed_runtime_wheels():
     import importlib.metadata
 
-    policy = licence_scan.load_policy()
     runtime = set(licence_scan.locked_names(RUNTIME_LOCK))
-    sboms = {}
+    wheels = {}
     for dist in importlib.metadata.distributions():
         name = licence_scan.normalize_name(dist.metadata["Name"])
-        if name in runtime and (components := _sbom_components(dist)):
-            sboms[name] = components
+        if name in runtime:
+            wheels[name] = dist
+    return wheels
+
+
+def _register_text_or_empty(name: str) -> str:
+    try:
+        return _register_text(name)
+    except KeyError:
+        return ""
+
+
+def test_wheel_sbom_components_are_named_in_register_and_notice__SEC_301():
+    policy = licence_scan.load_policy()
+    wheels = _installed_runtime_wheels()
+    sboms = {n: docs for n, d in wheels.items() if (docs := _sbom_documents(d))}
+    files = {n: [str(f).replace("\\", "/") for f in d.files or []] for n, d in wheels.items()}
     # the wheels of D-119 and D-120 carry SBOMs here (a Rust wheel built by maturin does)
     assert {"hf-xet", "pydantic-core"} <= set(sboms), sorted(sboms)
-    assert sbom_naming_problems(sboms, _register_text, _notice_text, policy.mpl_bundled) == []
-    # planted: a pure Unicode-3.0 crate and a pure MPL-2.0 crate nobody named, and a crate whose
-    # name is only the start of a named one
-    fake = {
-        "hf-xet": [
-            {"name": "icu_planted", "licenses": [{"expression": UNICODE_3}]},
-            {"name": "yoke-derives", "licenses": [{"license": {"id": UNICODE_3}}]},
-            {"name": "planted-mpl", "licenses": [{"expression": "MPL-2.0"}]},
-            {"name": "colored", "licenses": [{"expression": "MPL-2.0"}]},
-            {
-                "name": "unicode-ident",
-                "licenses": [{"expression": f"(MIT OR Apache-2.0) AND {UNICODE_3}"}],
-            },
-        ]
-    }
-    problems = sbom_naming_problems(fake, _register_text, _notice_text, policy.mpl_bundled)
-    named = {
-        name
-        for p in problems
-        for name in ("icu_planted", "yoke-derives", "planted-mpl")
-        if name in p
-    }
-    assert named == {"icu_planted", "yoke-derives", "planted-mpl"}, problems
-    assert not any("colored" in p or "unicode-ident" in p for p in problems), problems
-    # a component of another wheel's SBOM is not covered by hf-xet's entry
-    other = {"pydantic-core": [{"name": "colored", "licenses": [{"expression": "MPL-2.0"}]}]}
-    assert any(
-        "mpl_bundled" in p
-        for p in sbom_naming_problems(other, _register_text, _notice_text, policy.mpl_bundled)
+    assert (
+        bundled_licence_problems(
+            sboms, _register_text_or_empty, _notice_text, policy.mpl_bundled, policy.allow, files
+        )
+        == []
     )
+    # D-120 to D-122's licences are the ones SEC-301 lists
+    sec_301 = (REPO / "docs" / "specs" / "15-security-and-privacy.md").read_text(encoding="utf-8")
+    sec_301 = next(line for line in sec_301.splitlines() if line.startswith("| SEC-301 |"))
+    for licence in NAMED_LICENCES:
+        assert licence in sec_301, licence
+    assert "Scintilla licence" in sec_301
+
+
+def _crate(name: str, licence: str | None, **extra) -> dict:
+    component = {"name": name, "version": "1.0.0", "bom-ref": f"ref:{name}", **extra}
+    if licence is not None:
+        component["licenses"] = [{"expression": licence}]
+    return component
+
+
+def _named_text(*names: str):
+    """A register and NOTICE text that names these components with every accepted licence."""
+    text = ", ".join(names) + " (" + ", ".join(NAMED_LICENCES) + ", MPL-2.0)"
+    return lambda wheel: text
+
+
+# Each case: (component, the names the register and NOTICE give, expected to fail). The planted
+# wheel is `hf-xet`, so `colored` is in `mpl_bundled` for it.
+BUNDLED_LICENCE_CASES = {
+    "gpl": (_crate("planted", "GPL-3.0-only"), ["planted"], True),
+    "lgpl": (_crate("planted", "LGPL-2.1-or-later"), ["planted"], True),
+    "wtfpl": (_crate("planted", "WTFPL"), ["planted"], True),
+    "no-licence": (_crate("planted", None), ["planted"], True),
+    "licence-name-only": (
+        {"name": "planted", "version": "1", "licenses": [{"license": {"name": "Custom"}}]},
+        ["planted"],
+        True,
+    ),
+    "mit-and-gpl": (_crate("planted", "MIT AND GPL-2.0-only"), ["planted"], True),
+    "gpl-or-lgpl": (_crate("planted", "GPL-2.0-only OR LGPL-2.1-only"), ["planted"], True),
+    "gpl-with-exception": (
+        _crate("planted", "GPL-2.0-only WITH Classpath-exception-2.0"),
+        ["planted"],
+        True,
+    ),
+    "apache-with-other-exception": (
+        _crate("planted", "Apache-2.0 WITH Swift-exception"),
+        ["planted"],
+        True,
+    ),
+    "unparsable": (_crate("planted", "MIT AND"), ["planted"], True),
+    "several-entries-one-gpl": (
+        {
+            "name": "planted",
+            "version": "1",
+            "licenses": [{"license": {"id": "MIT"}}, {"license": {"id": "GPL-3.0-only"}}],
+        },
+        ["planted"],
+        True,
+    ),
+    "mpl-not-in-mpl-bundled": (_crate("planted", "MPL-2.0"), ["planted"], True),
+    "excluded-scope-gpl": (_crate("planted", "GPL-3.0-only", scope="excluded"), [], True),
+    "decided-licence-elsewhere": (_crate("FreeType", "FTL"), ["FreeType"], True),
+    # D-120 and D-121 licences: named passes, unnamed fails
+    **{
+        f"{licence}-unnamed": (_crate("planted", licence), ["other"], True)
+        for licence in NAMED_LICENCES
+    },
+    **{
+        f"{licence}-named": (_crate("planted", licence), ["planted"], False)
+        for licence in NAMED_LICENCES
+    },
+    "unicode-and-mit-unnamed": (_crate("planted", "MIT AND Unicode-3.0"), ["other"], True),
+    "prefix-of-a-named-crate": (_crate("yoke", "Unicode-3.0"), ["yoke-derive"], True),
+    "allowed-side-of-or": (_crate("planted", "Unlicense OR MIT"), [], False),
+    "bsl-or-mit": (_crate("planted", "Apache-2.0 OR BSL-1.0 OR MIT"), [], False),
+    "allow-list-crate": (_crate("planted", "MIT OR Apache-2.0"), [], False),
+    "mpl-in-mpl-bundled-named": (_crate("colored", "MPL-2.0"), ["colored"], False),
+    "mpl-in-mpl-bundled-unnamed": (_crate("colored", "MPL-2.0"), ["other"], True),
+    "excluded-scope-llvm": (
+        _crate("planted", "Apache-2.0 WITH LLVM-exception", scope="excluded"),
+        [],
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BUNDLED_LICENCE_CASES))
+def test_bundled_licence_cases__SEC_301(case):
+    policy = licence_scan.load_policy()
+    component, named, fails = BUNDLED_LICENCE_CASES[case]
+    text = _named_text(*named) if named else (lambda wheel: "")
+    problems = bundled_licence_problems(
+        {"hf-xet": [{"components": [component]}]}, text, text, policy.mpl_bundled, policy.allow
+    )
+    assert bool(problems) is fails, problems
+
+
+def test_bundled_licence_graph_and_decisions__SEC_301():
+    policy = licence_scan.load_policy()
+
+    def run(wheel, document, text=lambda w: "", files=None):
+        return bundled_licence_problems(
+            {wheel: [document]}, text, text, policy.mpl_bundled, policy.allow, files
+        )
+
+    def graph(edges):
+        return [{"ref": f"ref:{a}", "dependsOn": [f"ref:{b}" for b in bs]} for a, bs in edges]
+
+    ident = _crate("unicode-ident", "(MIT OR Apache-2.0) AND Unicode-3.0")
+    toolchain = [_crate(n, "MIT OR Apache-2.0") for n in ("proc-macro2", "syn", "my-derive")]
+    build_only = {
+        "metadata": {"component": {"bom-ref": "ref:root"}},
+        "components": [ident, *toolchain, _crate("runtime", "MIT")],
+        "dependencies": graph(
+            [
+                ("root", ["runtime", "my-derive"]),
+                ("my-derive", ["syn", "proc-macro2"]),
+                ("syn", ["proc-macro2", "unicode-ident"]),
+                ("proc-macro2", ["unicode-ident"]),
+            ]
+        ),
+    }
+    # reached only through the proc-macro toolchain: build-time, not named
+    assert run("tokenizers", build_only) == []
+    # a runtime crate depends on it: it is linked, so it is named
+    linked = json.loads(json.dumps(build_only))
+    linked["dependencies"][0]["dependsOn"].append("ref:unicode-ident")
+    assert run("tokenizers", linked)
+    # no graph: nothing is build-time
+    assert run("tokenizers", {"components": [ident]})
+    # a build-time crate is not a pass for a licence that is not accepted
+    gpl_ident = json.loads(json.dumps(build_only))
+    gpl_ident["components"][0]["licenses"] = [{"expression": "GPL-3.0-only"}]
+    assert run("tokenizers", gpl_ident)
+    # another crate unreachable from the root is still named (only BUILD_TIME_CRATES are not)
+    other = json.loads(json.dumps(build_only))
+    other["components"][0]["name"] = "icu_planted"
+    other["components"][0]["licenses"] = [{"expression": "Unicode-3.0"}]
+    assert run("tokenizers", other)
+    # D-116: Pillow's decided libraries pass when named; a licence change fails
+    freetype = {"components": [_crate("FreeType", "FTL", scope="optional")]}
+    assert run("pillow", freetype, _named_text("FreeType")) == []
+    assert run("pillow", freetype)
+    gpl_freetype = {"components": [_crate("FreeType", "GPL-2.0-only")]}
+    assert run("pillow", gpl_freetype, _named_text("FreeType"))
+    jpeg = {"components": [{**_crate("libjpeg / libjpeg-turbo", None), "licenses": [
+        {"license": {"id": "IJG"}}, {"license": {"id": "BSD-3-Clause"}}]}]}  # fmt: skip
+    assert run("pillow", jpeg, _named_text("libjpeg-turbo")) == []
+    # the wheel itself in auditwheel's SBOM; libXau with no licence, at the version read
+    xau = {"name": "libXau", "version": "1.0.9-3.el8", "licenses": []}
+    auditwheel = {"components": [{"name": "pillow", "version": "13.0.0"}, xau]}
+    assert run("pillow", auditwheel, _named_text("libXau")) == []
+    newer = {"components": [{**xau, "version": "1.0.12"}]}
+    assert run("pillow", newer, _named_text("libXau"))
+    # an SBOM entry for a library the wheel does not hold, until the wheel holds it
+    fribidi = {"components": [_crate("FriBiDi", "LGPL-2.1-or-later", scope="optional")]}
+    assert run("pillow", fribidi, files={"pillow": ["PIL/_imaging.so"]}) == []
+    assert run("pillow", fribidi, files={"pillow": ["pillow.libs/libfribidi-1a2b.so.0"]})
+    # OpenSSL in cryptography's sbom.json, read at 4.0.3; a decided licence of one wheel does
+    # not reach another
+    openssl = {"components": [{"name": "openssl", "version": "4.0.3"}]}
+    assert run("cryptography", openssl) == []
+    assert run("cryptography", {"components": [{"name": "openssl", "version": "4.0.4"}]})
+    assert run("hf-xet", openssl)
+    assert run("hf-xet", freetype, _named_text("FreeType"))
+    # the name alone is not enough: the text also names the licence that made it named
+    dfs = {"components": [_crate("planted", "Unicode-DFS-2016")]}
+    assert run("hf-xet", dfs, lambda w: "planted (Unicode-DFS-2016)") == []
+    assert run("hf-xet", dfs, lambda w: "planted (Unicode-3.0)")
+    # an MPL-2.0 crate in `mpl_bundled` for hf-xet is not accepted in another wheel's SBOM
+    colored = {"components": [_crate("colored", "MPL-2.0")]}
+    assert run("hf-xet", colored, _named_text("colored")) == []
+    assert run("pydantic-core", colored, _named_text("colored"))
+
+
+def rust_wheel_problems(installed: dict[str, tuple[str, int]], runtime: set[str]) -> list[str]:
+    """`installed` maps each installed runtime wheel to (its WHEEL generator, the number of
+    components its SBOMs list). Every wheel of RUST_WHEELS is locked, installed and has a
+    non-empty SBOM; a wheel built by maturin that RUST_WHEELS does not list is a problem."""
+    problems = []
+    for name in sorted(RUST_WHEELS):
+        if name not in runtime:
+            problems.append(f"{name}: not in the runtime lock (update RUST_WHEELS)")
+        elif name not in installed:
+            problems.append(f"{name}: not installed, so its SBOM was not read")
+        elif installed[name][1] == 0:
+            problems.append(f"{name}: no SBOM component (a Rust wheel's crates are unread)")
+    for name, (generator, _) in sorted(installed.items()):
+        if "maturin" in generator.lower() and name not in RUST_WHEELS:
+            problems.append(f"{name}: built by maturin but not in RUST_WHEELS")
+    return problems
+
+
+def test_every_runtime_rust_wheel_carries_an_sbom__SEC_301():
+    runtime = set(licence_scan.locked_names(RUNTIME_LOCK))
+    installed = {}
+    for name, dist in _installed_runtime_wheels().items():
+        wheel = dist.read_text("WHEEL") or ""
+        generator = " ".join(line for line in wheel.splitlines() if line.startswith("Generator"))
+        installed[name] = (generator, len(_sbom_components(dist)))
+    assert rust_wheel_problems(installed, runtime) == []
+    # planted: each Rust wheel's SBOM gone or empty, a Rust wheel not installed, a new maturin
+    # wheel nobody listed
+    for name in RUST_WHEELS:
+        assert rust_wheel_problems({**installed, name: (installed[name][0], 0)}, runtime)
+        assert rust_wheel_problems({k: v for k, v in installed.items() if k != name}, runtime)
+    planted = {**installed, "new-rust-wheel": ("Generator: maturin (1.16.0)", 10)}
+    assert rust_wheel_problems(planted, runtime) == [
+        "new-rust-wheel: built by maturin but not in RUST_WHEELS"
+    ]
+    assert rust_wheel_problems(installed, runtime - {"rpds-py"})
+
+
+# pywin32 312 (Windows only; no SBOM): the licence files of its win_amd64 wheel, read for D-122.
+PYWIN32_VERSION = "312"
+PYWIN32_LICENCE_FILES = {
+    "adodbapi/license.txt": "GNU LESSER GENERAL PUBLIC LICENSE",  # LGPL-2.1, D-122
+    "com/License.txt": "Redistribution and use in source and binary forms",  # BSD-3-Clause
+    "com/win32comext/mapi/src/MAPIStubLibrary/LICENSE": "MIT License",
+    "isapi/README.txt": "Blackdog Software",  # no licence text; isapi's files: MIT-CMU form
+    "pythonwin/License.txt": "Redistribution and use in source and binary forms",
+    "pythonwin/Scintilla/License.txt": "License for Scintilla and SciTE",  # D-122
+    "pythonwin/pywin/idle/LICENSE.txt": "PSF LICENSE AGREEMENT FOR PYTHON",  # PSF stack
+    "win32/License.txt": "Redistribution and use in source and binary forms",
+}
+
+
+def pywin32_licence_problems(version: str, licence_files: dict[str, str]) -> list[str]:
+    """`licence_files` maps each file under `*.dist-info/licenses/` to its text. A version not
+    read, a licence file not read, a missing one, or one whose text changed is a problem."""
+    if version != PYWIN32_VERSION:
+        return [f"pywin32 {version}: its wheel's bundled licences were read at {PYWIN32_VERSION}"]
+    problems = [
+        f"pywin32: licence file {p} was not read"
+        for p in sorted(licence_files)
+        if p not in PYWIN32_LICENCE_FILES
+    ]
+    for path, marker in sorted(PYWIN32_LICENCE_FILES.items()):
+        if path not in licence_files:
+            problems.append(f"pywin32: licence file {path} is gone")
+        elif marker not in licence_files[path]:
+            problems.append(f"pywin32: licence file {path} changed")
+    return problems
+
+
+def test_pywin32_bundled_licences_are_the_ones_read__SEC_301():
+    import importlib.metadata
+
+    assert "pywin32" in licence_scan.locked_names(RUNTIME_LOCK)
+    try:
+        dist = importlib.metadata.distribution("pywin32")
+    except importlib.metadata.PackageNotFoundError:
+        dist = None
+    # it installs on Windows only (marker sys_platform == 'win32'), where its files are read
+    assert (dist is not None) is (sys.platform == "win32")
+    if dist is not None:
+        texts = {}
+        for file in dist.files or []:
+            parts = str(file).replace("\\", "/").split("/")
+            if len(parts) > 2 and parts[0].endswith(".dist-info") and parts[1] == "licenses":
+                texts["/".join(parts[2:])] = Path(file.locate()).read_text(
+                    encoding="utf-8", errors="replace"
+                )
+        assert pywin32_licence_problems(dist.version, texts) == []
+    # planted: a new licence file, a changed adodbapi licence, a dropped one, a new version
+    read = {path: f"... {marker} ..." for path, marker in PYWIN32_LICENCE_FILES.items()}
+    assert pywin32_licence_problems("312", read) == []
+    assert pywin32_licence_problems("312", {**read, "new/COPYING": "GPL"})
+    assert pywin32_licence_problems(
+        "312", {**read, "adodbapi/license.txt": "GNU GENERAL PUBLIC LICENSE Version 3"}
+    )
+    assert pywin32_licence_problems("312", {k: v for k, v in read.items() if "Scintilla" not in k})
+    assert pywin32_licence_problems("313", read)
 
 
 GRAMMAR_WHEEL_FILES = re.compile(
     r"^(?:[\w.-]+\.dist-info/[\w.-]+(?:/[\w.-]+)?"  # dist-info files and licences
-    r"|[\w-]+/(?:__init__\.pyi?|__pycache__/[\w.-]+\.pyc|py\.typed|binding\.c|_binding\.[\w.-]+\.(?:so|pyd)"
+    r"|[\w-]+/(?:__init__\.pyi?|__pycache__/[\w.-]+\.pyc|py\.typed|binding\.c"
+    # the abi3 extension: `.abi3.so` on POSIX, plain `.pyd` on Windows (FBU2-F1)
+    r"|_binding(?:\.[\w.-]+)?\.(?:so|pyd)"
     r"|queries/[\w.-]+\.scm))$"
 )
 
@@ -1379,8 +1761,18 @@ def test_grammar_wheels_bundle_no_third_party_component__SEC_301():
         "tree_sitter_go/binding.c",
         "tree_sitter_go/queries/tags.scm",
         "tree_sitter_go-0.25.0.dist-info/licenses/LICENSE",
+        # FBU2-F1: the abi3 extension as each system installs it (Windows: no middle part)
+        "tree_sitter_go/_binding.abi3.so",
+        "tree_sitter_go/_binding.pyd",
+        "tree_sitter_go/_binding.cp313-win_amd64.pyd",
+        "tree_sitter_go\\_binding.pyd",
     ]
     assert grammar_wheel_extras(clean) == []
+    # a library under another name, or a second extension, is still an extra
+    assert grammar_wheel_extras(["tree_sitter_go/_binding.dll", "tree_sitter_go/_other.pyd"]) == [
+        "tree_sitter_go/_binding.dll",
+        "tree_sitter_go/_other.pyd",
+    ]
     planted = [*clean, "tree_sitter_go/unicode/utf8.h", "tree_sitter_go.libs/libicu.so"]
     assert grammar_wheel_extras(planted) == [
         "tree_sitter_go.libs/libicu.so",

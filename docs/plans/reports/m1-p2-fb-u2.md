@@ -275,3 +275,236 @@ Python 3.12, the advisory audit.
 | Files | Change | Why |
 |---|---|---|
 | `supply-chain/register.toml` (`tree-sitter` and the 14 grammar entries), `NOTICE`, `tests/tools/test_supply_chain.py` | `tree-sitter`'s ICU-derived UTF headers (Unicode-DFS-2016) named in its register entry and NOTICE; the 14 grammar wheels recorded as read with no third-party component; tests cover both | D-121 |
+
+---
+
+# Round 4: FBU2-F1 to F5 against the invariant, uncommitted
+
+Review: `docs/plans/reviews/m1-p2-u2-dependencies.md`, "Re-review FB-U2" and "Audit of the
+re-review" (the invariant and its case list). Decisions: D-120 to D-123 (CH-075). Files changed this
+round: `tests/tools/test_supply_chain.py`, `tests/tools/test_lock_checks.py`,
+`tools/supply_chain/lock_checks.py`, `supply-chain/register.toml` (new `[pywin32]` entry), `NOTICE`
+(new `pywin32` bullet). Not changed: the locks, `.venv`, `policy.toml`, `licence_scan.py`, any spec.
+Other agents' files (config, model, security, ingest) were not touched.
+
+## Stop item for the owner (FBU2-F2: a pywin32 file outside D-120 to D-123)
+
+Read from the `pywin32` 312 cp313 win_amd64 wheel (downloaded from PyPI, hash checked against the
+lock, read as a zip; nothing run): besides `adodbapi` (LGPL-2.1) and `scintilla.dll` (the Scintilla
+licence), two files of the wheel carry notices that are neither on the allow-list nor covered by D-120
+to D-123:
+
+| File | Notice |
+|---|---|
+| `pythonwin/pywin/framework/stdin.py` (Pythonwin's interactive-window helper) | a short permissive notice of its author: permission to copy, use, modify, sell and distribute, provided the copyright notice appears in all copies; no warranty |
+| `win32comext/axscript/demos/client/wsh/registry.pys` (a demo script) | a Microsoft sample-code notice: a royalty-free right to use, modify, reproduce and distribute, provided Microsoft has no warranty, obligations or liability |
+
+Both are permissive and ask for no source or copyleft terms; neither is a native library or a crate,
+and the project never imports either. As told, I did not accept or name them: the `pywin32` register
+note records them as with the owner, and NOTICE does not name them. Options: (a) accept them under
+D-120's terms as a permissive notice (one line in a new decision; name them in the register entry and
+NOTICE); (b) treat per-file notices of a package's own source files as part of that package (not a
+"bundled component"), recorded in the register entry only; (c) investigate excluding `pywin32` (D-122
+rejected that). Recommendation: (b), since D-120's subject is a native library or a compiled crate,
+with (a) as the fallback if the owner reads "component" widely. The rest of round 4 does not depend on
+the answer.
+
+Other per-file notices read in the wheel, all on the allow-list: the `isapi` package and one COM demo
+(the MIT-CMU notice form, holder name aside), a COM demo (BSD-3-Clause), a file adapted from
+`pywin32-ctypes` (BSD-3-Clause), `win32timezone` (under pywin32's terms), the GitHub syntax stylesheet
+in the HTML help (MIT); licence files: `win32`, `com`, `pythonwin` (BSD-3-Clause), the MAPI stub
+library (MIT), Pythonwin's IDLE code (the PSF licence stack: PSF, BeOpen, CNRI, CWI; PSF and
+CNRI-Python are on the allow-list, the two older parts belong to the same CPython licence stack that
+SEC-301's "PSF" names). The `isapi/README.txt` licence file holds no licence text. Not read: the win32
+and win_arm64 wheels and the cp312 wheel.
+
+## The invariant, case by case
+
+| Case (audit) | Where it is met | Test (and planted fault it fails on, below) |
+|---|---|---|
+| A crate under GPL, LGPL, WTFPL, no licence, `MIT AND GPL`, each failing | `bundled_licence_problems` evaluates every SBOM component's expression (several licence entries read as AND; `OR` takes the best side, `AND` the worst, `WITH` is one identifier); anything not on the allow-list, not one of D-120/D-121's licences, not an MPL-2.0 crate in `mpl_bundled` for that wheel and not a decided licence of that component fails, as does no licence, a licence name without an SPDX id, or an unparsable expression | `test_bundled_licence_cases__SEC_301[gpl, lgpl, wtfpl, no-licence, licence-name-only, mit-and-gpl, gpl-or-lgpl, gpl-with-exception, apache-with-other-exception, unparsable, several-entries-one-gpl, mpl-not-in-mpl-bundled, excluded-scope-gpl, decided-licence-elsewhere]` |
+| Unicode-DFS-2016, BSL-1.0 and the others of D-120 and D-121 named or failing | `NAMED_LICENCES` (Unicode-3.0, Unicode-DFS-2016, BSL-1.0, Unlicense, Apache-2.0 WITH LLVM-exception), each checked to appear in SEC-301's row; such a component must be named (whole name, outside parentheses) in its wheel's register entry and NOTICE bullet, and the text must carry the licence id that made it named; an allowed side of an `OR` passes unnamed | `[<licence>-unnamed]` fail and `[<licence>-named]` pass for all five; `[unicode-and-mit-unnamed]`, `[allowed-side-of-or]`, `[bsl-or-mit]`, `[allow-list-crate]`; `test_bundled_licence_graph_and_decisions__SEC_301` (name without its licence fails); `test_wheel_sbom_components_are_named_in_register_and_notice__SEC_301` (real SBOMs, SEC-301 row) |
+| Every runtime Rust wheel with its SBOM required | `RUST_WHEELS` = `hf-xet`, `pydantic-core`, `tokenizers`, `cryptography`, `rpds-py`; each must be in the runtime lock, installed and carry a non-empty SBOM; any installed runtime wheel whose `WHEEL` generator is maturin and that the set does not list fails ("any other the lock holds") | `test_every_runtime_rust_wheel_carries_an_sbom__SEC_301` (plants: each wheel's SBOM emptied, each wheel uninstalled, a new maturin wheel, `rpds-py` gone from the lock) |
+| Grammar wheels with the Windows `.pyd` and the POSIX `.so` names | `GRAMMAR_WHEEL_FILES` allows `_binding(?:\.[\w.-]+)?\.(?:so|pyd)` | `test_grammar_wheels_bundle_no_third_party_component__SEC_301`: clean list now holds `_binding.abi3.so`, `_binding.pyd`, `_binding.cp313-win_amd64.pyd` and a backslash path; `_binding.dll` and `_other.pyd` stay extras |
+| `pywin32`'s `adodbapi` and Scintilla named | `[pywin32]` register entry and NOTICE bullet (D-122): `adodbapi` (LGPL-2.1, source offer), `scintilla.dll` (the Scintilla licence); `pywin32` has no SBOM, so its licence files are pinned: `PYWIN32_LICENCE_FILES` (the eight files under `dist-info/licenses`, each with a marker of its text, at version 312) | `test_bundled_components_in_register_and_notice__SEC_301` (`pywin32` components `adodbapi`, `scintilla.dll`; terms `LGPL-2.1`, `Scintilla licence`, `source offer`, `D-122`; the planted removal of each item against the real text); `test_pywin32_bundled_licences_are_the_ones_read__SEC_301` (on Windows the installed wheel's licence files; everywhere the planted new file, changed text, dropped file, new version) |
+| An extra on a root dependency caught | `check_first_party_requirements` compares (name, extras normalised per PEP 685, marker presence); the message shows `name[extras]` | `test_first_party_requirements_compare_extras__PLG_168`: root `mcp[cli]` against a plain lock, a lock `mcp[cli]` against a plain root, different extras, same extras in another order, case and separator (pass), extra with a marker |
+| Earlier cases kept | whole-name matching; `[mpl_bundled]` not approving a PyPI name; the `hf-xet` MPL crates; the GCC runtime; planted removals on the real text; and the old SBOM test's clause that `colored` under another wheel is not covered | E1 to E6 below; `colored` under `pydantic-core` in `test_bundled_licence_graph_and_decisions__SEC_301` |
+
+Beyond the case list, the new check also covers what the SBOMs actually hold: `scope: excluded`
+components (not named, but their licence must still be accepted); `unicode-ident` (`BUILD_TIME_CRATES`)
+is unnamed only while the SBOM's graph does not reach it from the root once `proc-macro2`, `syn`,
+`quote` and every crate depending on them are cut, and its licence must still be accepted; Pillow's
+D-116 libraries in its SBOM (`DECIDED_COMPONENTS`: FreeType `FTL`, libjpeg-turbo `IJG`, libtiff
+`libtiff`, libxcb and libXau `X11`, each only for `pillow`); components with no licence in the SBOM but
+read by hand (`READ_LICENCES`: OpenSSL 4.0.3 in `cryptography`'s `sbom.json` as Apache-2.0; libXau
+1.0.9-3.el8 in Pillow's Linux `auditwheel` SBOM as X11; another version fails); Pillow's FriBiDi and
+libimagequant (`NOT_IN_WHEEL`: pass while no wheel file name shows them); the wheel itself in
+`auditwheel`'s SBOM (skipped; the licence scan reads it).
+
+### What was read on the other platforms
+
+The test reads the SBOMs of the wheels installed where it runs, so CI's Windows and Linux jobs read
+their own wheels. To know before CI does, I downloaded (from the lock's URLs, sha256 checked, read as
+zips, deleted afterwards; about 80 MB) the win_amd64, manylinux x86_64 and manylinux aarch64 wheels of
+`hf-xet`, `pydantic-core`, `tokenizers`, `cryptography`, `rpds-py`, Pillow, `cffi`, PyYAML, the
+`pywin32` win_amd64 wheel, and the manylinux x86_64 wheel of every other runtime package with native
+code (charset-normalizer, lxml, numpy, psutil, pypdfium2, regex, tree-sitter and the 14 grammars). Run
+over those (scratch script, `bundled_licence_problems` and `pywin32_licence_problems` from the test
+module): 0 problems on each platform; the maturin-built wheels are exactly the five. Findings: the
+only SBOM beyond the macOS set is Pillow's Linux `auditwheel.cdx.json` (libXau with no licence, now in
+`READ_LICENCES`); `hf-xet`'s and `tokenizers`' Windows SBOMs add Windows crates under MIT or Apache-2.0;
+`cffi` (MIT-0, libffi linked in) and PyYAML (MIT) carry no other licence file. Not read: the cp312 wheels
+(CI runs 3.12 too; the abi3 wheels are the same file, the others very likely carry the same crate set),
+macOS x86_64, and the Windows wheels of the packages without an SBOM other than `pywin32`, `cffi` and
+PyYAML.
+
+### D-123
+
+Checked against D-123: every component outside the allow-list that the SBOMs and licence files show is
+named (hf-xet's MPL and ICU4X crates, pydantic-core's ICU4X crates, tree-sitter's headers, Pillow's and
+pypdfium2's D-116 lists, and now `pywin32`'s two), except the two pywin32 files of the stop item. Nothing
+already named was removed (OpenSSL, an allow-list component, stays in `cryptography`'s bullet), and no
+allow-list crate was added.
+
+## Red run
+
+Run before the code and data changes, after the test changes (`uv run pytest -n 0 -q
+tests/tools/test_supply_chain.py tests/tools/test_lock_checks.py`): 3 failed, 198 passed.
+
+* `test_bundled_components_in_register_and_notice__SEC_301`: `KeyError: 'pywin32'` (no register entry).
+* `test_grammar_wheels_bundle_no_third_party_component__SEC_301`: `AssertionError: assert
+  ['tree_sitter..._binding.pyd'] == []` (2 items: `_binding.pyd` and its backslash form).
+* `test_first_party_requirements_compare_extras__PLG_168`: `ValueError: not enough values to unpack
+  (expected 1, got 0)` at the root `mcp[cli]` case (HEAD's check returned no problem).
+
+The SBOM and Rust-wheel tests passed on the real data from the start (the data were right; the gap was
+the check). Behaviour red for FBU2-F3: the round's case list run through HEAD's `sbom_naming_problems`
+(scratch worktree of HEAD, the new test module loaded beside it): it returns `[]` for 18 of the 22
+cases that must fail (all but the unnamed Unicode-3.0, the prefix name and the two MPL cases). For the
+Rust-wheel requirement, HEAD's test asserted only `{"hf-xet", "pydantic-core"} <= set(sboms)`, so a
+missing `tokenizers`, `cryptography` or `rpds-py` SBOM passed it (read, not run).
+
+## Planted faults
+
+Scratch worktree of HEAD (`git worktree add --detach`), this round's five files copied in before each
+fault and restored from `git show HEAD:` after it; the script checks `pwd` and the repository top level
+before every mutation and stops if they are not the worktree's; command `.venv/bin/python -m pytest -n 0
+-q tests/tools/test_supply_chain.py tests/tools/test_lock_checks.py`; baseline 201 passed. The faults in
+the test file change the check itself (the SBOM, Rust-wheel, pywin32 and grammar checks live there, as
+the earlier rounds' did).
+
+| Fault | Result |
+|---|---|
+| F1a: grammar pattern back to `_binding\.[\w.-]+\.(?:so\|pyd)` | grammar test fails |
+| F1b: any extension after `_binding` | grammar test fails (`_binding.dll`) |
+| F2a: NOTICE `bundle adodbapi (LGPL-2.1),` loses the name, `adodbapi` kept in the source-offer sentence | **passes** (the name is still in the bullet, outside parentheses; same limit as round 2's `icu_provider_macros`) |
+| F2a2: `adodbapi` removed from every place in the NOTICE bullet | bundled-components test fails |
+| F2b: register `scintilla.dll` renamed `scintilla` | bundled-components test fails |
+| F2c: NOTICE drops "a source offer" | bundled-components test fails |
+| F2d: NOTICE `pywin32` bullet no longer a bullet | bundled-components test fails |
+| F2e: unread pywin32 licence files ignored | pywin32 test fails |
+| F2f: pywin32 licence text no longer compared | pywin32 test fails |
+| F3g: `OR` takes the worst side | real-SBOM test and `[allowed-side-of-or]`, `[bsl-or-mit]` fail |
+| F3h: `AND` takes the best part | `[mit-and-gpl]`, `[several-entries-one-gpl]`, `[unicode-and-mit-unnamed]`, graph test fail |
+| F3i: `scope: excluded` skips the licence check | `[excluded-scope-gpl]` fails |
+| F3j: D-120/D-121 licences treated as allow-list | the five `-unnamed` cases, `[prefix-of-a-named-crate]`, `[unicode-and-mit-unnamed]`, graph test fail |
+| F3k: build-time crate skipped without the graph | graph test fails |
+| F3l: `READ_LICENCES` at any version | graph test fails |
+| F3m: `DECIDED_COMPONENTS` for any wheel | `[decided-licence-elsewhere]`, graph test fail |
+| F3n: no licence read as MIT | `[no-licence]`, graph test fail |
+| F3o: a licence name without an id read as MIT | `[licence-name-only]` fails |
+| F3p: `mpl_bundled` for any wheel | graph test fails |
+| F3q: NOTICE drops `zerotrie` (hf-xet) | bundled-components and real-SBOM tests fail; HEAD's two tests (from git) against the same NOTICE: both fail too |
+| F3r: the licence term no longer required with the name | graph test fails (it passed before the "name without its licence" assertion was added; added, re-run) |
+| F3s: `WITH` ignored (base identifier only) | `[Apache-2.0 WITH LLVM-exception-unnamed]`, `[apache-with-other-exception]` fail |
+| F3t: unparsable expression skipped | `[unparsable]` fails |
+| F3u: `NOT_IN_WHEEL` file check off | graph test fails |
+| F3v: every component skipped as "the wheel itself" | 22 cases and the graph test fail |
+| F3w: the wheel-itself skip removed | graph test fails |
+| Rw: SBOM component count not checked | Rust-wheel test fails |
+| Rx: maturin wheels not listed not checked | Rust-wheel test fails |
+| Ry: "installed" not checked | Rust-wheel test fails |
+| F5a: extras ignored | extras test fails |
+| F5b: extras not normalised | extras test fails |
+| F5c: root extras not parsed | extras test fails |
+| F5d: lock extras not read | extras test fails |
+| F5e: root marker dropped | extras test and U2-F2's test fail |
+| E1: hf-xet NOTICE loses the `yoke` item (`yoke-derive` stays) | bundled-components and real-SBOM tests fail |
+| E2: `colored` added to `[mpl_approved]` | policy-list test and `test_a_bundled_crate_name_does_not_approve_a_python_package__SEC_301` fail |
+| E3: NOTICE drops `colored` | bundled-components and real-SBOM tests fail |
+| E4: pypdfium2 NOTICE "Not read:" reworded | bundled-components test fails |
+| E5: register drops the `PDFium (BSD-3-Clause), ` item | bundled-components test fails |
+| E6: a grammar note's "no third-party component bundled" reworded | grammar test fails |
+
+Incident (no effect on results): E2 edits `policy.toml`, which my restore list did not yet hold, so E3
+to E6 first ran with E2 still planted (each showed E2's two failures in addition). I restored
+`policy.toml` from `git show HEAD:`, added it to the restore list and re-ran E3 to E6; the table shows
+the clean runs. The F-series ran before E2. The main tree was never mutated (`git status` checked).
+
+## Guards added
+
+| Guard | Test | Mutant it fails on |
+|---|---|---|
+| Accepted-licence evaluation per component (`_licence_verdict`, `bundled_licence_problems`) | `test_bundled_licence_cases__SEC_301` | F3g, F3h, F3i, F3j, F3n, F3o, F3s, F3t, F3v |
+| Naming with the licence id | graph test, cases `-unnamed` | F3j, F3r |
+| Build-time only by the graph | graph test | F3k |
+| Decided and read licences bound to wheel (and version) | graph test, `[decided-licence-elsewhere]` | F3l, F3m, F3p |
+| Not-in-wheel only while no file shows it | graph test | F3u |
+| Rust wheels' SBOMs required, unknown maturin wheel | Rust-wheel test | Rw, Rx, Ry |
+| pywin32 licence files pinned | pywin32 test | F2e, F2f |
+| Grammar `.pyd` | grammar test | F1a, F1b |
+| Extras compared | extras test | F5a to F5e |
+
+## Clauses of the rewritten SBOM test
+
+`test_wheel_sbom_components_are_named_in_register_and_notice__SEC_301` keeps its name; its old helper
+`sbom_naming_problems` is replaced by `bundled_licence_problems`. Each old clause and where it is now:
+SBOMs of `hf-xet` and `pydantic-core` found (same test); real SBOMs give no problem (same test); a pure
+Unicode-3.0 crate unnamed fails (`[Unicode-3.0-unnamed]`); a name that only extends a named one does
+not count (`[prefix-of-a-named-crate]`); an unnamed MPL-2.0 crate fails (`[mpl-not-in-mpl-bundled]`,
+`[mpl-in-mpl-bundled-unnamed]`); a named `mpl_bundled` crate passes (`[mpl-in-mpl-bundled-named]`); the
+compound `unicode-ident` is not flagged (now: only while build-time by the graph, graph test); `colored`
+under another wheel fails (graph test). HEAD's test was run against F3q and fails on it, as the new
+one does.
+
+## Commands and results (Python 3.13, `.venv`)
+
+* `uv run pytest tests/tools -q`: 497 passed.
+* `uv run pytest --suite docs -q`: 690 passed.
+* `uv run python tools/supply_chain/lock_checks.py`: exit 0 (0 problems in 90 locked packages);
+  `register_check.py`: exit 0 (0 problems); `licence_scan.py`: exit 0 (0 failures in 95 distributions
+  and 1 package no CI system installs).
+* `uv run ruff check tests/tools tools/supply_chain`: passed; `uv run ruff format --check`: 30 files
+  formatted.
+* New tests' call times: at most 0.19 s each (`--durations`).
+* `uv run pytest tests/docs/test_publishable.py -n 0`: run after this report was written (reply).
+* Not run, as other agents work in the tree: the full parallel and serial runs and Python 3.12 (the
+  coordinator runs them). The advisory audit was not run (network; no dependency changed).
+
+## Deviations and assumptions
+
+* **The stop item** above: the rest of the round was finished, as it does not depend on the answer.
+* **Checks in the test file.** The SBOM, Rust-wheel and pywin32 checks are test helpers, as the round 2
+  and 3 checks were; no script in `tools/supply_chain/` runs them, so they run in CI through pytest only.
+* **Several licence entries on one component** are read as AND (CycloneDX does not say; the stricter
+  reading). Pillow's `libjpeg / libjpeg-turbo` (`IJG`, `BSD-3-Clause`) passes because `IJG` is decided for
+  it under D-116.
+* **D-116 libraries by licence id.** `DECIDED_COMPONENTS` maps Pillow's SBOM entries to the licence ids
+  its SBOM gives (`FTL`, `IJG`, `libtiff`, `X11`), read as the licences D-116 accepted ("FreeType
+  License", "IJG", "libtiff licence", "X11 licences" in the register entry).
+* **`scope: excluded` and build-time crates** are not named (D-123 names bundled components; neither is
+  in the library), but their licence must still be accepted. The build-time reading rests on the cut of
+  the proc-macro toolchain (a runtime crate that depends on `syn` would be cut too); only names in
+  `BUILD_TIME_CRATES` get it.
+* **pywin32 register entry.** New (the package is transitive; SEC-301 puts bundled components there).
+  `release_history_checked = true` rests on PyPI's release list (20 releases with files since 301, none
+  yanked) and an OSV query (one advisory, fixed in 301; no malicious-package entry); `licence = "PSF-2.0"`
+  from the `License: PSF` field and classifier; `size_bytes` the cp313 win_amd64 wheel, as `pywinpty`'s is.
+* **Downloads.** About 80 MB of wheels from PyPI to the session scratch directory, read as zips, removed.
+  Not a model or dataset, and nothing installed.
+
+## Proposed CH row
+
+| Files | Change | Why |
+|---|---|---|
+| `supply-chain/register.toml` (`pywin32`), `NOTICE` (`pywin32`), `tools/supply_chain/lock_checks.py`, `tests/tools/test_supply_chain.py`, `tests/tools/test_lock_checks.py` | `pywin32`'s `adodbapi` and `scintilla.dll` named; every SBOM component's licence of the installed runtime wheels is evaluated against the allow-list, D-120 to D-122 and the decided components; each runtime Rust wheel's SBOM is required; `pywin32`'s licence files are pinned; the grammar-wheel check accepts Windows `_binding.pyd`; the first-party requirement check compares extras | D-122, D-123; FBU2-F1 to F5 (`docs/plans/reviews/m1-p2-u2-dependencies.md`) |

@@ -488,3 +488,12 @@ runs_code_at_install = false
 size_bytes = 221738
 reviewed = 2026-12-12
 note = "2026.9.0 (uploaded 2026-09-18); comes in through huggingface-hub. Release history read on deps.dev: a release about every month since 2025.5.1 (2025.7.0, 2025.9.0, 2025.10.0, 2025.12.0, 2026.1.0 to 2026.4.0, 2026.6.0, 2026.7.0, 2026.9.0), none deprecated; two early 2022 releases were yanked for bugs; same two owners throughout; exact name absent from the OpenSSF malicious-packages repository (404). Pure Python, no runtime dependencies."
+
+[pywin32]
+licence = "PSF-2.0"
+maintainer = "pywin32 project on GitHub; PyPI owner accounts not read"
+release_history_checked = true
+runs_code_at_install = false
+size_bytes = 6914298
+reviewed = 2026-12-12
+note = "312 (uploaded 2026-06-04); installs on Windows only, through mcp (marker sys_platform == 'win32'); size_bytes is the cp313 win_amd64 wheel. Release history read on PyPI: 20 releases with files since 301 (2021-05-30), the latest 309 (2025-03-09), 310 (2025-03-17), 311 (2025-07-14) and 312 (2026-06-04), none yanked; OSV lists one advisory (CVE-2021-32559, fixed in 301) and no malicious-package entry. Its License field reads PSF (no SPDX expression; classifier Python Software Foundation License). Read under D-122 from the cp313 win_amd64 wheel (every file under dist-info/licenses and the notices in each package's files): it bundles adodbapi (LGPL-2.1, the Python package unmodified) and scintilla.dll (the Scintilla licence, a permissive notice), accepted and named by D-122; a release that ships a bundle containing the wheel carries the LGPL-2.1 text with a source offer for adodbapi and the Scintilla licence text. Its other licence files are on the allow-list: win32, com and pythonwin (BSD-3-Clause), the MAPI stub library (MIT) and Pythonwin's IDLE code (the PSF licence stack with its CNRI-Python part). Per-file notices read: the isapi package and one COM demo carry the MIT-CMU notice form, a file adapted from pywin32-ctypes is BSD-3-Clause and win32timezone is under pywin32's terms. Two files carry notices outside the allow-list that no decision covers yet, so they are not named: pythonwin/pywin/framework/stdin.py (a short permissive notice of its author) and the demo script win32comext/axscript/demos/client/wsh/registry.pys (a Microsoft sample-code notice); they are with the owner (docs/plans/reports/m1-p2-fb-u2.md, round 4). Not read: the win32 and win_arm64 wheels and the cp312 wheels."

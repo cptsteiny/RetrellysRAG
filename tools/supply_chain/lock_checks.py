@@ -525,6 +525,18 @@ def _hashes(package: Mapping[str, Any]) -> set[str]:
 _REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*?)\s*$")
 
 
+_EXTRAS = re.compile(r"^\[([^\]]*)\]")
+
+
+def _extras(names: Sequence[str]) -> frozenset[str]:
+    """Extras normalised as PEP 685 does (case and runs of `-`, `_`, `.`)."""
+    return frozenset(re.sub(r"[-_.]+", "-", n.strip()).lower() for n in names if n.strip())
+
+
+def _shown(name: str, extras: frozenset[str]) -> str:
+    return f"{name}[{','.join(sorted(extras))}]" if extras else name
+
+
 def check_first_party_requirements(
     runtime_lock: Mapping[str, Any], root_pyproject: Mapping[str, Any]
 ) -> list[str]:
@@ -533,8 +545,8 @@ def check_first_party_requirements(
 
     The runtime lock is made from a git-ignored wheel of the package. A wheel built before a
     change to the dependencies leaves the lock without the new packages, and no other check
-    sees it. Each requirement is compared by name and by whether it carries a marker; uv
-    normalises markers, so their text is not compared.
+    sees it. Each requirement is compared by name, by its extras (PEP 685 normalised) and by
+    whether it carries a marker; uv normalises markers, so their text is not compared.
     """
     index = package_index(runtime_lock)
     project = next((index[n] for n in FIRST_PARTY_PACKAGES if n in index), None)
@@ -544,14 +556,17 @@ def check_first_party_requirements(
     for requirement in root_pyproject.get("project", {}).get("dependencies", []):
         spec, _, marker = requirement.partition(";")
         if m := _REQUIREMENT.match(spec):
-            wanted.add((normalize_name(m[1]), bool(marker.strip())))
+            extras = _EXTRAS.match(m[2])
+            names = extras[1].split(",") if extras else []
+            wanted.add((normalize_name(m[1]), _extras(names), bool(marker.strip())))
     locked = {
-        (normalize_name(d["name"]), bool(d.get("marker"))) for d in project.get("dependencies", [])
+        (normalize_name(d["name"]), _extras(d.get("extra", [])), bool(d.get("marker")))
+        for d in project.get("dependencies", [])
     }
     if locked == wanted:
         return []
-    missing = sorted(n for n, _ in wanted - locked)
-    extra = sorted(n for n, _ in locked - wanted)
+    missing = sorted(_shown(n, e) for n, e, _ in wanted - locked)
+    extra = sorted(_shown(n, e) for n, e, _ in locked - wanted)
     return [
         f"runtime lock: {project['name']} requires a different set of packages than the root "
         f"pyproject.toml [project] dependencies (missing from the lock: {missing}; not in "

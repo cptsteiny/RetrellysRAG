@@ -463,6 +463,45 @@ def test_runtime_lock_package_requires_what_the_root_project_requires__PLG_168(
     assert len(problems_for(runtime_lock, marked)) == 1
 
 
+def test_first_party_requirements_compare_extras__PLG_168(
+    pyproject, runtime_lock, runtime_pyproject
+):
+    # FBU2-F5: a root dependency that gains an extra, with the wheel not rebuilt, leaves the
+    # runtime lock requiring the plain package and without the extra's packages
+    def problems_for(lock_, root_):
+        return lock_checks.check_first_party_requirements(lock_, root_)
+
+    def with_root(requirement: str) -> dict:
+        root = copy.deepcopy(pyproject)
+        root["project"]["dependencies"] = [
+            requirement if r.startswith("mcp>") else r for r in root["project"]["dependencies"]
+        ]
+        assert requirement in root["project"]["dependencies"]
+        return root
+
+    def with_lock_extra(extras: list[str]) -> dict:
+        lock = copy.deepcopy(runtime_lock)
+        (mcp,) = [d for d in _first_party(lock)["dependencies"] if d["name"] == "mcp"]
+        mcp["extra"] = extras
+        return lock
+
+    assert problems_for(runtime_lock, pyproject) == []
+    # the root asks for mcp[cli]; the lock's first-party package requires plain mcp
+    (problem,) = problems_for(runtime_lock, with_root("mcp[cli]>=2.3,<3"))
+    assert "mcp[cli]" in problem, problem
+    # the lock requires mcp[cli]; the root asks for plain mcp
+    (problem,) = problems_for(with_lock_extra(["cli"]), pyproject)
+    assert "mcp[cli]" in problem, problem
+    # a different extra on each side
+    assert len(problems_for(with_lock_extra(["ws"]), with_root("mcp[cli]>=2.3,<3"))) == 1
+    # the same extras match, whatever their order, case or separator (PEP 685)
+    lock = with_lock_extra(["cli", "rich-output"])
+    assert problems_for(lock, with_root("mcp[Rich_Output, CLI]>=2.3,<3")) == []
+    # an extra with a marker on the root side keeps the marker comparison
+    marked = with_root("mcp[cli]>=2.3,<3; sys_platform == 'win32'")
+    assert len(problems_for(with_lock_extra(["cli"]), marked)) == 1
+
+
 def test_first_party_wheel_has_no_hash_and_is_a_named_exception__SEC_300(runtime_lock):
     # R4-F5: uv records a find-links wheel by path only. The lock cannot carry a hash for it;
     # the tool names that one package as the exception and refuses any other unhashed source.
