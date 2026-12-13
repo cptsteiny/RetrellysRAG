@@ -568,9 +568,9 @@ def _best_cpu_seconds(run: Callable[[], object], tries: int = 3) -> float:
     return best
 
 
-# SEC-045's bound: 1 s on a machine that checks 1 MB of ordinary prose in 1/8 s (the machine the
-# rules were tuned on), scaled by that time on a slower one. A hosted Windows runner checked in
-# about four times this machine's time, so a fixed second failed it (C1-CI-5).
+# SEC-045's bound: 8 times the machine's CPU time for 1 MB of ordinary prose, at least 1 s and at
+# most 5 s (CH-087). A hosted Windows runner checked in about four times this machine's time,
+# so a fixed second failed it (C1-CI-5).
 PROSE_FACTOR = 8.0
 
 
@@ -588,9 +588,9 @@ def _prose_megabyte() -> str:
 
 
 def megabyte_bound() -> float:
-    """SEC-045's 1 s, scaled to this machine (never below 1 s)."""
+    """SEC-045's bound on this machine: 8 times its time for 1 MB of prose, 1 s to 5 s."""
     prose = _prose_megabyte()
-    return max(1.0, PROSE_FACTOR * _best_cpu_seconds(lambda: injection_check(prose)))
+    return min(5.0, max(1.0, PROSE_FACTOR * _best_cpu_seconds(lambda: injection_check(prose))))
 
 
 @pytest.mark.serial
@@ -605,10 +605,10 @@ def test_patterns_linear_on_adversarial_megabyte__SEC_045() -> None:
         for unit in units:
             # A probe of 64 KB first: a quadratic pattern fails here in a second or two rather
             # than running on for minutes at 1 MB. Linear time predicts about 0.015 s of 1 s.
-            started = time.perf_counter()
+            started = time.process_time()
             injection_check(stretch(unit, 64_000))
-            probe = time.perf_counter() - started
-            assert probe < 0.5, f"{rule_id}: 64 KB of {unit!r} took {probe:.2f} s"
+            probe = time.process_time() - started
+            assert probe < bound / 2, f"{rule_id}: 64 KB of {unit!r} took {probe:.2f} s"
             text = stretch(unit)
             assert len(text) == 1_000_000
             took = _best_cpu_seconds(lambda text=text: injection_check(text), tries=1)
