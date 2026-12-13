@@ -626,3 +626,85 @@ def test_git_in_the_working_directory_is_not_run__SEC_093(
     assert (result.returncode, result.stdout.strip()) == (0, b"false"), result.stderr
     program = Path(spy.calls[-1][0][0])
     assert program.is_absolute() and program.parent != repo
+
+
+@pytest.mark.parametrize("how", ["removed", "patched"])
+def test_git_is_found_when_the_working_directory_is_gone__SEC_093(
+    how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_git: Path
+) -> None:
+    """U3-F10: the server's working directory removed under it (POSIX; Windows cannot remove a
+    directory in use, so `getcwd` fails by patch there, and in the second case on every system)
+    leaves `git_available` a plain `True` and `build_git_call` working, and the relative
+    entries are still skipped. A working directory that no longer exists cannot be the entry
+    to skip, so it never raises."""
+    server_cwd = tmp_path / "server-cwd"
+    server_cwd.mkdir()
+    monkeypatch.chdir(server_cwd)
+    if how == "removed" and not WINDOWS:
+        server_cwd.rmdir()
+        with pytest.raises(FileNotFoundError):
+            os.getcwd()  # the premise: the platform really reports the directory gone
+    else:
+
+        def gone() -> str:
+            raise FileNotFoundError(2, "No such file or directory")
+
+        monkeypatch.setattr(os, "getcwd", gone)
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "rel-bin", str(fake_git.parent)]))
+
+    assert git_available() is True
+    argv, _ = build_git_call(["config", "--get", "core.bare"], hooks_dir=tmp_path / "hooks")
+    assert argv[0] == str(fake_git)
+
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "rel-bin"]))
+    assert git_available() is False
+
+
+def test_a_git_that_cannot_run_is_skipped__SEC_093(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_git: Path
+) -> None:
+    """U3-F10: an earlier `PATH` entry whose `git` cannot be run is passed over for the working
+    one: a file without the execute bit (POSIX only: Windows has no such bit) and a directory
+    of that name (every system). Taken, either would make `git_available` true and `Popen`
+    raise."""
+    name = fake_git.name
+    folders = {"directory": tmp_path / "dir-bin"}
+    (folders["directory"] / name).mkdir(parents=True)
+    if not WINDOWS:
+        folders["not-executable"] = tmp_path / "plain-bin"
+        folders["not-executable"].mkdir()
+        plain = folders["not-executable"] / name
+        plain.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
+        plain.chmod(0o644)
+    for kind, folder in folders.items():
+        monkeypatch.setenv("PATH", os.pathsep.join([str(folder), str(fake_git.parent)]))
+        assert gitcmd.find_git() == str(fake_git), kind
+        argv, _ = build_git_call(["config", "--get", "core.bare"], hooks_dir=tmp_path / "hooks")
+        assert argv[0] == str(fake_git), kind
+
+        monkeypatch.setenv("PATH", str(folder))
+        assert gitcmd.find_git() is None, kind
+        assert git_available() is False, kind
+
+
+@pytest.mark.parametrize("error", [OSError(5, "I/O error"), PermissionError(13, "denied")])
+def test_git_available_is_false_when_the_search_cannot_run__SEC_093(
+    error: OSError, monkeypatch: pytest.MonkeyPatch, fake_git: Path
+) -> None:
+    """U3-F10: `git_available` answers a boolean for ING-015's fallback: an operating-system
+    error from the search is `False` (git cannot be used), where a mistake in the code
+    (an error of any other class) is not swallowed."""
+    assert git_available() is True
+
+    def broken() -> dict[str, str]:
+        raise error
+
+    monkeypatch.setattr(gitcmd, "scrubbed_env", broken)
+    assert git_available() is False
+
+    def bug() -> dict[str, str]:
+        raise RuntimeError("a bug, not a missing git")
+
+    monkeypatch.setattr(gitcmd, "scrubbed_env", bug)
+    with pytest.raises(RuntimeError):
+        git_available()

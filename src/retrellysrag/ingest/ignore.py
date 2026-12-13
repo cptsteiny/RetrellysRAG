@@ -3,7 +3,9 @@
 In-house, because `pathspec` is MPL-2.0 (ING-018). Supports comments, blank lines, `!`,
 leading and trailing `/`, `*`, `?`, `[...]` (ranges, `!`/`^` negation, POSIX classes), `\\`
 escapes and `**` (leading `**/`, middle `/**/`, trailing `/**`), as the gitignore
-documentation's PATTERN FORMAT section states them.
+documentation's PATTERN FORMAT section states them. As in git, a run of three or more stars
+that fills a segment is `**` (`***/b` is `**/b`), and a pattern with an empty segment other
+than a leading or trailing `/` (`x//`, `a//b`) matches nothing.
 
 Two layers:
 
@@ -86,6 +88,12 @@ _STAR = ("star", "")
 _ANY = "**"  # zero or more whole segments
 _SOME = "**$"  # one or more whole segments: a `**` that ends the pattern, or `**\\/` (git)
 _DSTAR_QUOTED = "\x00**"  # a `**` segment that a quoted `/` ends (no line holds a NUL)
+_STAR_RUN = re.compile(r"\*{2,}")
+
+
+def _is_dstar(seg: str) -> bool:
+    """A segment of only stars, two or more: git's wildmatch reads any such run as `**`."""
+    return _STAR_RUN.fullmatch(seg) is not None
 
 
 def _nfc(text: str) -> str:
@@ -215,7 +223,7 @@ def _split_segments(pattern: str) -> list[str]:
         if c == "\\" and pattern.startswith("/", i + 1):
             rest = pattern[i + 2 :]
             if segs[-1] and rest and not rest.startswith(("/", "\\/")):
-                if segs[-1] == "**":
+                if _is_dstar(segs[-1]):
                     segs[-1] = _DSTAR_QUOTED
                 segs.append("")
             else:
@@ -230,7 +238,7 @@ def _split_segments(pattern: str) -> list[str]:
         else:
             segs[-1] += c
             i += 1
-    return [s for s in segs if s]
+    return segs
 
 
 def _strip_trailing_spaces(line: str) -> str:
@@ -278,14 +286,22 @@ def _compile_rule(line: str, flags: int) -> _Rule | None | Literal["invalid"]:
         line = line[1:]
     dir_only = line.endswith("/")
     segments = _split_segments(line)
-    if not segments:
+    # one leading `/` anchors and one trailing `/` marks a directory; any other empty segment
+    # (`x//`, `a//b`) is a pattern no path can match, as in git (U3-F9)
+    if segments and not segments[0]:
+        segments.pop(0)
+    if segments and not segments[-1]:
+        segments.pop()
+    if not segments or "" in segments:
         return None
     anchored = "/" in line.rstrip("/")
     # collapse runs of `**` segments: they are one "any directories" piece
     collapsed: list[str] = []
     for seg in segments:
-        if seg == "**" and collapsed and collapsed[-1] == "**":
-            continue
+        if _is_dstar(seg):
+            seg = "**"
+            if collapsed and collapsed[-1] == "**":
+                continue
         collapsed.append(seg)
     items: list[re.Pattern[str] | str] = []
     last = len(collapsed) - 1

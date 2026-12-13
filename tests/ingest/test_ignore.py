@@ -9,9 +9,13 @@ check) or the whole stack through `IgnoreStack.ignored` (what a walk would do).
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import time
 import unicodedata
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -561,3 +565,125 @@ def test_rule_folder_folds_like_the_review_cases__ING_018__ING_019() -> None:
             IgnoreRules.parse("x\n", base=folder, case_rule="exact").match(path, is_dir=False)
             is None
         )
+
+
+# U3-F9. One tree, and what `git check-ignore` answers for it under one `.gitignore`: the
+# ignored paths of the tree, recorded from git 2.54 and checked against the installed git by
+# `test_the_git_agreement_table_holds_for_the_installed_git__ING_018`. The matcher's own test
+# runs without git. `***` or longer, filling a segment, is `**`; a `//` inside a pattern makes
+# it match nothing.
+GIT_TREE_FILES = ["b", "a/b", "a/x/b", "a/x/y/b", "x/y", "x/b", "xb", "a/xb", "ab", "axb"]
+GIT_TREE_DIRS = ["a", "a/x", "a/x/y", "x"]
+_B_UNDER_ANY_DIR = ["a/b", "a/x/b", "a/x/y/b", "b", "x/b"]
+_EVERYTHING = sorted(GIT_TREE_FILES + GIT_TREE_DIRS)
+GIT_AGREEMENT_ROWS: list[tuple[str, str, list[str]]] = [
+    ("***/b is **/b", "***/b\n", _B_UNDER_ANY_DIR),
+    ("****/b is **/b", "****/b\n", _B_UNDER_ANY_DIR),
+    ("/***/b is /**/b", "/***/b\n", _B_UNDER_ANY_DIR),
+    ("a/***/b is a/**/b", "a/***/b\n", ["a/b", "a/x/b", "a/x/y/b"]),
+    ("**/***/b", "**/***/b\n", _B_UNDER_ANY_DIR),
+    ("a rule ***/b re-includes", "b\n!***/b\n", []),
+    ("a rule ***/b ignores after a re-include", "!***/b\nb\n", _B_UNDER_ANY_DIR),
+    ("*** alone is everything", "***\n", _EVERYTHING),
+    ("a/*** is a/**", "a/***\n", ["a/b", "a/x", "a/x/b", "a/x/y", "a/x/y/b", "a/xb"]),
+    ("a/***b is a regular star", "a/***b\n", ["a/b", "a/xb"]),
+    (
+        "***b is a regular star",
+        "***b\n",
+        ["a/b", "a/x/b", "a/x/y/b", "a/xb", "ab", "axb", "b", "x/b", "xb"],
+    ),
+    (
+        "***/ is directories at any depth",
+        "***/\n",
+        ["a", "a/b", "a/x", "a/x/b", "a/x/y", "a/x/y/b", "a/xb", "x", "x/b", "x/y"],
+    ),
+    ("**\\/b needs a directory", "**\\/b\n", ["a/b", "a/x/b", "a/x/y/b", "x/b"]),
+    ("***\\/b needs a directory", "***\\/b\n", ["a/b", "a/x/b", "a/x/y/b", "x/b"]),
+    ("x// matches nothing", "x//\n", []),
+    ("**// matches nothing", "**//\n", []),
+    ("a//b matches nothing", "a//b\n", []),
+    ("//x matches nothing", "//x\n", []),
+    ("x/// matches nothing", "x///\n", []),
+    ("*// matches nothing", "*//\n", []),
+    ("/x// matches nothing", "/x//\n", []),
+    (
+        "!x// re-includes nothing",
+        "x\n!x//\n",
+        ["a/x", "a/x/b", "a/x/y", "a/x/y/b", "x", "x/b", "x/y"],
+    ),
+]
+
+
+def _matcher_ignored(text: str) -> list[str]:
+    stack = IgnoreStack().push(IgnoreRules.parse(text))
+    dirs = set(GIT_TREE_DIRS)
+    return sorted(p for p in _EVERYTHING if stack.ignored(p, is_dir=p in dirs))
+
+
+@pytest.mark.parametrize(
+    ("why", "text", "ignored"), GIT_AGREEMENT_ROWS, ids=[r[0] for r in GIT_AGREEMENT_ROWS]
+)
+def test_runs_of_stars_and_empty_segments_answer_as_git_does__ING_018(
+    why: str, text: str, ignored: list[str]
+) -> None:
+    """U3-F9: the matcher gives, for each path of the tree, the answer `git check-ignore`
+    gave (the table is checked against the installed git by the next test)."""
+    assert _matcher_ignored(text) == ignored
+
+
+def test_a_rule_with_an_empty_segment_is_valid_and_matches_nothing__ING_018() -> None:
+    """U3-F9: git accepts `x//` and matches nothing, so it is not an invalid line; the line
+    after it still applies."""
+    rules = IgnoreRules.parse("x//\n**//\nb\n")
+    assert rules.invalid == ()
+    assert rules.match("x", is_dir=True) is None
+    assert rules.match("a/b", is_dir=False) is True
+
+
+# a class that holds a `/`: git reads one class, the matcher cuts the pattern at the `/` first
+CLASS_WITH_SLASH = "a[x/]b\n"
+
+
+def test_a_class_holding_a_slash_is_a_known_limit__ING_018() -> None:
+    """The docstring's known limit, pinned: git ignores `axb` for `a[x/]b`, the matcher reads
+    `a[x` (an unclosed class, so nothing) and `]b` and ignores nothing."""
+    assert _matcher_ignored(CLASS_WITH_SLASH) == []
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
+def test_the_git_agreement_table_holds_for_the_installed_git__ING_018(tmp_path: Path) -> None:
+    """The recorded answers of `GIT_AGREEMENT_ROWS` are what this git says (U3-F9), and git
+    reads the known-limit class as it is documented."""
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+    def git(*args: str, stdin: str | None = None) -> str:
+        done = subprocess.run(
+            ["git", *args],
+            cwd=tmp_path,
+            env=env,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode in (0, 1), done.stderr  # `check-ignore` exits 1: none ignored
+        return done.stdout
+
+    git("init", "-q")
+    for folder in GIT_TREE_DIRS:
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    for name in GIT_TREE_FILES:
+        (tmp_path / name).touch()
+    listing = "\n".join(_EVERYTHING) + "\n"
+    for why, text, ignored in [
+        *GIT_AGREEMENT_ROWS,
+        ("a class holding a slash", CLASS_WITH_SLASH, ["axb"]),
+    ]:
+        (tmp_path / ".gitignore").write_text(text, encoding="utf-8")
+        assert sorted(git("check-ignore", "--stdin", stdin=listing).split()) == ignored, why

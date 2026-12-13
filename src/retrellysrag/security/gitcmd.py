@@ -124,10 +124,14 @@ def _check_command(args: Sequence[str]) -> None:
 
 def find_git() -> str | None:
     """The absolute path of `git` from the absolute entries of `PATH` other than the working
-    directory, or None. Empty, `.` and relative entries are skipped (U3-F8)."""
+    directory, or None. Empty, `.` and relative entries are skipped (U3-F8). A working
+    directory that no longer exists is not an error: no entry can be it (U3-F10)."""
     windows = sys.platform == "win32"
     name = "git.exe" if windows else "git"
-    cwd = os.path.normcase(os.path.abspath(os.getcwd()))
+    try:
+        cwd: str | None = os.path.normcase(os.path.abspath(os.getcwd()))
+    except OSError:
+        cwd = None  # matches no entry below
     # the `PATH` the call's child gets (SEC-090), read through the scrubbed environment
     path = next(
         (v for k, v in scrubbed_env().items() if (k.upper() if windows else k) == "PATH"), ""
@@ -214,5 +218,10 @@ def run_git(
 
 
 def git_available() -> bool:
-    """True when `find_git` finds `git` on `PATH`."""
-    return find_git() is not None
+    """True when `find_git` finds `git` on `PATH`. A boolean for the callers that fall back
+    without git (ING-015): an operating-system error from the search (`OSError`, `ValueError`)
+    is `False`; any other error is a defect and propagates (U3-F10)."""
+    try:
+        return find_git() is not None
+    except (OSError, ValueError):
+        return False
