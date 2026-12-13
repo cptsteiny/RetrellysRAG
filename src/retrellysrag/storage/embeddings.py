@@ -1,6 +1,7 @@
 """Embeddings in SQLite: spaces, vectors, orphans, reuse by index-text hash and coverage (spec 02
-section 7, STO-100 to STO-109; M1 P1 Task 17), and the vector-file methods, which delegate to
-`storage/vecfile.py` (spec 02 section 8; Task 18).
+section 7, STO-100 to STO-109; M1 P1 Task 17), the vector-file methods, which delegate to
+`storage/vecfile.py` (spec 02 section 8; Task 18), and the re-embed marks with write step 1's
+count (spec 02 section 5, Re-embed marks; spec 04 section 5.3; M1 P2 Task 36).
 
 `SqliteVectorIndex` is the default `VectorIndex`. Every method of this part runs inside a
 transaction its caller opened and passes in; none opens, commits or raises the epoch.
@@ -9,6 +10,17 @@ own reason: `embeddings` for an embed batch (STO-104), the caller's reason for a
 propagation, and `space` for the `ensure_space` that creates the first space (STO-101, SR-19);
 `ensure_space` appends the fingerprint to `created` when it creates the space, so the caller
 can tell. A caller that forgets is rolled back by the store's guard.
+
+**Re-embed marks.** `reembed_marks` is outside the visible set (STO-151): a mark write alone needs
+no epoch raise, and the change that writes one raises the epoch for its own reason. A mark is
+written by `mark_reembed` for every space of the corpus whatever its `state`, with `INSERT ...
+SELECT ... WHERE NOT EXISTS`, never an upsert or `REPLACE`, so an id already marked keeps its one
+row, its `mark_seq` and its first `marked_at`. It is deleted in the transaction of the event:
+`add` (a stored or a refused vector) and `copy_vector` for that id and space, `unmark`,
+`orphan` with `drop_marks` (unindexing, every space; STO-103) and `delete_space` (STO-107, in
+`vecfile.delete_space`'s transaction that deletes the space row). The dense-off orphan of TIR-025
+passes `drop_marks=False` and keeps them. The mark reads touch no `embeddings` row, and
+`count_wanting_or_marked` reads no `vector`.
 
 A vector crosses the protocol as little-endian float32 `bytes` of `dim` values (STO-320, MST-041),
 in both directions, whatever `embedding_spaces.db_dtype` stores. NumPy is used inside this module
@@ -26,8 +38,9 @@ is orphaned in the same call, because "the chunk gets no row" (STO-100).
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -257,6 +270,8 @@ class SqliteVectorIndex:
             seen.add(index_id)
         ids: list[int] = []
         for vector_row in rows:
+            # the id's mark in this space goes with the event, stored or refused (STO-109)
+            self._unmark_one(txn, fingerprint, int(vector_row.index_id))
             stored = _normalized(vector_row.vector, space.db_dtype)
             if stored is None:
                 txn.execute(
@@ -318,6 +333,7 @@ class SqliteVectorIndex:
         if not rows:
             raise ValueError(f"embedding {stored.embedding_id} no longer exists")
         fingerprint, vector, text_sha, truncated = rows[0]
+        self._unmark_one(txn, str(fingerprint), int(index_id))  # STO-102
         return self._insert(
             txn, str(fingerprint), int(index_id), bytes(vector), str(text_sha), bool(truncated)
         )
@@ -362,12 +378,24 @@ class SqliteVectorIndex:
 
     # --- orphans (STO-103) -----------------------------------------------------------------
 
-    def orphan(self, txn: WriteTxn, index_ids: Iterable[int]) -> int:
+    def orphan(self, txn: WriteTxn, index_ids: Iterable[int], *, drop_marks: bool = True) -> int:
         """Set `orphaned_at` on the rows of every space for these ids; return how many rows
-        changed (rows already orphaned are left as they are)."""
+        changed (rows already orphaned are left as they are).
+
+        With `drop_marks` (the default: the ids stop being indexed, STO-103) the ids' re-embed
+        marks are deleted in every space too, whether or not they had a row. TIR-025's dense-off
+        orphan of a chunk that stays indexed passes `drop_marks=False` and keeps them, so
+        `coverage.marked` goes on counting them (spec 02 section 5's deletion list names only
+        unindexing)."""
         ids = [int(i) for i in index_ids]
         if not ids:
             return 0
+        if drop_marks:
+            for batch in _batches(ids):
+                txn.execute(
+                    f"DELETE FROM reembed_marks WHERE chunk_seq IN ({_placeholders(len(batch))})",
+                    tuple(batch),
+                )
         now = utc_now()
         spaces = [str(r[0]) for r in txn.query("SELECT model_fingerprint FROM embedding_spaces")]
         changed = 0
@@ -379,6 +407,127 @@ class SqliteVectorIndex:
                     (now, fingerprint, *batch),
                 )
         return changed
+
+    # --- re-embed marks (spec 02 section 5, Re-embed marks; TIR-063) -------------------------
+
+    def mark_reembed(self, txn: WriteTxn, index_ids: Sequence[int]) -> int:
+        """Mark each id for re-embedding in every space of the corpus, whatever its `state`
+        (TIR-025, STO-124); return the rows added. An id already marked in a space keeps its
+        one row, its `mark_seq` and its first `marked_at`; with no space nothing is written
+        (CH-056)."""
+        added = 0
+        now = utc_now()
+        for index_id in index_ids:
+            added += txn.execute(
+                "INSERT INTO reembed_marks (model_fingerprint, chunk_seq, marked_at)"
+                " SELECT s.model_fingerprint, ?1, ?2 FROM embedding_spaces AS s WHERE NOT EXISTS"
+                " (SELECT 1 FROM reembed_marks AS r WHERE r.model_fingerprint = s.model_fingerprint"
+                " AND r.chunk_seq = ?1) ORDER BY s.model_fingerprint",
+                (int(index_id), now),
+            )
+        return added
+
+    def _unmark_one(self, txn: WriteTxn, fingerprint: str, index_id: int) -> None:
+        txn.execute(
+            "DELETE FROM reembed_marks WHERE model_fingerprint = ? AND chunk_seq = ?",
+            (fingerprint, index_id),
+        )
+
+    def unmark(self, txn: WriteTxn, fingerprint: str, index_ids: Sequence[int]) -> int:
+        """Delete the marks of these ids in this space only (the embed job's call for an id no
+        longer indexed, spec 04 section 5.3 step 1); return how many were deleted."""
+        deleted = 0
+        for batch in _batches(index_ids):
+            deleted += txn.execute(
+                "DELETE FROM reembed_marks WHERE model_fingerprint = ?"
+                f" AND chunk_seq IN ({_placeholders(len(batch))})",
+                (fingerprint, *batch),
+            )
+        return deleted
+
+    def marked(
+        self,
+        txn: ReadTxn,
+        fingerprint: str,
+        *,
+        max_mark_seq: int | None,
+        after: int | None,
+        limit: int,
+    ) -> list[int]:
+        """The ids marked in the space with `mark_seq` at most `max_mark_seq` (`None`: no
+        limit), above `after` (`None`: from the start), in id order, at most `limit`. Reads no
+        `embeddings`."""
+        if limit <= 0:
+            return []
+        return [
+            int(r[0])
+            for r in txn.query(
+                "SELECT chunk_seq FROM reembed_marks WHERE model_fingerprint = ?1"
+                " AND (?2 IS NULL OR mark_seq <= ?2) AND (?3 IS NULL OR chunk_seq > ?3)"
+                " ORDER BY chunk_seq LIMIT ?4",
+                (fingerprint, max_mark_seq, after, int(limit)),
+            )
+        ]
+
+    def count_marked(self, txn: ReadTxn, fingerprint: str, *, max_mark_seq: int | None) -> int:
+        """How many ids `marked` lists for the same limit, all pages together."""
+        return int(
+            txn.query(
+                "SELECT count(*) FROM reembed_marks WHERE model_fingerprint = ?1"
+                " AND (?2 IS NULL OR mark_seq <= ?2)",
+                (fingerprint, max_mark_seq),
+            )[0][0]
+        )
+
+    def max_mark_seq(self, txn: ReadTxn) -> int:
+        """The highest `mark_seq` ever given (the `AUTOINCREMENT` sequence, so a deleted mark
+        does not lower it), 0 when none was. Reads no `embeddings`."""
+        rows = txn.query("SELECT seq FROM sqlite_sequence WHERE name = 'reembed_marks'")
+        return int(rows[0][0]) if rows else 0
+
+    def count_wanting_or_marked(
+        self,
+        txn: ReadTxn,
+        fingerprint: str,
+        *,
+        max_chunk_seq: int,
+        max_artifact_seq: int,
+        max_mark_seq: int,
+        skip: Collection[tuple[int, int]] = (),
+    ) -> int:
+        """Write step 1's count (spec 04 section 5.3): the distinct index ids that want a vector
+        in the space (STO-105) within `max_chunk_seq` (chunks) or `max_artifact_seq`
+        (artifacts), or are marked in it with `mark_seq` at most `max_mark_seq`, less those
+        `skip` holds out. `skip` pairs an index id with the `max_mark_seq()` read at its
+        refusal; the id is held out while it has an entry and no mark in the space above that
+        entry's `mark_seq` (CH-058). One count over a union, so an id both wanting and marked
+        counts once. Reads no `vector`."""
+        chunk_has = _HAS_VECTOR_SQL.replace("?", "?1").format(id="c.chunk_seq")
+        artifact_has = _HAS_VECTOR_SQL.replace("?", "?1").format(id="?6 + a.artifact_seq")
+        sql = (
+            "WITH skip_in (id, m) AS (SELECT value ->> 0, value ->> 1 FROM json_each(?5)),"
+            " held (id) AS (SELECT s.id FROM skip_in AS s WHERE NOT EXISTS (SELECT 1 FROM"
+            " reembed_marks AS h WHERE h.model_fingerprint = ?1 AND h.chunk_seq = s.id"
+            " AND h.mark_seq > s.m)),"
+            " ids (id) AS ("
+            f" SELECT c.chunk_seq FROM chunks AS c WHERE c.indexed = 1 AND c.chunk_seq <= ?2"
+            f" AND NOT {chunk_has}"
+            f" UNION SELECT ?6 + a.artifact_seq FROM derived_artifacts AS a WHERE {_ARTIFACTS_SQL}"
+            f" AND a.artifact_seq <= ?3 AND NOT {artifact_has}"
+            " UNION SELECT r.chunk_seq FROM reembed_marks AS r WHERE r.model_fingerprint = ?1"
+            " AND r.mark_seq <= ?4)"
+            " SELECT count(*) FROM ids WHERE id NOT IN (SELECT id FROM held)"
+        )
+        pairs = json.dumps([[int(i), int(m)] for i, m in skip])
+        params = (
+            fingerprint,
+            int(max_chunk_seq),
+            int(max_artifact_seq),
+            int(max_mark_seq),
+            pairs,
+            INDEX_ID_BASE,
+        )
+        return int(txn.query(sql, params)[0][0])
 
     # --- wanting and coverage (STO-105, STO-108) ---------------------------------------------
 
@@ -452,6 +601,7 @@ class SqliteVectorIndex:
             share=float(with_vector / indexed) if indexed else 0.0,
             artifacts_indexed=int(artifacts),
             artifacts_with_vector=int(artifacts_with_vector),
+            marked=self.count_marked(txn, fingerprint, max_mark_seq=None),
         )
 
     # --- vector files (spec 02 section 8; Task 18) -----------------------------------------

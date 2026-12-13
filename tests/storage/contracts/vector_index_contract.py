@@ -1,5 +1,6 @@
-"""Contract of the `VectorIndex` protocol (STO-100, STO-101, STO-102, STO-103, STO-106, STO-109,
-STO-111, STO-121, STO-320): the SQLite part (Task 17) and the search part (Task 18).
+"""Contract of the `VectorIndex` protocol (STO-100, STO-101, STO-102, STO-103, STO-105, STO-106,
+STO-109, STO-111, STO-121, STO-320, ING-251): the SQLite part (Task 17), the search part
+(Task 18) and the re-embed marks with write step 1's count (M1 P2 Task 36).
 
 A binding class provides six fixtures:
 
@@ -23,6 +24,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import math
+import random
 import struct
 
 import pytest
@@ -159,7 +161,257 @@ class VectorIndexSearchContract:
         assert got[0][0] == extra
 
 
-class VectorIndexContract(VectorIndexSearchContract):
+class VectorIndexMarkContract:
+    """The re-embed marks (spec 02 section 5, Re-embed marks; M1 P2 Task 36), mixed into
+    `VectorIndexContract` below. Each obligation here needs one space only, which a backend
+    makes through `ensure_space`; the obligations about several spaces (a mark per space, a
+    mark of another space kept, `delete_space`) need a second space, which M1's protocol cannot
+    make (`build_beside` is M3), so the SQLite binding tests them on a planted space row in
+    `tests/storage/test_reembed_marks.py`."""
+
+    def _mark_space(self, writer, vector_index) -> None:  # type: ignore[no-untyped-def]
+        with writer() as txn:
+            vector_index.ensure_space(txn, FP, DIM, '{"model": "contract"}')
+
+    @staticmethod
+    def _marked(reader, vector_index, max_mark_seq=None) -> list[int]:  # type: ignore[no-untyped-def]
+        with reader() as txn:
+            return vector_index.marked(
+                txn, FP, max_mark_seq=max_mark_seq, after=None, limit=1_000_000
+            )
+
+    def test_contract_mark_once_per_id__STO_109__TIR_025(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        a, b, c = seed(3)
+        with writer() as txn:  # with no space nothing is marked (CH-056)
+            assert vector_index.mark_reembed(txn, [a, b]) == 0
+        with reader() as txn:
+            assert vector_index.max_mark_seq(txn) == 0
+        assert self._marked(reader, vector_index) == []
+        self._mark_space(writer, vector_index)
+        with writer() as txn:
+            assert vector_index.mark_reembed(txn, [b, a]) == 2
+        with reader() as txn:
+            first = vector_index.max_mark_seq(txn)
+        assert first > 0 and self._marked(reader, vector_index) == [a, b]
+        with writer() as txn:  # an id already marked keeps its one mark and its mark_seq
+            assert vector_index.mark_reembed(txn, [a, a]) == 0
+        with reader() as txn:
+            assert vector_index.max_mark_seq(txn) == first
+        with writer() as txn:
+            assert vector_index.mark_reembed(txn, [a, c]) == 1
+        with reader() as txn:
+            assert vector_index.max_mark_seq(txn) > first
+        assert self._marked(reader, vector_index, first) == [a, b]  # a kept its first mark_seq
+        assert self._marked(reader, vector_index) == [a, b, c]
+        # the mark is written in the caller's transaction: a rollback leaves none
+        (d,) = seed(1)
+        with pytest.raises(KeyError):
+            with writer() as txn:
+                assert vector_index.mark_reembed(txn, [d]) == 1
+                raise KeyError("body failed")
+        assert self._marked(reader, vector_index) == [a, b, c]
+
+    def test_contract_add_deletes_mark_valid_or_refused__STO_109(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        self._mark_space(writer, vector_index)
+        a, b, c = seed(3)
+        with writer() as txn:
+            vector_index.add(txn, FP, [row(a, [1.0, 0, 0, 0], "a0"), row(b, [0, 1.0, 0, 0])])
+            vector_index.mark_reembed(txn, [a, b, c])
+        with writer() as txn:  # a valid add deletes the mark in its transaction
+            vector_index.add(txn, FP, [row(a, [0, 0, 1.0, 0], "a1")])
+            assert vector_index.marked(txn, FP, max_mark_seq=None, after=None, limit=10) == [b, c]
+        rejected: list[int] = []
+        with writer() as txn:  # a refused vector deletes it too and orphans the row
+            vector_index.add(txn, FP, [row(b, [math.nan, 0, 0, 0], "b1")], rejected=rejected)
+        assert rejected == [b]
+        assert self._marked(reader, vector_index) == [c]
+        assert set(self._get_live(reader, vector_index, [a, b])) == {a}
+        with reader() as txn:
+            assert vector_index.wanting(txn, FP, limit=10) == [b, c]
+        # an add rolled back keeps the mark
+        with pytest.raises(KeyError):
+            with writer() as txn:
+                vector_index.add(txn, FP, [row(c, [0, 0, 0, 1.0])])
+                raise KeyError("body failed")
+        assert self._marked(reader, vector_index) == [c]
+
+    @staticmethod
+    def _get_live(reader, vector_index, ids) -> dict[int, bytes]:  # type: ignore[no-untyped-def]
+        with reader() as txn:
+            return vector_index.get_vectors(txn, FP, ids)
+
+    def test_contract_copy_vector_deletes_mark__STO_102(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        self._mark_space(writer, vector_index)
+        a, b, c = seed(3)
+        with writer() as txn:
+            vector_index.add(txn, FP, [row(a, [1.0, 0, 0, 0], "shared")])
+            vector_index.mark_reembed(txn, [b, c])
+        with reader() as txn:
+            stored = vector_index.find_vector(txn, FP, text_hash("shared"))
+        with writer() as txn:
+            vector_index.copy_vector(txn, stored, b)
+        assert self._marked(reader, vector_index) == [c]
+
+    def test_contract_unindexing_deletes_marks__STO_103(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        self._mark_space(writer, vector_index)
+        a, b, c = seed(3)
+        with writer() as txn:
+            vector_index.add(txn, FP, [row(a, [1.0, 0, 0, 0]), row(b, [0, 1.0, 0, 0])])
+            vector_index.mark_reembed(txn, [a, b, c])
+        with writer() as txn:  # the dense-off orphan keeps the marks (TIR-025)
+            assert vector_index.orphan(txn, [b], drop_marks=False) == 1
+        assert self._marked(reader, vector_index) == [a, b, c]
+        with reader() as txn:
+            assert vector_index.coverage(txn, FP).marked == 3
+        with writer() as txn:  # unindexing deletes them, with or without a row (STO-103)
+            assert vector_index.orphan(txn, [a, c]) == 1
+        assert self._marked(reader, vector_index) == [b]
+        with reader() as txn:
+            assert vector_index.coverage(txn, FP).marked == 1
+
+    def test_contract_marked_and_count__STO_109(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        self._mark_space(writer, vector_index)
+        ids = seed(6)
+        seqs: dict[int, int] = {}
+        for index_id in (ids[4], ids[1], ids[5], ids[0], ids[3]):  # marked out of id order
+            with writer() as txn:
+                assert vector_index.mark_reembed(txn, [index_id]) == 1
+            with reader() as txn:
+                seqs[index_id] = vector_index.max_mark_seq(txn)
+        assert sorted(seqs.values()) == list(seqs.values())  # each new mark has a higher number
+        with reader() as txn:
+            everything = vector_index.marked(txn, FP, max_mark_seq=None, after=None, limit=100)
+            assert everything == sorted(seqs)
+            assert vector_index.count_marked(txn, FP, max_mark_seq=None) == 5
+            for limit_seq in sorted(seqs.values()):
+                want = sorted(i for i, s in seqs.items() if s <= limit_seq)
+                got = vector_index.marked(txn, FP, max_mark_seq=limit_seq, after=None, limit=100)
+                assert got == want
+                assert vector_index.count_marked(txn, FP, max_mark_seq=limit_seq) == len(want)
+            # pages by `after`, in id order
+            pages: list[int] = []
+            after = None
+            for _ in range(len(everything) + 1):  # bounded: a page that ignores `after` repeats
+                page = vector_index.marked(txn, FP, max_mark_seq=None, after=after, limit=2)
+                if not page:
+                    break
+                assert len(page) <= 2
+                pages += page
+                after = page[-1]
+            assert pages == everything
+            assert vector_index.marked(txn, FP, max_mark_seq=None, after=None, limit=0) == []
+            assert vector_index.marked(txn, "f" * 64, max_mark_seq=None, after=None, limit=9) == []
+            assert vector_index.count_marked(txn, "f" * 64, max_mark_seq=None) == 0
+            top = vector_index.max_mark_seq(txn)
+        with writer() as txn:  # `unmark` deletes only the named ids of that space
+            assert vector_index.unmark(txn, FP, [ids[1], ids[2], ids[3]]) == 2
+            assert vector_index.unmark(txn, "f" * 64, [ids[0]]) == 0
+        assert self._marked(reader, vector_index) == [ids[0], ids[4], ids[5]]
+        with reader() as txn:  # the highest mark_seq ever given, not the highest present
+            assert vector_index.max_mark_seq(txn) == top
+        with writer() as txn:
+            vector_index.unmark(txn, FP, [ids[0], ids[4], ids[5]])
+        with reader() as txn:
+            assert vector_index.max_mark_seq(txn) == top
+        with writer() as txn:
+            vector_index.mark_reembed(txn, [ids[2]])
+        with reader() as txn:
+            assert vector_index.max_mark_seq(txn) > top
+
+    def test_contract_coverage_counts_marked__STO_105(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        self._mark_space(writer, vector_index)
+        a, b, c = seed(3)
+        with writer() as txn:
+            vector_index.add(txn, FP, [row(a, [1.0, 0, 0, 0]), row(b, [0, 1.0, 0, 0])])
+        with reader() as txn:
+            assert vector_index.coverage(txn, FP).marked == 0
+        with writer() as txn:
+            vector_index.mark_reembed(txn, [a, b])
+        with reader() as txn:
+            coverage = vector_index.coverage(txn, FP)
+            assert coverage.marked == 2 == vector_index.count_marked(txn, FP, max_mark_seq=None)
+            assert coverage.with_vector == 2  # a marked chunk's vector still serves
+        with writer() as txn:
+            vector_index.add(txn, FP, [row(a, [0, 0, 1.0, 0], "new")])
+        with reader() as txn:
+            coverage = vector_index.coverage(txn, FP)
+            assert coverage.marked == 1 == vector_index.count_marked(txn, FP, max_mark_seq=None)
+        assert c not in self._marked(reader, vector_index)
+
+    def test_contract_wanting_or_marked_brute_force__ING_251(  # type: ignore[no-untyped-def]
+        self, vector_index, writer, reader, seed, db_dtype
+    ) -> None:
+        """`count_wanting_or_marked` agrees with a count built from `wanting` and a model of the
+        marks on a randomized fixture (spec 04 section 5.3, write step 1; CH-057, CH-058)."""
+        self._mark_space(writer, vector_index)
+        rng = random.Random(36)
+        ids = seed(24)
+        embedded = rng.sample(ids, 12)
+        with writer() as txn:
+            vector_index.add(txn, FP, [row(i, [1.0, float(i % 3), 0, 0.5]) for i in embedded])
+        marks: dict[int, int] = {}  # index id -> its mark_seq, kept by the test
+        for index_id in rng.choices(ids, k=16):  # some ids twice: one mark each
+            with writer() as txn:
+                added = vector_index.mark_reembed(txn, [index_id])
+            assert added == (0 if index_id in marks else 1)
+            if added:
+                with reader() as txn:
+                    marks[index_id] = vector_index.max_mark_seq(txn)
+        orphaned = rng.sample(embedded, 3)  # wanting again, marks kept (the dense-off orphan)
+        with writer() as txn:
+            vector_index.orphan(txn, orphaned, drop_marks=False)
+        with reader() as txn:
+            wanting = set(vector_index.wanting(txn, FP, limit=1_000))
+            top = vector_index.max_mark_seq(txn)
+        assert wanting == (set(ids) - set(embedded)) | set(orphaned)
+        both = wanting & set(marks)
+        assert both, "the fixture has a chunk both wanting and marked"
+
+        def brute(max_chunk: int, max_mark: int, skip: list[tuple[int, int]]) -> int:
+            def held(index_id: int) -> bool:
+                return any(
+                    s_id == index_id and not (index_id in marks and marks[index_id] > m)
+                    for s_id, m in skip
+                )
+
+            chosen = {i for i in wanting if i <= max_chunk}
+            chosen |= {i for i, s in marks.items() if s <= max_mark}
+            return len({i for i in chosen if not held(i)})
+
+        cases = [(max(ids), top, [])]
+        for _ in range(40):
+            skip = [(rng.choice(ids), rng.randint(0, top)) for _ in range(rng.randint(0, 4))]
+            cases.append((rng.choice([0, *ids]), rng.randint(0, top), skip))
+        with reader() as txn:
+            for max_chunk, max_mark, skip in cases:
+                got = vector_index.count_wanting_or_marked(
+                    txn,
+                    FP,
+                    max_chunk_seq=max_chunk,
+                    max_artifact_seq=0,
+                    max_mark_seq=max_mark,
+                    skip=skip,
+                )
+                assert got == brute(max_chunk, max_mark, skip), (max_chunk, max_mark, skip)
+            # the whole bound with no skip counts each id once
+            assert vector_index.count_wanting_or_marked(
+                txn, FP, max_chunk_seq=max(ids), max_artifact_seq=0, max_mark_seq=top
+            ) == len(wanting | set(marks))
+
+
+class VectorIndexContract(VectorIndexSearchContract, VectorIndexMarkContract):
     @pytest.fixture(params=["float16", "float32"])
     def db_dtype(self, request: pytest.FixtureRequest) -> str:
         return str(request.param)

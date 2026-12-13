@@ -418,6 +418,13 @@ VECTOR_INDEX_M1_METHODS = frozenset(
         "tombstone_stale",
         "sweep_leftovers",
         "live_ids",  # FB-13a: the DAT-170 audit asks the index (review R9-F7)
+        # M1 P2 Task 36: the re-embed marks and write step 1's count (spec 02 section 5)
+        "mark_reembed",
+        "marked",
+        "count_marked",
+        "max_mark_seq",
+        "count_wanting_or_marked",
+        "unmark",
     }
 )
 VECTOR_INDEX_M3_METHODS = frozenset(

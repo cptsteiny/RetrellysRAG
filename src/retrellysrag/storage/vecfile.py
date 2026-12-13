@@ -1530,7 +1530,8 @@ def delete_space(
     store: SqliteCorpusStore, lease: LeaseToken, fingerprint: str
 ) -> DeleteSpaceReport:
     """STO-107: refuse the `active` space; delete the rows in batches of `rebuild_batch_rows`
-    (one fenced write each, epoch reason `space`), then the space row, then its files when
+    (one fenced write each, epoch reason `space`), then the space row with its re-embed marks
+    (spec 02 section 5, Re-embed marks) in one transaction, then its files when
     writes are allowed (otherwise a later `sweep_below_current` removes them). This schema has
     no `ann_indexes` table yet (M7)."""
     with store.read() as txn:
@@ -1557,6 +1558,7 @@ def delete_space(
         if len(rows) < batch:
             break
     with store.write(name="vector.delete_space", lease=lease, content=True) as txn:
+        txn.execute("DELETE FROM reembed_marks WHERE model_fingerprint = ?", (fingerprint,))
         txn.execute("DELETE FROM embedding_spaces WHERE model_fingerprint = ?", (fingerprint,))
         store.bump_epoch(txn, "space")
     CACHE.forget(store.record.corpus_uid, fingerprint)

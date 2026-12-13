@@ -20,7 +20,7 @@ NumPy array (MST-041).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,7 +81,9 @@ class Registry(Protocol):
 
     def corpus_dir(self, corpus_uid: str) -> Path: ...
 
-    def create_corpus(self, corpus_id: str) -> CorpusRecord: ...
+    def create_corpus(
+        self, corpus_id: str, *, sizing_tokenizer: str | None = None
+    ) -> CorpusRecord: ...
 
     def register(self, path: Path, *, as_id: str | None = None) -> CorpusRecord: ...
 
@@ -457,7 +459,9 @@ class StoredVector:
 
 @dataclass(frozen=True)
 class Coverage:
-    """What `coverage` reports for one space (STO-105, STO-108)."""
+    """What `coverage` reports for one space (STO-105, STO-108). `marked` is the space's
+    re-embed marks, `count_marked` with no limit: chunks whose vector serves stale text until
+    it is replaced (spec 02 section 5, Re-embed marks)."""
 
     indexed: int
     with_vector: int
@@ -468,6 +472,7 @@ class Coverage:
     share: float
     artifacts_indexed: int
     artifacts_with_vector: int
+    marked: int
 
 
 @dataclass(frozen=True)
@@ -606,7 +611,11 @@ class VectorIndex(Protocol):
         """Vectors as little-endian float32 bytes, whatever the stored dtype (STO-106)."""
         ...
 
-    def orphan(self, txn: WriteTxn, index_ids: Iterable[int]) -> int: ...
+    def orphan(self, txn: WriteTxn, index_ids: Iterable[int], *, drop_marks: bool = True) -> int:
+        """Orphan the ids' rows in every space (STO-103). With `drop_marks` (unindexing) their
+        re-embed marks are deleted in every space in the same transaction; TIR-025's dense-off
+        orphan passes `drop_marks=False` and keeps them."""
+        ...
 
     def live_ids(self, txn: ReadTxn, index_ids: Iterable[int]) -> set[int]:
         """The ids among `index_ids` with a non-orphan row in any space (the DAT-170 audit,
@@ -616,6 +625,58 @@ class VectorIndex(Protocol):
     def wanting(self, txn: ReadTxn, fingerprint: str, *, limit: int) -> list[int]: ...
 
     def coverage(self, txn: ReadTxn, fingerprint: str) -> Coverage: ...
+
+    # Re-embed marks (spec 02 section 5, Re-embed marks; TIR-063). A mark is deleted in the
+    # transaction of its event: `add` (stored or refused) and `copy_vector` for that id and
+    # space, `unmark`, `orphan` with `drop_marks`, and `delete_space`.
+
+    def mark_reembed(self, txn: WriteTxn, index_ids: Sequence[int]) -> int:
+        """One mark per id in every space of the corpus, whatever its `state`; returns the rows
+        added. An id already marked keeps its one mark, its `mark_seq` and its first
+        `marked_at` (no upsert, no `REPLACE`); with no space nothing is written (CH-056)."""
+        ...
+
+    def marked(
+        self,
+        txn: ReadTxn,
+        fingerprint: str,
+        *,
+        max_mark_seq: int | None,
+        after: int | None,
+        limit: int,
+    ) -> list[int]:
+        """Ids marked in the space with `mark_seq` at most `max_mark_seq` (`None`: no limit),
+        above `after`, in id order, at most `limit`. Reads no embeddings."""
+        ...
+
+    def count_marked(self, txn: ReadTxn, fingerprint: str, *, max_mark_seq: int | None) -> int:
+        """The count of what `marked` lists for the same limit. Reads no embeddings."""
+        ...
+
+    def max_mark_seq(self, txn: ReadTxn) -> int:
+        """The highest `mark_seq` ever given, 0 when none; a deleted mark does not lower it."""
+        ...
+
+    def count_wanting_or_marked(
+        self,
+        txn: ReadTxn,
+        fingerprint: str,
+        *,
+        max_chunk_seq: int,
+        max_artifact_seq: int,
+        max_mark_seq: int,
+        skip: Collection[tuple[int, int]] = (),
+    ) -> int:
+        """Write step 1's count (spec 04 section 5.3): distinct index ids within the three
+        limits, not held out by `skip`, that want a vector (STO-105) or are marked in the
+        space. A `skip` entry is (index id, `max_mark_seq()` at its refusal); the id is held out
+        while it has an entry and no mark in the space above that entry's `mark_seq` (CH-058).
+        Reads no `vector`."""
+        ...
+
+    def unmark(self, txn: WriteTxn, fingerprint: str, index_ids: Sequence[int]) -> int:
+        """Delete the marks of these ids in this space only; returns how many."""
+        ...
 
     def publish(self, lease: StoreLeaseToken, fingerprint: str) -> None:
         """Append the committed rows above the file's `high_water` (STO-111). Writes no file
@@ -651,8 +712,9 @@ class VectorIndex(Protocol):
         ...
 
     def delete_space(self, lease: StoreLeaseToken, fingerprint: str) -> DeleteSpaceReport:
-        """Delete a retired space's rows and files (STO-107). Its files are removed only while
-        the holder also holds `worker.lock`; otherwise no file is written or removed."""
+        """Delete a retired space's rows, its re-embed marks and its files (STO-107). Its files
+        are removed only while the holder also holds `worker.lock`; otherwise no file is
+        written or removed."""
         ...
 
     def tombstone_stale(self, lease: StoreLeaseToken, fingerprint: str) -> int:

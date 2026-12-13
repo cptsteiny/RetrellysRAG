@@ -225,6 +225,11 @@ class ChunkRepo:
             chunk_seq=seq,
         )
 
+    def max_chunk_seq(self) -> int:
+        """`MAX(chunk_seq)` of `chunks`, 0 when it is empty: the `chunk_seq` of an `embed`
+        job's bound (spec 02 section 18; spec 04 section 5.3)."""
+        return int(self._txn.query("SELECT COALESCE(MAX(chunk_seq), 0) FROM chunks")[0][0])
+
     def chunk_seqs(self, chunk_ids: Iterable[str]) -> dict[str, int]:
         """`chunk_id` to `chunk_seq` for the stored ones among `chunk_ids`."""
         found: dict[str, int] = {}
