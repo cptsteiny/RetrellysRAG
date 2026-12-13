@@ -352,3 +352,15 @@ Counts: 1 must-fix, 1 should-fix, 2 minor.
 - `uv run pytest tests/tools`: 497 passed.
 - Not verified here (would need downloads): the cp312 wheels on any system, and the Windows and Linux SBOMs of the five Rust wheels; the report says the cp313 win_amd64 and manylinux wheels were read with 0 problems. The first CI run of this commit settles it.
 - Observation, not a finding: round 4's implementer downloaded about 80 MB of wheels to read them (report, "Downloads"); CLAUDE.md rule 8 names models and datasets, so this was within the rule's letter, but the coordinator may want such reads asked for first.
+
+## Audit of the re-review of round 4
+
+Every case of the list holds except the accepted F2a gap. R4-F1 is a clause of the written invariant ("licence files") that round 4 applied to `pywin32` only; it is fixed against the same invariant in a fifth round scoped to the four findings below, with no new mechanism: a pin, a root check and two text corrections.
+
+| Finding | Outcome |
+|---|---|
+| R4-F1 | Fix now (FB-U2 round 5): each runtime wheel with no SBOM (`numpy`, `lxml`, `psutil`, `cffi`, `PyYAML`, `regex`, `charset-normalizer`, `tree-sitter`, and any other the lock holds) records in its register entry the version whose licence files were read; a test compares it with the runtime lock, so a refresh that moves the version fails until the files are read again. No download in a test |
+| R4-F2 | Fix now (round 5): the "wheel itself" skip applies only to the SBOM's root component (`metadata.component`), not to any component of that name |
+| R4-F3 | Fix now (round 5): OpenSSL in `cryptography` is Apache-2.0, on the allow-list; by D-123 it is not named in NOTICE, and the test stops requiring it |
+| R4-F4 | Fix now (round 5): the `cryptography` and `Pillow` register notes record what was read (platforms, the Linux auditwheel SBOM) |
+| F2a | Accepted: the source-offer sentence still names `adodbapi` |
