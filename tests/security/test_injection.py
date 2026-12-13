@@ -14,6 +14,7 @@ import json
 import re
 import time
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -556,6 +557,20 @@ def stretch(unit: str, size: int = 1_000_000) -> str:
     return (unit * (size // len(unit) + 1))[:size]
 
 
+def _best_cpu_seconds(run: Callable[[], object], bound: float = 1.0, tries: int = 3) -> float:
+    """The CPU time of `run`, tried up to `tries` times until one is under `bound`. A hosted
+    runner's load only adds time, so a pattern over the bound is over it on every try; one
+    macOS runner took 1.46 s once for a text this machine checks in 0.23 s (C1-CI-3)."""
+    best = float("inf")
+    for _ in range(tries):
+        started = time.process_time()
+        run()
+        best = min(best, time.process_time() - started)
+        if best < bound:
+            break
+    return best
+
+
 @pytest.mark.serial
 @pytest.mark.slow
 def test_patterns_linear_on_adversarial_megabyte__SEC_045() -> None:
@@ -573,9 +588,7 @@ def test_patterns_linear_on_adversarial_megabyte__SEC_045() -> None:
             assert probe < 0.5, f"{rule_id}: 64 KB of {unit!r} took {probe:.2f} s"
             text = stretch(unit)
             assert len(text) == 1_000_000
-            started = time.perf_counter()
-            injection_check(text)
-            took = time.perf_counter() - started
+            took = _best_cpu_seconds(lambda text=text: injection_check(text))
             slowest = max(slowest, took)
             assert took < 1.0, f"{rule_id}: 1 MB of {unit!r} took {took:.2f} s"
     # A long text made of the rule's own matches is also checked in a second.
