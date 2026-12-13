@@ -576,6 +576,20 @@ GIT_TREE_FILES = ["b", "a/b", "a/x/b", "a/x/y/b", "x/y", "x/b", "xb", "a/xb", "a
 GIT_TREE_DIRS = ["a", "a/x", "a/x/y", "x"]
 _B_UNDER_ANY_DIR = ["a/b", "a/x/b", "a/x/y/b", "b", "x/b"]
 _EVERYTHING = sorted(GIT_TREE_FILES + GIT_TREE_DIRS)
+# Rows whose answer git gives differently by version or platform: git 2.54 on macOS and Linux
+# reads a leading `***/` as `**/`, and git 2.56.1 for Windows ignored nothing for `***/b`. The
+# matcher keeps the `**/` reading, which its own test checks without git; the agreement test
+# does not hold these rows to the installed git.
+GIT_VERSION_DEPENDENT = frozenset(
+    {
+        "***/b is **/b",
+        "****/b is **/b",
+        "/***/b is /**/b",
+        "**/***/b",
+        "a rule ***/b re-includes",
+        "a rule ***/b ignores after a re-include",
+    }
+)
 GIT_AGREEMENT_ROWS: list[tuple[str, str, list[str]]] = [
     ("***/b is **/b", "***/b\n", _B_UNDER_ANY_DIR),
     ("****/b is **/b", "****/b\n", _B_UNDER_ANY_DIR),
@@ -681,9 +695,14 @@ def test_the_git_agreement_table_holds_for_the_installed_git__ING_018(tmp_path: 
     for name in GIT_TREE_FILES:
         (tmp_path / name).touch()
     listing = "\n".join(_EVERYTHING) + "\n"
+    version = git("--version").strip()
+    mismatches: list[str] = []
     for why, text, ignored in [
         *GIT_AGREEMENT_ROWS,
         ("a class holding a slash", CLASS_WITH_SLASH, ["axb"]),
     ]:
         (tmp_path / ".gitignore").write_text(text, encoding="utf-8")
-        assert sorted(git("check-ignore", "--stdin", stdin=listing).split()) == ignored, why
+        said = sorted(git("check-ignore", "--stdin", stdin=listing).split())
+        if said != ignored and why not in GIT_VERSION_DEPENDENT:
+            mismatches.append(f"{why}: git says {said}, the table {ignored}")
+    assert not mismatches, f"{version}: " + "; ".join(mismatches)

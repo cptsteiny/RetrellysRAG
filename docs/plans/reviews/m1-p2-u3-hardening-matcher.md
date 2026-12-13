@@ -420,3 +420,9 @@ U3-F9 and U3-F10 are closed; the unit is closed.
 |---|---|
 | U3-F12 | Fixed directly: the parametrised errors of `test_git_available_is_false_when_the_search_cannot_run__SEC_093` gain `ValueError("embedded null byte")`. Planted fault `except OSError:` alone: 1 failed, 2 passed |
 | Windows and POSIX file-mode branches | Read, not run; CI on the C1 push is their evidence |
+
+## CI finding at check-in C1
+
+| Finding | Outcome |
+|---|---|
+| C1-CI-2: on Windows, git 2.56.1 ignores nothing for `***/b`, where git 2.54 on macOS and Linux reads it as `**/b`, so `test_the_git_agreement_table_holds_for_the_installed_git__ING_018` failed there | The leading-`***/` rows are listed as `GIT_VERSION_DEPENDENT`: the matcher keeps the `**/` reading, which its own test checks without git, and the agreement test no longer holds those rows to the installed git. It now reports every other mismatch at once, with the git version |

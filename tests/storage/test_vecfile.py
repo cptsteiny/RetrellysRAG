@@ -747,6 +747,7 @@ def test_append_syncs_rows_and_ids_before_its_counters__STO_111__STO_117(
 # --- capacity and rebuild (STO-112, STO-113, STO-114) ----------------------------------------
 
 
+@pytest.mark.slow  # 2.08 s on a hosted Linux runner (RDM-224)
 def test_capacity_fixed_and_next_generation_on_overflow__STO_112(env: Env) -> None:
     _, seqs = seed_version(env.store, [f"chunk {i}" for i in range(150)])
     add(env, seqs[:100], unit_rows(100, seed=12))  # 100 live, 50 wanting
