@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-12 (CH-080) |
+| Last changed | 2026-12-13 (CH-085) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-092 for the end-of-run `embed` job and the consent of a `cpu-heavy` run (ING-290); D-101 and D-103 for the processing fingerprint's bytes; D-108; D-114 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -209,7 +209,7 @@ Detection rules, the mask and the injection check belong to spec 15. This spec c
 | ING-101 | Parsers implement one `Protocol`: `parse(bytes, options) -> ParseResult` holding `blocks`, optional `text`, document metadata (title, author, raw date candidates, page count), capabilities used and warnings. Extras register through Python entry points. Callers never see a third-party type (MST-041). |
 | ING-102 | When an extra provides a parser for a format and its corpus switch is on (for example `ingest.layout.enabled` for `pdf`), it replaces the base parser for that format. A corpus can pin a parser per format (`ingest.parsers.<format_id>`). |
 | ING-103 | Parsers run in a pool of child processes (`ingest.parse_workers`, 0 = cores minus one, at most 4 `[CAL]`) with a per-file limit `ingest.limits.parse_timeout_s` (300 `[CAL]`). A crash, timeout or memory failure fails that document (`ING_PARSE_FAILED`, `ING_PARSE_TIMEOUT`), never the job. Children start with the scrubbed environment of SEC-090. XML, HTML and EPUB parsing uses the `lxml` options of SEC-091. Zip-based files are refused under SEC-092 (`ingest.limits.max_archive_bytes`, `.max_archive_ratio`). |
-| ING-104 | Decoding uses the byte-order mark, then UTF-8, then `charset-normalizer`. Undecodable bytes become U+FFFD and are counted. A BOM is dropped. |
+| ING-104 | Decoding uses the byte-order mark, then UTF-8, then `charset-normalizer`. Undecodable bytes become U+FFFD and are counted. A BOM is dropped. Bytes that are not wholly valid UTF-8 are still read as UTF-8 when their valid multi-byte UTF-8 sequences outnumber their invalid bytes `[CAL]`, so a UTF-8 file with a stray byte keeps its text and counts the byte; otherwise `charset-normalizer` chooses (CH-085). |
 | ING-105 | Extraction is deterministic: the same bytes and parser version give the same extracted text and blocks. |
 
 ### 8.2 Neutral block model
