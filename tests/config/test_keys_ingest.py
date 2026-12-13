@@ -493,6 +493,22 @@ def _refused(key: str, value: object, layer: str = "user") -> RagError:
 MARK = "zzmarkerzz"
 
 
+def test_pattern_key_help_names_the_rewrite_and_the_slow_forms__SEC_065__CFG_103() -> None:
+    """The expectation a refusal carries is the key's help (SEC-065, CH-078): the rewrite that
+    cures a refused regex, and the slow forms the check still accepts (U1-F17)."""
+    bad = {
+        "ingest.secrets.allowlist": [{"reason": "r", "regex": "(a+)+$"}],
+        "ingest.secrets.rules.extra": [{"id": "x", "regex": "(a*)*"}],
+    }
+    for key, value in bad.items():
+        expected = str(_refused(key, value).detail["expected"])
+        assert "spell the group out or use a character class" in expected, key
+        assert "\\w+_secretkey" in expected and ".*password" in expected, key
+        assert "adjacent repeats over the same characters" in expected, key
+        assert "degree" in expected, key
+        assert "mild" not in expected, key
+
+
 def test_pattern_keys_refuse_values_that_do_not_compile__CFG_103() -> None:
     registry = default_registry()
     # --- ingest.secrets.allowlist (SEC-063): `regex` is matched against the value ---------
@@ -628,6 +644,16 @@ def test_secret_scan_settings_agree_with_the_rule_set__SEC_060() -> None:
         # The loader reads exactly this key name.
         other = spec.default + (5 if spec.type == "int" else 1.5)  # type: ignore[operator]
         assert getattr(load_rules({key: other}), field) == other, key
+        # CFG-102: at least 0. The registry and the loader agree on 0 (accepted) and on a
+        # negative value (refused), so a value the registry takes is a value the scan loads.
+        registry = default_registry()
+        assert registry.validate(key, 0, "user") == 0, key
+        assert getattr(load_rules({key: 0}), field) == 0, key
+        with pytest.raises(RagError) as exc:
+            registry.validate(key, -1, "user")
+        assert exc.value.code == "CFG_VALUE_INVALID", key
+        with pytest.raises(ValueError):
+            load_rules({key: -1})
     # The list keys and the mode are read by their registry names too.
     rules = load_rules(
         {

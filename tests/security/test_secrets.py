@@ -248,6 +248,38 @@ def test_keyword_list_is_the_spec_list_and_each_keyword_counts__SEC_060__SEC_061
         assert entropy_findings(f"the {kw} is {tok24} here") == [tok24], kw
 
 
+def mixed_case(word: str) -> str:
+    """``word`` with every second letter upper-cased (`pAsSwOrD`)."""
+    return "".join(c.upper() if i % 2 else c for i, c in enumerate(word))
+
+
+def test_keywords_count_in_any_letter_case__SEC_060__SEC_061() -> None:
+    """Invariant K (U1-F15): each keyword of the rule file counts in lower, upper and mixed
+    case, at each place a keyword decides a finding: the `secret.assigned` keyword, the keyword
+    that lifts SEC-061's UUID exclusion, and the keyword SEC-060's entropy rule needs."""
+    uuid = "123e4567-e89b-42d3-a456-" + gen(12, HEX, "kwuuid")
+    hexes = rules(rules__extra=[{"id": "x.hex", "regex": "[0-9a-f-]{32,64}"}])
+    tok24 = token_of(NONHEX[:16], NONHEX[16:20])
+    for kw in rule_file()["keywords"]:
+        for name in (kw, kw.upper(), mixed_case(kw)):
+            # `secret.assigned`: the keyword and a UUID-shaped value (excluded without a keyword).
+            line = f"{name} = {uuid}"
+            assert values(line, scan(line, DEFAULT), "secret.assigned") == [uuid], name
+            # The keyword outside the value lifts the UUID exclusion for any rule.
+            line = f"my {name} for {uuid}"
+            assert values(line, scan(line, hexes), "x.hex") == [uuid], name
+            # The keyword is the entropy rule's keyword (no keyword: not a finding, above).
+            assert entropy_findings(f"the {name} is {tok24} here") == [tok24], name
+    # The three shapes of an environment file or CI setting.
+    api_key = f"API_KEY = {uuid}"
+    assert values(api_key, scan(api_key, DEFAULT), "secret.assigned") == [uuid]
+    token_line = f"TOKEN {tok24}"
+    assert entropy_findings(token_line) == [tok24]
+    export = f"export API_TOKEN={tok24}"
+    assert values(export, scan(export, DEFAULT), "secret.assigned") == [tok24]
+    assert entropy_findings(export) == [tok24]
+
+
 def test_thresholds_hold_at_their_exact_bounds__SEC_060() -> None:
     # `secret.assigned`: a value of 8 or more characters.
     assert values(
@@ -381,6 +413,59 @@ def test_entropy_settings_are_read__SEC_060() -> None:
 
 
 # --- SEC-061: exclusions and placeholders -----------------------------------------------------
+
+
+def test_data_uri_head_up_to_100_characters_is_excluded_at_any_distance__SEC_061() -> None:
+    """The data-URI exclusion looks back over a head of up to 100 characters between `data:` and
+    the comma (U1-F16): a long media type is still a data URI, a head of 101 is not."""
+    tok44 = token_of(NONHEX[:6], NONHEX[6:25])
+    assert len(tok44) == 44 and shannon(tok44) >= 4.5
+    plain = f"x {tok44} y"
+    assert entropy_findings(plain) == [tok44]
+    word = "application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64"
+    assert len(word) > 60
+    for head_len in (16, 22, len(word), 100):
+        head = (word + "a" * 100)[:head_len]
+        assert len(head) == head_len
+        assert entropy_findings(f"x data:{head},{tok44} y") == [], head_len
+    over = "a" * 101
+    assert entropy_findings(f"x data:{over},{tok44} y") == [tok44]
+
+
+@pytest.mark.parametrize(
+    ("key", "field", "negative"),
+    [
+        ("entropy.min_length", "entropy_min_length", -1),
+        ("entropy.base64_min", "entropy_base64_min", -0.5),
+        ("entropy.hex_min", "entropy_hex_min", -0.5),
+        ("max_line_chars", "max_line_chars", -1),
+    ],
+)
+def test_scan_number_accepts_zero_and_refuses_a_negative__SEC_060__CFG_102(
+    key: str, field: str, negative: float
+) -> None:
+    """CFG-102 says at least 0: `load_rules` takes 0 for the number (T9-3), and refuses a
+    negative one."""
+    full = f"ingest.secrets.{key}"
+    assert getattr(load_rules({full: 0}), field) == 0
+    with pytest.raises(ValueError, match="non-negative"):
+        load_rules({full: negative})
+
+
+def test_a_zero_number_means_no_minimum_or_no_analysis__SEC_060__CFG_102() -> None:
+    tok24 = token_of(NONHEX[:16], NONHEX[16:20])
+    line = f"the token is {tok24} here"
+    assert entropy_findings(line, rules(entropy__min_length=0)) == [tok24]
+    assert entropy_findings(line, rules(entropy__base64_min=0)) == [tok24]
+    # No line is short enough to analyse when the limit is 0.
+    assert entropy_findings(line, rules(max_line_chars=0)) == []
+    hex24 = token_of(HEX[:8], HEX[8:16])
+    assert entropy_findings(f"the token is {hex24} here", rules(entropy__hex_min=0)) == [hex24]
+    # Zero minimums let a short token on a keyword line through (and so every word of it).
+    short = "the token is xyz here"
+    assert entropy_findings(short) == []
+    zero = rules(entropy__min_length=0, entropy__base64_min=0)
+    assert "xyz" in entropy_findings(short, zero)
 
 
 def test_exclusions_and_placeholders_are_never_findings__SEC_061() -> None:
@@ -627,6 +712,32 @@ def test_alternation_of_single_characters_or_outside_a_repeat_is_accepted__SEC_0
         assert rules(rules__extra=[{"id": "x", "regex": regex}]).extra[0].regex == regex
 
 
+def test_refusals_suggest_spelling_the_group_out_or_a_class__SEC_063__SEC_065() -> None:
+    """SEC-065 (CH-078): the refusal names the setting and suggests the rewrite, for both
+    checks and for both user regexes (extra rule, allow-list)."""
+    cases = (
+        ({"rules__extra": [{"id": "x.n", "regex": "(a+)+b"}]}, "extra rule x.n", "nested"),
+        ({"rules__extra": [{"id": "x.a", "regex": "(?:a|ab)*c"}]}, "extra rule x.a", "alternation"),
+        ({"allowlist": [{"reason": "r", "regex": "^(?:ab+)+$"}]}, "allow-list regex", "nested"),
+        (
+            {"allowlist": [{"reason": "r", "regex": "^(?:ab|a)+$"}]},
+            "allow-list regex",
+            "alternation",
+        ),
+    )
+    for settings, setting, kind in cases:
+        with pytest.raises(ValueError) as caught:
+            rules(**settings)
+        message = str(caught.value)
+        assert message.startswith(setting), message
+        assert kind in message, message
+        assert "spell the group out or use a character class" in message, message
+    # A pattern that does not compile has no such hint: it is not a shape the rewrite cures.
+    with pytest.raises(ValueError) as caught:
+        rules(rules__extra=[{"id": "x", "regex": "("}])
+    assert "character class" not in str(caught.value)
+
+
 # --- SEC-064: the rule-set fingerprint --------------------------------------------------------
 
 GOLDEN_BYTES = (
@@ -723,7 +834,11 @@ def test_rule_file_content_is_tied_to_its_version__SEC_064() -> None:
 
 
 # The module constants of `secrets.py` that change findings, and those that do not. A new
-# constant must be placed in one of the two.
+# module-level constant (a name in upper case, with or without a leading underscore) must be
+# placed in one of the two. What the pin below sees: those constants' values, and the findings
+# of the sampled corpus (`behaviour_corpus`). It does not see a value written as a literal in a
+# function or a lower-case module name: a finding-changing number belongs in a named constant,
+# and a new boundary in the corpus (U1-F16).
 SCAN_CONSTANTS = (
     "ALLOW_MARKER",
     "ENTROPY_RULE",
@@ -735,12 +850,14 @@ SCAN_CONSTANTS = (
     "_HEX",
     "_BASE64_LINE",
     "_DATA_URI_HEAD",
+    "_DATA_URI_LOOKBACK",
     "_EXCLUDED_HEX_LENGTHS",
     "_BASE64_LINE_MIN",
 )
-# `_REPEATS` holds the regex parser's repeat opcodes, used only by the regex checks.
+# `_REPEATS` holds the regex parser's repeat opcodes, used only by the regex checks; `_HINT` is
+# the refusal message's hint.
 OTHER_CONSTANTS = frozenset(
-    {"SECRETS_FOUND_SENTENCE", "_KEY", "_ALLOW_KEYS", "_EXTRA_KEYS", "_REPEATS"}
+    {"SECRETS_FOUND_SENTENCE", "_KEY", "_ALLOW_KEYS", "_EXTRA_KEYS", "_REPEATS", "_HINT"}
 )
 
 
@@ -775,6 +892,11 @@ def behaviour_corpus() -> list[tuple[str, str]]:
         ("wide", "x data:image/png;base64," + gen(90, B64, "png") + " y"),
         ("default", "Key:\n" + "AIza" + gen(72, ALNUM, "goog") + "\n"),
     ]
+    # A data URI whose head is long: a long media type, a head of exactly 100 characters (the
+    # most the exclusion allows) and one of 101, so the look-back window is on the corpus.
+    media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64"
+    for head in (media, (media + "a" * 100)[:100], "a" * 101):
+        items.append(("default", f"x data:{head},{tok44} y"))
     items += [("default", f"My key:\n{token}\n") for _, token in long_prefix_tokens().values()]
     uuid = "123e4567-e89b-42d3-a456-" + gen(12, HEX, "uuid")
     for digest in (uuid, gen(32, HEX, "h32"), gen(40, HEX, "h40"), gen(64, HEX, "h64")):
@@ -786,6 +908,14 @@ def behaviour_corpus() -> list[tuple[str, str]]:
     items += [("default", "password==hunter2hunter2"), ("default", "Password=hunter2hunter2")]
     items += [("default", f"api_key = {v}") for v in ("xxxxxxxx", "<your-key>", "changeme")]
     items.append(("default", f"{gh} retrellys:allow-secret\n{gh}"))
+    # Keywords in upper and mixed case, in the places a keyword decides a finding (U1-F15).
+    tok24 = token_of(NONHEX[:16], NONHEX[16:20])
+    items += [
+        ("default", f"API_KEY = {uuid}"),
+        ("default", f"TOKEN {tok24}"),
+        ("default", f"export API_TOKEN={tok24}"),
+        ("hexes", f"my PaSsWoRd for {uuid}"),
+    ]
     return items
 
 
@@ -807,7 +937,7 @@ def scan_behaviour_digest() -> str:
 # change in `secrets.py` that can change a finding bumps the rule file's `version` and adds the
 # new hash here, as an edit of the rule file does (SEC-064).
 SCAN_BEHAVIOUR_SHA256 = {
-    "1": "999c05520a9d12216be947b9030b90a0dd0446f62385abd9b430e8202950e18c",
+    "1": "88b0c3ec83fb2455add9539b24f14b2028eebc4ab82ed7b12817dd553be0a56e",
 }
 
 

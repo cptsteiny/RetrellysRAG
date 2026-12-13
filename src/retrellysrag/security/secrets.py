@@ -341,24 +341,39 @@ def repeated_alternation(pattern: str, flags: int = 0) -> str | None:
     return _find_repeated_branch(_re_parser.parse(pattern, flags))
 
 
+_HINT = "spell the group out or use a character class"
+
+
 def _compile(regex: str, what: str) -> re.Pattern[str]:
     """``regex`` compiled. A regex that does not compile, holds a nested quantifier
-    (`nested_quantifier`) or repeats an alternation (`repeated_alternation`) is refused, so a
-    user's rule cannot make a scan backtrack exponentially or by a power of the text through
-    those shapes (SEC-065). Two known limits of `nested_quantifier` remain open to a user's
-    rule, each polynomial, not exponential: adjacent repeats over the same characters
-    (`a*a*b`, cubic in a run of `a`) and an unbounded lazy run before a literal that may never
-    come (`BEGIN[\\s\\S]*?END`, quadratic in the text)."""
+    (`nested_quantifier`) or repeats an alternation (`repeated_alternation`) is refused, with
+    the hint to spell the group out or use a character class, so a user's rule cannot make a
+    scan backtrack exponentially through those shapes (SEC-065).
+
+    The check accepts rules that still take time polynomial in the length of one line, and
+    `max_line_chars` bounds only the entropy pass, so such a rule runs over a long line in
+    full. The slow forms it accepts:
+
+    - an unbounded run before a literal that may never come, greedy or lazy: `\\w+_secretkey`
+      and `.*password` are quadratic in a line without the literal, and `BEGIN[\\s\\S]*?END`
+      is quadratic in the text;
+    - adjacent repeats over the same characters: `a*a*b` is cubic in a run of `a`, and the
+      degree grows with the number of repeats (`[a-z]*[a-z]*[a-z]*[a-z]*!` is about degree
+      five).
+
+    The remaining risk is a time budget per document in the ingestion job (Task 29, ING-094),
+    not a stricter check here. The help of `ingest.secrets.rules.extra` and
+    `ingest.secrets.allowlist` names the same forms."""
     try:
         compiled = re.compile(regex)
     except re.error as exc:
         raise ValueError(f"{what}: the regex does not compile ({exc.msg})") from None
     problem = nested_quantifier(regex)
     if problem is not None:
-        raise ValueError(f"{what}: the regex has a nested quantifier ({problem}); SEC-065")
+        raise ValueError(f"{what}: the regex has a nested quantifier ({problem}); SEC-065; {_HINT}")
     problem = repeated_alternation(regex)
     if problem is not None:
-        raise ValueError(f"{what}: the regex repeats an alternation ({problem}); SEC-065")
+        raise ValueError(f"{what}: the regex repeats an alternation ({problem}); SEC-065; {_HINT}")
     return compiled
 
 
@@ -409,8 +424,8 @@ def _list(settings: Mapping[str, object], key: str) -> list:
 def _number(settings: Mapping[str, object], key: str, default: float, kind: type) -> float:
     value = settings.get(_KEY + key, default)
     allowed = (int,) if kind is int else (int, float)
-    if isinstance(value, bool) or not isinstance(value, allowed) or value <= 0:
-        raise ValueError(f"{_KEY}{key} must be a positive {kind.__name__}")
+    if isinstance(value, bool) or not isinstance(value, allowed) or value < 0:
+        raise ValueError(f"{_KEY}{key} must be a non-negative {kind.__name__}")  # CFG-102
     return kind(value)
 
 
@@ -440,6 +455,7 @@ _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 _HEX = re.compile(r"[0-9a-fA-F]+")
 _BASE64_LINE = re.compile(r"[A-Za-z0-9+/]+={0,2}")  # standard base64 only, SEC-061
 _DATA_URI_HEAD = re.compile(r"data:[A-Za-z0-9.+/;=-]{0,100},\Z")
+_DATA_URI_LOOKBACK = 120  # characters before a finding searched for a data URI's head; 106 needed
 _EXCLUDED_HEX_LENGTHS = frozenset({32, 40, 64})
 _BASE64_LINE_MIN = 76  # [CAL], SEC-061
 
@@ -590,7 +606,7 @@ def _is_excluded(text: str, value: str, start: int, line: _LineInfo, encoded: bo
         return False
     if line.base64:
         return True
-    head = text[max(line.start, start - 120) : start]
+    head = text[max(line.start, start - _DATA_URI_LOOKBACK) : start]
     return _DATA_URI_HEAD.search(head) is not None
 
 

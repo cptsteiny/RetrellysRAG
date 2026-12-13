@@ -111,13 +111,24 @@ def _scan_rules_problem(key: str, expected: str) -> Callable[[object, EffectiveV
     return check
 
 
+# The expectation a refusal carries is the key's help. A regex is refused when a repeat of
+# varying count sits inside a repeat that can run more than once, or an alternation of more than
+# single characters under such a repeat (SEC-065). The accepted rules that are still slow are
+# named so that a user can avoid them (CH-078).
+_REGEX_HELP = (
+    "a regex that compiles, with no repeat of varying count inside a repeat and no alternation "
+    "under a repeat (spell the group out or use a character class). A regex the check accepts "
+    "can still be slow on a long line: an unbounded run before a literal that may be missing "
+    "(\\w+_secretkey, .*password) takes time quadratic in the line, and adjacent repeats over "
+    "the same characters take a degree that grows with their number"
+)
 _ALLOWLIST_EXPECTED = (
     "list of tables, each with reason and at least one of rule, path_glob, value_sha256 "
-    "(64 hex characters) or regex (one that compiles, with no nested quantifier)"
+    f"(64 hex characters) or regex ({_REGEX_HELP})"
 )
 _EXTRA_EXPECTED = (
-    "list of tables, each with id, regex (one that compiles, with no nested quantifier) and "
-    "optional group (a group the regex has)"
+    f"list of tables, each with id, regex ({_REGEX_HELP}) and optional group (a group the "
+    "regex has)"
 )
 
 
