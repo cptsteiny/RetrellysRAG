@@ -147,3 +147,177 @@ directory and the worktree were removed afterwards.
 | U3-F8 | Not verified here (needs Windows); fixed by resolving `git` from `PATH` only, with a planted-executable test, FB-U3 |
 | Item 2 (`re.IGNORECASE` versus `casefold`) | Per-character simple folding kept; ING-018 now says matching uses the NFC raw path, not the ING-019 identifier (CH-069). Task 14 passes raw NFC paths to the matcher |
 | Unclosed `[` note | Aligned with git: matches nothing (CH-069), FB-U3 |
+
+## Re-review FB-U3
+
+| | |
+|---|---|
+| Fix batch | FB-U3, commit 52f7122; report `docs/plans/reports/m1-p2-fb-u3.md` |
+| Requirements | SEC-090, SEC-092, SEC-093 (CH-069 `ls-files` allow-list), ING-018 (CH-069), ING-019; D-112 |
+| Result | U3-F1 to U3-F8 and the unclosed-`[` note closed; 0 blockers, 0 major, 3 minor new (U3-F9 to U3-F11) |
+
+Probes ran on macOS, git 2.54.0, Python 3.13 (and 3.12 for the suites and the zip fuzz), from
+scripts in the session scratch directory and one scratch worktree at HEAD (0257ff0; the files
+under review are unchanged since 52f7122). The worktree was removed afterwards. No probe file
+was left under `tests/`.
+
+### The findings of the first round
+
+| Finding | Fixed | Test fails when the fix alone is undone (my run, `python -m pytest -n 0` on the named file in the scratch worktree) |
+|---|---|---|
+| U3-F1 | Yes. The rule is matched by a table of reachable segment positions | HEAD's old `ignore.py` (52f7122^) in the worktree: `test_matching_cost_grows_with_the_product_of_segments__ING_018` **1 failed** (`--serial`); no one-line mutant restores backtracking, as the report says |
+| U3-F2 | Yes (test only) | `kill_tree(proc.pid)` changed to `proc.kill()`: **1 failed in 21.4 s** |
+| U3-F3 | Yes (tests only) | `scrubbed_env` with `windows=True`: **1 failed**; `build_git_call` with `windows=True`: **1 failed**. The Windows branches rest on CI (see below) |
+| U3-F4 | Yes | `_check_ls_files` not called: **14 failed**; duplicate check off: **2 failed**; allow-list only for `--` options: **7 failed**; no `--literal-pathspecs`: **2 failed** |
+| U3-F5 | Yes | `--get`-first check removed: **1 failed**; dot check removed: **1 failed** |
+| U3-F6 | Yes | `UnicodeDecodeError` branch removed: **1 failed**; `NotImplementedError` branch removed: **1 failed** |
+| U3-F7 | Yes | the folder compiled without the folding flags: **9 failed** |
+| U3-F8 | Yes | relative entries searched: **2 failed**; the cwd entry searched: **1 failed**; bare `"git"` in `argv`: **18 failed**; `git_available` through `shutil.which`: **1 failed** |
+| Unclosed `[` | Yes | an unclosed `[` read as a literal again: **4 failed** |
+
+Further mutants I planted in the matcher, all caught: a trailing `**` read as zero or more
+segments (1 failed), the one-or-more offset of `_SOME` dropped (3 failed), anchoring ignored
+(12 failed), `**\/` read as zero or more (2 failed), the parent rule off (6 failed), rule files
+read shallow-first (2 failed), `dir_only` ignored (4 failed). Two mutants survived and are
+equivalent, not gaps: removing the collapse of adjacent `**` segments (the table gives the same
+answer) and `len(segs) <= n` changed to `<` in `_relative` (an empty remainder returns `None`
+either way). Two guards survived with a real gap: see U3-F10.
+
+### Matcher against git
+
+- **Differential, chosen patterns.** 142 rule sets over 44 paths (root and nested `.gitignore`
+  files, `base` handling, `fold` with ASCII names), comparing `git ls-files --others
+  --exclude-standard` (`core.excludesFile=/dev/null`, `core.ignorecase` set to the case rule)
+  with `IgnoreStack.ignored`. They cover `**` at the start, middle and end, `**/**`, `a/**/`,
+  `abc/**/`, escaped `\*`, `\[`, `\!`, `\#`, `\ `, the four escaped-slash forms of the report,
+  classes with `]` first, `-` last, escaped `]`, POSIX classes, a backwards range, trailing
+  spaces (quoted and not), negation with excluded and re-included parents, a deeper file
+  re-including against a shallower one, and a rule file's folder under `fold`. Two disagreed:
+  `a[x/]b` (the known limit the docstring states) and `***/b` (U3-F9).
+- **Differential, random.** 1,500 random patterns (atoms: letters, `*`, `**`, `?`, ranges,
+  `[!a]`, a POSIX class, `\*`, `\/`, `/`, spaces, `\ `), a fifth of them under `fold`: 36
+  disagreements, every one a pattern with `//` or a segment of three or more stars. A second
+  run of 4,000 patterns without `//`: 15 disagreements, every one a `***` (or longer) segment.
+  All three forms disagree in the same way on the code before FB-U3 (52f7122^), so they are
+  not regressions.
+- **Cost.** Through the stack: 8 spread `**` groups at depth 400, 0.05 s; 100 groups at depth
+  200, 0.10 s; 1,000 rules at depth 50, 0.09 s; depth 2,000, 0.29 s (quadratic in depth only
+  through the per-ancestor repeat the docstring states). `*a` × 60 + `b`, `*?` × 100 + `b` and
+  `*[a-z]` × 60 against a 250-character name: under 1 ms each. The ratio test's bound (12)
+  fails on the old matcher and, through the stack, on a per-rule cubic cost (×16); the single
+  rule's bound alone would not catch a cubic one (×8), but the stack's does.
+
+### The deviations
+
+1. **`config` needs `--get` first and a dotted name.** Sound as a guard: no `config` subcommand
+   holds a `.`, and git itself refuses a name without one. But SEC-093 still says a call "runs"
+   with `--get` anywhere and any one name, so the spec no longer describes the code (U3-F11).
+2. **`--literal-pathspecs` on every `ls-files` call.** Sound; with no path it changes nothing,
+   and the real-git test shows the glob is gone with paths.
+3. **Only `git.exe` on Windows.** Sound: Git for Windows (`cmd\`), scoop and chocolatey shims
+   are all `git.exe`, and a `git.cmd` or `git.bat` would run through `cmd.exe`.
+4. **`FileNotFoundError` from `build_git_call`.** Same class as `Popen` raised before; a refused
+   command still raises `ValueError` first (tested). See U3-F10 for the one path where the
+   class or the boolean contract breaks.
+5. **`find_git` skips empty, `.`, relative and cwd entries on every system.** Right on POSIX as
+   well, not only Windows: `subprocess` builds the candidate list in the parent and the child
+   runs `execve` after `chdir(cwd)`, so a relative entry is resolved inside the repository the
+   call runs in. Skipping an absolute entry equal to the server's own working directory is
+   defence in depth; it only costs a git installed in that very directory.
+6. **`monkeypatch.chdir` in two tests.** Low risk. Each xdist worker is a process and runs its
+   tests one at a time; `monkeypatch` restores the directory at teardown, also on failure; both
+   tests use absolute `tmp_path` paths; no thread outlives a test in these suites. The F8
+   scenario is the working directory itself (a relative entry is checked with `isfile` in the
+   parent's directory), so it cannot be shown with a patched `os.getcwd`. The change does not
+   outlive the test, which is what the code-reviewer brief rules out; `testing.md` words it
+   more strictly ("no working-directory change"), and `tests/config/test_relative_data_home.py`
+   is the precedent. The coordinator may want `testing.md` to name this exception.
+7. **`zipcheck` maps `UnicodeDecodeError` and `NotImplementedError` only.** I fuzzed 200,000
+   corruptions, biased to the central directory, the end record and zip64 records (a plain and a
+   `force_zip64` archive, members read through `infolist()`), on 3.13.18 and 3.12.16: only
+   `BadZipFile`, `NotImplementedError` and `UnicodeDecodeError` appeared, the same counts on
+   both. In the 3.12 and 3.13 sources, `struct.error` in `_decodeExtra` and a bad Info-ZIP
+   Unicode path extra field are already raised as `BadZipFile`, and a negative central
+   directory offset is `BadZipFile("Bad offset for central directory")`. The allow-list is
+   complete for what the open can raise.
+
+### U3-F9: a segment of three or more stars, and an empty segment, disagree with git
+
+| Field | Content |
+|---|---|
+| ID | U3-F9 |
+| Severity | minor (both forms are rare; neither is new in FB-U3) |
+| Status | confirmed |
+| Requirement | ING-018 ("never re-includes …", the supported forms; CH-069 "as in git" for `[`), ING-015 (the in-house matcher stands in for git when git is absent) |
+| Where | `src/retrellysrag/ingest/ignore.py:286-294` (only a segment equal to `**` is the "any directories" item); `ignore.py:233` (empty segments dropped) |
+| Scenario | A `.gitignore` with `***/b`: git (wildmatch collapses any run of stars and gives it the `**` meaning when it fills the segment) ignores `a/x/b`; the matcher reads `***` as one `*`, so `***/b` is `*/b`, anchored, and `a/x/b` is indexed. The other way round, `x//` or `**//`: git matches nothing (no path holds `//`), the matcher drops the empty segment and ignores all of `x/` or everything under a directory. So with git absent (or always, for `.retrellysignore`, ING-016) files are indexed that git would skip, or skipped that git would list. A third form, a class holding `/` (`a[x/]b`), is the docstring's stated limit |
+| Evidence | Probe (git 2.54.0, `ls-files --others --exclude-standard` against the stack): `***/b` on `a/x/b`: git ignored, matcher kept; `x//` on `x/y` and `**//` on `x/y`: git kept, matcher ignored; `a[x/]b` on `axb`: git ignored, matcher kept. 52f7122^ gives the same answers. Random differential above: every disagreement is one of these forms |
+| Suggested fix | Treat a segment of only stars (three or more) as `**`, and let a rule with an empty segment (an unquoted `//` inside it) match nothing; or list both under the docstring's known limits beside the `[x/]` one, with a row each. The gitignore documentation calls other runs of stars "regular asterisks", so stating the choice is enough if git's behaviour is not wanted |
+
+### U3-F10: `find_git` raises when the server's directory is gone, and its executable check has no test
+
+| Field | Content |
+|---|---|
+| ID | U3-F10 |
+| Severity | minor |
+| Status | confirmed (probe for the first part; planted fault for the second) |
+| Requirement | SEC-093, ING-015 (`ING_GIT_UNAVAILABLE` and the in-house matcher when git is missing), D-112 (a guard has a test that fails without it) |
+| Where | `src/retrellysrag/security/gitcmd.py:130` (`os.getcwd()` unguarded), `gitcmd.py:141` (`os.access(candidate, os.X_OK)`), `gitcmd.py:216-218` (`git_available`) |
+| Scenario | (a) The server runs in a directory that is then removed (a deleted worktree or temporary folder, POSIX). `git_available()`, documented as a boolean that callers check first, now raises `FileNotFoundError` from `os.getcwd()`, and so does every `build_git_call`. Before FB-U3 it returned `True` through `shutil.which`. Task 14's discovery then fails the sync on an exception instead of running git, or falling back with `ING_GIT_UNAVAILABLE`. (b) A file named `git` without the execute bit in an earlier absolute `PATH` entry: the `X_OK` check skips it and the real git later on `PATH` runs. Without the check `find_git` returns that file, `git_available()` is true and `Popen` raises `PermissionError`, a class Task 14 is not told to expect. No test fails when the check is removed |
+| Evidence | (a) `os.chdir(<temp dir>); os.rmdir(<temp dir>); git_available()` raised `FileNotFoundError: [Errno 2] No such file or directory`, while `shutil.which("git")` returned `/usr/bin/git`. (b) Planted fault ` and (windows or os.access(candidate, os.X_OK))` removed: `tests/security/test_gitcmd.py` **73 passed** |
+| Suggested fix | Read the working directory with `try: os.getcwd() except OSError:` and skip only the relative entries when it is gone. Add a test that removes the cwd (POSIX branch) and expects `git_available()` true, and one that puts a non-executable `git` before the fake on `PATH` and expects the fake (on Windows, the branch asserts a directory named `git.exe` is skipped instead). The `from None` on the zip open's `UnicodeDecodeError` is also an untested guard (planted `from exc`: 7 passed), but it only keeps one byte value out of a traceback, so it needs no test of its own |
+
+### U3-F11: SEC-093 and ING-018 no longer state what the code does
+
+| Field | Content |
+|---|---|
+| ID | U3-F11 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | SEC-093 (`config` rule), ING-018 (CH-069 "per-character simple case folding"); `docs/README.md` conventions (a living document says what is true now) |
+| Where | `docs/specs/15-security-and-privacy.md` SEC-093; `docs/specs/03-ingestion.md` ING-018; against `src/retrellysrag/security/gitcmd.py:67-95` and `src/retrellysrag/ingest/ignore.py:17-21`, `ignore.py:326` |
+| Scenario | (a) SEC-093 says a `config` call runs when its arguments are `--get` plus the optional flags and one name, in any order; `config --null --get a.b` is such a call and is refused, as is a name without a dot. A Task 14 or later implementer writing to the spec gets a `ValueError`. (b) ING-018 says `fold` matches "by per-character simple case folding". The code uses `re.IGNORECASE`, which also joins `İ` (U+0130) and `ı` (U+0131) with `i`/`I`; Unicode simple case folding (CaseFolding.txt, status C and S) maps neither, so the two differ. `test_rule_folder_folds_like_the_review_cases__ING_018__ING_019` asserts that a folder `İzmir` governs `izmir/x`, which the spec's literal rule would not |
+| Evidence | Code and spec text as cited. `re.fullmatch("İ", "i", re.I)` and `re.fullmatch("ı", "I", re.I)` both match; CaseFolding.txt has only `T` and `F` lines for U+0130 and no line for U+0131 |
+| Suggested fix | Edit SEC-093 in place: "`--get` first, then at most …, and one name of the form `section.key`". Edit ING-018 to name the rule the code uses ("Python's case-insensitive character matching, which also joins the dotted and dotless i with i"), each with a CH row |
+
+### Not run here, still owed by CI
+
+The Windows branches of `test_scrubbed_env_follows_the_platform__SEC_090`,
+`test_scrubbed_git_env_follows_the_platform__SEC_093`, the `HOME`-less global-excludes run and
+the planted `git.exe` tests were read, not run. Reading them: the `home` fixture removes
+`HOMEDRIVE` and `HOMEPATH`, so Git for Windows finds `.gitconfig` through `USERPROFILE` only;
+with bare `"git"` in `argv`, `CreateProcess` searches the current directory before `PATH` and
+would hit the planted non-program, failing the call. They should go red on Windows under the
+same mutants; the first Windows CI run after the next push is that evidence.
+
+### Checked and found sound
+
+- Every fix of U3-F1 to U3-F8 and the unclosed-`[` note, each with a test that fails when the
+  fix alone is undone (table above), and the report's planted-fault records P1 to P20 match my
+  runs where I repeated them.
+- The segment table: `_ANY` and `_SOME` from the least reachable position, anchoring by the
+  initial row, a trailing `**` needing one segment, `**\/` needing one directory, an inner `\/`
+  separating, the parent rule and the stack's deeper-first order; agreement with git on every
+  tested form except U3-F9's.
+- Atomic segment regexes: earliest-match is optimal for fixed-length pieces, also under
+  `re.IGNORECASE`, which folds character by character.
+- `_check_ls_files`: exact strings, each once, paths only after `--`, and `-cm`, `--mod`, `-d`
+  refused; `--literal-pathspecs` placed before the subcommand; paths after `--` cannot be read
+  as options.
+- `_check_config`: a duplicated `--get` is refused, a value pattern is refused (one name only),
+  `--get --edit` is refused before a process starts.
+- The tree-kill test: the stand-in's grandchild is recorded once its pid file exists, before the
+  timeout runs; a single kill leaves it alive and the test fails.
+- Suites: `tests/security tests/ingest/test_ignore.py tests/config/test_process.py` 337 passed
+  in parallel, the serial pass 2 passed; the five reviewed files on Python 3.12: 258 passed. The
+  slowest unmarked test of the unit took 0.40 s; the tree-kill test is `slow` and the timing
+  tests are `serial`.
+
+## Audit of the re-review
+
+| Finding | Outcome |
+|---|---|
+| U3-F9 | Confirmed (not new). Fix now, FB-U3b: the three forms answer as git does, or are listed as known limits with tests where git's rule is unclear |
+| U3-F10 | Confirmed. Fix now, FB-U3b |
+| U3-F11 | Spec texts aligned with the code (SEC-093 `config` form, ING-018 matching; CH-076) |
+| `monkeypatch.chdir` | Allowed in `testing.md` when restored at teardown (CH-076) |

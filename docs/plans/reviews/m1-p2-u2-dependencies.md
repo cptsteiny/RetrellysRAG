@@ -149,3 +149,113 @@ Counts: 0 blocker, 3 major, 4 minor (3 of them unverified).
 | U2-F6 | To verify in FB-U2 (build-time only, from the SBOM scope or the crate graph); a runtime Unicode-3.0 component goes to the owner |
 | U2-F7 | Fix now, FB-U2: a minimum uv version where `exclude-dependencies` was relied on is moot after D-119; check whether any other `[tool.uv]` setting needs one |
 | Correction of D-118 in place (CH-067) | Told to the owner; D-118 is now superseded by D-119 |
+
+## Re-review FB-U2
+
+Reviewer: `code-reviewer`. Commits under review: 44e1058 (round 1), 364e831 (round 2), 0257ff0
+(round 3); report `docs/plans/reports/m1-p2-fb-u2.md`. Standard: SEC-301 as now worded, PLG-168,
+D-119, D-120, D-121, D-112. Planted faults ran in a scratch worktree of 0257ff0 (top level checked
+before each mutation, file restored from `git show HEAD:` after each); probes ran there only and
+the worktree is removed.
+
+Counts: 0 blocker, 4 major, 1 minor. Two of the majors touch a decision and go to the owner
+(FBU2-F2, FBU2-F4).
+
+### FBU2-F1: the grammar-wheel test fails on Windows
+
+| Field | Content |
+|---|---|
+| ID | FBU2-F1 |
+| Severity | major |
+| Status | confirmed (probe and an installed Windows copy of the same release) |
+| Requirement | SEC-301, D-121; D-112 (CI runs Windows on 3.12 and 3.13) |
+| Where | `tests/tools/test_supply_chain.py:1342` (`GRAMMAR_WHEEL_FILES`) |
+| Scenario | On Windows a grammar wheel built with `py_limited_api` installs its extension as `tree_sitter_<lang>/_binding.pyd`: setuptools' `get_abi3_suffix` returns the plain `.pyd` suffix there, where Unix gets `.abi3.so`. The pattern `_binding\.[\w.-]+\.(?:so\|pyd)` needs a middle part, so `_binding.pyd` does not match, `grammar_wheel_extras` returns it and `test_grammar_wheels_bundle_no_third_party_component__SEC_301` fails for all 14 grammars on both Windows jobs. The commit is not pushed yet, so CI has not shown it. |
+| Evidence | Probe: `grammar_wheel_extras([... "tree_sitter_python/_binding.pyd", ...]) == ["tree_sitter_python/_binding.pyd"]` passed. The RECORD of an installed Windows copy of `tree-sitter-python` 0.25.0 (the locked version, `cp313-win_amd64`) lists `tree_sitter_python/_binding.pyd`; the `tree-sitter` runtime there is `_binding.cp313-win_amd64.pyd`. |
+| Suggested fix | Allow `_binding(?:\.[\w.-]+)?\.(?:so\|pyd)` and add `tree_sitter_go/_binding.pyd` to the test's planted clean list, so a Windows name is checked on every system. |
+
+### FBU2-F2: `pywin32` bundles LGPL-2.1 code and Scintilla with no decision
+
+| Field | Content |
+|---|---|
+| ID | FBU2-F2 |
+| Severity | major (touches D-120 and SEC-301: goes to the owner) |
+| Status | confirmed (licence files of an installed copy of the locked release; the wheel's hash was not compared) |
+| Requirement | SEC-301 ("A dependency whose wheel bundles a runtime library under any other licence is added only by an owner decision"), D-120 ("A bundled component under a copyleft licence ... still comes to the owner") |
+| Where | `plugin/runtime/uv.lock` (`pywin32` 312, required by `mcp` with `sys_platform == 'win32'`); `supply-chain/register.toml` (no entry); `NOTICE` (no bullet); report round 2, table row "`cffi`, `psutil`, `PyYAML`, `pywin32`" |
+| Scenario | A Windows install, and a Windows release bundle (SEC-306), carries `pywin32` 312. Its `METADATA` reads `License: PSF`, so the licence scan passes it, but the wheel holds `adodbapi/` (21 files) under LGPL-2.1 (`licenses/adodbapi/license.txt` is the LGPL-2.1 text) and `pythonwin/scintilla.dll` under the Scintilla licence (a permissive notice that is on neither SEC-301's allow-list nor D-120's list). Neither is named anywhere, and no decision covers them. The round-2 report says these four packages' bundled libraries are under allow-list licences, without having read them. The package has been in the lock since M0, so this is not new in FB-U2, but it is the case D-120 sends to the owner. |
+| Evidence | `pywin32-312.dist-info/RECORD` and `licenses/` of an installed `cp313-win_amd64` copy: `adodbapi/license.txt` (LGPL-2.1), `pythonwin/Scintilla/License.txt` ("License for Scintilla and SciTE"), `pythonwin/License.txt`, `win32/License.txt`, `com/License.txt` (BSD-style), `pythonwin/pywin/idle/LICENSE.txt` (PSF), `MAPIStubLibrary/LICENSE` (MIT); DLLs `scintilla.dll`, `PyISAPI_loader.dll`, `perfmondata.dll`, `pythoncom313.dll`, `pywintypes313.dll`. No `mfc140u.dll`. `cffi` and `PyYAML` on macOS link no separate library (`otool -L`); their Linux and Windows wheels were not read. |
+| Suggested fix | Bring to the owner: accept `pywin32` with `adodbapi` (LGPL-2.1, unmodified Python source, which carries its own source) and Scintilla named in a register entry and NOTICE, or keep it out of the runtime on Windows; read the Linux and Windows wheels of `cffi` and `PyYAML` for bundled `libffi` and `libyaml`. |
+
+### FBU2-F3: the SBOM test sees only Unicode-3.0 and MPL-2.0
+
+| Field | Content |
+|---|---|
+| ID | FBU2-F3 |
+| Severity | major (D-112: the test passes with the clause it is named for broken) |
+| Status | confirmed (probe) |
+| Requirement | SEC-301 (bundled component under any other licence needs an owner decision), D-120, D-121 |
+| Where | `tests/tools/test_supply_chain.py:1260` (`sbom_naming_problems`), `:1307` (the presence assertion) |
+| Scenario | The licence scan reads only a wheel's declared licence, so this test is the only check that reads bundled licences. It flags a component only when its single licence is exactly `Unicode-3.0` or `MPL-2.0`. A lock refresh that brings an `hf-xet`, `tokenizers` or `pydantic-core` release with a crate under GPL-3.0, LGPL-2.1, WTFPL, an `AND` with a copyleft part, or a pure Unicode-DFS-2016, BSL-1.0 or Unlicense crate (which D-120 and D-121 require to be named) passes every check. Only `hf-xet` and `pydantic-core` must have an SBOM; `tokenizers`, `cryptography` and `rpds-py` may lose theirs unnoticed. |
+| Evidence | Probe: `sbom_naming_problems` on an `hf-xet` SBOM holding pure `GPL-3.0-only`, `WTFPL`, `LGPL-2.1-or-later`, `Unicode-DFS-2016`, `BSL-1.0`, `MIT AND GPL-2.0-only` and licence-less crates returns `[]`. Today's SBOMs hold nothing of that kind in a runtime wheel (every component of the eight installed SBOMs evaluated: the only licences outside the allow-list are the named Unicode-3.0 and MPL-2.0 crates, build-time `unicode-ident`, `scope: excluded` `target-lexicon`, Pillow's D-116 libraries and `ruff`'s dev-only crates). |
+| Suggested fix | Evaluate every component's expression against the allow-list: pass it, require D-120/D-121 licences to be named, require an MPL-2.0 one in `mpl_bundled`, and fail anything else unless the wheel's register entry names it with a decision (Pillow's D-116 libraries; build-time crates listed by name). Assert an SBOM for each runtime Rust wheel that ships one. |
+
+### FBU2-F4: D-120 and SEC-301 as worded ask to name allow-list components too
+
+| Field | Content |
+|---|---|
+| ID | FBU2-F4 |
+| Severity | major (a decision's wording against its implementation: goes to the owner) |
+| Status | confirmed (exact reading) |
+| Requirement | D-120 ("A component bundled inside a dependency's wheel ... under a permissive licence that is not copyleft is accepted without a decision of its own: the licences of SEC-301's allow-list and Unicode-3.0, ... Its dependency's register entry names the component and its licence, NOTICE names it"); SEC-301 (same clause) |
+| Where | `NOTICE` (third-party list); `supply-chain/register.toml` (`hf-xet`, `tokenizers`, `pydantic-core`, `rpds-py` has no entry) |
+| Scenario | Read as written, every bundled component under an allow-list licence must be named: about 220 more crates of `hf-xet`, the 127 of `tokenizers` with Oniguruma and esaxx-rs, `pydantic-core`'s other crates, `cryptography`'s and `rpds-py`'s crates, statically linked `libyaml` and `libffi` where present. FB-U2 names only the components outside the allow-list (the report reads the owner's request that way), while the older D-116 entries (`pypdfium2`, Pillow) do name their allow-list libraries. A release built to SEC-301's text would differ from one built to NOTICE. |
+| Evidence | D-120 and SEC-301 text above; NOTICE has no `tokenizers` or `rpds-py` bullet and the `hf-xet` bullet names 20 of 243 SBOM components. |
+| Suggested fix | Ask the owner which is meant; if only components outside the allow-list, change D-120 by a new entry and reword SEC-301; if all, generate the lists from the SBOMs. Either way a release bundle still carries the bundled licence texts. |
+
+### FBU2-F5: the first-party requirement check ignores extras
+
+| Field | Content |
+|---|---|
+| ID | FBU2-F5 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | PLG-168, U2-F2 |
+| Where | `tools/supply_chain/lock_checks.py:528` (`check_first_party_requirements`), `:548` |
+| Scenario | A root dependency gains an extra (`mcp[cli]`) and the wheel is not rebuilt: the runtime lock's `retrellysrag` still requires plain `mcp` and lacks the extra's packages. Names and marker presence match, so the check passes, and `check_runtime_matches_root` compares only runtime to root. No root dependency uses an extra today. |
+| Evidence | Probe: the real runtime lock against the root `pyproject.toml` with `mcp>=2.3,<3` changed to `mcp[cli]>=2.3,<3` gives `[]`. |
+| Suggested fix | Compare the requirement's extras with the lock dependency's `extra` list as well, with a planted case. |
+
+### Fixes of U2-F2 to U2-F7 judged
+
+| Finding | Judgement |
+|---|---|
+| U2-F2 | Fixed. The new test fails on d3bb3a5's `lock_checks.py` (`AssertionError: []`, `assert 0 == 1`) and on each planted fault: the call from `check_runtime_project` removed, `locked == wanted` made `locked >= wanted`, the marker flag forced `False` (each: 1 failed, assertion, not an error). Gap: FBU2-F5. |
+| U2-F3 | Fixed. Substring matching restored in `_name_spans`: the bundled-components test fails. The explicit PDFium and zlib edits run on the real register text. |
+| U2-F4 | Fixed. `libXau` removed from NOTICE: the test fails. |
+| U2-F5 | Fixed. The "Not read:" sentence reworded in NOTICE: the test fails. |
+| U2-F6 | Settled as build-time only; the graph reading is stated with its limit. Agreed: `unicode-ident` appears only with `proc-macro2` and `syn` dependents in the installed SBOMs. |
+| U2-F7 | Moot after D-119; agreed. |
+| `[mpl_bundled]` | Sound. The scan never reads it; `colored` and `option-ext` as packages still fail as MPL-2.0 (test). Planted: the loader merging `mpl_bundled` into `mpl_approved` fails 2 tests; dropping field validation fails the incomplete-entry test; removing `[mpl_bundled.option-ext]` from `policy.toml` fails 3 (SBOM, hf-xet, policy tests). |
+
+### Checked and found sound
+
+- Both locks against d3bb3a5: only `[manifest] excludes` removed, `hf-xet` 1.8.0 added (sdist and 8 wheels, upload 2026-10-30, before the cutoff) and its marker edge from `huggingface-hub`; nothing else changed. Both `pyproject.toml` lose only the exclusion and its comment.
+- NOTICE and `register.toml` after round 2's in-tree incident: the round-2 diff holds exactly the five register changes (`ruff`, `cryptography`, `tokenizers`, `pydantic-core`, `hf-xet`) and the three NOTICE additions the report names; round 3 adds only the `tree-sitter` bullet and the `tree-sitter` and 14 grammar notes. Nothing else moved.
+- Every component NOTICE names carries a licence that the allow-list, D-107, D-108, D-115 to D-117 or D-119 to D-121 accept. In the eight installed SBOMs no runtime component outside those lists was found (FBU2-F3 evidence); `ruff`'s MPL-2.0, WTFPL and Unicode-DFS-2016 crates are dev-only, recorded under D-121.
+- The SBOM test fails on a missing or empty `hf-xet` or `pydantic-core` SBOM (`_sbom_components` returns no components, so the presence assertion fails).
+- The grammar test reads all 14 installed grammar wheels and fails when one is missing; on macOS and Linux its file pattern matches (FBU2-F1 is Windows only).
+- `hf-xet`'s aarch64 Linux wheel needs glibc 2.28, one above `numpy` and Pillow (2.27); no spec states a glibc floor.
+- `uv run pytest tests/tools`: 461 passed; `lock_checks.py`, `register_check.py`, `licence_scan.py`: exit 0 each.
+
+## Audit of the re-review
+
+| Finding | Outcome |
+|---|---|
+| FBU2-F1 | Confirmed (Windows installs `_binding.pyd`). Fix now, FB-U2 round 4 |
+| FBU2-F2 | Brought to the owner: `adodbapi` (LGPL-2.1) accepted as libiconv was, the Scintilla licence joins D-120's list (D-122; CH-075). Round 4 names both in `pywin32`'s register entry and NOTICE |
+| FBU2-F3 | Confirmed (D-112). Fix now, round 4 |
+| FBU2-F4 | Brought to the owner: only components outside the allow-list are named (D-123; CH-075) |
+| FBU2-F5 | Confirmed. Fix now, round 4 |
+
+This re-review of the third round found new major findings, so "two rounds, then stop" applies: round 4 is written against this invariant. **Invariant:** every component bundled in a locked runtime wheel, on every supported platform, has a licence the allow-list, D-120 to D-123 or an owner decision accepts; each one outside the allow-list is named in its dependency's register entry and in NOTICE; the tests fail when a wheel's SBOM or licence files show any other licence, when a runtime Rust wheel's SBOM is missing, and when a named component is dropped. **Cases:** a crate under any licence not accepted (GPL, LGPL, WTFPL, no licence, `MIT AND GPL`), each failing; Unicode-DFS-2016, BSL-1.0 and the others of D-120 and D-121 named or failing; every runtime Rust wheel (`hf-xet`, `pydantic-core`, `tokenizers`, `cryptography`, `rpds-py`) with its SBOM required; the grammar wheels with the Windows `.pyd` and the POSIX `.so` names; `pywin32`'s `adodbapi` and Scintilla named; an extra on a root dependency caught by `check_first_party_requirements`; the earlier cases kept (whole-name matching, `[mpl_bundled]` not approving a PyPI name, the `hf-xet` MPL crates, the GCC runtime, the planted removals against the real text).

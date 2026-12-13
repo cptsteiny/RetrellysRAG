@@ -64,7 +64,7 @@ works on its own suites (`--suite <name>`), not the whole tree.
   to it.
 - **No process-wide state.** Parallel workers share nothing but the disk: no fixed port,
   no fixed file name outside `tmp_path`, no environment change that outlives the test, no
-  working-directory change. Module-level state (a clock, a cache, a counter such as the
+  working-directory change that outlives the test (`monkeypatch.chdir`, restored at teardown, is allowed: a worker runs one test at a time; CH-076). Module-level state (a clock, a cache, a counter such as the
   `uuid7` last timestamp) changes only through `monkeypatch`, and the test that changes it
   asserts it is restored.
 - **Lease kit.** Lease tests use `tests/support/lease_kit.py` and the stop helpers of
