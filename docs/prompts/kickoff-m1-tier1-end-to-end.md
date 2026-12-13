@@ -99,7 +99,7 @@ before its notification arrives; update the state below after every sub-agent, a
 |---|---|
 | P1 Storage and records | Closed (CH-016, CH-038). Lessons in `docs/plans/m1-lessons.md` |
 | I1 Test and CI foundation | Closed (CH-041). Suite about 80 s on 8 workers in six capability suites, budgeted (RDM-224); CI runs the full matrix on every code push |
-| P2 Ingestion | Implementing: wave 0 committed (`SUITE_TABLE`), wave 1 in flight |
+| P2 Ingestion | Implementing: waves 0 to 2 committed; U4 and U6 fixes and review before C1 |
 | P3 to P7 | Not started; P3's plan is written at P2's check-in C2 |
 
 ### P2 tasks
@@ -116,10 +116,10 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | Rounds 1 to 3 committed; re-review found 4 major: owner decided D-122, D-123 (CH-075); round 4 committed (`8ba2067`); D-124 (`98ceeca`); re-review of round 4: 1 must-fix of the invariant's licence-files clause, 1 should-fix, 2 minor; Closed: round 5 committed and checked; Linux auditwheel SBOM root is CI evidence |
 | 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | FB-U3 re-reviewed: 3 minor; spec aligned (CH-076); Closed: FB-U3b (`4f31ba5`) re-reviewed; U3-F12 fixed (`c2c3e4a`) |
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Closed with Task 8 |
-| 6 Injection check | Done (`2607782`); a rule reports at most 1,000 findings (CH-082) | U4 | Review in flight |
-| 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | Review in flight |
+| 6 Injection check | Done (`2607782`); a rule reports at most 1,000 findings (CH-082) | U4 | Audited (`b523b58`): F1 to P3 (CH-084), F3 to Task 25, F6 to Task 24; FB-U4a (F4, F5, F7; spec 15 clarified, CH-083, reviewed, stays approved) in flight |
+| 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | FB-U4b (F2: every held value tested; F1's docstrings) in flight |
 | 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | Closed: FB-U5 (`52e4cd9`) re-reviewed, 2 minor (U5-R1 placed in P3) |
-| 15 Block model, assembler, decoding, registry, plain text | In progress (implementer; started before U2 closes, since round 5 changes no lock or package; takes T9-1) | U6 | — |
+| 15 Block model, assembler, decoding, registry, plain text | Done (`5414a86`); T9-1 closed. For later tasks: parser modules load by static import through `parser_for`/`choose_parser` (SEC-305), so Task 16's child goes through them; a parser imports its third-party library inside `parse`; the assembler refuses block offsets that do not slice to the block's text, so Task 20's Markdown tables carry the file's lines as block text | U6 | Review in flight |
 | 7 Redaction | Not started | U7 | — |
 | 12 Roots and source identity | Not started | U8 | — |
 | 13 Sizing tokenizer | Not started | U9 | — |
@@ -187,7 +187,7 @@ Exit tests: `docs/plans/reviews/m1-p1-open-questions.md` (Q-3 to Q-22) and
 | FB3-F2: the embed job raises the `embeddings` epoch on rejected-only batches | STO-104 | P4 | Placed, P4 |
 | FB7-R4-2: a coded error and hint on a damaged keyword index | MST-100 | P4 | Placed, P4 |
 | Task 23: the result cache drops on `on_relocated` too | STO-153 | P4 | Placed, P4 |
-| T9-1: `ingest.parsers.<format_id>` is not registered; it needs a `<format_id>` checker over the ING-100 ids. Exit test: the registry accepts `ingest.parsers.<id>` for each id of the format table and refuses another | CFG-043 | P2, Task 15 (owns `ingest/formats.py`) | In Task 15 |
+| T9-1: `ingest.parsers.<format_id>` is not registered; it needs a `<format_id>` checker over the ING-100 ids. Exit test: the registry accepts `ingest.parsers.<id>` for each id of the format table and refuses another | CFG-043 | P2, Task 15 (owns `ingest/formats.py`) | Fixed (`5414a86`) |
 | T9-2: the fields of an `ingest.scope.path_rules` entry are unnamed in ING-181; the registry checks only tables, text and a compiling `regex`. Exit test: an entry with an unknown field is refused | ING-181 | P2, Task 25 (spec 03 clarification with it) | Placed, Task 25 |
 | T9-3: `load_rules` refuses 0 for the four `ingest.secrets` numbers that CFG-102 allows. Exit test: `load_rules` accepts 0 for each | SEC-060, SEC-065, CFG-102 | P2, FB-U1c | Fixed (`c28b533`) |
 | U1-F17: a per-document time budget for the secret scan (spec 15 open point 17, settled with Task 29); past it is a scan failure. Exit test: an extra rule that runs past the budget on one document dead-letters it with `ING_SCAN_FAILED`, and the run goes on | SEC-065, ING-094 | P2, Task 29 | Placed, Task 29 |
@@ -226,7 +226,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** in flight: Task 15, FB-U4a (U4-F4, F5, F7: injection rules and the approval notice); U4 audited (F1 to P3, F3 to Task 25, F6 to Task 24; F2 and the resolver and `keys_ingest` docstrings are fixed after Task 15 commits, since they share its files); U1, U2, U3 and U5 are closed; spec changes CH-066 to CH-083 (CH-083 still needs a spec review); next: Task 15's commit, FB-U4b (F2), the U6 review, then C1; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** in flight: FB-U4a (U4-F4, F5, F7), FB-U4b (U4-F2, F1's docstrings), the U6 review (Task 15); next: commit and check both batches (a short re-review of each), audit U6, then C1; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
