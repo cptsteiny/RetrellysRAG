@@ -191,6 +191,9 @@ Exit tests: `docs/plans/reviews/m1-p1-open-questions.md` (Q-3 to Q-22) and
 | T9-2: the fields of an `ingest.scope.path_rules` entry are unnamed in ING-181; the registry checks only tables, text and a compiling `regex`. Exit test: an entry with an unknown field is refused | ING-181 | P2, Task 25 (spec 03 clarification with it) | Placed, Task 25 |
 | T9-3: `load_rules` refuses 0 for the four `ingest.secrets` numbers that CFG-102 allows. Exit test: `load_rules` accepts 0 for each | SEC-060, SEC-065, CFG-102 | P2, FB-U1c | Fixed (`c28b533`) |
 | U1-F17: a per-document time budget for the secret scan (spec 15 open point 17, settled with Task 29); past it is a scan failure. Exit test: an extra rule that runs past the budget on one document dead-letters it with `ING_SCAN_FAILED`, and the run goes on | SEC-065, ING-094 | P2, Task 29 | Placed, Task 29 |
+| U4-F1: the held values of the non-boolean ingest security keys are not their strictest; no P2 task refuses ingestion while one is held. Exit test: CFG-916 for the "Ingest security" group (each held key stops ingestion, sync, URL fetching, `secrets test` and the export rescan with `CFG_SETTING_HELD`), and a held key never loosens a stricter valid corpus value | CFG-116, CFG-117, CFG-118 | P3 (phase map, CH-084) | Placed, P3 |
+| U4-F3: `ingest.scope.path_rules` accepts a catastrophic regex through class B `corpus_configure`. Exit test: the registry refuses `^(a+)+$` in a path rule with SEC-065's hint | ING-181, SEC-002 | P2, Task 25 (with T9-2) | Placed, Task 25 |
+| U4-F6: `ingest.chunk.max_tokens` and `target_tokens` accept 0, and `min_tokens` may exceed `max_tokens`. Exit test: the registry refuses each (a minimum of 1, and `min_tokens <= target_tokens <= max_tokens` by CFG-103), with spec 03 section 20 clarified | ING (spec 03 section 20), CFG-103 | P2, Task 24 | Placed, Task 24 |
 | U5-R1: the cancel paths leave `approval_id` on a final job. Exit test: a job cancelled during a consent wait shows no `approval_id` | STO-164 | P3, with `settle_consent` | Placed, P3 |
 | RF14-N1: a retried relocation's `previous_path` repair under a new lease | STO-155 | P5 | Placed, P5 |
 | R12-F3b: a `cancel` at a requeue keeps the worker's run report | MST-093 | P5 | Placed, P5 |
@@ -223,7 +226,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** in flight: Task 15, the U4 review (Tasks 6, 9); U1, U2, U3 and U5 are closed, and the spec changes CH-066 to CH-082 are reviewed (specs stay approved); next: audit U4, the U6 review (Task 15) and its audit, then C1; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** in flight: Task 15, FB-U4a (U4-F4, F5, F7: injection rules and the approval notice); U4 audited (F1 to P3, F3 to Task 25, F6 to Task 24; F2 and the resolver and `keys_ingest` docstrings are fixed after Task 15 commits, since they share its files); U1, U2, U3 and U5 are closed; spec changes CH-066 to CH-083 (CH-083 still needs a spec review); next: Task 15's commit, FB-U4b (F2), the U6 review, then C1; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
