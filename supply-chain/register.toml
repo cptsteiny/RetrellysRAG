@@ -262,7 +262,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 147595
 reviewed = 2026-12-12
-note = "0.27.0 (uploaded 2026-11-23, 0.26.1 was read in the research); no attestation. Wheel contains the tree-sitter C runtime (MIT); every grammar wheel of this register loads in it (tests/tools/test_supply_chain.py)."
+note = "0.27.0 (uploaded 2026-11-23, 0.26.1 was read in the research); no attestation. Wheel contains the tree-sitter C runtime (MIT); every grammar wheel of this register loads in it (tests/tools/test_supply_chain.py). The runtime compiles in headers derived from ICU 58 and later, which are ptypes.h, umachine.h, urename.h, utf.h, utf8.h and utf16.h of lib/src/unicode, under Unicode-DFS-2016, accepted and named by D-121; a release bundle that contains the wheel carries the Unicode-DFS-2016 licence text. Read from upstream at tag v0.27.0 (lib/src/unicode/LICENSE, which opens with the ICU 58 and later notice and carries ICU's whole third-party list: the older ICU licence, word-break dictionary data, the time zone database and double-conversion; none of those is among the six headers, and the wheel's own dist-info holds only the MIT LICENSE). That the headers reach the binary rests on upstream's source (the lexer decodes UTF-8 and UTF-16 with them), not on a read of the compiled library."
 
 [charset-normalizer]
 licence = "MIT"
@@ -316,7 +316,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 76691
 reviewed = 2026-12-12
-note = "0.25.0 (2025-09-11), abi3 wheel for 3.12 and 3.13 on all four platforms; no attestation."
+note = "0.25.0 (2025-09-11), abi3 wheel for 3.12 and 3.13 on all four platforms; no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-javascript]
 licence = "MIT"
@@ -325,7 +325,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 66440
 reviewed = 2026-12-12
-note = "0.25.0 (2025-09-01); no attestation."
+note = "0.25.0 (2025-09-01); no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-typescript]
 licence = "MIT"
@@ -334,7 +334,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 302008
 reviewed = 2026-12-12
-note = "0.23.2 (2024-11-11); no attestation; expected to carry the TSX grammar too (unverified)."
+note = "0.23.2 (2024-11-11); no attestation; expected to carry the TSX grammar too (unverified). Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-java]
 licence = "MIT"
@@ -343,7 +343,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 62288
 reviewed = 2026-12-12
-note = "0.23.5 (2024-12-21); no attestation."
+note = "0.23.5 (2024-12-21); no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-c]
 licence = "MIT"
@@ -352,7 +352,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 86213
 reviewed = 2026-12-12
-note = "0.24.2 (2026-04-22); no attestation."
+note = "0.24.2 (2026-04-22); no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-cpp]
 licence = "MIT"
@@ -361,7 +361,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 315513
 reviewed = 2026-12-12
-note = "0.23.4 (2024-11-11); no attestation."
+note = "0.23.4 (2024-11-11); no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-c-sharp]
 licence = "MIT"
@@ -370,7 +370,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 479142
 reviewed = 2026-12-12
-note = "0.24.0 (2026-11-18, 17 days before the 2026-12-05 cutoff); no attestation."
+note = "0.24.0 (2026-11-18, 17 days before the 2026-12-05 cutoff); no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-go]
 licence = "MIT"
@@ -379,7 +379,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 48674
 reviewed = 2026-12-12
-note = "0.25.0 (2025-08-29); no attestation."
+note = "0.25.0 (2025-08-29); no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-rust]
 licence = "MIT"
@@ -388,7 +388,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 136812
 reviewed = 2026-12-12
-note = "0.24.2 (2026-03-27); no attestation."
+note = "0.24.2 (2026-03-27); no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-ruby]
 licence = "MIT"
@@ -397,7 +397,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 195069
 reviewed = 2026-12-12
-note = "0.23.1 (2024-11-11); wheels exist for all four platforms; no attestation."
+note = "0.23.1 (2024-11-11); wheels exist for all four platforms; no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-php]
 licence = "MIT"
@@ -406,7 +406,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 233270
 reviewed = 2026-12-12
-note = "0.25.2 (2026-11-19, 16 days before the 2026-12-05 cutoff); wheels exist for all four platforms; no attestation."
+note = "0.25.2 (2026-11-19, 16 days before the 2026-12-05 cutoff); wheels exist for all four platforms; no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-bash]
 licence = "MIT"
@@ -415,7 +415,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 202659
 reviewed = 2026-12-12
-note = "0.25.1 (2025-12-02); no attestation."
+note = "0.25.1 (2025-12-02); no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-sql]
 licence = "MIT"
@@ -424,7 +424,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 1052361
 reviewed = 2026-12-12
-note = "0.3.13 (2026-11-10), the PyPI name of the SQL grammar; no attestation; ownership roles not read."
+note = "0.3.13 (2026-11-10), the PyPI name of the SQL grammar; no attestation; ownership roles not read. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [tree-sitter-kotlin]
 licence = "MIT"
@@ -433,7 +433,7 @@ release_history_checked = true
 runs_code_at_install = false
 size_bytes = 337016
 reviewed = 2026-12-12
-note = "1.1.0 (2025-01-09), the PyPI name of the Kotlin grammar; wheels exist for all four platforms; no attestation."
+note = "1.1.0 (2025-01-09), the PyPI name of the Kotlin grammar; wheels exist for all four platforms; no attestation. Wheel read (RECORD, dist-info licence, binding.c): only the MIT LICENSE of the grammar, a binding.c that includes Python.h alone, the generated parser, queries and type stubs; no third-party component bundled."
 
 [pillow]
 licence = "MIT-CMU"

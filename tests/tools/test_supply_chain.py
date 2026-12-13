@@ -1117,6 +1117,8 @@ BUNDLED_COMPONENTS = {
         "yoke-derive", "zerofrom", "zerofrom-derive", "zerovec", "zerovec-derive",
     ],
     "cryptography": ["OpenSSL"],
+    # D-121: the ICU-derived UTF headers compiled into the tree-sitter runtime
+    "tree-sitter": ["ICU", "ptypes.h", "umachine.h", "urename.h", "utf.h", "utf8.h", "utf16.h"],
 }  # fmt: skip
 BUNDLED_TERMS = {
     "lxml": ["LGPL-2.1", "D-108"],
@@ -1126,6 +1128,7 @@ BUNDLED_TERMS = {
     "hf-xet": ["MPL-2.0", "D-119", "Unicode-3.0", "D-120"],
     "pydantic-core": ["Unicode-3.0", "D-120"],
     "cryptography": ["Apache-2.0", "D-120"],
+    "tree-sitter": ["Unicode-DFS-2016", "D-121"],
 }
 
 
@@ -1332,6 +1335,57 @@ def test_wheel_sbom_components_are_named_in_register_and_notice__SEC_301():
         "mpl_bundled" in p
         for p in sbom_naming_problems(other, _register_text, _notice_text, policy.mpl_bundled)
     )
+
+
+GRAMMAR_WHEEL_FILES = re.compile(
+    r"^(?:[\w.-]+\.dist-info/[\w.-]+(?:/[\w.-]+)?"  # dist-info files and licences
+    r"|[\w-]+/(?:__init__\.pyi?|__pycache__/[\w.-]+\.pyc|py\.typed|binding\.c|_binding\.[\w.-]+\.(?:so|pyd)"
+    r"|queries/[\w.-]+\.scm))$"
+)
+
+
+def grammar_wheel_extras(files: list[str]) -> list[str]:
+    """Files of a grammar wheel beyond its own parser, stubs, queries and licence: a third-party
+    component would show up here. Limit: the compiled library's contents are not read."""
+    return sorted(f for f in files if not GRAMMAR_WHEEL_FILES.match(f.replace("\\", "/")))
+
+
+def test_grammar_wheels_bundle_no_third_party_component__SEC_301():
+    import importlib.metadata
+
+    register = tomllib.loads((REPO / "supply-chain" / "register.toml").read_text(encoding="utf-8"))
+    grammars = {n for n in register if n.startswith("tree-sitter-")}
+    assert len(grammars) == 14
+    seen = set()
+    for dist in importlib.metadata.distributions():
+        name = licence_scan.normalize_name(dist.metadata["Name"])
+        if name not in grammars:
+            continue
+        seen.add(name)
+        files = [str(f) for f in dist.files or []]
+        assert grammar_wheel_extras(files) == [], name
+        # the wheel's licence is the MIT text, and binding.c includes Python.h alone
+        licences = [f for f in dist.files if f.name == "LICENSE"]
+        assert licences and "Permission is hereby granted" in licences[0].read_text(), name
+        (binding,) = [f for f in dist.files if f.name == "binding.c"]
+        includes = re.findall(r"#\s*include\s*[<\"]([^>\"]+)", binding.read_text())
+        assert includes == ["Python.h"], (name, includes)
+        # the register entry records that the wheel was read
+        assert "no third-party component bundled" in register[name]["note"], name
+    assert seen == grammars, sorted(grammars - seen)
+    # planted: a vendored copy of ICU's headers in a grammar wheel, a stray library, a missing
+    # record of the read
+    clean = [
+        "tree_sitter_go/binding.c",
+        "tree_sitter_go/queries/tags.scm",
+        "tree_sitter_go-0.25.0.dist-info/licenses/LICENSE",
+    ]
+    assert grammar_wheel_extras(clean) == []
+    planted = [*clean, "tree_sitter_go/unicode/utf8.h", "tree_sitter_go.libs/libicu.so"]
+    assert grammar_wheel_extras(planted) == [
+        "tree_sitter_go.libs/libicu.so",
+        "tree_sitter_go/unicode/utf8.h",
+    ]
 
 
 def test_lxml_register_entry_is_no_longer_planned__SEC_302():

@@ -195,3 +195,83 @@ against the pre-mutation versions; the final test runs above are after the resto
 | Files | Change | Why |
 |---|---|---|
 | `supply-chain/register.toml` (`hf-xet`, `pydantic-core`, `cryptography`, `tokenizers`, `ruff`), `NOTICE`, `tests/tools/test_supply_chain.py` | The ICU4X crates under Unicode-3.0 in `hf-xet` and `pydantic-core` and the OpenSSL of `cryptography` are named in their register entries and NOTICE; the bundled-components test covers them and reads the wheels' SBOMs | D-120 |
+
+---
+
+# Round 3: D-121 (tree-sitter's ICU-derived headers; the other 10 grammar wheels), uncommitted
+
+Files changed this round: `supply-chain/register.toml`, `NOTICE`, `tests/tools/test_supply_chain.py`.
+Round 2 is committed (364e831).
+
+## What I read
+
+* **`tree-sitter` 0.27.0.** Upstream tag v0.27.0, `lib/src/unicode/` (directory listing and `LICENSE`, both by
+  web fetch, which summarises): the files are `ICU_SHA`, `LICENSE`, `README.md`, `ptypes.h`, `umachine.h`,
+  `urename.h`, `utf.h`, `utf8.h`, `utf16.h`. `LICENSE` opens with the ICU 58 and later notice (Unicode-DFS-2016)
+  and then carries ICU's whole third-party list (the older ICU licence, word-break dictionary data, the time
+  zone database, Google double-conversion); none of that data is among the six headers, so only the notice
+  applies to what is compiled. The wheel's own dist-info holds only the MIT `LICENSE`. That the headers reach
+  the binary rests on upstream's source (the lexer decodes UTF-8 and UTF-16 with them); I did not read it out of
+  the compiled library (`strings` on the installed binary found no ICU or Unicode text).
+* **The 10 grammar wheels not read before** (bash, c, c-sharp, go, java, javascript, php, ruby, rust,
+  typescript), macOS arm64 wheels as installed: each `RECORD` lists only the dist-info files, `__init__.py`
+  and `__init__.pyi`, `py.typed`, `binding.c`, `_binding.abi3.so` and query files (`*.scm`); each `LICENSE` is
+  the MIT text; `binding.c` of all 14 grammars includes `Python.h` and nothing else. **No third-party
+  component in any of them, so nothing under D-120 or D-121 to name and nothing outside them (no stop).**
+  The other four (python, sql, cpp, kotlin) were read in round 2 to the same result. Limit: the `.so` files
+  were not read, and only the macOS wheels; a grammar's compiled `parser.c` and scanner come from its own
+  repository and are not in the wheel as source.
+
+## Changes
+
+* `[tree-sitter]` register note names the six headers (`ptypes.h`, `umachine.h`, `urename.h`, `utf.h`,
+  `utf8.h`, `utf16.h`), their licence (Unicode-DFS-2016, ICU 58 and later), D-121, the licence-text duty of a
+  release bundle, and the limit above; NOTICE has a `tree-sitter` bullet.
+* Each of the 14 grammar register notes records the read (RECORD, licence, `binding.c`; "no third-party
+  component bundled").
+* Tests:
+  * `BUNDLED_COMPONENTS` and `BUNDLED_TERMS` gain `tree-sitter` (`ICU`, the six header names;
+    `Unicode-DFS-2016`, `D-121`). Whole-name matching keeps `utf.h`, `utf8.h` and `utf16.h` distinct; the
+    existing planted removal (every occurrence of each name, in register and in NOTICE, against the real
+    `_missing`) covers them. Names are written outside parentheses, which the check masks.
+  * New `test_grammar_wheels_bundle_no_third_party_component__SEC_301`: for each of the 14 installed grammar
+    wheels, every file of the wheel matches the allowed set (`grammar_wheel_extras`), the licence is the MIT
+    text, `binding.c` includes `Python.h` alone, and its register note says it was read. It asserts all 14 were
+    found (cannot pass on an empty read) and plants a vendored `utf8.h` and a stray `libicu.so` in a file list.
+    Limit (docstring): the compiled library's contents are not read.
+
+## Red run
+
+New tests against the committed round-2 tree (scratch worktree `fbu2r3wt`, new test file overlaid):
+`test_bundled_components_in_register_and_notice__SEC_301` fails with `NOTICE has no entry for tree-sitter`;
+`test_grammar_wheels_bundle_no_third_party_component__SEC_301` fails with `AssertionError: tree-sitter-sql`
+(`'no third-party component bundled'` is not in its note). 2 failed, 2 passed.
+
+## Planted faults
+
+Scratch worktree of HEAD with this round's files overlaid; `pwd` and the repository top level were checked
+before every mutation (the script exits when they are not the worktree's); base 106 passed;
+`.venv/bin/python -m pytest -n 0 tests/tools/test_supply_chain.py`.
+
+| Fault | Result |
+|---|---|
+| register note: `utf8.h` renamed everywhere | bundled-components test fails |
+| NOTICE: `umachine.h` renamed; ` utf.h,` removed (`utf8.h`, `utf16.h` stay) | each fails the test |
+| NOTICE `tree-sitter` bullet renamed | fails |
+| register: "named by D-121" reworded; `Unicode-DFS-2016` altered everywhere; `ICU` altered everywhere | each fails |
+| a grammar note's "no third-party component bundled" reworded | grammar test fails |
+
+The main tree was not touched by any mutation (checked with `git status`).
+
+## Commands
+
+`uv run pytest tests/tools -q`: 461 passed. `uv run pytest --suite docs -q`: 654 passed.
+`lock_checks.py`, `register_check.py`, `licence_scan.py`: exit 0. `ruff check` and `ruff format --check`
+clean. `tests/docs/test_publishable.py`: run after this file was written (below). Not run: the full runs,
+Python 3.12, the advisory audit.
+
+## Proposed CH row
+
+| Files | Change | Why |
+|---|---|---|
+| `supply-chain/register.toml` (`tree-sitter` and the 14 grammar entries), `NOTICE`, `tests/tools/test_supply_chain.py` | `tree-sitter`'s ICU-derived UTF headers (Unicode-DFS-2016) named in its register entry and NOTICE; the 14 grammar wheels recorded as read with no third-party component; tests cover both | D-121 |
