@@ -10,22 +10,30 @@ parent imports that module to read the name and version; parsing runs in a parse
 level.
 
 An extra registers through the entry-point group `retrellysrag.parsers` (ING-101; SEC-305: only
-packages installed in the environment). Each entry point loads a `ParserExtra`: the parser's
-name, the formats it serves, the boolean corpus switch that turns it on (for example
-`ingest.layout.enabled`) and a factory.
+packages installed in the environment), one entry point per format it serves, named by that
+`format_id` (an extra for `pdf` and `docx` has the entry points `pdf` and `docx`, which may load
+the same object). Each entry point loads a `ParserExtra`: the parser's name, the formats it
+serves, the corpus switch that turns it on (for example `ingest.layout.enabled`, or
+`ingest.special.ocr`) and a factory. The switch is on for the boolean `True` or for an enum
+value other than `off` (so `ocr` `auto` and `force` are on, ING-152). The module an entry point
+names stays light: the extra imports its library in `create`.
 
-Choosing the parser of a format (`choose_parser`):
+Choosing the parser of a format (`choose_parser`) loads only the extras that could apply:
 
-1. A pin (`ingest.parsers.<format_id>`, ING-102) that names the base parser or an installed
-   extra for the format chooses it, whatever the switches say.
-2. Otherwise the first extra for the format, by name, whose switch is on replaces the base
-   parser (ING-102).
-3. Otherwise the base parser.
+1. A pin (`ingest.parsers.<format_id>`, ING-102) that names the base parser chooses it, and no
+   extra is loaded.
+2. Otherwise the entry points named by the format are loaded; those of other formats never are.
+   A pin naming one of their extras chooses it, whatever the switches say.
+3. Otherwise the first of them, by parser name, whose switch is on replaces the base parser
+   (ING-102); its parser is built only then.
+4. Otherwise the base parser.
 
-A missing optional capability is never a crash (MST-102): a pin naming no installed parser, an
-extra whose package cannot be imported (`ImportError`) and an entry point that is not a
-`ParserExtra` are passed over with a warning. Any other error while loading an extra is a defect
-and propagates. A format with no parser at all is `ING_UNSUPPORTED_FORMAT`.
+A missing or broken optional capability is never a crash (MST-102): a pin naming no installed
+parser, an entry point that fails to load or whose extra fails to build its parser (any
+`Exception`: a missing package, a native library that does not load, an error at import), and an
+entry point that is not a `ParserExtra` for its format are passed over with a warning naming it,
+and the next choice is tried. An interrupt (`KeyboardInterrupt`, `SystemExit`) propagates. A
+format with no parser at all is `ING_UNSUPPORTED_FORMAT`.
 """
 
 from __future__ import annotations
@@ -68,8 +76,8 @@ class ParserExtra:
 
     name: str
     formats: Collection[str]
-    switch: str  # a boolean corpus setting, read from `ParseOptions.settings`
-    create: Callable[[str], Parser]
+    switch: str  # a corpus setting read from `ParseOptions.settings`; see `_switch_on`
+    create: Callable[[str], Parser]  # imports the extra's library; called only when chosen
 
 
 @dataclass(frozen=True)
@@ -87,23 +95,45 @@ def registry() -> Mapping[str, FormatEntry]:
     return {fid: e for fid, e in formats.FORMATS.items() if _module_present(e.module)}
 
 
+def _switch_on(value: object) -> bool:
+    """An extra's switch is on for the boolean `True` or an enum value other than `off`."""
+    return value is True or (isinstance(value, str) and value != "off")
+
+
 def _extras_for(format_id: str, warnings: list[str]) -> list[ParserExtra]:
+    """The extras of the entry points named `format_id`, by parser name. An entry point of
+    another format is never loaded (U6-F1)."""
     found: list[ParserExtra] = []
     for ep in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP):
+        if ep.name != format_id:
+            continue
         try:
             loaded = ep.load()
-        except ImportError as exc:  # the extra's package or a dependency is missing
+        except Exception as exc:  # a missing package, a native library, an error at import
             warnings.append(
-                f"parser extra {ep.name!r} could not be loaded ({type(exc).__name__}); "
-                "it is not used"
+                f"parser extra {ep.value!r} for {format_id} could not be loaded "
+                f"({type(exc).__name__}); it is not used"
             )
             continue
-        if not isinstance(loaded, ParserExtra):
-            warnings.append(f"parser extra {ep.name!r} is not a parser extra; it is not used")
+        if not isinstance(loaded, ParserExtra) or format_id not in loaded.formats:
+            warnings.append(
+                f"parser extra {ep.value!r} is not a parser extra for {format_id}; it is not used"
+            )
             continue
-        if format_id in loaded.formats:
-            found.append(loaded)
+        found.append(loaded)
     return sorted(found, key=lambda e: e.name)
+
+
+def _build(extra: ParserExtra, format_id: str, warnings: list[str]) -> Parser | None:
+    """The extra's parser, or None with a warning when it cannot be built."""
+    try:
+        return extra.create(format_id)
+    except Exception as exc:  # the extra's library is missing or does not load
+        warnings.append(
+            f"parser extra {extra.name!r} for {format_id} could not be started "
+            f"({type(exc).__name__}); it is not used"
+        )
+        return None
 
 
 def _load_module(module: str) -> ModuleType:
@@ -156,23 +186,30 @@ def choose_parser(format_id: str, options: ParseOptions) -> ParserChoice:
     entry = formats.FORMATS.get(format_id)
     if entry is None:
         raise make_error("ING_UNSUPPORTED_FORMAT", detail={"format_id": format_id})
-    warnings: list[str] = []
-    extras = _extras_for(format_id, warnings)
     base = _base_parser(entry)
     pin = options.pins.get(format_id)
+    if pin is not None and base is not None and base.name == pin:
+        return ParserChoice(base, ())
+    warnings: list[str] = []
+    extras = _extras_for(format_id, warnings)
+    failed: set[str] = set()
     if pin is not None:
-        if base is not None and base.name == pin:
-            return ParserChoice(base, tuple(warnings))
-        for extra in extras:
-            if extra.name == pin:
-                return ParserChoice(extra.create(format_id), tuple(warnings))
+        pinned = next((extra for extra in extras if extra.name == pin), None)
+        parser = None if pinned is None else _build(pinned, format_id, warnings)
+        if parser is not None:
+            return ParserChoice(parser, tuple(warnings))
+        if pinned is not None:
+            failed.add(pinned.name)
         warnings.append(
-            f"the parser pinned for {format_id} ({pin!r}) is not installed; "
+            f"the parser pinned for {format_id} ({pin!r}) is not available; "
             "the parser chosen without the pin is used"
         )
     for extra in extras:
-        if options.get(extra.switch) is True:
-            return ParserChoice(extra.create(format_id), tuple(warnings))
+        if extra.name in failed or not _switch_on(options.get(extra.switch)):
+            continue
+        parser = _build(extra, format_id, warnings)
+        if parser is not None:
+            return ParserChoice(parser, tuple(warnings))
     if base is None:
         raise make_error("ING_UNSUPPORTED_FORMAT", detail={"format_id": format_id})
     return ParserChoice(base, tuple(warnings))

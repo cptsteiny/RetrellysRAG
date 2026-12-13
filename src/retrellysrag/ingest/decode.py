@@ -4,11 +4,15 @@
 1. A byte-order mark (UTF-32 before UTF-16, whose mark is a prefix of UTF-32 LE's) chooses the
    codec, and the mark is dropped.
 2. Otherwise bytes that are valid UTF-8 are UTF-8.
-3. Otherwise `charset-normalizer`'s best guess decides. When it finds none (bytes that read as
-   binary), UTF-8 is used.
+3. Otherwise the bytes are decoded as UTF-8 with replacement. That result is kept when its code
+   points at or above U+0080, U+FFFD not counted, are more than its U+FFFD `[CAL]` (CH-085): a
+   UTF-8 file with a stray byte keeps its text.
+4. Otherwise, a tie included, `charset-normalizer`'s best guess decides. When it finds none
+   (bytes that read as binary), the UTF-8 result of step 3 is kept.
 
 Bytes the chosen codec cannot decode become U+FFFD, one per undecodable sequence (Python's
-`replace` rule), and are counted; a U+FFFD the file itself holds is text and is not counted.
+`replace` rule: for UTF-8, each maximal invalid subpart as the Unicode standard defines it), and
+are counted; a U+FFFD the file itself holds is text and is not counted.
 """
 
 from __future__ import annotations
@@ -70,4 +74,12 @@ def decode(data: bytes) -> tuple[str, int]:
         return data.decode("utf-8"), 0
     except UnicodeDecodeError:
         pass
-    return _decode_counted(data, _guess_encoding(data) or "utf-8")
+    text, replaced = _decode_counted(data, "utf-8")
+    # Every U+FFFD of the result is weighed, one the file holds included (ING-104: "its U+FFFD
+    # count"); only the replacements are counted.
+    if sum(1 for ch in text if ch >= "\x80" and ch != "\ufffd") > text.count("\ufffd"):
+        return text, replaced
+    guess = _guess_encoding(data)
+    if guess is None:
+        return text, replaced
+    return _decode_counted(data, guess)

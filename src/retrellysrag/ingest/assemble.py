@@ -5,8 +5,9 @@ When a parser supplies `ParseResult.text`, its blocks carry offsets into it; the
 the text and checks that each block's offsets hold exactly the block's text. Otherwise the
 assembler builds the text: block texts joined by a blank line, except consecutive list items and
 consecutive blocks of one table (the same `table_id`), joined by `\\n`. A block's `\\r\\n` and `\\r`
-become `\\n`, so `\\n` is the only line break (DAT-101). A block with empty text adds no
-separator: it takes the zero-width range where the text stood when it came.
+become `\\n`, so `\\n` is the only line break (DAT-101), and its regions' character ranges move
+with the text, covering the same characters. A block with empty text adds no separator: it
+takes the zero-width range where the text stood when it came.
 
 Offsets count code points from 0, end exclusive (DAT-100). Lines are 1-based and inclusive: a
 block starts on the line holding its first character and ends on the line holding its last; an
@@ -20,7 +21,7 @@ file (DAT-124); for the formats whose parser supplies the file's text they are t
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 
 from retrellysrag.ingest.blocks import Block, ParseResult
@@ -52,6 +53,28 @@ def _normalize(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _normalize_block(block: Block) -> Block:
+    """The block with its text's `\r\n` and `\r` turned into `\n`, and each region's range
+    moved to the same characters of the new text: an offset loses one for each `\r\n` whose
+    `\n` lies before it (a lone `\r` keeps its length)."""
+    text = _normalize(block.text)
+    if text == block.text:
+        return block
+    if not block.regions:
+        return replace(block, text=text)
+    # The old index of each `\n` that a `\r\n` loses.
+    dropped = [i + 1 for i in range(len(block.text) - 1) if block.text[i : i + 2] == "\r\n"]
+
+    def moved(offset: int | None) -> int | None:
+        return None if offset is None else offset - bisect_left(dropped, offset)
+
+    regions = tuple(
+        replace(r, char_start=moved(r.char_start), char_end=moved(r.char_end))
+        for r in block.regions
+    )
+    return replace(block, text=text, regions=regions)
+
+
 def _joined_by_newline(prev: Block, block: Block) -> bool:
     if prev.kind == "list_item" and block.kind == "list_item":
         return True
@@ -68,8 +91,8 @@ def _build(result: ParseResult) -> tuple[str, list[Block]]:
     length = 0
     placed: list[Block] = []
     prev: Block | None = None  # the last block with text
-    for block in result.blocks:
-        text = _normalize(block.text)
+    for block in map(_normalize_block, result.blocks):
+        text = block.text
         if not text:
             placed.append(replace(block, text="", char_start=length, char_end=length))
             continue

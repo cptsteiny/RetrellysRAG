@@ -86,3 +86,87 @@ def test_counting_handler_does_not_leak_between_calls__ING_104() -> None:
     assert decode(bad) == ("\ufffd", 1)
     assert decode(bad) == ("\ufffd", 1)  # not 2: each call counts its own replacements
     assert decode(b"plain") == ("plain", 0)
+
+
+def _spy_guess(
+    monkeypatch: pytest.MonkeyPatch, answer: str | None | object = "real"
+) -> list[bytes]:
+    """Record each call of the `charset-normalizer` wrapper; answer with its real guess, or
+    with `answer` (None: the detector gives no answer)."""
+    calls: list[bytes] = []
+    real = decode_module._guess_encoding
+
+    def spy(data: bytes) -> str | None:
+        calls.append(data)
+        return real(data) if answer == "real" else answer  # type: ignore[return-value]
+
+    monkeypatch.setattr(decode_module, "_guess_encoding", spy)
+    return calls
+
+
+def test_utf8_with_a_stray_byte_stays_utf8_and_counts_it__ING_104(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bytes not wholly valid UTF-8 whose non-ASCII code points outnumber their U+FFFD are
+    UTF-8 with replacement; the detector is not asked and the U+FFFD are counted (CH-085)."""
+    calls = _spy_guess(monkeypatch)
+    assert decode("Grüße".encode() + b"\xff") == ("Grüße\ufffd", 1)
+    # The review's probe: a German text with one corrupt byte in the middle.
+    g = "Grüße aus München! Die Straße führt über die Brücke."
+    assert decode(g.encode() + b"\xff" + g.encode()) == (g + "\ufffd" + g, 1)
+    # One U+FFFD per maximal invalid subpart: a truncated three-byte sequence is one.
+    assert decode("Grüße ".encode() + b"\xe2\x82" + " Brücke".encode()) == (
+        "Grüße \ufffd Brücke",
+        1,
+    )
+    # A U+FFFD the file holds is text: not a replacement, and not a non-ASCII code point; it
+    # is weighed with the result's U+FFFD (three against two here).
+    assert decode("Grüße für \ufffd".encode() + b"\xff") == ("Grüße für \ufffd\ufffd", 1)
+    assert calls == []
+
+
+def test_tie_or_fewer_valid_code_points_go_to_charset_normalizer__ING_104(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the non-ASCII code points (U+FFFD not counted) do not outnumber the U+FFFD, a tie
+    included, `charset-normalizer` chooses the codec."""
+    calls = _spy_guess(monkeypatch, "cp1252")
+    tie = "café".encode() + b" \xff"  # one valid non-ASCII code point, one stray byte
+    assert decode(tie) == (tie.decode("cp1252"), 0)
+    none_valid = b"caf\xe9 au lait"  # no valid non-ASCII code point, one invalid byte
+    assert decode(none_valid) == ("café au lait", 0)
+    # A U+FFFD the file holds does not count as a non-ASCII code point: two of them and one
+    # stray byte are 0 against 1.
+    held = "\ufffd\ufffd".encode() + b"\xff"
+    assert decode(held) == (held.decode("cp1252"), 0)
+    # Two non-ASCII code points against a held U+FFFD and a replaced byte: a tie.
+    held_tie = "Grüße \ufffd".encode() + b"\xff"
+    assert decode(held_tie) == (held_tie.decode("cp1252"), 0)
+    assert calls == [tie, none_valid, held, held_tie]
+
+
+def test_cp1252_text_is_read_by_charset_normalizer__ING_104(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cp1252 text with several accented letters has no valid multi-byte UTF-8 sequence, so
+    `charset-normalizer` reads it. (Its guess is its own: for some French or Portuguese
+    cp1252 texts it answers cp1250, which ING-104 leaves to it.)"""
+    calls = _spy_guess(monkeypatch)
+    text = (
+        "El niño comió piña en la mañana. ¿Dónde está el señor? "
+        "¡Qué día más bonito! Canción, corazón, pingüino.\n"
+    ) * 4
+    data = text.encode("cp1252")
+    assert decode(data) == (text, 0)
+    assert calls == [data]
+
+
+def test_no_detector_answer_keeps_the_utf8_result__ING_104(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When `charset-normalizer` gives no answer, the UTF-8 result with its counted U+FFFD is
+    kept."""
+    calls = _spy_guess(monkeypatch, None)
+    data = "é".encode() + b"\xff\xfe x \x80"
+    assert decode(data) == ("é\ufffd\ufffd x \ufffd", 3)
+    assert calls == [data]

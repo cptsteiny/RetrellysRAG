@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from retrellysrag.ingest.assemble import Assembled, assemble
-from retrellysrag.ingest.blocks import Block, ParseResult
+from retrellysrag.ingest.blocks import Block, ParseResult, Region
 from retrellysrag.storage.chunks import line_count_of
 
 
@@ -56,6 +56,58 @@ def test_blocks_joined_by_blank_line_lists_and_rows_by_newline__ING_110() -> Non
     assert (gap.blocks[1].char_start, gap.blocks[1].char_end) == (1, 1)
     # The parse result's other fields are untouched.
     assert done.blocks[0].level == 1 and done.blocks[5].table_id == "t1"
+
+
+def test_table_blocks_without_table_id_are_not_rows_of_one_table__ING_110() -> None:
+    """Only blocks of one table (the same `table_id`) are joined by `\n`; two table blocks with
+    no `table_id` are two tables, a blank line apart (U6-F5 c)."""
+    done = assemble(_result(_block("table", "| a |"), _block("table", "| b |")))
+    assert done.text == "| a |\n\n| b |"
+    mixed = assemble(_result(_block("table", "| a |", table_id="t1"), _block("table", "| b |")))
+    assert mixed.text == "| a |\n\n| b |"
+
+
+def _region(start: int, end: int, page: int = 1) -> Region:
+    return Region(
+        page=page,
+        x0=0.0,
+        y0=0.0,
+        x1=1.0,
+        y1=1.0,
+        coord_origin="top_left",
+        unit="pt",
+        char_start=start,
+        char_end=end,
+    )
+
+
+def test_region_ranges_follow_line_break_normalization__ING_110__ING_112() -> None:
+    """A region's range covers the same characters of the block's text after the assembler
+    turns `\r\n` and `\r` into `\n` (spec 03 section 8.2, `regions`; U6-F2)."""
+    # After one `\r\n`.
+    raw = "ab\r\ncd"
+    done = assemble(_result(_block("paragraph", raw, regions=(_region(0, 2), _region(4, 6)))))
+    block = done.blocks[0]
+    assert block.text == "ab\ncd"
+    assert [block.text[r.char_start : r.char_end] for r in block.regions] == ["ab", "cd"]  # type: ignore[misc]
+    # After several, with a lone `\r` between them (it keeps its length), in a later block,
+    # and a region that spans line breaks.
+    raw = "one\r\ntwo\rthree\r\n\r\nfour five"
+    words = {"one": (0, 3), "two": (5, 8), "three": (9, 14), "four": (18, 22), "five": (23, 27)}
+    for word, (start, end) in words.items():
+        assert raw[start:end] == word  # the ranges are right in the parser's text
+    regions = (*(_region(s, e) for s, e in words.values()), _region(5, 22, page=2))
+    assert raw[5:22] == "two\rthree\r\n\r\nfour"
+    done = assemble(_result(_block("paragraph", "lead"), _block("paragraph", raw, regions=regions)))
+    block = done.blocks[1]
+    assert block.text == "one\ntwo\nthree\n\nfour five"
+    covered = [block.text[r.char_start : r.char_end] for r in block.regions]  # type: ignore[misc]
+    assert covered == [*words, "two\nthree\n\nfour"]
+    # The region's other fields are kept; a region without a range keeps none.
+    assert block.regions[5].page == 2
+    open_region = Region(page=3, x0=0, y0=0, x1=1, y1=1, coord_origin="top_left", unit="pt")
+    kept = assemble(_result(_block("paragraph", "a\r\nb", regions=(open_region,))))
+    assert kept.blocks[0].regions == (open_region,)
 
 
 def test_supplied_text_offsets_are_kept_and_checked__ING_110() -> None:

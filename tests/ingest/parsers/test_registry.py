@@ -13,11 +13,13 @@ import os
 import subprocess
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
 
+from retrellysrag.config.registry import default_registry
+from retrellysrag.config.service import ConfigService
 from retrellysrag.ingest import formats as formats_module
 from retrellysrag.ingest.assemble import assemble
 from retrellysrag.ingest.blocks import (
@@ -39,12 +41,16 @@ from retrellysrag.ingest.formats import (
 )
 from retrellysrag.ingest.parsers import (
     ENTRY_POINT_GROUP,
+    Parser,
     ParserExtra,
     choose_parser,
     parser_for,
     registry,
 )
 from retrellysrag.model.errors import RagError
+from retrellysrag.model.notices import NoticeLog
+from tests.support.config_fixtures import write_config
+from tests.support.procs import stop
 from tests.support.spec_tables import REPO_ROOT, ingest_extensions, ingest_format_ids
 
 # --- ING-100: the format table ------------------------------------------------------------------
@@ -281,6 +287,7 @@ def test_parser_protocol_returns_only_own_types__ING_101() -> None:
                 text="Intro",
                 level=1,
                 heading_path=(),
+                heading_path_source="heuristic",
                 page_start=2,
                 page_end=2,
                 page_label="ii",
@@ -349,6 +356,45 @@ def test_parser_protocol_returns_only_own_types__ING_101() -> None:
             from_json(bad)
 
 
+class _ReversedSet(frozenset[str]):
+    """A set that iterates in reverse name order, standing for a hash seed that does."""
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(sorted(super().__iter__(), reverse=True))
+
+
+def test_capabilities_are_written_in_name_order__ING_105() -> None:
+    """The wire form lists capabilities by name, never in set order (which follows the hash
+    seed), so the same parse gives the same bytes (U6-F5 d)."""
+    names = _ReversedSet({"has_page", "has_regions", "has_headings", "has_char_offsets"})
+    assert list(names) != sorted(names)  # the stand-in iterates out of order
+    wire = to_json(ParseResult(blocks=(), capabilities=names))
+    assert wire["capabilities"] == sorted(names)
+
+
+def test_block_carries_heading_path_source__DAT_123__ING_114() -> None:
+    """A heading path from the PDF font-size heuristic is marked `heuristic` on the block
+    (ING-114 (6), DAT-123), and the mark crosses the parse boundary; unset it is null."""
+    plain = to_json(ParseResult(blocks=(Block(kind="paragraph", text="x"),)))
+    blocks = plain["blocks"]
+    assert isinstance(blocks, list) and blocks[0]["heading_path_source"] is None
+    marked = json.loads(json.dumps(plain))
+    marked["blocks"][0]["heading_path_source"] = "heuristic"
+    back = from_json(marked)
+    assert back.blocks[0].heading_path_source == "heuristic"
+    assert to_json(back) == marked
+    assert from_json(plain).blocks[0].heading_path_source is None
+    for bad in ("outline", "", 1, ["heuristic"]):
+        wrong = json.loads(json.dumps(plain))
+        wrong["blocks"][0]["heading_path_source"] = bad
+        with pytest.raises(ValueError):
+            from_json(wrong)
+    dropped = json.loads(json.dumps(plain))
+    del dropped["blocks"][0]["heading_path_source"]
+    with pytest.raises(ValueError):
+        from_json(dropped)
+
+
 def _wrong_shapes(wire: dict) -> Iterator[object]:  # type: ignore[type-arg]
     def with_(path: tuple[object, ...], value: object, *, drop: bool = False) -> dict:  # type: ignore[type-arg]
         doc = json.loads(json.dumps(wire))
@@ -405,11 +451,17 @@ class _FakeParser:
 
 @dataclass(frozen=True)
 class _FakeEntryPoint:
+    """An entry point of `retrellysrag.parsers`: its name is the format id it serves. Each
+    `load()` call is recorded in `loads`."""
+
     name: str
     loaded: object
     group: str = ENTRY_POINT_GROUP
+    value: str = "fake_extra:EXTRA"
+    loads: list[str] = field(default_factory=list, compare=False)
 
     def load(self) -> object:
+        self.loads.append(self.name)
         if isinstance(self.loaded, BaseException):
             raise self.loaded
         return self.loaded
@@ -444,9 +496,9 @@ def test_pinned_parser_and_entry_point_extra__ING_102(monkeypatch: pytest.Monkey
     assert base.name == "text"
     groups = _install(
         monkeypatch,
-        _FakeEntryPoint("fancy", _extra("fancy-text", frozenset({"text"}))),
-        _FakeEntryPoint("pdfonly", _extra("aa-pdf-layout", frozenset({"pdf"}))),
-        _FakeEntryPoint("elsewhere", _extra("x", frozenset({"text"})), group="other.group"),
+        _FakeEntryPoint("text", _extra("fancy-text", frozenset({"text"}))),
+        _FakeEntryPoint("pdf", _extra("aa-pdf-layout", frozenset({"pdf"}))),
+        _FakeEntryPoint("text", _extra("x", frozenset({"text"})), group="other.group"),
     )
     # An extra for the format replaces the base parser only while its corpus switch is on.
     assert parser_for("text", _opts(switch=False)).name == "text"
@@ -512,26 +564,178 @@ def test_pins_and_switches_come_from_the_settings__ING_102() -> None:
     assert all(not k.startswith("ingest.secrets.") for k in options.settings)
 
 
-def test_extra_that_fails_to_load_degrades_and_others_propagate__ING_102(
+def test_pins_from_a_real_configuration_snapshot__ING_102__CFG_043(data_home: Path) -> None:
+    """`from_view` reads a real snapshot: the pattern key `ingest.parsers.<format_id>` is never
+    asked for itself (a snapshot refuses it), only each format's pin (U6-F5 a)."""
+    write_config(
+        data_home,
+        '[ingest.parsers]\ntext = "fancy-text"\n"code:python" = "py-alt"\n'
+        "[ingest.tables]\nwide_columns = 9\n",
+    )
+    snap = ConfigService(data_home / "config.toml", default_registry(), NoticeLog()).snapshot()
+    settings = IngestSettings.from_view(snap)
+    assert settings.pins == {"text": "fancy-text", "code:python": "py-alt"}
+    assert settings.get("ingest.tables.wide_columns") == 9
+    assert all("<" not in key for key in settings.values)
+
+
+def test_extra_that_fails_to_load_degrades__ING_102__MST_102(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # An extra whose package cannot be imported, or whose entry point is not a parser extra,
-    # is skipped with a warning (MST-102): the base parser is used.
+    """Any failure to load an extra that could apply (an import error, a native library that
+    does not load, an error at import) and an entry point that is not a parser extra degrade to
+    the next choice with a warning naming the entry point (MST-102)."""
+    for error in (
+        ModuleNotFoundError("No module named 'fancy'"),
+        OSError("[WinError 126] the native library did not load"),
+        RuntimeError("an error at import"),
+    ):
+        _install(
+            monkeypatch,
+            _FakeEntryPoint("text", error, value="broken_extra:EXTRA"),
+            _FakeEntryPoint("text", object(), value="wrong_extra:EXTRA"),
+        )
+        choice = choose_parser("text", _opts(switch=True))
+        assert choice.parser.name == "text", error
+        assert len(choice.warnings) == 2, error
+        assert any("broken_extra:EXTRA" in w for w in choice.warnings), error
+        assert any("wrong_extra:EXTRA" in w for w in choice.warnings), error
+    # A broken extra degrades to the next extra for the format whose switch is on, not
+    # straight to the base parser.
     _install(
         monkeypatch,
-        _FakeEntryPoint("broken", ModuleNotFoundError("No module named 'fancy'")),
-        _FakeEntryPoint("wrong", object()),
+        _FakeEntryPoint("text", OSError("no DLL"), value="broken_extra:EXTRA"),
+        _FakeEntryPoint("text", _extra("zz-text", frozenset({"text"})), value="good:EXTRA"),
+    )
+    choice = choose_parser("text", _opts(switch=True))
+    assert choice.parser.name == "zz-text"
+    assert len(choice.warnings) == 1 and "broken_extra:EXTRA" in choice.warnings[0]
+    # An interrupt is not a load failure: it propagates.
+    _install(monkeypatch, _FakeEntryPoint("text", KeyboardInterrupt(), value="k:EXTRA"))
+    with pytest.raises(KeyboardInterrupt):
+        choose_parser("text", _opts(switch=True))
+
+
+def _failing_extra(name: str, formats: frozenset[str], error: Exception) -> ParserExtra:
+    def create(format_id: str) -> Parser:
+        raise error
+
+    return ParserExtra(name=name, formats=formats, switch=LAYOUT, create=create)
+
+
+def test_extra_whose_parser_fails_to_build_degrades__ING_102__MST_102(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An extra whose parser cannot be built (its library imported in `create` fails) is
+    passed over with a warning: the next extra whose switch is on, else the base parser. A
+    pinned extra that fails the same way degrades to the unpinned choice."""
+    for error in (OSError("no DLL"), RuntimeError("an error at import")):
+        _install(
+            monkeypatch,
+            _FakeEntryPoint("text", _failing_extra("aa-broken", frozenset({"text"}), error)),
+            _FakeEntryPoint("text", _extra("bb-good", frozenset({"text"}))),
+        )
+        choice = choose_parser("text", _opts(switch=True))
+        assert choice.parser.name == "bb-good", error
+        assert len(choice.warnings) == 1 and "aa-broken" in choice.warnings[0], error
+        pinned = choose_parser("text", _opts(switch=False, pins={"text": "aa-broken"}))
+        assert pinned.parser.name == "text", error
+        assert any("aa-broken" in w for w in pinned.warnings), error
+        # With the switch on, the unpinned choice does not try the failed extra a second time.
+        pinned = choose_parser("text", _opts(switch=True, pins={"text": "aa-broken"}))
+        assert pinned.parser.name == "bb-good", error
+        assert len(pinned.warnings) == 2, (error, pinned.warnings)
+        _install(
+            monkeypatch,
+            _FakeEntryPoint("text", _failing_extra("aa-broken", frozenset({"text"}), error)),
+        )
+        alone = choose_parser("text", _opts(switch=True))
+        assert alone.parser.name == "text", error
+        assert len(alone.warnings) == 1 and "aa-broken" in alone.warnings[0], error
+
+
+def test_only_extras_that_could_apply_are_loaded__ING_102__MST_102(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An extra for another format, broken at import, never touches this format: it is not
+    loaded, whatever its switch says, and adds no warning (U6-F1). A pin of the base parser
+    loads no extra at all."""
+    for error in (OSError("[WinError 126] torch DLL"), RuntimeError("an error at import")):
+        other = _FakeEntryPoint("pdf", error, value="layout_extra:PDF")
+        _install(monkeypatch, other)
+        for switch in (False, True):
+            for pins in ({}, {"text": "text"}):
+                choice = choose_parser("text", _opts(switch=switch, pins=pins))
+                assert choice.parser.name == "text", (error, switch, pins)
+                assert choice.warnings == (), (error, switch, pins)
+        assert other.loads == [], error
+        # The base parser pinned: an extra for the format itself, broken at import, is not
+        # loaded either, though its switch is on.
+        own = _FakeEntryPoint("text", error, value="text_extra:TEXT")
+        _install(monkeypatch, own)
+        choice = choose_parser("text", _opts(switch=True, pins={"text": "text"}))
+        assert (choice.parser.name, choice.warnings) == ("text", ())
+        assert own.loads == [], error
+        # Unpinned, the extra for the format is loaded, fails and degrades with a warning.
+        choice = choose_parser("text", _opts(switch=True))
+        assert choice.parser.name == "text"
+        assert len(choice.warnings) == 1 and "text_extra:TEXT" in choice.warnings[0]
+        assert own.loads == ["text"], error
+
+
+def test_entry_point_whose_extra_does_not_serve_its_format_is_skipped__ING_102(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry point is named by the format it serves; one whose extra does not list that
+    format is a misregistration, passed over with a warning."""
+    _install(
+        monkeypatch,
+        _FakeEntryPoint("text", _extra("pdf-only", frozenset({"pdf"})), value="mis:REG"),
     )
     choice = choose_parser("text", _opts(switch=True))
     assert choice.parser.name == "text"
-    assert len(choice.warnings) == 2
-    assert any("broken" in w for w in choice.warnings) and any(
-        "wrong" in w for w in choice.warnings
+    assert len(choice.warnings) == 1 and "mis:REG" in choice.warnings[0]
+
+
+def test_extras_for_one_format_are_tried_in_name_order__ING_102(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two extras for one format with their switches on: the first by name replaces the base
+    parser, whatever order the environment lists them in (U6-F5 b)."""
+    for order in (("bb-second", "aa-first"), ("aa-first", "bb-second")):
+        _install(
+            monkeypatch,
+            *(_FakeEntryPoint("text", _extra(n, frozenset({"text"}))) for n in order),
+        )
+        assert parser_for("text", _opts(switch=True)).name == "aa-first", order
+
+
+OCR = "ingest.special.ocr"
+
+
+def test_switch_is_on_for_true_or_an_enum_value_other_than_off__ING_102__ING_152(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An extra's switch is on for the boolean `True` or for an enum value other than `off`:
+    the OCR extra (`ingest.special.ocr`: `auto`, `off`, `force`) serves images under `auto` and
+    `force` (ING-152). `image` has no base parser, so with the switch off it is unsupported."""
+    _install(
+        monkeypatch,
+        _FakeEntryPoint("image", _extra("ocr", frozenset({"image"}), switch=OCR)),
+        _FakeEntryPoint("text", _extra("fancy-text", frozenset({"text"}))),
     )
-    # Any other error while loading is a defect and propagates.
-    _install(monkeypatch, _FakeEntryPoint("boom", RuntimeError("defect")))
-    with pytest.raises(RuntimeError):
-        choose_parser("text", _opts(switch=True))
+    for value in ("auto", "force"):
+        assert parser_for("image", ParseOptions(settings={OCR: value})).name == "ocr", value
+    for value in ("off", None, False, 1):
+        with pytest.raises(RagError) as exc:
+            parser_for("image", ParseOptions(settings={OCR: value}))
+        assert exc.value.code == "ING_UNSUPPORTED_FORMAT", value
+    with pytest.raises(RagError):
+        parser_for("image", ParseOptions())  # the switch absent is off
+    # A boolean switch: `True` is on; `False` and a truthy non-boolean are not.
+    assert parser_for("text", ParseOptions(settings={LAYOUT: True})).name == "fancy-text"
+    for value in (False, 1, "off"):
+        assert parser_for("text", ParseOptions(settings={LAYOUT: value})).name == "text", value
 
 
 # --- ING-105: deterministic extraction -----------------------------------------------------------
@@ -591,17 +795,22 @@ def test_same_bytes_same_result__ING_105(tmp_path: Path) -> None:
     outputs: list[str] = []
     for seed in ("1", "2"):
         env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONUTF8="1")
-        done = subprocess.run(
+        proc = subprocess.Popen(
             [sys.executable, "-c", _CHILD, str(spec_path)],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             env=env,
             cwd=str(tmp_path),
-            timeout=120,
-            check=False,
         )
-        assert done.returncode == 0, done.stderr
-        outputs.append(done.stdout)
+        try:
+            out, err = proc.communicate(timeout=120)
+        finally:
+            # On a timeout or any failure, the tree goes: on Windows the venv's python is a
+            # launcher whose child is the real interpreter (.claude/rules/testing.md).
+            stop(proc)
+        assert proc.returncode == 0, err
+        outputs.append(out)
     assert outputs[0] == outputs[1]
     assert json.loads(outputs[0]) == _in_process(spec)

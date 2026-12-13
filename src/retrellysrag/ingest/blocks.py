@@ -8,7 +8,9 @@ before a caller sees it.
 
 Fields a format cannot provide are null. `Block.line_start` and `line_end` are always assigned by
 the assembler (`ingest.assemble`), never by a parser. A region's `char_start` and `char_end` are
-the range of the block's own text that the box covers.
+the range of the block's own text that the box covers; when the assembler turns the text's
+`\r\n` into `\n` it moves the range with it. `heading_path_source` is `heuristic` for a
+heading path the PDF parser derived from font sizes (ING-114 (6), DAT-123) and null otherwise.
 """
 
 from __future__ import annotations
@@ -20,10 +22,12 @@ from typing import Literal, get_args
 
 __all__ = [
     "BLOCK_KINDS",
+    "HEADING_PATH_SOURCES",
     "PARSE_STATUSES",
     "SOURCE_KINDS",
     "Block",
     "BlockKind",
+    "HeadingPathSource",
     "Box",
     "Figure",
     "ParseResult",
@@ -42,11 +46,13 @@ BlockKind = Literal[
 ]
 SourceKind = Literal["text_layer", "ocr", "layout", "native_structure"]
 ParseStatus = Literal["ok", "partial", "no_text"]
+HeadingPathSource = Literal["heuristic"]
 Box = tuple[float, float, float, float]
 
 BLOCK_KINDS: tuple[str, ...] = get_args(BlockKind)
 SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
 PARSE_STATUSES: tuple[str, ...] = get_args(ParseStatus)
+HEADING_PATH_SOURCES: tuple[str, ...] = get_args(HeadingPathSource)
 
 
 @dataclass(frozen=True)
@@ -113,6 +119,7 @@ class Block:
     text: str
     level: int | None = None
     heading_path: tuple[str, ...] | None = None
+    heading_path_source: HeadingPathSource | None = None  # DAT-123
     page_start: int | None = None
     page_end: int | None = None
     page_label: str | None = None
@@ -339,6 +346,7 @@ _BLOCK = _record(
         "text": _str,
         "level": _opt(_int),
         "heading_path": _opt(_seq(_str)),
+        "heading_path_source": _opt(_one_of(HEADING_PATH_SOURCES)),
         "page_start": _opt(_int),
         "page_end": _opt(_int),
         "page_label": _opt(_str),
