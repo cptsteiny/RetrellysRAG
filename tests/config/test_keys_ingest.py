@@ -595,6 +595,26 @@ def _matches(pattern: str, key: str) -> bool:
     return key.startswith(pattern[:-1]) if pattern.endswith("*") else key == pattern
 
 
+# The held value of each class S ingest key, written out from spec 12 section 6.1 (the held
+# value is the stricter direction where one exists) and section 5.3 (the default of a number, for
+# which no owner states a stricter value). It is not read from the registry (CFG-116).
+EXPECTED_HELD_VALUES: dict[str, object] = {
+    "ingest.url.allow_private": False,
+    "ingest.secrets.mode": "skip",
+    "ingest.secrets.allowlist": [],
+    "ingest.secrets.rules.disabled": [],
+    "ingest.secrets.rules.extra": [],
+    "ingest.secrets.entropy.min_length": 20,
+    "ingest.secrets.entropy.base64_min": 4.0,
+    "ingest.secrets.entropy.hex_min": 3.0,
+    "ingest.secrets.max_line_chars": 100000,
+    "ingest.injection.mode": "flag",
+    "ingest.injection.allow_paths": [],
+    "ingest.limits.max_archive_bytes": 1024**3,
+    "ingest.limits.max_archive_ratio": 100,
+}
+
+
 def test_security_keys_are_restrictive_with_held_values__CFG_116(data_home: Path) -> None:
     patterns = _restrictive_names_from_spec()
     assert "ingest.url.allow_private" in patterns and len(patterns) == 4
@@ -605,22 +625,18 @@ def test_security_keys_are_restrictive_with_held_values__CFG_116(data_home: Path
     # The table of section 6.1 and class S name the same keys, and each is flagged (CFG-116).
     assert restrictive == klass_s == from_spec
     assert len(restrictive) == 13
-    # With a config file that does not parse, each takes its held value (CFG-112, CFG-116) and
-    # that value is itself valid for the key.
+    # The expected table covers exactly those keys: a key added to or dropped from class S
+    # shows here until its held value is written out.
+    assert set(EXPECTED_HELD_VALUES) == klass_s
+    # With a config file that does not parse, each takes its held value (CFG-112, CFG-116),
+    # the value the spec states, and that value is itself valid for the key.
     write_config(data_home, "this is [not toml")
     snap = ConfigService(data_home / "config.toml", registry, NoticeLog()).snapshot()
-    for spec in INGEST_SPECS:
-        if not spec.restrictive:
-            continue
-        assert snap.held(spec.key), spec.key
-        assert snap.get(spec.key) == spec.held_value, spec.key
-        assert registry.validate(spec.key, spec.held_value, "user") == spec.held_value, spec.key
-    # The held value of the one boolean is the stricter one: no private hosts.
-    assert snap.get("ingest.url.allow_private") is False
-    # The stricter of the two modes stores nothing of a document with a secret (SEC-074).
-    assert snap.get("ingest.secrets.mode") == "skip"
-    assert snap.get("ingest.injection.mode") == "flag"
-    assert snap.get("ingest.secrets.allowlist") == []
+    for key, expected in EXPECTED_HELD_VALUES.items():
+        assert snap.held(key), key
+        got = snap.get(key)
+        assert got == expected and type(got) is type(expected), (key, got)
+        assert registry.validate(key, got, "user") == expected, key
     # A key of another class is not held by a broken file.
     assert not snap.held("ingest.chunk.target_tokens")
 

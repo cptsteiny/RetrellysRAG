@@ -166,8 +166,9 @@ class ConfigSnapshot:
         if corpus is None:
             return self._resolve_lower(canonical, spec)
         if self._held_by_corpus(canonical, spec):
-            # The held values of CFG-116 are the strictest values of their keys, so the
-            # stricter of the held value and any lower value is the held value.
+            # A key held by its corpus row takes its held value (CFG-352). That value is the
+            # strict direction of a key that has one and the default of a number, so it is not
+            # always the strictest value; P3's per-key order and refusal complete this (CH-084).
             return copy.deepcopy(spec.held_value), "default"
         if canonical not in corpus.values:
             return self._resolve_lower(canonical, spec)
@@ -227,8 +228,10 @@ def _stricter(
     """A key held by the user layer against a valid corpus value (CFG-118): the stricter of
     the two. For a ``bool`` key the stricter is the one equal to the held value. Other types
     have no order before P3: equal values apply, and unequal ones fail closed to the key's
-    held value, its strictest (CFG-116, D-105), so the kept value never loosens a stricter
-    corpus value. P3's per-key order replaces this."""
+    held value (CFG-116, D-105). The held value is the strict direction where the key has
+    one, but the default for a number and ``[]`` for a list, so a stricter corpus value can
+    be lost here; P3's per-key order and the refusal of ingestion while a key is held replace
+    this (CH-084)."""
     if spec.type == "bool":
         if lower[0] == spec.held_value:
             return lower

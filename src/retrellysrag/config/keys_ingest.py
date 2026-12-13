@@ -11,11 +11,13 @@ least 0; the two fractions 0 to 1); the owner states no other bound, so none is 
 the rule of CFG-103 on `ingest.chunk.overlap_tokens` (at most 10 % of `target_tokens`).
 
 The security keys (class S: `ingest.secrets.*`, `ingest.injection.*`,
-`ingest.limits.max_archive_*`, `ingest.url.allow_private`) are restrictive (CFG-116). While one is
-held, ingestion, sync and URL fetching of the corpus are refused (spec 12 section 6.1), so a held
-value is never used to scan or fetch. Where a key has a stricter direction its held value is that
-one (mode `skip`, no private hosts); a list holds nothing (no allow-list entry, rule or exempt
-path); a numeric tuning key holds its default, since no owner states a stricter value.
+`ingest.limits.max_archive_*`, `ingest.url.allow_private`) are restrictive (CFG-116). Their held
+values are the strict direction where one exists (mode `skip`, no private hosts) and the key's
+default for a number; a list holds nothing (no allow-list entry, rule or exempt path). A held
+value is therefore not the strictest value of every key: a number or a list another layer sets
+can be stricter. The refusal of ingestion, sync and URL fetching while one of these keys is held
+(spec 12 section 6.1, CFG-117), and the per-key stricter order that replaces the resolver's
+equal-or-held rule, arrive in P3 (CH-084); until then nothing in P2 checks `held`.
 
 The shape and validity of the pattern lists is the scan's: `ingest.secrets.allowlist` and
 `.rules.extra` are checked by `security.secrets.load_rules`, the code that reads them, so a value
