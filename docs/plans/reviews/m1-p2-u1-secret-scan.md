@@ -454,3 +454,118 @@ U1-F9 to U1-F13 are closed. U1-F15 is a new major finding after the second fix r
 | U1-F17 | Fix now in part (FB-U1c): `_compile`'s docstring names the slow forms the check accepts, and the key help of `ingest.secrets.rules.extra` and `ingest.secrets.allowlist` names them (SEC-065, CH-078). A per-document time budget for the scan is placed in Task 29 (the job owns the document's steps): a scan past the budget is a scan failure, dead-lettered with `ING_SCAN_FAILED` (ING-094). Exit test: an extra rule that runs past the budget on one document dead-letters that document with `ING_SCAN_FAILED`, and the run goes on |
 | Deviation 6 | The report's smallest margin is 0.082, not 0.09; recorded here, no change |
 | T9-3 (from Task 9) | Fix now with FB-U1c: `load_rules` accepts 0 for the four `ingest.secrets` numbers, as CFG-102 allows |
+
+## Re-review of FB-U1c
+
+Unit: fix batch FB-U1c, commit c28b533 (`security/secrets.py`, `config/keys_ingest.py`,
+`tests/security/test_secrets.py`, `tests/config/test_keys_ingest.py`, SEC-065 as worded by
+CH-079), judged against invariant K and the outcomes of "Audit of the re-review of FB-U1b"
+(U1-F14 to U1-F17, T9-3). `secret_rules.toml` is unchanged. Report:
+`docs/plans/reports/m1-p2-fb-u1c.md`.
+
+Method: read the diff, the report, SEC-060, SEC-061, SEC-065 (CH-078, CH-079) and CFG-102.
+`uv run pytest tests/security tests/config/test_keys_ingest.py`: 198 passed (3.13). Planted
+faults ran in a uniquely named scratch worktree of the current HEAD (the batch's `src/` files are
+unchanged since c28b533), `PYTHONPATH` set to the worktree, bytecode off, `-n 0`, baseline
+`104 passed` for the two test files; the worktree was removed afterwards and the main tree
+untouched.
+
+Counts: 0 blocker, 0 must-fix, 0 should-fix, 1 minor (FBU1c-N1, no action needed now). The
+batch meets every outcome and invariant K holds.
+
+### Outcomes
+
+| Item | Verdict | Evidence |
+|---|---|---|
+| U1-F14 | Done | Both messages end `; SEC-065; spell the group out or use a character class`. Fault: drop `{_HINT}` from the nested message, or from the alternation message: the hint test fails (1 each). A regex that does not compile carries no hint (asserted) |
+| U1-F15 (K) | Done | See the invariant table below |
+| U1-F16 | Done | `_DATA_URI_LOOKBACK` is in `SCAN_CONSTANTS`. Faults: 120 to 100 and 120 to 105 (head of 100 needs 106 characters): the direct data-URI test and the pin fail; `{0,100}` to `{0,99}` and to `{0,101}`: both fail. 120 to 200 changes no behaviour (`_DATA_URI_HEAD` is anchored at `\Z` and bounded at 106 characters), so only the constant pin fails, which is right |
+| U1-F17 | Done in the part assigned | `_compile`'s docstring and `_REGEX_HELP` name `\w+_secretkey`, `.*password` and the growing degree. Faults: drop the rewrite hint, the two literals or the word `degree` from the help: the help test fails (1 each). The time budget is in the kickoff's open-items table (line 193), with its exit test; Task 29 of the plan does not yet carry it (see the coordinator note below) |
+| T9-3 | Done | `value < 0` to `value <= 0`: 6 fail (four per-key cases, the zero-means test, the config agree test); `value < 0` to `value < -1`: 5 fail; `bool` check removed: `test_invalid_rule_settings_are_refused` fails. Registry and loader agree on 0 and on -1 (the config test) |
+
+### Invariant K: the places a keyword decides a finding
+
+A keyword decides a finding at: (1) the `secret.assigned` regex (`(?i)`, `secret_rules.toml:91`);
+(2) the exclusion lift, `_scan` calling `keyword_outside` (`secrets.py:675`); (3) the entropy
+rule's keyword, `_entropy_findings` calling `keyword_outside` (`secrets.py:572`). (2) and (3) share
+`_keyword_finder`, the only place `re.IGNORECASE` is set for them. No other path reads `keywords`
+(grep: `_Lines.finder` and `_bundle`).
+
+| Planted fault | Result |
+|---|---|
+| `_keyword_finder`: drop `re.IGNORECASE` | 2 fail: the K test, the scan pin |
+| finder matches lower and UPPER only (no mixed case) | 2 fail: the K test, the pin. Mixed case is therefore tested, not only upper |
+| finder matches lower and Capitalised only | 2 fail: the K test, the pin |
+| exclusion lift (place 2) made lower-case only, one line in `_scan` | 2 fail: the K test, the pin |
+| entropy keyword (place 3) made lower-case only, one line in `_entropy_findings` | 8 fail (the fault is blunt: it also breaks the lower-case tests that use an upper-case token), the K test among them |
+| `(?i)` removed from the `secret.assigned` regex | 4 fail: `test_each_assigned_keyword_is_a_finding`, the K test, the rule-file pin, the scan pin |
+
+The K test runs each of the nine keywords in lower, upper and mixed case through the three
+places, plus the three environment-file shapes (`API_KEY = <uuid>`, `TOKEN <token>`,
+`export API_TOKEN=<token>`), and those shapes and a mixed-case `PaSsWoRd` line are in the corpus.
+Each of the three places has an assertion of its own (UUID with the assigned rule, UUID with an
+extra rule, entropy). Invariant K holds.
+
+### Version pin
+
+Behaviour did not change, so `version = "1"` stays correct. Check: the corpus of the new test file
+(109 items) run against the code of 907b32d (the previous `src/`) and against the current code
+gives the same findings (same SHA-256 of the findings list, `e425d404...`, 109 items each). The pin
+changed only because the corpus grew and `_DATA_URI_LOOKBACK` joined the constants, and the value
+120 equals the literal it replaced. `secret_rules.toml` is not in the diff, so its table hash is
+unchanged.
+
+### Zero for the four numbers
+
+Registry and loader accept 0 and refuse a negative number. What each 0 means for the scan:
+
+| Key at 0 | Effect | Weakening? |
+|---|---|---|
+| `entropy.min_length` | Every token with a keyword on its line is tested against the entropy minimum; the keyword-free path still uses `max(40, min_length)` | No: more candidates, never fewer |
+| `entropy.base64_min`, `entropy.hex_min` | Every token of at least `min_length` characters on a keyword line fires | No: more findings (noise, tested) |
+| `max_line_chars` | `line_end - line_start > 0` is true for every non-empty line, so the entropy pass skips all text; every other rule runs in full | Yes for `secret.entropy` only, by the user's explicit setting |
+
+The last case is the only one that makes the scan skip text, and it is acceptable: it is the
+literal reading of SEC-065 ("skips entropy analysis on lines over `max_line_chars`"), it
+does the same as a user adding `secret.entropy` to `ingest.secrets.rules.disabled` (an S list the
+user may set), prefix and shape rules are untouched, and CFG-116 holds a numeric tuning key at its
+default (module docstring of `keys_ingest.py`), so a value that is invalid, or a file that does
+not parse, never leaves the scan at 0; only a valid value that a person wrote does. An empty token
+cannot arise (`entropy_token` is `[A-Za-z0-9+/_-]+`), so 0 cannot reach a division.
+
+### FBU1c-N1 (minor, no action needed now): two case-insensitive names are pinned by the rule-file hash only
+
+| Field | Content |
+|---|---|
+| ID | FBU1c-N1 |
+| Severity | minor |
+| Status | confirmed (planted faults) |
+| Requirement | SEC-060, SEC-064; invariant K by its wider reading |
+| Where | `secret_rules.toml:57` (`secret.aws_secret`'s `keyword_line`, `(?i)`), `:86` (the connection-string rule, `(?i)`); no behaviour test with an upper-case name |
+| Scenario | Removing `(?i)` from either line fails only `test_rule_file_content_is_tied_to_its_version__SEC_064` (the file hash), not a behaviour test: nothing asserts that `AWS_SECRET_ACCESS_KEY = <40 characters>` or `PASSWORD=...` is found by those rules. A later edit that re-pins the hash would lose that case unnoticed |
+| Evidence | Faults G (line 57) and H (line 86): 1 failed each, the hash test. The loss is shallow today: `AWS_SECRET_ACCESS_KEY = <value>` is also found by `secret.assigned` and `secret.entropy` (probe), so no secret goes undetected |
+| Suggested fix | Not part of invariant K as the audit wrote it (three places); add `AWS_SECRET_ACCESS_KEY = <40 characters>` and `AccountKey` in upper case to the per-rule fixtures when the file is next touched |
+
+### Coordinator note (not a finding)
+
+The audit puts the per-document scan time budget in Task 29 with its exit test. The kickoff table
+carries it; the plan's Task 29 text and the failure table (`ING_SCAN_FAILED`, line 729) do not yet
+say it, and it has no requirement ID. The report left this to the coordinator.
+
+### New defects
+
+None. `uv run pytest tests/security tests/config/test_keys_ingest.py`: 198 passed; the new tests
+take well under 1 s each (the whole of both files runs in about 2.3 s); no process, port or timing
+literal added; the help text carries no value (CFG-123). `NaN` and infinity are still accepted by
+`load_rules` for the two float keys when called directly (deviation 5 of the report); the registry
+refuses both before any value reaches the scan in production, so this is unchanged and not a new
+defect.
+
+## Audit of the re-review of FB-U1c
+
+U1-F14 to U1-F17 and T9-3 are closed; invariant K holds in its three places. The unit is closed.
+
+| Finding | Outcome |
+|---|---|
+| FBU1c-N1 | Fixed directly: `test_rule_keywords_count_in_any_letter_case__SEC_060` scans upper- and mixed-case `secret.aws_secret` keyword lines and connection-string names with every other rule disabled. Planted faults: `(?i)` dropped from the AWS keyword line, 2 failed; dropped from the connection-string regex as well, 4 failed |
+| Scan time budget | A spec 15 open point, placed in Task 29 (kickoff "Deferred findings"); Task 29's dispatch carries it |

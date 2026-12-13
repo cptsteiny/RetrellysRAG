@@ -1269,3 +1269,24 @@ def test_mask_text_always_masks__SEC_080() -> None:
     assert mask_text(marked) == "*" * 40 + " retrellys:allow-secret"
     assert mask_text("password = hunter2hunter2") == "password = " + "*" * 14
     assert mask_text("nothing here") == "nothing here"
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "make"),
+    [
+        ("secret.aws_secret", lambda v: f"AWS_SECRET_ACCESS_KEY = {v}"),
+        ("secret.aws_secret", lambda v: f"Aws_Secret_Key: {v}"),
+        ("secret.connection_string", lambda v: f"Endpoint=x;ACCOUNTKEY={v};Suffix=y"),
+        ("secret.connection_string", lambda v: f"Server=x;password={v};"),
+    ],
+)
+def test_rule_keywords_count_in_any_letter_case__SEC_060(rule_id: str, make) -> None:
+    """FBU1c-N1: the rule file's own keywords (`secret.aws_secret`'s keyword line and the
+    connection-string names) match case-insensitively, as SEC-060's table states, with only
+    that rule enabled so another rule's finding cannot stand in for it."""
+    value = gen(40, B64, "awsN1") if rule_id == "secret.aws_secret" else gen(20, ALNUM, "csN1")
+    others = [r for r in fixtures() if r != rule_id]
+    rules = load_rules({"ingest.secrets.rules.disabled": others})
+    text = make(value)
+    found = scan(text, rules)
+    assert [(f.rule_id, text[f.start : f.end]) for f in found] == [(rule_id, value)]
