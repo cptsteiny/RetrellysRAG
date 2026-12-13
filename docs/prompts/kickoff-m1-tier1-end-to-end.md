@@ -112,8 +112,8 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 1 Spec clarifications | Done in planning | spec-reviewer | Done |
 | 2 Review of the parser packages (SEC-302) | Done in planning | coordinator | Done |
 | 3 OS download metadata | Done in planning | spec-reviewer | Done |
-| 4 Secret scan and mask | Done (`5fa1d94`); `RuleSet` gains four entropy and line settings with defaults, outside the fingerprint (CH-067) | U1 | FB-U1 and FB-U1b committed (`1da52f3`, `907b32d`; CH-072, CH-077); re-review: 1 major test gap (U1-F15), 3 minor; FB-U1c in flight against invariant K (CH-078) |
-| 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | Rounds 1 to 3 committed; re-review found 4 major: owner decided D-122, D-123 (CH-075); round 4 in flight against the written invariant |
+| 4 Secret scan and mask | Done (`5fa1d94`); `RuleSet` gains four entropy and line settings with defaults, outside the fingerprint (CH-067) | U1 | FB-U1 and FB-U1b committed (`1da52f3`, `907b32d`; CH-072, CH-077); re-review: 1 major test gap (U1-F15), 3 minor; FB-U1c committed (`c28b533`; CH-078, CH-079); its re-review in flight |
+| 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | Rounds 1 to 3 committed; re-review found 4 major: owner decided D-122, D-123 (CH-075); round 4 committed (`8ba2067`); D-124 (`98ceeca`); re-review of round 4 in flight |
 | 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | FB-U3 re-reviewed: 3 minor; spec aligned (CH-076); Closed: FB-U3b (`4f31ba5`) re-reviewed; U3-F12 fixed (`c2c3e4a`) |
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Closed with Task 8 |
 | 6 Injection check | Not started | U4 | — |
@@ -189,8 +189,8 @@ Exit tests: `docs/plans/reviews/m1-p1-open-questions.md` (Q-3 to Q-22) and
 | Task 23: the result cache drops on `on_relocated` too | STO-153 | P4 | Placed, P4 |
 | T9-1: `ingest.parsers.<format_id>` is not registered; it needs a `<format_id>` checker over the ING-100 ids. Exit test: the registry accepts `ingest.parsers.<id>` for each id of the format table and refuses another | CFG-043 | P2, Task 15 (owns `ingest/formats.py`) | Placed, Task 15 |
 | T9-2: the fields of an `ingest.scope.path_rules` entry are unnamed in ING-181; the registry checks only tables, text and a compiling `regex`. Exit test: an entry with an unknown field is refused | ING-181 | P2, Task 25 (spec 03 clarification with it) | Placed, Task 25 |
-| T9-3: `load_rules` refuses 0 for the four `ingest.secrets` numbers that CFG-102 allows. Exit test: `load_rules` accepts 0 for each | SEC-060, SEC-065, CFG-102 | P2, FB-U1c | In FB-U1c |
-| U1-F17: a per-document time budget for the secret scan; past it is a scan failure. Exit test: an extra rule that runs past the budget on one document dead-letters it with `ING_SCAN_FAILED`, and the run goes on | SEC-065, ING-094 | P2, Task 29 | Placed, Task 29 |
+| T9-3: `load_rules` refuses 0 for the four `ingest.secrets` numbers that CFG-102 allows. Exit test: `load_rules` accepts 0 for each | SEC-060, SEC-065, CFG-102 | P2, FB-U1c | Fixed (`c28b533`) |
+| U1-F17: a per-document time budget for the secret scan (a spec 15 open point, settled with Task 29); past it is a scan failure. Exit test: an extra rule that runs past the budget on one document dead-letters it with `ING_SCAN_FAILED`, and the run goes on | SEC-065, ING-094 | P2, Task 29 | Placed, Task 29 |
 | U5-R1: the cancel paths leave `approval_id` on a final job. Exit test: a job cancelled during a consent wait shows no `approval_id` | STO-164 | P3, with `settle_consent` | Placed, P3 |
 | RF14-N1: a retried relocation's `previous_path` repair under a new lease | STO-155 | P5 | Placed, P5 |
 | R12-F3b: a `cancel` at a requeue keeps the worker's run report | MST-093 | P5 | Placed, P5 |
@@ -223,7 +223,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** in flight: FB-U2 round 4, FB-U1c, the `spec-reviewer` pass on CH-066 to CH-078; next: a short re-review of FB-U1c, then Task 6 (after U1) and Task 15 (after U2), then the U4 and U6 reviews and C1; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** in flight: the re-reviews of FB-U1c and of FB-U2 round 4; the spec fixes of the review of CH-066 to CH-078 (3 must-fix), then a short spec-review pass; next: Task 6 (after U1 closes) and Task 15 (after U2 closes), then the U4 and U6 reviews and C1; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
