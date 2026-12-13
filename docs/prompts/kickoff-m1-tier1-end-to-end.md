@@ -99,7 +99,7 @@ before its notification arrives; update the state below after every sub-agent, a
 |---|---|
 | P1 Storage and records | Closed (CH-016, CH-038). Lessons in `docs/plans/m1-lessons.md` |
 | I1 Test and CI foundation | Closed (CH-041). Suite about 80 s on 8 workers in six capability suites, budgeted (RDM-224); CI runs the full matrix on every code push |
-| P2 Ingestion | Implementing: check-in C1 reached (waves 0 to 2, U1 to U6 closed); next wave 3 |
+| P2 Ingestion | Implementing: C1 passed (waves 0 to 2, U1 to U6 closed); wave 3 in flight |
 | P3 to P7 | Not started; P3's plan is written at P2's check-in C2 |
 
 ### P2 tasks
@@ -120,10 +120,10 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | Closed with Task 6 |
 | 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | Closed: FB-U5 (`52e4cd9`) re-reviewed, 2 minor (U5-R1 placed in P3) |
 | 15 Block model, assembler, decoding, registry, plain text | Done (`5414a86`); T9-1 closed. For later tasks: parser modules load by static import through `parser_for`/`choose_parser` (SEC-305), so Task 16's child goes through them; a parser imports its third-party library inside `parse`; the assembler refuses block offsets that do not slice to the block's text, so Task 20's Markdown tables carry the file's lines as block text | U6 | Closed: FB-U6 (`8ddb587`) re-reviewed; U6-R1 fixed (`c14369c`); F6 to Tasks 19 and 21; ING-104 decided by the owner (CH-085); spec 03 open point 5 (CH-086) |
-| 7 Redaction | Not started | U7 | — |
-| 12 Roots and source identity | Not started | U8 | — |
-| 13 Sizing tokenizer | Not started | U9 | — |
-| 36 Re-embed marks in `VectorIndex` | Not started | U10 | — |
+| 7 Redaction | In flight (wave 3) | U7 | — |
+| 12 Roots and source identity | In flight (wave 3) | U8 | — |
+| 13 Sizing tokenizer | In flight (wave 3); the coordinator adds the `create_corpus` keyword to the `CorpusRegistry` protocol, since Task 36 owns `storage/protocols.py` in this wave | U9 | — |
+| 36 Re-embed marks in `VectorIndex` | In flight (wave 3) | U10 | — |
 | 14 Discovery | Not started | U11 | — |
 | 16 Parser process pool | Not started | U12 | — |
 | 33 `retrellys secrets test` and STO-348's scan | Not started | U13 | — |
@@ -227,7 +227,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** check-in C1 reached: U1 to U6 closed, all committed and pushed, `ci.yml` green on `da7501c` (run 49177553719; CI fixes C1-CI-1 to C1-CI-5 recorded in the U3 and U4 review files; SEC-045's scaled bound, CH-087, and ING-104's UTF-8 rule, CH-085, decided by the owner); next: wave 3 (Tasks 7, 12, 13, 36), then their reviews U7 to U10; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** C1 passed (`ci.yml` green on `da7501c`); wave 3 (Tasks 7, 12, 13, 36) dispatched; next: handle each report, lint and one parallel run, commit by path, add Task 13's `create_corpus` keyword to the `CorpusRegistry` protocol, then reviews U7 to U10; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
