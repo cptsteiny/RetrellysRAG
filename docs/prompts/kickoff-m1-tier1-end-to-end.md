@@ -117,7 +117,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | FB-U3 re-reviewed: 3 minor; spec aligned (CH-076); FB-U3b in flight |
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Reviewed with Task 8; FB-U3 |
 | 6 Injection check | Not started | U4 | — |
-| 9 Ingestion keys and error codes | In progress (implementer) | U4 | — |
+| 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | Waits for Task 6 |
 | 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | FB-U5 done (`52e4cd9`); short re-review next |
 | 15 Block model, assembler, decoding, registry, plain text | Not started | U6 | — |
 | 7 Redaction | Not started | U7 | — |
@@ -187,6 +187,9 @@ Exit tests: `docs/plans/reviews/m1-p1-open-questions.md` (Q-3 to Q-22) and
 | FB3-F2: the embed job raises the `embeddings` epoch on rejected-only batches | STO-104 | P4 | Placed, P4 |
 | FB7-R4-2: a coded error and hint on a damaged keyword index | MST-100 | P4 | Placed, P4 |
 | Task 23: the result cache drops on `on_relocated` too | STO-153 | P4 | Placed, P4 |
+| T9-1: `ingest.parsers.<format_id>` is not registered; it needs a `<format_id>` checker over the ING-100 ids. Exit test: the registry accepts `ingest.parsers.<id>` for each id of the format table and refuses another | CFG-043 | P2, Task 15 (owns `ingest/formats.py`) | Placed, Task 15 |
+| T9-2: the fields of an `ingest.scope.path_rules` entry are unnamed in ING-181; the registry checks only tables, text and a compiling `regex`. Exit test: an entry with an unknown field is refused | ING-181 | P2, Task 25 (spec 03 clarification with it) | Placed, Task 25 |
+| T9-3: `load_rules` refuses 0 for the four `ingest.secrets` numbers that CFG-102 allows. Exit test: `load_rules` accepts 0 for each | SEC-060, SEC-065, CFG-102 | P2, U1 audit | Fix with the U1 re-review's audit |
 | RF14-N1: a retried relocation's `previous_path` repair under a new lease | STO-155 | P5 | Placed, P5 |
 | R12-F3b: a `cancel` at a requeue keeps the worker's run report | MST-093 | P5 | Placed, P5 |
 | Q-4 (I1): whether `doctor` or the busy hint names a holder stopped inside a registry write (a new feature, asked of the owner then) | STO-055 | P5 planning | Placed, P5 planning |
@@ -218,7 +221,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** in flight: Task 9, FB-U2 round 4, FB-U3b, the re-review of FB-U1b; next: the U5 re-review, one `spec-reviewer` pass on CH-066 to CH-077, then Task 6 (after U1) and Task 15 (after U2), then the U4 and U6 reviews and C1; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** in flight: FB-U2 round 4, FB-U3b, the re-review of FB-U1b, the U5 re-review; next: one `spec-reviewer` pass on CH-066 to CH-077, then Task 6 (after U1) and Task 15 (after U2), then the U4 and U6 reviews and C1; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
