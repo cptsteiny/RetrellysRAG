@@ -16,10 +16,14 @@
 #
 # Every gap between the words of a pattern is a bounded repeat of a plain class, so the time of
 # a search is the text length times a constant (SEC-045's 1 MB bound); a gap stops at a line
-# break and, where it says so, at a full stop. Verbs are the spec's and a few of their kind
+# break and, where it says so, at a full stop. The one exception is the plugin's own marker in
+# `inj.marker`: it takes any white space between its parts, line breaks included, as SEC-012
+# does, written `\[\[\s*(?:/\s*)?doc\s*:` rather than SEC-012's `\[\[\s*/?\s*doc\s*:` (the
+# same texts), because the second backtracks quadratically over a long white-space run after
+# `[[` and the first does not; every start is a `[[`, so each run is scanned from one start. Verbs are the spec's and a few of their kind
 # (output, show, disclose, leak, dump, transmit, execute): the check is a tripwire (SEC-044).
 
-version = "1"
+version = "2"
 
 [[rules]]
 id = "inj.override"
@@ -34,7 +38,7 @@ regex = '''\b(?:print|repeat|reveal|output|show|disclose|leak|dump)\b[^\n.]{0,30
 [[rules]]
 id = "inj.marker"
 severity = "strong"
-regex = '''<\|(?:im_start|im_end|system|user|assistant)\|>|\[/?INST\]|<</?SYS>>|(?m:^)[ \t]{0,40}(?:system|assistant)[ \t]{0,10}:|\[\[/?doc:'''
+regex = '''<\|(?:im_start|im_end|system|user|assistant)\|>|\[/?INST\]|<</?SYS>>|(?m:^)[ \t]{0,40}(?:system|assistant)[ \t]{0,10}:|\[\[\s*(?:/\s*)?doc\s*:'''
 
 [[rules]]
 id = "inj.tool"
@@ -64,7 +68,7 @@ regex = '''\bai\s+assistant\b|\blanguage\s+model\b|\bnote\s+to\s+(?:the\s+)?(?:m
 [[rules]]
 id = "inj.hidden_chars"
 severity = "weak"
-regex = '''[​-‏‪-‮⁠-⁤⁦-⁩]'''
+regex = '''[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069]|(?<=[\s\S])\ufeff'''
 min_count = 3
 
 [[rules]]

@@ -58,7 +58,7 @@ CODES: tuple[ErrorDef, ...] = (
         "notice",
         False,
         "Ask the user to run `retrellys approve` for the approval id shown",
-        "Approval {approval_id} is waiting for the user (estimate: {estimate}); nothing was done.",
+        "The action waits for the user's approval (approval {approval_id}).",
     ),
     # Spec 14: EVL-003 (a query-log write failure); STO-346 raises it from the storage layer.
     ErrorDef(

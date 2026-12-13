@@ -108,8 +108,16 @@ def test_write_step_notices_registered__TIR_061() -> None:
     pending = live["OPS_APPROVAL_PENDING"]
     assert pending.kind == "notice" and pending.retryable is False
     assert "retrellys approve" in pending.hint  # OPS-080
-    text = make_notice("OPS_APPROVAL_PENDING", approval_id="ap_x", estimate="9 minutes").message
-    assert "ap_x" in text and "9 minutes" in text
+    # The message is true whether or not a paused job row was written (OPS-080: a gated tool
+    # does nothing; OPS-017, ING-290: a consent job waits `paused`), and a gated tool has no
+    # estimate, so the message names none (U4-F5).
+    template = pending.message
+    assert "{approval_id}" in template and "{estimate}" not in template
+    text = make_notice("OPS_APPROVAL_PENDING", approval_id="ap_x").message
+    assert "ap_x" in text
+    assert "approval" in text.lower() and "user" in text.lower()
+    assert "nothing was done" not in text.lower()
+    assert "{" not in text and "(unspecified)" not in text
 
 
 def test_embed_queued_lives_in_tiers_codes__TIR_061() -> None:
