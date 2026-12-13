@@ -116,8 +116,8 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | Rounds 1 to 3 committed; re-review found 4 major: owner decided D-122, D-123 (CH-075); round 4 committed (`8ba2067`); D-124 (`98ceeca`); re-review of round 4: 1 must-fix of the invariant's licence-files clause, 1 should-fix, 2 minor; Closed: round 5 committed and checked; Linux auditwheel SBOM root is CI evidence |
 | 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | FB-U3 re-reviewed: 3 minor; spec aligned (CH-076); Closed: FB-U3b (`4f31ba5`) re-reviewed; U3-F12 fixed (`c2c3e4a`) |
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Closed with Task 8 |
-| 6 Injection check | In progress (implementer) | U4 | — |
-| 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | Waits for Task 6 |
+| 6 Injection check | Done (`2607782`); a rule reports at most 1,000 findings (CH-082) | U4 | Review in flight |
+| 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | Review in flight |
 | 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | Closed: FB-U5 (`52e4cd9`) re-reviewed, 2 minor (U5-R1 placed in P3) |
 | 15 Block model, assembler, decoding, registry, plain text | In progress (implementer; started before U2 closes, since round 5 changes no lock or package; takes T9-1) | U6 | — |
 | 7 Redaction | Not started | U7 | — |
@@ -223,7 +223,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** in flight: Task 6, Task 15; U1, U2, U3 and U5 are closed, and the spec changes CH-066 to CH-081 are reviewed (specs stay approved); next: the U4 (Tasks 6, 9) and U6 (Task 15) reviews and their audits, then C1; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** in flight: Task 15, the U4 review (Tasks 6, 9); U1, U2, U3 and U5 are closed, and the spec changes CH-066 to CH-082 are reviewed (specs stay approved); next: audit U4, the U6 review (Task 15) and its audit, then C1; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
