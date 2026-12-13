@@ -223,7 +223,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** in flight: Task 6, Task 15, FB-U2 round 5, the second spec-review pass on CH-079 and CH-080; next: a short check of round 5, then the U4 (Tasks 6, 9) and U6 (Task 15) reviews and C1; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** in flight: Task 6, Task 15, FB-U2 round 5 (with the ING-246 lock test, S2); the spec changes CH-066 to CH-081 are reviewed and specs 00, 02, 03, 15 and 16 stay approved; next: a short check of round 5, then the U4 (Tasks 6, 9) and U6 (Task 15) reviews and C1; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
