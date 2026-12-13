@@ -814,3 +814,19 @@ def test_same_bytes_same_result__ING_105(tmp_path: Path) -> None:
         outputs.append(out)
     assert outputs[0] == outputs[1]
     assert json.loads(outputs[0]) == _in_process(spec)
+
+
+@pytest.mark.parametrize("error", [TypeError("bad entry_points.txt"), OSError("unreadable")])
+def test_unreadable_entry_point_metadata_degrades_to_the_base_parser__ING_102__MST_102(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A malformed `entry_points.txt` of any installed package makes `entry_points()` raise;
+    the base parser is still chosen, with a warning (U6-R1)."""
+
+    def entry_points(*, group: str) -> list[_FakeEntryPoint]:
+        raise error
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+    choice = choose_parser("text", _opts(switch=True))
+    assert choice.parser.name == "text"
+    assert any("entry point" in w for w in choice.warnings)

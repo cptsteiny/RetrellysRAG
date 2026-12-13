@@ -147,3 +147,49 @@ the injection rules and their tests) were not touched or read for this review.
 ## Audit of FB-U6
 
 FB-U6 (report `docs/plans/reports/m1-p2-fb-u6.md`) fixes U6-F1 to F5, F7 and F8. Accepted: the entry-point contract (one entry point per format, named by its `format_id`; the descriptor loads before its switch is read; the library is imported only in `create`), stated in the registry's module docstring, since M1 ships no extra; the U+FFFD count of ING-104 counts every U+FFFD in the UTF-8 result, which is the row's wording. The `charset-normalizer` misreading of some cp1252 text is spec 03 open point 5 (CH-086), for the owner at P2's close.
+
+## Re-review of FB-U6
+
+Commit 8ddb587 (report `docs/plans/reports/m1-p2-fb-u6.md`), read against the findings above,
+ING-102 and ING-104 (CH-085). Probes ran on macOS with Python 3.13 in a scratch worktree at HEAD,
+removed afterwards; nothing in the main tree was changed but this section.
+
+| Finding | Verdict |
+|---|---|
+| U6-F1 | Fixed. A base pin returns before any entry point is enumerated; only entry points named by the asked `format_id` are loaded; any `Exception` from `ep.load()` or `create` degrades with a warning, and the next extra by name or the base parser is tried; a failed pinned extra is not retried. One gap remains, U6-R1 below |
+| U6-F2 | Fixed. `_normalize_block` subtracts one per `\r\n` whose `\n` lies before an offset; checked by hand for one `\r\n`, several, a lone `\r` (length kept), `\r\r\n`, and a region spanning breaks. An offset between `\r` and `\n` lands after the new `\n` (report Deviation 6); no parser produces one |
+| U6-F3 | Fixed as ING-104 states it: strict UTF-8 first; else UTF-8 with replacement, kept when code points at or above U+0080 other than U+FFFD outnumber every U+FFFD of the result; a tie goes to `charset-normalizer`; no answer keeps the UTF-8 result; only replacements are counted. Tests cover the keep case, the tie, zero valid code points, held U+FFFD on both sides, and the no-answer case |
+| U6-F4 | Fixed. `_switch_on` is true for `True` or any text but `off`; tested with `ingest.special.ocr` `auto`, `force`, `off` and non-text values |
+| U6-F5 | Fixed. Each of the four checks now has a test; P9 to P12 recorded |
+| U6-F7 | Fixed. The ING-105 test starts each child with `Popen` and calls `tests.support.procs.stop` in a `finally` |
+| U6-F8 | Fixed. `Block.heading_path_source` (`heuristic` or null) is carried by `to_json` and checked by `from_json` |
+
+Planted faults run here (one change to `src/` each; `PYTHONPATH=<worktree>/src:<worktree> <venv python> -m pytest -n 0 -p no:cacheprovider -q tests/ingest/test_assemble.py tests/ingest/test_decode.py tests/ingest/parsers/test_registry.py`; clean run 43 passed):
+
+| Fault | Result |
+|---|---|
+| `assemble.py`: a region's `char_end` not moved (`char_end=r.char_end`) | 1 failed (`test_region_ranges_follow_line_break_normalization__ING_110__ING_112`) |
+| `parsers/__init__.py`: the load handler narrowed to `except (ImportError, OSError)` | 2 failed (`test_extra_that_fails_to_load_degrades__...`, `test_only_extras_that_could_apply_are_loaded__...`) |
+| `decode.py`: every code point counted as non-ASCII (`ch >= "\x00"`) | 4 failed (cp1252, tie, no-answer tests) |
+| `_switch_on`: `value == "auto"` instead of `value != "off"` (`force` off) | 1 failed (`test_switch_is_on_for_true_or_an_enum_value_other_than_off__...`) |
+
+### U6-R1: a malformed `entry_points.txt` in any installed distribution still fails every unpinned format
+
+| Field | Content |
+|---|---|
+| ID | U6-R1 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | MST-102 ("A missing optional capability ... is never a crash"); ING-102; U6-F1 |
+| Where | `src/retrellysrag/ingest/parsers/__init__.py:107` (`importlib.metadata.entry_points(group=...)` is outside any handler) |
+| Scenario | Some installed distribution, not an extra and in any group (here `console_scripts`), has a line without `=` in its `entry_points.txt`. `entry_points()` parses every distribution before filtering by group and raises `TypeError` (`Pair.__new__() missing 1 required positional argument`). `choose_parser` raises it for every format that is not pinned to its base parser, so every document fails to parse. The defect predates FB-U6, but it is the one remaining path by which installed-package metadata stops the base parser |
+| Evidence | Interpreter probe in the scratch worktree with a fake `bad-1.0.dist-info` on the path: `choose_parser("text", ParseOptions(settings={}, pins={}))` raised `TypeError`; with the pin `{"text": "text"}` it returned the base parser |
+| Suggested fix | Wrap the `entry_points(...)` call in `except Exception`, warn that the extras could not be listed, and go on with no extras; add a test that monkeypatches `importlib.metadata.entry_points` to raise |
+
+Result of the re-review: 0 blocker, 0 major, 1 minor (U6-R1). Each of U6-F1 to F5, F7 and F8 is fixed.
+
+## Audit of the re-review
+
+| Finding | Outcome |
+|---|---|
+| U6-R1 | Fixed directly: `_extras_for` catches any error from `entry_points()`, warns and uses no extra; `test_unreadable_entry_point_metadata_degrades_to_the_base_parser__ING_102__MST_102` failed on the code before the fix (2 failed, `TypeError` and `OSError`) and passes after. U6 is closed |

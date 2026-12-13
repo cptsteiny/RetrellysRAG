@@ -104,7 +104,14 @@ def _extras_for(format_id: str, warnings: list[str]) -> list[ParserExtra]:
     """The extras of the entry points named `format_id`, by parser name. An entry point of
     another format is never loaded (U6-F1)."""
     found: list[ParserExtra] = []
-    for ep in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP):
+    try:
+        eps = list(importlib.metadata.entry_points(group=ENTRY_POINT_GROUP))
+    except Exception as exc:  # a malformed `entry_points.txt` of any installed package (U6-R1)
+        warnings.append(
+            f"parser entry points could not be read ({type(exc).__name__}); no extra is used"
+        )
+        return found
+    for ep in eps:
         if ep.name != format_id:
             continue
         try:
