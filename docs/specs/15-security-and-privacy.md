@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-12 (CH-081) |
+| Last changed | 2026-12-12 (CH-082) |
 | Implements decisions | D-039; the security posture of D-038; the guardrails of D-028; the privacy side of D-018 and D-023; observes D-009, D-010, D-045, D-054, D-025, D-034, D-035, D-040; D-041, D-059 to D-061, D-064, D-065; D-068, D-074, D-090; implements D-107, D-108, D-115 to D-117, D-119 to D-124 (SEC-301) |
 | Requirement prefix | `SEC` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12 (section 21) |
@@ -114,7 +114,7 @@ Ingestion drops hidden content at parse (ING-095) and calls `injection_check(tex
 | SEC-042 | A flagged chunk is returned inside the envelope with `injection_suspected` among the flags of its open marker (3.1), and the package carries notice `SEC_INJECTION_SUSPECTED` naming the labels. |
 | SEC-043 | With `privacy.injection.exclude_from_llm` true (default), a flagged chunk is not placed in any prompt to an LLM: not in index-time roles (`prefix`, `extract`, `summarize`), not in host-delegated work items, not in answer synthesis or the judge. Each prompt builder asks `llm_excluded(native_flags)` (section 21) before it adds a chunk. The skip is counted in the run report or in `answer.dropped` with reason `injection_suspected`, so it is not silent. |
 | SEC-044 | The check is a tripwire. It cannot find paraphrased, novel or non-English injection, and a corpus about prompt injection will trigger it. `ingest.injection.allow_paths` (globs) removes the flag for matching sources and never removes the envelope. `ingest.injection.mode = off` skips the check. |
-| SEC-045 | Rule patterns are data in `security/injection_rules.toml`, versioned. The rule-set version is part of the processing fingerprint (MST-126), so a new rule set marks sources `stale_processing`. Each rule has a fixture that matches it and one that does not. Patterns run in linear time (no nested quantifier): a test feeds each rule 1 MB `[CAL]` of adversarial text and fails above 1 s `[CAL]`. |
+| SEC-045 | Rule patterns are data in `security/injection_rules.toml`, versioned. The rule-set version is part of the processing fingerprint (MST-126), so a new rule set marks sources `stale_processing`. Each rule has a fixture that matches it and one that does not. Patterns run in linear time (no nested quantifier): a test feeds each rule 1 MB `[CAL]` of adversarial text and fails above 1 s `[CAL]`. A rule reports at most 1,000 `[CAL]` findings in one text; the verdict (SEC-040) needs only the first of each rule (CH-082). |
 
 ## 5. Secret detection and masking (MST-124, MST-125)
 

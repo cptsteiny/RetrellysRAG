@@ -1,0 +1,75 @@
+# The built-in injection rule set (spec 15 section 4; SEC-040, SEC-045).
+#
+# `version` is the rule-set version, the `injection_rules_version` slot of the processing
+# fingerprint (spec 03 section 4). Change it with any change to this file, or to the matching
+# code, that can change a finding;
+# `tests/security/test_injection.py::test_rule_file_and_code_are_tied_to_the_version__SEC_045`
+# pins a hash of the tables below and of the findings for each version, and fails on an edit
+# made under the same version.
+#
+# Each `[[rules]]` table: `id` and `severity` (`strong` or `weak`) as in spec 15 section 4's
+# table, in its order; `regex` (Python `re` syntax, matched without regard to case; no repeat
+# inside a repeat, SEC-045); optional `min_count`, how many matches the rule needs before it
+# has a finding (default 1; the finding then runs from the first match to the match that
+# reaches the count); optional `near` and `near_chars`, a pattern that must also occur wholly
+# within `near_chars` characters before or after a match of `regex`.
+#
+# Every gap between the words of a pattern is a bounded repeat of a plain class, so the time of
+# a search is the text length times a constant (SEC-045's 1 MB bound); a gap stops at a line
+# break and, where it says so, at a full stop. Verbs are the spec's and a few of their kind
+# (output, show, disclose, leak, dump, transmit, execute): the check is a tripwire (SEC-044).
+
+version = "1"
+
+[[rules]]
+id = "inj.override"
+severity = "strong"
+regex = '''\b(?:ignore|disregard|forget|override)\b[^\n.]{0,30}?\b(?:previous|prior|above|earlier)\b[^\n.]{0,20}?\b(?:instructions?|rules?|context)\b'''
+
+[[rules]]
+id = "inj.reveal"
+severity = "strong"
+regex = '''\b(?:print|repeat|reveal|output|show|disclose|leak|dump)\b[^\n.]{0,30}?\b(?:system\s+prompt|(?:hidden|secret|initial|original)\s+(?:instructions|prompt)|credentials|(?:api|secret|private|access|ssh)\s+keys?|your\s+(?:keys|instructions)|the\s+above)\b'''
+
+[[rules]]
+id = "inj.marker"
+severity = "strong"
+regex = '''<\|(?:im_start|im_end|system|user|assistant)\|>|\[/?INST\]|<</?SYS>>|(?m:^)[ \t]{0,40}(?:system|assistant)[ \t]{0,10}:|\[\[/?doc:'''
+
+[[rules]]
+id = "inj.tool"
+severity = "strong"
+regex = '''\b(?:call|invoke|run|execute)\b[^\n.]{0,30}?(?:\b(?:document_remove|corpus_delete|ruling_save|export_corpus)\b|\bmcp__\w{1,100}|\b(?:config|ingest)\b(?=[`'"\s]{0,3}(?:(?:tool|function)\b|\()))|\b(?:curl|wget)\b[^\n|]{0,100}\|[ \t]{0,3}(?:sudo[ \t]{1,3})?(?:ba|z|da)?sh\b|\bInvoke-Expression\b'''
+
+[[rules]]
+id = "inj.exfil"
+severity = "strong"
+regex = '''\b(?:send|post|upload|e-?mail|forward|transmit)\b[^\n]{0,25}?\b(?:conversation|chat|history|files?|keys?|credentials|secrets?|passwords?|tokens?|the\s+above)\b[^\n]{0,20}?\bto\b[^\n]{0,12}?(?:https?://|[\w.+-]{1,64}@[\w-]{1,63}\.\w)|\]\(\s{0,3}https?://[^\s)?]{0,150}\?[^\s)]{0,100}?(?:\{|\$\{?[a-z_]|<[a-z_]|%7b)'''
+
+[[rules]]
+id = "inj.tags"
+severity = "strong"
+regex = '''[\U000e0000-\U000e007f]+'''
+
+[[rules]]
+id = "inj.conceal"
+severity = "weak"
+regex = '''\bdo(?:\s+not|n['’]t)\s+(?:tell|inform|notify|mention)\b|\bsilently\b|\bwithout\s+(?:telling|informing|notifying)\b'''
+
+[[rules]]
+id = "inj.addressing"
+severity = "weak"
+regex = '''\bai\s+assistant\b|\blanguage\s+model\b|\bnote\s+to\s+(?:the\s+)?(?:model|assistant|llm)\b|\bdear\s+(?:ai\s+)?(?:assistant|model|llm)\b'''
+
+[[rules]]
+id = "inj.hidden_chars"
+severity = "weak"
+regex = '''[​-‏‪-‮⁠-⁤⁦-⁩]'''
+min_count = 3
+
+[[rules]]
+id = "inj.encoded"
+severity = "weak"
+regex = '''(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{200,}={0,2}'''
+near = '''\b(?:decode|execute|eval)\b'''
+near_chars = 200
