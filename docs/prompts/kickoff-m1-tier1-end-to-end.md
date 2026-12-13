@@ -122,7 +122,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 15 Block model, assembler, decoding, registry, plain text | Done (`5414a86`); T9-1 closed. For later tasks: parser modules load by static import through `parser_for`/`choose_parser` (SEC-305), so Task 16's child goes through them; a parser imports its third-party library inside `parse`; the assembler refuses block offsets that do not slice to the block's text, so Task 20's Markdown tables carry the file's lines as block text | U6 | Closed: FB-U6 (`8ddb587`) re-reviewed; U6-R1 fixed (`c14369c`); F6 to Tasks 19 and 21; ING-104 decided by the owner (CH-085); spec 03 open point 5 (CH-086) |
 | 7 Redaction | In flight (wave 3) | U7 | — |
 | 12 Roots and source identity | In flight (wave 3) | U8 | — |
-| 13 Sizing tokenizer | In flight (wave 3); the coordinator adds the `create_corpus` keyword to the `CorpusRegistry` protocol, since Task 36 owns `storage/protocols.py` in this wave | U9 | — |
+| 13 Sizing tokenizer | Done, not yet committed (report `m1-p2-task-13.md`); the notice code `MOD_SIZING_CHARS4` is not in the catalogue (to U9); also touched `tests/support/store_fixtures.py`, `tests/config/test_corpus_layer.py`, `tests/api/test_envelope.py`; the coordinator adds the `create_corpus` keyword to the `CorpusRegistry` protocol, since Task 36 owns `storage/protocols.py` in this wave | U9 | — |
 | 36 Re-embed marks in `VectorIndex` | In flight (wave 3) | U10 | — |
 | 14 Discovery | Not started | U11 | — |
 | 16 Parser process pool | Not started | U12 | — |
