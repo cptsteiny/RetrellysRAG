@@ -441,6 +441,6 @@ def test_redact_url_masks_named_parameters_and_userinfo__SEC_083() -> None:
 
     plain = "https://example.invalid/docs/page?page=2&lang=en#intro"
     assert redact_url(plain) == plain
-    at_in_path = "https://example.invalid/users/@someone?x=1"
+    at_in_path = "https://example.invalid/members/@someone?x=1"
     assert redact_url(at_in_path) == at_in_path
     assert redact_url("not a url") == "not a url"
