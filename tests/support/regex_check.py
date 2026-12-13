@@ -2,8 +2,9 @@
 injection rules (Task 6) of M1 P2.
 
 The check itself is `retrellysrag.security.secrets.nested_quantifier`, where `load_rules` also
-uses it to refuse a user's extra rule or allow-list regex; its docstring states what it reports
-and its known limits, each with a test in `tests/security/test_secrets.py`. This module keeps
+uses it, with `repeated_alternation`, to refuse a user's extra rule or allow-list regex; its
+docstring states what it reports and its known limits, each with a test in
+`tests/security/test_secrets.py`. This module keeps
 the test-side names: `nested_quantifier` and the assertion `assert_no_nested_quantifier`.
 """
 

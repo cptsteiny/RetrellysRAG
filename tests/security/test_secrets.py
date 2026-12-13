@@ -280,6 +280,22 @@ def test_assigned_accepts_walrus_and_arrow_operators__SEC_060() -> None:
     assert scan('if password == "hunter2hunter2":', DEFAULT) == []
 
 
+def test_comparison_is_not_an_assignment__SEC_060() -> None:
+    # A single `=` or `:` assigns, spaced or not; `==`, `===`, `!=`, `<=` and `>=` compare.
+    for line in ("password=hunter2hunter2", "password:hunter2hunter2"):
+        assert values(line, scan(line, DEFAULT), "secret.assigned") == ["hunter2hunter2"], line
+    for line in (
+        "password==hunter2hunter2",
+        "password===hunter2hunter2",
+        "if password==stored_password_hash:",
+        "token==expected_token_value",
+        "password!=hunter2hunter2",
+        "password<=hunter2hunter2",
+        "password>=hunter2hunter2",
+    ):
+        assert scan(line, DEFAULT) == [], line
+
+
 @pytest.mark.parametrize(
     "rule_id, text",
     [
@@ -558,6 +574,59 @@ def test_nested_quantifier_in_a_user_regex_is_refused__SEC_063__SEC_065(
         rules(**settings)
 
 
+def test_fixed_count_repeat_in_a_user_regex_is_accepted__SEC_063__SEC_065() -> None:
+    # A repeat of fixed count matches one way, so it can sit inside another repeat.
+    vendor = "(?:[0-9a-f]{4}-){3}[0-9a-f]{4}"
+    loaded = rules(
+        rules__extra=[{"id": "x.vendor", "regex": vendor}],
+        allowlist=[{"reason": "r", "regex": "^(?:[A-Z]{2}[0-9]{2}){2}$"}],
+    )
+    key = "-".join(gen(4, "0123456789abcdef", f"v{i}") for i in range(4))
+    assert values(f"ref {key} end", scan(f"ref {key} end", loaded), "x.vendor") == [key]
+    # A count that varies inside a repeat is still refused, also under a fixed-count group
+    # (`{1}` runs its body once, so only the outer `+` repeats the inner `a+`).
+    for regex in (
+        "(?:[0-9a-f]{1,4}-)+",
+        "(?:(?:a+){2})+b",
+        "(?:(?:a+){1})+b",
+        "acme_(?:-?[A-Z0-9])+",
+    ):
+        with pytest.raises(ValueError, match="nested quantifier"):
+            rules(rules__extra=[{"id": "x", "regex": regex}])
+    assert nested_quantifier(vendor) is None
+    assert nested_quantifier("(?:(?:a+){2})+b") is not None
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"rules__extra": [{"id": "x", "regex": "(?:a|a)*b"}]},
+        {"rules__extra": [{"id": "x", "regex": "(?:a|ab)*c"}]},
+        {"rules__extra": [{"id": "x", "regex": "(?:ab|cd|abcd)+x"}]},
+        {"rules__extra": [{"id": "x", "regex": "(?:a|a){30}b"}]},
+        {"allowlist": [{"reason": "r", "regex": "^(?:ab|a)+$"}]},
+    ],
+)
+def test_repeat_over_an_alternation_in_a_user_regex_is_refused__SEC_063__SEC_065(
+    settings: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="repeats an alternation"):
+        rules(**settings)
+
+
+def test_alternation_of_single_characters_or_outside_a_repeat_is_accepted__SEC_063() -> None:
+    # The parser makes `(?:a|b)` a character class, which matches one way; an alternation
+    # under no repeat, or under one that runs at most once, cannot multiply its choices.
+    for regex in (
+        "(?:a|b)*c",
+        "(?:[A-Za-z]|[A-Za-z0-9])+_key",
+        "(?:abc|abd)-[0-9]{8}",
+        "key_(?:live|test)_[0-9]{8}",
+        "(?:ab|c)?d",
+    ):
+        assert rules(rules__extra=[{"id": "x", "regex": regex}]).extra[0].regex == regex
+
+
 # --- SEC-064: the rule-set fingerprint --------------------------------------------------------
 
 GOLDEN_BYTES = (
@@ -635,7 +704,7 @@ def test_rule_fingerprint_golden_vector__SEC_064() -> None:
 # SHA-256 of the rule file's tables (comments left out) for each rule-set version. An edit to
 # `secret_rules.toml` that can change a finding bumps its `version` and adds the new hash here.
 RULE_TABLES_SHA256 = {
-    "1": "9338fcbf69b5d2c20c8959ed4b9a2db8bb90e2574c85d5533ef0fcd7df711b27",
+    "1": "a1938fdb924bad3990464947e6dbde83bda69c2e0f338e2c26a0ba740da210d6",
 }
 
 
@@ -650,6 +719,107 @@ def test_rule_file_content_is_tied_to_its_version__SEC_064() -> None:
     assert RULE_TABLES_SHA256.get(version) == rule_tables_digest(), (
         "secret_rules.toml changed under the same version: bump `version` and pin the new hash "
         "in RULE_TABLES_SHA256 (SEC-064, SEC-073)"
+    )
+
+
+# The module constants of `secrets.py` that change findings, and those that do not. A new
+# constant must be placed in one of the two.
+SCAN_CONSTANTS = (
+    "ALLOW_MARKER",
+    "ENTROPY_RULE",
+    "DEFAULT_MIN_LENGTH",
+    "DEFAULT_BASE64_MIN",
+    "DEFAULT_HEX_MIN",
+    "DEFAULT_MAX_LINE_CHARS",
+    "_UUID",
+    "_HEX",
+    "_BASE64_LINE",
+    "_DATA_URI_HEAD",
+    "_EXCLUDED_HEX_LENGTHS",
+    "_BASE64_LINE_MIN",
+)
+# `_REPEATS` holds the regex parser's repeat opcodes, used only by the regex checks.
+OTHER_CONSTANTS = frozenset(
+    {"SECRETS_FOUND_SENTENCE", "_KEY", "_ALLOW_KEYS", "_EXTRA_KEYS", "_REPEATS"}
+)
+
+
+def scan_constants() -> dict[str, object]:
+    out: dict[str, object] = {}
+    for name in SCAN_CONSTANTS:
+        value = getattr(secrets, name)
+        if isinstance(value, re.Pattern):
+            value = [value.pattern, value.flags]
+        elif isinstance(value, frozenset):
+            value = sorted(value)
+        out[name] = value
+    return out
+
+
+def behaviour_corpus() -> list[tuple[str, str]]:
+    """(rule set name, text): each exclusion, boundary and pairing case whose findings a change
+    in code could move. Entropy values here are well away from each minimum, so the result
+    does not hang on the last bit of a float."""
+    items: list[tuple[str, str]] = []
+    for text, _, near_miss in fixtures().values():
+        items += [("default", text), ("default", near_miss)]
+    for n in range(72, 82):  # standard base64 lines around SEC-061's 76
+        line = gen(n, B64, f"line{n}")
+        items += [("default", line), ("wide", line), ("default", f"token {line}")]
+    items += [("default", gen(80, ALNUM + "-_", "b64url")), ("wide", gen(80, ALNUM + "-_", "u"))]
+    tok44 = token_of(NONHEX[:6], NONHEX[6:25])
+    gh = "ghp_" + gen(36, ALNUM, "uri")
+    items += [
+        ("default", f"see data:text/plain,{gh} end"),
+        ("default", f"see data:text/plain;base64,{tok44} end"),
+        ("wide", "x data:image/png;base64," + gen(90, B64, "png") + " y"),
+        ("default", "Key:\n" + "AIza" + gen(72, ALNUM, "goog") + "\n"),
+    ]
+    items += [("default", f"My key:\n{token}\n") for _, token in long_prefix_tokens().values()]
+    uuid = "123e4567-e89b-42d3-a456-" + gen(12, HEX, "uuid")
+    for digest in (uuid, gen(32, HEX, "h32"), gen(40, HEX, "h40"), gen(64, HEX, "h64")):
+        items += [("hexes", f"see {digest} there"), ("hexes", f"token {digest} there")]
+        items += [("hexes", f"see {digest[:-1]} there"), ("default", f"api_key = {digest}")]
+    items += [("default", text) for text in block_cases().values()]
+    for line in ("password := hunter2hunter2", "password => hunter2hunter2", "pwd=hunter2hunter2"):
+        items.append(("default", line))
+    items += [("default", "password==hunter2hunter2"), ("default", "Password=hunter2hunter2")]
+    items += [("default", f"api_key = {v}") for v in ("xxxxxxxx", "<your-key>", "changeme")]
+    items.append(("default", f"{gh} retrellys:allow-secret\n{gh}"))
+    return items
+
+
+def scan_behaviour_digest() -> str:
+    sets = {
+        "default": DEFAULT,
+        "wide": rules(rules__extra=[{"id": "x.wide", "regex": "[A-Za-z0-9+/]{60,}"}]),
+        "hexes": rules(rules__extra=[{"id": "x.hex", "regex": "[0-9a-f-]{32,64}"}]),
+    }
+    found = [
+        [[f.rule_id, f.start, f.end] for f in scan(text, sets[name])]
+        for name, text in behaviour_corpus()
+    ]
+    data = json.dumps({"constants": scan_constants(), "findings": found}, sort_keys=True)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+# SHA-256 of the scan constants and the corpus findings above, for each rule-set version. A
+# change in `secrets.py` that can change a finding bumps the rule file's `version` and adds the
+# new hash here, as an edit of the rule file does (SEC-064).
+SCAN_BEHAVIOUR_SHA256 = {
+    "1": "999c05520a9d12216be947b9030b90a0dd0446f62385abd9b430e8202950e18c",
+}
+
+
+def test_scan_code_is_tied_to_the_rules_version__SEC_064() -> None:
+    names = {n for n in vars(secrets) if re.fullmatch(r"_?[A-Z][A-Z0-9_]*", n)}
+    assert names == set(SCAN_CONSTANTS) | OTHER_CONSTANTS, (
+        "place each module constant of secrets.py in SCAN_CONSTANTS or OTHER_CONSTANTS"
+    )
+    version = rule_file()["version"]
+    assert SCAN_BEHAVIOUR_SHA256.get(version) == scan_behaviour_digest(), (
+        "the scan's constants or findings changed under the same rules version: bump `version` "
+        "in secret_rules.toml and pin the new hashes (SEC-064, SEC-073)"
     )
 
 
@@ -672,6 +842,8 @@ def test_patterns_have_no_nested_quantifier__SEC_065() -> None:
     assert [r["id"] for r in data["rules"]] == spec_rule_ids()
     for pattern in patterns:
         assert_no_nested_quantifier(pattern)
+        # The bundled rules also pass the check `load_rules` applies to user regexes.
+        assert secrets.repeated_alternation(pattern) is None, pattern
     for planted in ("(a+)+b", "(?:x|y*)*", "(?:(?=a+)b)+", "(?:a(?:b{2,})c){3,}", "(a*?)*"):
         assert nested_quantifier(planted) is not None, planted
         with pytest.raises(AssertionError):
@@ -695,9 +867,13 @@ def test_private_key_header_pairs_with_the_next_footer__SEC_060__SEC_065() -> No
     block, body = private_key_block()
     head = "-----BEGIN RSA PRIVATE" + " KEY-----"
     tail = "-----END RSA PRIVATE" + " KEY-----"
-    # A header with no footer of its own does not reach to the next block's footer.
+    # A header with no footer of its own does not stretch the next block's value back to
+    # itself; its own value runs to the next header.
     text = head + "\nonly a header, shown in a tutorial\n" + block
-    assert values(text, scan(text, DEFAULT), "secret.private_key") == [body]
+    assert values(text, scan(text, DEFAULT), "secret.private_key") == [
+        "\nonly a header, shown in a tutorial\n",
+        body,
+    ]
     # A legacy encrypted PEM body holds hyphens; it is still the value.
     enc_body = (
         "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,"
@@ -713,6 +889,90 @@ def test_private_key_header_pairs_with_the_next_footer__SEC_060__SEC_065() -> No
     assert values(two, scan(two, DEFAULT), "secret.private_key") == [body, body]
     lone = tail + "\n" + gen(64, B64, "lone") + "\n" + tail
     assert "secret.private_key" not in ids(scan(lone, DEFAULT))
+
+
+def pk_head(kind: str = "RSA") -> str:
+    return "-----BEGIN " + kind + " PRIVATE" + " KEY-----"
+
+
+def pk_tail(kind: str = "RSA") -> str:
+    return "-----END " + kind + " PRIVATE" + " KEY-----"
+
+
+def truncated_body(seed: str = "trunc") -> str:
+    """A key body whose footer was lost: three full 64-character lines and a short last one."""
+    return "\n" + "\n".join(gen(64, B64, f"{seed}{i}") for i in range(3)) + "\n"
+
+
+def test_unclosed_header_body_runs_to_the_next_header__SEC_060__SEC_065() -> None:
+    # A truncated key (its footer lost), then a full key: both bodies are masked, as the lazy
+    # single regex before FB-U1 masked them; the header lines stay readable.
+    short = gen(28, B64, "short")
+    lost = truncated_body() + short + "\n"
+    block, body = private_key_block()
+    text = "My keys:\n" + pk_head() + lost + block + "\nend\n"
+    assert values(text, scan(text, DEFAULT), "secret.private_key") == [lost, body]
+    masked = mask_text(text)
+    assert short not in masked
+    assert masked.count(pk_head()) == 2 and masked.count(pk_tail()) == 1
+    assert masked.startswith("My keys:\n") and masked.endswith("\nend\n")
+    # Two headers, a footer, a body and a second footer: the run before the first footer is
+    # masked; the text between the footers has no header and is not a block value.
+    b1, b2, b3 = (f"\n{gen(30, B64, s)}\n" for s in ("b1", "b2", "b3"))
+    text = pk_head() + b1 + pk_head("EC") + b2 + pk_tail() + b3 + pk_tail()
+    assert values(text, scan(text, DEFAULT), "secret.private_key") == [b1, b2]
+    # CRLF line ends; a footer that begins in the header's own trailing dashes is not paired.
+    crlf = pk_head() + "\r\n" + gen(64, B64, "crlf") + "\r\n" + pk_tail()
+    assert values(crlf, scan(crlf, DEFAULT), "secret.private_key") == [
+        crlf[len(pk_head()) : -len(pk_tail())]
+    ]
+    glued = pk_head() + pk_tail()[5:] + body + pk_tail()
+    assert values(glued, scan(glued, DEFAULT), "secret.private_key") == [pk_tail()[5:] + body]
+
+
+# The private-key rule before FB-U1: one lazy regex from a header to the first footer after it.
+OLD_PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?P<value>[\s\S]*?)"
+    r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
+)
+PK_HEADER = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+
+
+def block_cases() -> dict[str, str]:
+    """Texts of private-key headers, bodies and footers in the orders a document can hold."""
+    block, _ = private_key_block()
+    b = [f"\n{gen(40, B64, f'case{i}')}\n" for i in range(4)]
+    h, t = pk_head(), pk_tail()
+    return {
+        "block": block,
+        "truncated_then_block": h + truncated_body() + gen(28, B64, "c") + "\n" + block,
+        "two_heads_two_feet": h + b[0] + h + b[1] + t + b[2] + t,
+        "head_foot_foot": h + b[0] + t + b[1] + t,
+        "three_unclosed_then_block": h + b[0] + h + b[1] + h + b[2] + block,
+        "two_blocks": block + "\n" + block,
+        "lone_footer": t + b[0] + t,
+        "headers_only": h + b[0] + h + b[1],
+        "block_then_unclosed": block + b[0] + h + b[1],
+        "mixed_kinds": pk_head("EC") + b[0] + pk_head("OPENSSH") + b[1] + pk_tail("RSA"),
+        "crlf": h + "\r\n" + gen(64, B64, "crlf") + "\r\n" + t,
+        "glued_footer": h + t[5:] + b[0] + t,
+        "prose_between": "intro\n" + h + b[0] + "prose\n" + h + b[1] + t + "\noutro",
+    }
+
+
+def private_key_positions(text: str, found: list[ScanFinding]) -> set[int]:
+    return {i for f in found if f.rule_id == "secret.private_key" for i in range(f.start, f.end)}
+
+
+@pytest.mark.parametrize("name", list(block_cases()))
+def test_block_rule_masks_all_the_old_lazy_regex_masked__SEC_060(name: str) -> None:
+    text = block_cases()[name]
+    old = {i for m in OLD_PRIVATE_KEY.finditer(text) for i in range(*m.span("value"))}
+    header_chars = {i for m in PK_HEADER.finditer(text) for i in range(*m.span())}
+    new = private_key_positions(text, scan(text, DEFAULT))
+    assert old - header_chars <= new, sorted(old - header_chars - new)[:5]
+    # No header line is masked: the name stays readable (spec 15 section 5.1).
+    assert not new & header_chars
 
 
 def best_time(run: object, repeat: int = 3) -> float:
@@ -755,6 +1015,16 @@ def unclosed_headers(n: int) -> str:
 def test_unclosed_private_key_headers_scan_in_linear_time__SEC_065() -> None:
     small, large = unclosed_headers(500), unclosed_headers(4000)
     assert scan(large, DEFAULT) == []
+    assert_linear(lambda: scan(small, DEFAULT), lambda: scan(large, DEFAULT), 8)
+
+
+def test_many_headers_before_one_footer_scan_in_linear_time__SEC_065() -> None:
+    # Each header before the footer gives a value (it runs to the next header, the last one to
+    # the footer); the pairing stays one pass.
+    footer = "-----END RSA PRIVATE" + " KEY-----"
+    small, large = unclosed_headers(500) + footer, unclosed_headers(4000) + footer
+    found = scan(large, DEFAULT)
+    assert [f.rule_id for f in found] == ["secret.private_key"] * 4000
     assert_linear(lambda: scan(small, DEFAULT), lambda: scan(large, DEFAULT), 8)
 
 

@@ -20,14 +20,17 @@ Choices within the spec, each stated where it acts:
   token alone on a line is itself 76 or more base64-like characters. A base64 line is standard
   base64 (`A-Z`, `a-z`, `0-9`, `+`, `/`, up to two `=`), as SEC-061 says. A placeholder is
   tested on the value with surrounding white space removed.
-- A block rule (`end` in the rule file; the private key) pairs each footer with the nearest
-  header before it that no earlier footer took: two linear searches and one pass, so a header
-  with no footer costs nothing more (SEC-065). The value is the text between the two lines.
+- A block rule (`end` in the rule file; the private key): each footer closes the run of
+  headers since the previous footer. The run's last header pairs with the footer; each earlier
+  header, whose footer is missing (a truncated paste), has a value up to the next header. So
+  every body the single lazy regex `header[\\s\\S]*?footer` masked is still masked, header
+  lines stay readable, and pairing is two linear searches and one pass (SEC-065).
 - Work per finding is bounded by the finding: each line's keyword positions, marker and
   base64 test are computed once, so one long line with many findings scans in linear time
   (SEC-065).
 - Regexes a user writes (extra rules, allow-list `regex`) are refused at `load_rules` when
-  they hold a nested quantifier (`nested_quantifier`, SEC-065).
+  they hold a nested quantifier (`nested_quantifier`) or repeat an alternation
+  (`repeated_alternation`), SEC-065; see `_compile` for what is left.
 - An allow-list `path_glob` is matched with `fnmatch.fnmatchcase` against the path as given (a
   `*` also crosses `/`), and needs a path; `regex` is searched for in the value (`re.search`);
   `value_sha256` is compared without regard to case.
@@ -239,10 +242,21 @@ def _subpatterns(av: object) -> list[object]:
 
 
 def _contains_repeat(sub: object) -> bool:
+    """A repeat whose count varies anywhere in ``sub``. A fixed count (`{n}`) matches one way,
+    so it is looked through, not counted."""
     for op, av in sub:  # type: ignore[attr-defined]
-        if op in _REPEATS:
+        if op in _REPEATS and av[0] != av[1]:
             return True
         if any(_contains_repeat(inner) for inner in _subpatterns(av)):
+            return True
+    return False
+
+
+def _contains_branch(sub: object) -> bool:
+    for op, av in sub:  # type: ignore[attr-defined]
+        if op == _re_constants.BRANCH:
+            return True
+        if any(_contains_branch(inner) for inner in _subpatterns(av)):
             return True
     return False
 
@@ -270,16 +284,20 @@ def nested_quantifier(pattern: str, flags: int = 0) -> str | None:
     """A description of the first repeat inside a repeat in ``pattern``, or None (SEC-065).
 
     The pattern is parsed with `re._parser` (present on Python 3.12 and 3.13). A repeat (`*`,
-    `+`, `{m,n}`, lazy or possessive) that holds another repeat anywhere inside it, through
-    groups, alternations and lookarounds, is the shape that backtracks catastrophically,
-    `(a+)+`. An outer repeat whose maximum is 1 (`?`, `{0,1}`) is not counted: `(?:a+)?` runs
-    its inner repeat at most once. Raises `re.error` for a pattern that does not compile.
+    `+`, `{m,n}`, lazy or possessive) that holds another repeat of varying count anywhere inside
+    it, through groups, alternations, fixed-count repeats and lookarounds, is the shape that
+    backtracks catastrophically, `(a+)+`. An outer repeat whose maximum is 1 (`?`, `{0,1}`) is
+    not counted: `(?:a+)?` runs its inner repeat at most once. An inner repeat of fixed count
+    (`{n}`) matches one way and is not counted: `(?:[0-9a-f]{4}-){3}` passes, `(?:(?:a+){2})+`
+    does not. Raises `re.error` for a pattern that does not compile.
 
     Known limits (the check is a heuristic; each has a test in `tests/security/test_secrets.py`):
     - an alternation under one repeat whose branches overlap, `(?:a|a)*`, also backtracks
-      exponentially and is not reported (`test_known_limit_overlapping_alternation_passes`);
-    - two adjacent unbounded repeats over the same characters, `a*a*b`, cost quadratic time and
-      are not reported (`test_known_limit_adjacent_repeats_pass`);
+      exponentially and is not reported here (`test_known_limit_overlapping_alternation_passes`);
+      `repeated_alternation` reports it, and `load_rules` applies both checks to user regexes;
+    - two adjacent unbounded repeats over the same characters, `a*a*b`, cost time polynomial
+      in the run (cubic for a search of `a*a*b` over a run of `a`) and are not reported
+      (`test_known_limit_adjacent_repeats_pass`);
     - an unbounded lazy run before a literal that may never come, `BEGIN[\\s\\S]*?END`, costs
       the rest of the text from every start when the literal is missing, and is not reported
       (`test_known_limit_lazy_run_before_missing_literal_passes`). The bundled rules keep such
@@ -289,9 +307,48 @@ def nested_quantifier(pattern: str, flags: int = 0) -> str | None:
     return _find_nested(_re_parser.parse(pattern, flags))
 
 
+def _find_repeated_branch(sub: object) -> str | None:
+    for op, av in sub:  # type: ignore[attr-defined]
+        if op in _REPEATS:
+            low, high, body = av
+            if high > 1 and _contains_branch(body):
+                top = "" if high == _re_constants.MAXREPEAT else high
+                return f"a repeat {{{low},{top}}} holds an alternation"
+            found = _find_repeated_branch(body)
+        else:
+            found = None
+            for inner in _subpatterns(av):
+                found = _find_repeated_branch(inner)
+                if found:
+                    break
+        if found:
+            return found
+    return None
+
+
+def repeated_alternation(pattern: str, flags: int = 0) -> str | None:
+    """A description of the first alternation under a repeat in ``pattern``, or None (SEC-065).
+
+    A repeat whose maximum is above 1, bounded or not, that holds an alternation anywhere
+    inside it is reported: when two branches can match the same text, `(?:a|a)*b`,
+    `(?:a|ab)*c` or `(?:a|a){30}b`, a failing match tries every way of splitting the text among
+    them. Whether two branches can match the same text is not decided here (case folding,
+    classes, nested groups and lookarounds make it hard), so every alternation the parser keeps
+    is reported, `(?:ab|cd)+` too. An alternation of single characters, `(?:a|b)*`, is parsed
+    as a character class and is not reported; nor is an alternation under no repeat or under
+    `?`. Raises `re.error` for a pattern that does not compile."""
+    re.compile(pattern, flags)
+    return _find_repeated_branch(_re_parser.parse(pattern, flags))
+
+
 def _compile(regex: str, what: str) -> re.Pattern[str]:
-    """``regex`` compiled; a regex that does not compile or holds a nested quantifier is
-    refused, so a user's rule cannot make every scan backtrack without end (SEC-065)."""
+    """``regex`` compiled. A regex that does not compile, holds a nested quantifier
+    (`nested_quantifier`) or repeats an alternation (`repeated_alternation`) is refused, so a
+    user's rule cannot make a scan backtrack exponentially or by a power of the text through
+    those shapes (SEC-065). Two known limits of `nested_quantifier` remain open to a user's
+    rule, each polynomial, not exponential: adjacent repeats over the same characters
+    (`a*a*b`, cubic in a run of `a`) and an unbounded lazy run before a literal that may never
+    come (`BEGIN[\\s\\S]*?END`, quadratic in the text)."""
     try:
         compiled = re.compile(regex)
     except re.error as exc:
@@ -299,6 +356,9 @@ def _compile(regex: str, what: str) -> re.Pattern[str]:
     problem = nested_quantifier(regex)
     if problem is not None:
         raise ValueError(f"{what}: the regex has a nested quantifier ({problem}); SEC-065")
+    problem = repeated_alternation(regex)
+    if problem is not None:
+        raise ValueError(f"{what}: the regex repeats an alternation ({problem}); SEC-065")
     return compiled
 
 
@@ -550,20 +610,25 @@ def _allowed(entry: AllowEntry, finding: ScanFinding, value: str, path: str | No
 
 
 def _block_spans(rule: _Rule, text: str) -> list[tuple[int, int]]:
-    """A block rule's values: each footer with the nearest header before it that no earlier
-    footer took; the value runs from the header's end to the footer's start. One pass over the
-    two pattern's matches, so unclosed headers cost no more than any other text (SEC-065)."""
+    """A block rule's values. Each footer closes the run of headers that end before it and
+    after the previous footer: the run's last header pairs with the footer (the value runs from
+    the header's end to the footer's start), and each earlier header of the run, whose own
+    footer is missing, has a value from its end to the next header's start. A footer with no
+    header in its run gives nothing, and so do headers after the last footer. This masks every
+    body the single lazy regex `header[\\s\\S]*?footer` masked, leaving header lines readable,
+    and takes one pass over the two patterns' matches, so headers without footers cost no more
+    than any other text (SEC-065)."""
     assert rule.end is not None
     heads = list(rule.pattern.finditer(text))
     spans: list[tuple[int, int]] = []
     i = 0
     for foot in rule.end.finditer(text):
-        head = None
+        run_start = i
         while i < len(heads) and heads[i].end() <= foot.start():
-            head = heads[i]
             i += 1
-        if head is not None:
-            spans.append((head.end(), foot.start()))
+        for k in range(run_start, i):
+            stop = heads[k + 1].start() if k + 1 < i else foot.start()
+            spans.append((heads[k].end(), stop))
     return spans
 
 
