@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import importlib.resources
 import json
+import random
 import re
 import time
 import tomllib
@@ -557,18 +558,39 @@ def stretch(unit: str, size: int = 1_000_000) -> str:
     return (unit * (size // len(unit) + 1))[:size]
 
 
-def _best_cpu_seconds(run: Callable[[], object], bound: float = 1.0, tries: int = 3) -> float:
-    """The CPU time of `run`, tried up to `tries` times until one is under `bound`. A hosted
-    runner's load only adds time, so a pattern over the bound is over it on every try; one
-    macOS runner took 1.46 s once for a text this machine checks in 0.23 s (C1-CI-3)."""
+def _best_cpu_seconds(run: Callable[[], object], tries: int = 3) -> float:
+    """The least CPU time of `run` over `tries` runs: a machine's load only adds time."""
     best = float("inf")
     for _ in range(tries):
         started = time.process_time()
         run()
         best = min(best, time.process_time() - started)
-        if best < bound:
-            break
     return best
+
+
+# SEC-045's bound: 1 s on a machine that checks 1 MB of ordinary prose in 1/8 s (the machine the
+# rules were tuned on), scaled by that time on a slower one. A hosted Windows runner checked in
+# about four times this machine's time, so a fixed second failed it (C1-CI-5).
+PROSE_FACTOR = 8.0
+
+
+def _prose_megabyte() -> str:
+    rng = random.Random(1)
+    words = (
+        "the of and a to in is you that it he was for on are as with his they at be this have "
+        "from or one had by word but not what all were we when your can said there use an each "
+        "which she do how their if will up other about out many then them these so some her "
+        "would make like him into time has look two more write go see number no way could "
+        "people my than first water been call who its now find long down day did get come made "
+        "may part"
+    ).split()
+    return " ".join(rng.choice(words) for _ in range(250_000))[:1_000_000]
+
+
+def megabyte_bound() -> float:
+    """SEC-045's 1 s, scaled to this machine (never below 1 s)."""
+    prose = _prose_megabyte()
+    return max(1.0, PROSE_FACTOR * _best_cpu_seconds(lambda: injection_check(prose)))
 
 
 @pytest.mark.serial
@@ -577,6 +599,7 @@ def test_patterns_linear_on_adversarial_megabyte__SEC_045() -> None:
     stress = rule_stress()
     assert set(stress) == {rule_id for rule_id, _ in spec_rules()}
     slowest = 0.0
+    bound = megabyte_bound()
     for rule_id, units in stress.items():
         assert len(units) >= 3, rule_id
         for unit in units:
@@ -588,17 +611,19 @@ def test_patterns_linear_on_adversarial_megabyte__SEC_045() -> None:
             assert probe < 0.5, f"{rule_id}: 64 KB of {unit!r} took {probe:.2f} s"
             text = stretch(unit)
             assert len(text) == 1_000_000
-            took = _best_cpu_seconds(lambda text=text: injection_check(text))
+            took = _best_cpu_seconds(lambda text=text: injection_check(text), tries=1)
+            if took >= bound:  # a second and third try only where the first is over
+                took = _best_cpu_seconds(lambda text=text: injection_check(text))
             slowest = max(slowest, took)
-            assert took < 1.0, f"{rule_id}: 1 MB of {unit!r} took {took:.2f} s"
+            assert took < bound, f"{rule_id}: 1 MB of {unit!r} took {took:.2f} s of {bound:.2f}"
     # A long text made of the rule's own matches is also checked in a second.
     for rule_id, forms in FORMS.items():
         text = stretch(forms[0] + "\n")
-        started = time.perf_counter()
+        started = time.process_time()
         result = injection_check(text)
-        took = time.perf_counter() - started
+        took = time.process_time() - started
         assert rule_id in result.rule_ids
-        assert took < 1.0, f"{rule_id}: 1 MB of matches took {took:.2f} s"
+        assert took < bound, f"{rule_id}: 1 MB of matches took {took:.2f} s of {bound:.2f}"
     assert slowest > 0.0
 
 
