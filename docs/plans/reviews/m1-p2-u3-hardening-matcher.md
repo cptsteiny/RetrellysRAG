@@ -426,3 +426,5 @@ U3-F9 and U3-F10 are closed; the unit is closed.
 | Finding | Outcome |
 |---|---|
 | C1-CI-2: on Windows, git 2.56.1 ignores nothing for `***/b`, where git 2.54 on macOS and Linux reads it as `**/b`, so `test_the_git_agreement_table_holds_for_the_installed_git__ING_018` failed there | The leading-`***/` rows are listed as `GIT_VERSION_DEPENDENT`: the matcher keeps the `**/` reading, which its own test checks without git, and the agreement test no longer holds those rows to the installed git. It now reports every other mismatch at once, with the git version |
+
+Correction to C1-CI-2: the cause was not git's version. On Windows the test's text-mode `subprocess` call wrote the path list with `\r\n`, so git read each path with a trailing `\r` and nothing matched. The `GIT_VERSION_DEPENDENT` exemption is removed; the test sends bytes and writes `.gitignore` as bytes, and every row is again held to the installed git. The same form elsewhere: `tests/support/cli_entry.py` feeds a Python child in text mode, which reads `\r\n` back as `\n`, so it stays.

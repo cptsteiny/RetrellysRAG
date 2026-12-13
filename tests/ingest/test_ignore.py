@@ -576,20 +576,6 @@ GIT_TREE_FILES = ["b", "a/b", "a/x/b", "a/x/y/b", "x/y", "x/b", "xb", "a/xb", "a
 GIT_TREE_DIRS = ["a", "a/x", "a/x/y", "x"]
 _B_UNDER_ANY_DIR = ["a/b", "a/x/b", "a/x/y/b", "b", "x/b"]
 _EVERYTHING = sorted(GIT_TREE_FILES + GIT_TREE_DIRS)
-# Rows whose answer git gives differently by version or platform: git 2.54 on macOS and Linux
-# reads a leading `***/` as `**/`, and git 2.56.1 for Windows ignored nothing for `***/b`. The
-# matcher keeps the `**/` reading, which its own test checks without git; the agreement test
-# does not hold these rows to the installed git.
-GIT_VERSION_DEPENDENT = frozenset(
-    {
-        "***/b is **/b",
-        "****/b is **/b",
-        "/***/b is /**/b",
-        "**/***/b",
-        "a rule ***/b re-includes",
-        "a rule ***/b ignores after a re-include",
-    }
-)
 GIT_AGREEMENT_ROWS: list[tuple[str, str, list[str]]] = [
     ("***/b is **/b", "***/b\n", _B_UNDER_ANY_DIR),
     ("****/b is **/b", "****/b\n", _B_UNDER_ANY_DIR),
@@ -677,17 +663,18 @@ def test_the_git_agreement_table_holds_for_the_installed_git__ING_018(tmp_path: 
     }
 
     def git(*args: str, stdin: str | None = None) -> str:
+        # Bytes, not text mode: on Windows, text mode writes `\r\n`, and git then reads each
+        # listed path with a trailing `\r` (C1-CI-2).
         done = subprocess.run(
             ["git", *args],
             cwd=tmp_path,
             env=env,
-            input=stdin,
+            input=None if stdin is None else stdin.encode("utf-8"),
             capture_output=True,
-            text=True,
             timeout=60,
         )
         assert done.returncode in (0, 1), done.stderr  # `check-ignore` exits 1: none ignored
-        return done.stdout
+        return done.stdout.decode("utf-8")
 
     git("init", "-q")
     for folder in GIT_TREE_DIRS:
@@ -701,8 +688,8 @@ def test_the_git_agreement_table_holds_for_the_installed_git__ING_018(tmp_path: 
         *GIT_AGREEMENT_ROWS,
         ("a class holding a slash", CLASS_WITH_SLASH, ["axb"]),
     ]:
-        (tmp_path / ".gitignore").write_text(text, encoding="utf-8")
+        (tmp_path / ".gitignore").write_bytes(text.encode("utf-8"))
         said = sorted(git("check-ignore", "--stdin", stdin=listing).split())
-        if said != ignored and why not in GIT_VERSION_DEPENDENT:
+        if said != ignored:
             mismatches.append(f"{why}: git says {said}, the table {ignored}")
     assert not mismatches, f"{version}: " + "; ".join(mismatches)
