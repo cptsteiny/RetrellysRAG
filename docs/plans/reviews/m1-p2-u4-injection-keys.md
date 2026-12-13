@@ -128,3 +128,64 @@ scratch worktree at HEAD. The probe directory and the worktree were removed afte
 | U4-F5 | Confirmed; fix now (FB-U4a) | |
 | U4-F6 | Kept; placed in Task 24 | The chunker decides the behaviour; spec 03 section 20 gains the bounds with it |
 | U4-F7 | Settled: U+FEFF counts unless at the start of the text (CH-083); fix now (FB-U4a) | "Outside a leading U+FEFF" only means something if a U+FEFF elsewhere counts |
+
+## Re-review of the U4 fix batches (commits 1655b2a FB-U4a and 6f06817 FB-U4b)
+
+Scope: U4-F4, U4-F5, U4-F7 (FB-U4a), U4-F2 and the docstring part of U4-F1 (FB-U4b), against the
+audit above and spec 15 as clarified by CH-083 (section 4 rows `inj.marker` and `inj.hidden_chars`,
+SEC-012, SEC-045). Result: no blocker, no major, 1 minor. Probes ran on macOS with Python 3.13 from
+scripts in the session scratch directory; planted faults ran in one scratch worktree at HEAD, removed
+afterwards. No file under `tests/_review_*` was needed.
+
+### U4-R1: the held-value test's comment says the table is "written out from spec 12 section 6.1", which states no held values for the ingest keys
+
+| Field | Content |
+|---|---|
+| ID | U4-R1 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | CFG-116, CFG-100 (the registry records the held value); spec 12 section 6.1 |
+| Where | `tests/config/test_keys_ingest.py:598-601` (the comment above `EXPECTED_HELD_VALUES`); the same wording in `docs/plans/reports/m1-p2-fb-u4b.md` ("a table written out from spec 12 sections 6.1 and 5.3", "the value the spec states") |
+| Scenario | The "Ingest security" row of section 6.1 says what a held key does ("ingestion, sync and URL fetching ... are refused"), not a value. Section 5.3 gives only the defaults. So `skip` for `ingest.secrets.mode`, `flag` for the injection mode and `[]` for each list are the registry's own choice (documented in the `keys_ingest.py` docstring), not text of the spec. The test pins that choice, which is still a real guard against a loosened held value (it failed on every fault below), but a reader of the comment believes the spec fixes the values, and P3's per-key order (CH-084) may legitimately change them |
+| Evidence | Reading spec 12 `docs/specs/12-configuration.md` section 6.1 (row "Ingest security") and section 5.3 (rows for `ingest.secrets.*`, `ingest.injection.*`, `ingest.limits.max_archive_*`) |
+| Suggested fix | Reword the comment to say the table pins the registry's held values, given by the section 5.3 defaults for numbers and the stricter direction elsewhere, and that P3's per-key order revises it. No behaviour change |
+
+### Each finding against the audit
+
+| Finding | Audit decision | Result |
+|---|---|---|
+| U4-F4 | Fix now; spec 15 clarified (CH-083) | Fixed. The branch is `\[\[\s*(?:/\s*)?doc\s*:`; the `inj.marker` fixtures hold the spaced, tabbed, newline, CRLF, mixed-case and 1,000-space forms, and the near misses `[[ doc ]]`, `[[//doc:x`, `[[ docs:`, `[ [doc:x`. Details below |
+| U4-F5 | Fix now | Fixed as the audit said: the message is "The action waits for the user's approval (approval {approval_id})." with no estimate and no "nothing was done". No caller in `src/` passes `estimate` |
+| U4-F7 | Settled: U+FEFF counts unless at the start; fix now | Fixed. The class is `[​-‏‪-‮⁠-⁤⁦-⁩]\|(?<=[\s\S])﻿`. Probes: `FEFF*3` no finding; `FEFF*4` one finding at (1, 4); `"a" + FEFF*3 + "b"` a finding; `FEFF + ZWSP*2` none; `FEFF + ZWSP*3` a finding; 1 MB of `FEFF` takes 0.06 s and gives one finding |
+| U4-F2 | Fix now | Fixed. `EXPECTED_HELD_VALUES` covers all 13 class S keys, its key set is asserted equal to the registry's class S set, type is checked as well as value, and the old assertion that read `spec.held_value` back is gone. See U4-R1 for its comment |
+| U4-F1 | Placed in P3 (CH-084); docstrings now | The `keys_ingest.py` docstring and the two `resolver.py` passages no longer claim the held values are the strictest, and say that the refusal and the per-key order come in P3. The phase map (`docs/plans/2026-11-29-m1-phases.md`, P3 "From P1") carries CFG-117's refusal for the ingest security group with CFG-916's test, so the deferral has a home and an exit test. Behaviour unchanged, as the audit said |
+| U4-F3, U4-F6 | Placed in Task 25 and Task 24 | Out of scope of these batches; not re-checked |
+
+### Checks made
+
+- **`inj.marker` matches exactly SEC-012's texts.** A differential test of `\[\[\s*/?\s*doc\s*:` against `\[\[\s*(?:/\s*)?doc\s*:` (both case-insensitive) compared the match spans on 300,000 random strings built from `[`, `[[`, `/`, `doc`, `DoC`, `docs`, `:`, space, tab, `\n`, `\r`, `\x0b`, `\x0c`, NBSP, U+2003, U+0085, U+200B, U+FEFF, and the case-fold characters U+017F and U+212A: no mismatch. A second run of 30,000 strings through `injection_check` agreed with that pattern plus the other marker branches on whether `inj.marker` fires: no mismatch.
+- **Linear time.** The pattern ran in 0.06 to 0.12 s on 15 hostile 1 MB texts of my own: `[[` then 1 MB of spaces; `[[ ` repeated; `[[ / ` repeated; `[[/` then ` / ` repeated; `[[doc` then 1 MB of spaces; mixed white space (U+2003, newline, tab, CR); 500,000 `[` then 500,000 spaces; `[[` plus 1,000 spaces repeated; `[[doc  ` repeated; spaces then `[[`; `[[/` then space-newline pairs. Texts with 166,000 real markers (plain and spaced) hit the 1,000 cap and took 0.1 s. `FEFF` and ZWSP megabytes, and `a FEFF` repeated, took at most 0.21 s. `nested_quantifier` accepts the new pattern and `test_patterns_have_no_nested_quantifier__SEC_045` runs it. The SEC-012 form takes 8 s on `[[` plus spaces in the stress test, so the rewrite is needed, as the rule-file header says.
+- **Version and pins** follow the rule file's header: `version = "2"`, `RULE_TABLES_SHA256["2"]` and `BEHAVIOUR_SHA256["2"]` added, the `"1"` entries kept as the comment above the pins says, and the pin test passes at HEAD. The pinned behaviour digest covers the new fixtures and near misses.
+- **Held-value table against spec 12.** All 13 keys, their section 5.3 defaults (`20`, `4.0`, `3.0`, `100000`, `1024**3`, `100`) and the held values `skip`, `flag`, `False`, `[]` in the registry equal the table; see U4-R1 for the one wording issue.
+- **Planted faults** (scratch worktree at HEAD, `PYTHONPATH` set to the worktree's `src`, `-n 0 -p no:randomly`; each fault undone before the next; worktree removed):
+
+| Fault in `src/` | Result |
+|---|---|
+| `inj.marker` loses the `:` (`\[\[\s*(?:/\s*)?doc\s*`) | `test_each_rule_has_a_match_and_a_near_miss__SEC_045` fails (the `[[docs]]` near miss) |
+| `inj.marker` gaps become `[ ]*` (no tab, no line break) | `test_every_form_of_a_rule_matches__SEC_045[inj.marker]` and `test_matching_ignores_case__SEC_040` fail |
+| `inj.marker` back to SEC-012's quadratic form `\[\[\s*/?\s*doc` | `test_patterns_linear_on_adversarial_megabyte__SEC_045` fails under `--serial` (8.3 s). It is `serial` and `slow`, so the default parallel run does not catch it: this is by design (SEC-045's 1 MB bound), and the coordinator's `--serial` pass is what covers it |
+| `(?<=[\s\S])` becomes `(?<=[\s\S]{2})` (U+FEFF counts from index 2) | `test_every_form_of_a_rule_matches__SEC_045[inj.hidden_chars]`, `test_matching_ignores_case__SEC_040` and `test_hidden_characters_need_three_outside_a_leading_bom__SEC_045` fail |
+| Held `ingest.injection.mode` becomes `off` | `test_security_keys_are_restrictive_with_held_values__CFG_116` fails |
+| Held `ingest.secrets.entropy.hex_min` becomes the int `3` | the same test fails (the type check) |
+| Held `ingest.secrets.max_line_chars` becomes `10**9` | the same test fails |
+| `OPS_APPROVAL_PENDING` message without `{approval_id}` | `test_write_step_notices_registered__TIR_061` fails |
+
+  The report's own faults (F1 to F10 of FB-U4a; three of FB-U4b) are all recorded with commands and results, and the tests it names exist.
+- **Documents.** No living document is changed by appending: the spec text for `inj.marker`, `inj.hidden_chars` and SEC-012 is edited in place and the old "outside a leading U+FEFF" wording is gone from specs, plans and code. CH-083 and CH-084 rows exist. The rule file's header comment holds one line over 100 characters where the marker note was spliced into the sentence about verbs (cosmetic, not filed).
+- **Not run:** the full parallel tree, the `--serial` pass over the whole tree, and Python 3.12. The coordinator runs them (D-112).
+
+## Audit of the re-review
+
+| Finding | Outcome |
+|---|---|
+| U4-R1 | Fixed directly: the comment above `EXPECTED_HELD_VALUES` says the table fixes the registry's choice, since spec 12 states no held values for these keys. U4 is closed. The serial-only coverage of the quadratic marker form is expected: the coordinator's serial pass runs it at every check-in |

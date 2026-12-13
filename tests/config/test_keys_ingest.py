@@ -595,9 +595,10 @@ def _matches(pattern: str, key: str) -> bool:
     return key.startswith(pattern[:-1]) if pattern.endswith("*") else key == pattern
 
 
-# The held value of each class S ingest key, written out from spec 12 section 6.1 (the held
-# value is the stricter direction where one exists) and section 5.3 (the default of a number, for
-# which no owner states a stricter value). It is not read from the registry (CFG-116).
+# The held value of each class S ingest key (CFG-116). Spec 12 states no held values for these
+# keys; the table fixes the registry's choice so a loosened one fails: the strict direction where
+# a key has one (mode `skip`, injection `flag`, no private hosts), nothing in a list, and the
+# section 5.3 default of a number. It is not read from the registry (U4-F2).
 EXPECTED_HELD_VALUES: dict[str, object] = {
     "ingest.url.allow_private": False,
     "ingest.secrets.mode": "skip",
