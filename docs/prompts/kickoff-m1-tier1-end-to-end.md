@@ -114,7 +114,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 3 OS download metadata | Done in planning | spec-reviewer | Done |
 | 4 Secret scan and mask | Done (`5fa1d94`); `RuleSet` gains four entropy and line settings with defaults, outside the fingerprint (CH-067) | U1 | FB-U1 and FB-U1b committed (`1da52f3`, `907b32d`; CH-072, CH-077); re-review of the second round in flight (two rounds, then stop) |
 | 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | Rounds 1 to 3 committed; re-review found 4 major: owner decided D-122, D-123 (CH-075); round 4 in flight against the written invariant |
-| 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | FB-U3 re-reviewed: 3 minor; spec aligned (CH-076); FB-U3b in flight |
+| 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | FB-U3 re-reviewed: 3 minor; spec aligned (CH-076); FB-U3b committed (`4f31ba5`); its re-review in flight |
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Reviewed with Task 8; FB-U3 |
 | 6 Injection check | Not started | U4 | — |
 | 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | Waits for Task 6 |
@@ -221,7 +221,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** in flight: FB-U2 round 4, FB-U3b, the re-review of FB-U1b, the U5 re-review; next: one `spec-reviewer` pass on CH-066 to CH-077, then Task 6 (after U1) and Task 15 (after U2), then the U4 and U6 reviews and C1; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** in flight: FB-U2 round 4, the re-reviews of FB-U1b, FB-U3b and FB-U5; next: one `spec-reviewer` pass on CH-066 to CH-077, then Task 6 (after U1) and Task 15 (after U2), then the U4 and U6 reviews and C1; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
