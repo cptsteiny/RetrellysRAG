@@ -1000,7 +1000,7 @@ The owner answered Task 2's "Needs the owner" list (D-115, D-116); read Task 2's
   and `Pillow` (the lists of Task 2's report, section 10, written in the test) are named in
   their package's register entry and in `NOTICE`; a planted removal of one component from each
   fails (D-115, D-116).
-  `tests/tools/test_supply_chain.py::test_grammar_wheels_load__ING_121`: each grammar wheel of
+  `tests/tools/test_supply_chain.py::test_grammar_wheels_load__ING_246`: each grammar wheel of
   spec 03 section 12 imports and gives a `Language` in the locked `tree-sitter`, `tsx` from
   `tree-sitter-typescript` and both PHP grammars included (Task 2's report, sections 7 and 14
   item 5); spec 03 section 12 states the wheels on every platform from Task 2's matrix and this

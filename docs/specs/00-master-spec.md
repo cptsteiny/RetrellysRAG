@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-10 (CH-050) |
-| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101, D-103, D-104, D-106, D-114; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
+| Last changed | 2026-12-12 (CH-080) |
+| Implements decisions | D-001 to D-012, D-023, D-025, D-026, D-029, D-031, D-038, D-041, D-042, D-045, D-048, D-050, D-054 to D-057, D-071, D-072, D-080, D-083, D-088 to D-092, D-095, D-096, D-101, D-103, D-104, D-106, D-107, D-108, D-114, D-116, D-117, D-119, D-120, D-122; holds the shared definitions that D-013 to D-017, D-020 to D-022, D-024, D-028, D-032, D-033, D-036, D-037, D-039 and D-040 need |
 | Requirement prefix | `MST` |
 
 This file defines everything the subsystem specs share. A subsystem spec may add
@@ -64,7 +64,7 @@ These hold everywhere. Each is a requirement.
 | MST-019 | **SQLite is the source of truth.** Every other on-disk structure (vector files, optional approximate indexes) can be rebuilt from the corpus database. |
 | MST-020 | **No resident daemon.** Each agent's server process reads stores directly. Background work on a corpus is done by one elected worker at a time (MST-032). |
 | MST-021 | **Local first.** Nothing leaves the machine except calls to providers the user configured and downloads the user approved. Sending a corpus's text to a cloud LLM needs a recorded per-corpus decision. |
-| MST-022 | **Permissive dependencies only.** Anything bundled is MIT, Apache-2.0, BSD or similarly permissive. Copyleft or restricted tools are optional extras the user installs. The one exception is an MPL-2.0 package that is unmodified, not vendored, installed from the hashed lock and on the owner-approved list (D-045; SEC-301). |
+| MST-022 | **Permissive dependencies only.** Anything bundled is MIT, Apache-2.0, BSD or similarly permissive. Copyleft or restricted tools are optional extras the user installs. The exceptions are owner decisions, each named: an MPL-2.0 package that is unmodified, not vendored, installed from the hashed lock and on the owner-approved list (D-045; SEC-301); and a component bundled inside a dependency's wheel under a copyleft licence, with or without an exception, which is used unmodified and not vendored, is named in its dependency's register entry and in NOTICE, and is accepted only by an owner decision: today the GCC runtimes in `numpy` and `pypdfium2` (D-107, D-117), libiconv in `lxml` (D-108), the MPL-2.0 crates in `hf-xet` (D-119) and `adodbapi` in `pywin32` (D-122). Every other component bundled inside a dependency's wheel follows SEC-301 (D-116, D-120). |
 | MST-023 | **Models are data.** Model choices live in a catalog and configuration, not in code. |
 | MST-024 | **Everything is measurable.** Every stage records tier, model, tokens, latency, cache status and reason in a telemetry event (MST-110). |
 | MST-025 | **CPU-only is a supported baseline.** Every default works on a 4-core, 16 GB machine with no GPU. Heavier options are always selectable, with a stated time and latency cost, and are never refused. |

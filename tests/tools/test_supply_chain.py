@@ -1786,7 +1786,7 @@ def test_lxml_register_entry_is_no_longer_planned__SEC_302():
     assert isinstance(register["lxml"]["size_bytes"], int) and register["lxml"]["size_bytes"] > 0
 
 
-# --- grammar wheels (spec 03 section 12, open point 1) -----------------------------------------
+# --- grammar wheels (spec 03 section 12, ING-246) -------------------------------------------------
 
 GRAMMAR_FUNCTIONS = {
     "tree_sitter_python": ["language"],
@@ -1810,7 +1810,7 @@ GRAMMAR_FUNCTIONS = {
     ("module", "function"),
     [(m, f) for m, fs in GRAMMAR_FUNCTIONS.items() for f in fs],
 )
-def test_grammar_wheels_load__ING_121(module, function):
+def test_grammar_wheels_load__ING_246(module, function):
     import importlib
 
     import tree_sitter

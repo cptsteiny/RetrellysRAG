@@ -259,3 +259,96 @@ Counts: 0 blocker, 4 major, 1 minor. Two of the majors touch a decision and go t
 | FBU2-F5 | Confirmed. Fix now, round 4 |
 
 This re-review of the third round found new major findings, so "two rounds, then stop" applies: round 4 is written against this invariant. **Invariant:** every component bundled in a locked runtime wheel, on every supported platform, has a licence the allow-list, D-120 to D-123 or an owner decision accepts; each one outside the allow-list is named in its dependency's register entry and in NOTICE; the tests fail when a wheel's SBOM or licence files show any other licence, when a runtime Rust wheel's SBOM is missing, and when a named component is dropped. **Cases:** a crate under any licence not accepted (GPL, LGPL, WTFPL, no licence, `MIT AND GPL`), each failing; Unicode-DFS-2016, BSL-1.0 and the others of D-120 and D-121 named or failing; every runtime Rust wheel (`hf-xet`, `pydantic-core`, `tokenizers`, `cryptography`, `rpds-py`) with its SBOM required; the grammar wheels with the Windows `.pyd` and the POSIX `.so` names; `pywin32`'s `adodbapi` and Scintilla named; an extra on a root dependency caught by `check_first_party_requirements`; the earlier cases kept (whole-name matching, `[mpl_bundled]` not approving a PyPI name, the `hf-xet` MPL crates, the GCC runtime, the planted removals against the real text).
+
+## Re-review of round 4
+
+Reviewer: `code-reviewer`. Commit under review: 8ba2067 (FB-U2 round 4; report
+`docs/plans/reports/m1-p2-fb-u2.md`, "Round 4"). Standard: the invariant and case list of "Audit
+of the re-review" above, SEC-301, D-116 to D-124, D-112. Planted faults ran in a scratch worktree
+of HEAD (the top level checked before each mutation, each file restored from `git show HEAD:`
+after it, `git status` clean at the end, worktree removed). Command per fault: the venv's
+`python -m pytest -n 0 -q tests/tools/test_supply_chain.py` (or `tests/tools/test_lock_checks.py`
+for the extras faults); baseline 201 passed. Nothing was downloaded; only installed files under
+`.venv` were read.
+
+Counts: 1 must-fix, 1 should-fix, 2 minor.
+
+### Must-fix
+
+#### R4-F1: the licence files of a wheel without an SBOM are read only for `pywin32`
+
+| Field | Content |
+|---|---|
+| ID | R4-F1 |
+| Severity | major (must-fix) |
+| Status | confirmed (exact reasoning; search of `tests/` and `tools/`) |
+| Requirement | The invariant: "the tests fail when a wheel's SBOM or licence files show any other licence", for "every component bundled in a locked runtime wheel"; SEC-301 (a wheel that bundles a runtime library under any other licence needs an owner decision); D-107, D-108, D-116; D-112 |
+| Where | `tests/tools/test_supply_chain.py:1672` (`pywin32_licence_problems`, the only reader of `*.dist-info/licenses`), `:1345` (`bundled_licence_problems`, SBOMs only); no version pin for `numpy`, `lxml`, `psutil`, `cffi`, `PyYAML`, `regex`, `charset-normalizer` or `tree-sitter` in `tools/supply_chain/` or the tests |
+| Scenario | A lock refresh (README step 2, `uv lock --upgrade`) brings `numpy` 2.6 whose Linux and Windows wheels add a library in `numpy.libs` with its licence under `numpy-2.6.dist-info/licenses/` (numpy 2.5.5 already ships 17 licence files there, and its GCC runtime is why D-107 exists), or an `lxml` that links a new library. `licence_scan` reads only the package's declared expression; `bundled_licence_problems` reads only SBOMs, which these wheels do not carry; the `pywin32` and grammar tests cover only those wheels; `pypdfium2` alone is pinned (its licence override names its version). Every check passes, so a component under a licence no decision accepts enters the runtime lock unreviewed. The case list named `pywin32` only, but the invariant's "licence files" clause covers every runtime wheel without an SBOM. |
+| Evidence | `grep` of `tests/` and `tools/` for `dist-info`, `licenses` and the locked versions (`2.5.5`, `6.2.1`, `7.2.2`, `0.27.0`) finds only the `pywin32` and grammar readers and the `lxml` floor check (a `>=` floor, not a pin). Installed licence files: `numpy-2.5.5.dist-info/licenses` (17 files), `lxml-6.2.1.dist-info/licenses` (`LICENSE.txt`, `LICENSES.txt`), `pypdfium2-5.15.2.dist-info/licenses` (38 files, pinned through the override). |
+| Suggested fix | Generalise the `pywin32` pin without downloads: a table of the runtime wheels with compiled code and no SBOM (`numpy`, `lxml`, `psutil`, `cffi`, `PyYAML`, `regex`, `charset-normalizer`, `tree-sitter`, `pywin32`) with the version whose licence files were read, compared with the runtime lock (platform-independent), so a new version fails until its wheels are read again; plant a version bump for each. Or defer with its own ID if the coordinator judges it outside the case list. |
+
+### Should-fix
+
+#### R4-F2: a crate named like its wheel is never licence-checked
+
+| Field | Content |
+|---|---|
+| ID | R4-F2 |
+| Severity | minor (should-fix) |
+| Status | confirmed (probe) |
+| Requirement | The invariant ("the tests fail when a wheel's SBOM ... show any other licence"); SEC-301 |
+| Where | `tests/tools/test_supply_chain.py:1394` (`if licence_scan.normalize_name(name) == wheel: continue`) |
+| Scenario | The skip is meant for the wheel's own entry in `auditwheel`'s Linux SBOM, but it matches by normalised name in every SBOM. The macOS SBOMs hold the Rust crate `tokenizers` 0.23.2 in `tokenizers` and `hf-xet` 1.8.0 in `hf-xet`; both are skipped. A refresh in which such a crate's licence changes, or whose SBOM lists the crate under a copyleft expression, passes. Low impact today: both are the project's own code, under the same licence as the Python package the licence scan reads. |
+| Evidence | Probe (scratch worktree, the test module imported): a `GPL-3.0-only` crate named `tokenizers`, `hf_xet`, `pydantic_core` or `rpds_py` (purl `pkg:cargo/...`) in its own wheel's SBOM: `bundled_licence_problems` returns `[]` for each. |
+| Suggested fix | Skip only the component whose purl is `pkg:pypi/<wheel>` (or that has no licence and the wheel's own name and version), and add the GPL `pkg:cargo` case to `BUNDLED_LICENCE_CASES`. |
+
+### Minor
+
+#### R4-F3: `cryptography`'s OpenSSL is named under D-120 against D-123
+
+| Field | Content |
+|---|---|
+| ID | R4-F3 |
+| Severity | minor |
+| Status | confirmed (exact reading) |
+| Requirement | D-123 ("named ... only when its licence is outside SEC-301's allow-list ... A bundled component under an allow-list licence is not named one by one"); D-120 |
+| Where | `NOTICE` (the `cryptography` bullet: "link OpenSSL (Apache-2.0) statically. Decision D-120."); `supply-chain/register.toml` (`[cryptography]` note, "accepted and named under D-120"); `tests/tools/test_supply_chain.py:1117` and `:1132` (`"cryptography": ["OpenSSL"]`, terms `Apache-2.0`, `D-120`) |
+| Scenario | OpenSSL 4.0.3 is Apache-2.0 (`READ_LICENCES` maps it to an allow-list licence, so `bundled_licence_problems` rightly does not require it named), yet NOTICE names it and cites D-120 as if a decision accepted it, and the bundled-components test requires both. Whoever applies D-123 and removes the bullet fails the test. Lesser, same kind: NOTICE names `hf-xet`'s and `pydantic-core`'s proc-macro crates (`yoke-derive`, `zerofrom-derive`, `zerovec-derive`), which the `hf-xet` register note says are not linked, so not bundled. |
+| Evidence | D-123 text; NOTICE lines 93 to 94; the test tables. |
+| Suggested fix | Drop the `cryptography` bullet and its test row (or keep a register sentence without "named under D-120"); state in NOTICE that the `-derive` crates are build-time, or drop them, with the test lists to match. |
+
+#### R4-F4: register notes do not record round 4's reading of other platforms' wheels
+
+| Field | Content |
+|---|---|
+| ID | R4-F4 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | SEC-302 (the register records what was reviewed), D-116 ("components ... not read ... are read") |
+| Where | `supply-chain/register.toml`, `[cryptography]` note ("Only the macOS arm64 wheel was read; the SBOMs of the other platforms' wheels were not."); `[pillow]` note (no mention of the Linux `auditwheel` SBOM or of libXau 1.0.9-3.el8 read as X11, which `READ_LICENCES` says rests on the register) |
+| Scenario | Round 4 read the win_amd64 and manylinux wheels of `cryptography` and Pillow (report, "What was read on the other platforms"); the register still says the opposite for `cryptography` and is silent for Pillow, so the next reviewer re-reads or trusts the wrong statement. |
+| Evidence | The two notes; the report section named. |
+| Suggested fix | Edit both notes in place to say which wheels were read in round 4 and what they showed. |
+
+### Case list, case by case
+
+| Case | Test | Planted fault (one line) and result |
+|---|---|---|
+| A crate under GPL, LGPL, WTFPL, no licence, `MIT AND GPL`, each failing | `test_bundled_licence_cases__SEC_301` | P1: an unknown identifier read as `allow`: 12 failed (`gpl`, `lgpl`, `wtfpl`, `mit-and-gpl`, `several-entries-one-gpl`, `gpl-with-exception`, ...). P19: no licence read as MIT: `[no-licence]` and the graph test fail. P9: `OR` and `AND` swapped: 7 failed, the real-SBOM test among them. P11: `scope: excluded` skips the licence: `[excluded-scope-gpl]` fails |
+| Unicode-DFS-2016, BSL-1.0 and the others of D-120 and D-121 named or failing | same, `-unnamed` cases; graph test | P14: a `name` outcome passes unnamed: 9 failed. P16: NOTICE drops `option-ext`: bundled-components and real-SBOM tests fail |
+| Every runtime Rust wheel with its SBOM required | `test_every_runtime_rust_wheel_carries_an_sbom__SEC_301` | P2: empty SBOM not checked: fails. P22: an unlisted maturin wheel ignored: fails. P23: `cryptography` dropped from `RUST_WHEELS`: fails (its `WHEEL` generator is maturin 1.14.1) |
+| Grammar wheels with Windows `.pyd` and POSIX `.so` | `test_grammar_wheels_bundle_no_third_party_component__SEC_301` | P3: the old pattern: fails |
+| `pywin32`'s `adodbapi` and Scintilla named | `test_bundled_components_in_register_and_notice__SEC_301`, `test_pywin32_bundled_licences_are_the_ones_read__SEC_301` | P4: NOTICE `scintilla.dll` renamed: fails. P13: NOTICE drops `D-122`: fails. P24: register loses `adodbapi` in both places: fails. P12, P20, P21: version, text and unread-file checks off: each fails. P5 (the report's F2a): NOTICE list item `adodbapi (LGPL-2.1)` reworded to "LGPL-2.1 code", the name kept in the source-offer sentence: **passes**, the accepted gap, confirmed |
+| An extra on a root dependency caught | `test_first_party_requirements_compare_extras__PLG_168` | P6: `_extras` returns empty: fails. P15: lock key `extras` for `extra`: fails. P25: root extras not parsed: fails. (Each fails at the unpack of an empty problem list: the check returned nothing, a behaviour failure.) uv writes `extra = [...]` on a lock dependency (`pyjwt`'s `crypto` under `mcp`), the key the check reads |
+| Earlier cases kept | bundled-components, policy and `mpl_bundled` tests | P7: substring matching: bundled-components and `[prefix-of-a-named-crate]` fail. P8: NOTICE's GCC runtime item reworded: fails. P10: `mpl_bundled` for any wheel: graph test fails. E2: `colored` in `[mpl_approved]`: 2 fail. E5: register drops the `PDFium (BSD-3-Clause), ` item: fails |
+
+### Checked and found sound
+
+- Platforms: CI is `ubuntu-latest`, `windows-latest`, `macos-latest` on 3.12 and 3.13 (`.github/workflows/ci.yml`). `hf-xet`'s marker holds on all three runners, so `RUST_WHEELS` are installed everywhere; `pywin32` and `colorama`, `tzdata` are the only Windows-marked runtime packages, and `pywinpty` (maturin) is in the dev group, outside `_installed_runtime_wheels`. The `pywin32` test asserts presence on Windows and absence elsewhere, reading installed files only. `PackagePath.read_text` defaults to UTF-8 on 3.12 and 3.13, so the grammar test's `LICENSE` read is safe on Windows.
+- No test downloads or opens a network connection: the new tests read `importlib.metadata`, the locks, the register, NOTICE and SPDX text only.
+- `lock_checks.check_first_party_requirements`: PEP 685 normalisation, extras from `extra`, root extras parsed after the name; `lock_checks.py`'s other checks unchanged.
+- Register `[pywin32]` and NOTICE agree with D-122 (`adodbapi` LGPL-2.1 with a source offer, `scintilla.dll` under the Scintilla licence) and, after b70a813, with D-124 for the two per-file notices. SEC-301's row lists every `NAMED_LICENCES` entry and the Scintilla licence (asserted by the real-SBOM test).
+- `uv run pytest tests/tools`: 497 passed.
+- Not verified here (would need downloads): the cp312 wheels on any system, and the Windows and Linux SBOMs of the five Rust wheels; the report says the cp313 win_amd64 and manylinux wheels were read with 0 problems. The first CI run of this commit settles it.
+- Observation, not a finding: round 4's implementer downloaded about 80 MB of wheels to read them (report, "Downloads"); CLAUDE.md rule 8 names models and datasets, so this was within the rule's letter, but the coordinator may want such reads asked for first.
