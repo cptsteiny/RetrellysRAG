@@ -116,10 +116,10 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 5 Add the parser dependencies | Done (`d3bb3a5`); advisory audit 0 blocking | U2 | Rounds 1 to 3 committed; re-review found 4 major: owner decided D-122, D-123 (CH-075); round 4 committed (`8ba2067`); D-124 (`98ceeca`); re-review of round 4: 1 must-fix of the invariant's licence-files clause, 1 should-fix, 2 minor; Closed: round 5 committed and checked; Linux auditwheel SBOM root is CI evidence |
 | 8 Process, git and archive hardening | Done (`a0cf8a1`) | U3 | FB-U3 re-reviewed: 3 minor; spec aligned (CH-076); Closed: FB-U3b (`4f31ba5`) re-reviewed; U3-F12 fixed (`c2c3e4a`) |
 | 11 Gitignore-style matcher | Done (`a7c697d`) | U3 | Closed with Task 8 |
-| 6 Injection check | Done (`2607782`); a rule reports at most 1,000 findings (CH-082) | U4 | Audited (`b523b58`): F1 to P3 (CH-084), F3 to Task 25, F6 to Task 24; FB-U4a (F4, F5, F7; spec 15 clarified, CH-083, reviewed, stays approved) committed (`1655b2a`); re-review in flight |
-| 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | FB-U4b (F2: every held value tested; F1's docstrings) committed (`6f06817`); re-review in flight |
+| 6 Injection check | Done (`2607782`); a rule reports at most 1,000 findings (CH-082) | U4 | Closed: F1 to P3 (CH-084), F3 to Task 25, F6 to Task 24; FB-U4a (`1655b2a`; CH-083) and FB-U4b (`6f06817`) re-reviewed; U4-R1 fixed (`10864e2`) |
+| 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | Closed with Task 6 |
 | 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | Closed: FB-U5 (`52e4cd9`) re-reviewed, 2 minor (U5-R1 placed in P3) |
-| 15 Block model, assembler, decoding, registry, plain text | Done (`5414a86`); T9-1 closed. For later tasks: parser modules load by static import through `parser_for`/`choose_parser` (SEC-305), so Task 16's child goes through them; a parser imports its third-party library inside `parse`; the assembler refuses block offsets that do not slice to the block's text, so Task 20's Markdown tables carry the file's lines as block text | U6 | Review in flight |
+| 15 Block model, assembler, decoding, registry, plain text | Done (`5414a86`); T9-1 closed. For later tasks: parser modules load by static import through `parser_for`/`choose_parser` (SEC-305), so Task 16's child goes through them; a parser imports its third-party library inside `parse`; the assembler refuses block offsets that do not slice to the block's text, so Task 20's Markdown tables carry the file's lines as block text | U6 | Reviewed: 2 major, 6 minor; F6 to Tasks 19 and 21; ING-104 clarified (CH-085, spec review in flight); FB-U6 (F1 to F5, F7, F8) in flight |
 | 7 Redaction | Not started | U7 | — |
 | 12 Roots and source identity | Not started | U8 | — |
 | 13 Sizing tokenizer | Not started | U9 | — |
@@ -194,6 +194,7 @@ Exit tests: `docs/plans/reviews/m1-p1-open-questions.md` (Q-3 to Q-22) and
 | U4-F1: the held values of the non-boolean ingest security keys are not their strictest; no P2 task refuses ingestion while one is held. Exit test: CFG-916 for the "Ingest security" group (each held key stops ingestion, sync, URL fetching, `secrets test` and the export rescan with `CFG_SETTING_HELD`), and a held key never loosens a stricter valid corpus value | CFG-116, CFG-117, CFG-118 | P3 (phase map, CH-084) | Placed, P3 |
 | U4-F3: `ingest.scope.path_rules` accepts a catastrophic regex through class B `corpus_configure`. Exit test: the registry refuses `^(a+)+$` in a path rule with SEC-065's hint | ING-181, SEC-002 | P2, Task 25 (with T9-2) | Placed, Task 25 |
 | U4-F6: `ingest.chunk.max_tokens` and `target_tokens` accept 0, and `min_tokens` may exceed `max_tokens`. Exit test: the registry refuses each (a minimum of 1, and `min_tokens <= target_tokens <= max_tokens` by CFG-103), with spec 03 section 20 clarified | ING (spec 03 section 20), CFG-103 | P2, Task 24 | Placed, Task 24 |
+| U6-F6: `has_tables` is missing for `epub`, `eml`, `msg` and `ipynb`, which go through the HTML or Markdown parser. Exit test: a table in each such format gives a version whose `has_tables` is set, so a change to `ingest.tables.*` marks it stale; spec 01 section 7.2 and spec 03 section 8.3 agree | ING (spec 03 section 8.3), DAT (spec 01 section 7.2) | P2, Tasks 19 and 21 | Placed, Tasks 19 and 21 |
 | U5-R1: the cancel paths leave `approval_id` on a final job. Exit test: a job cancelled during a consent wait shows no `approval_id` | STO-164 | P3, with `settle_consent` | Placed, P3 |
 | RF14-N1: a retried relocation's `previous_path` repair under a new lease | STO-155 | P5 | Placed, P5 |
 | R12-F3b: a `cancel` at a requeue keeps the worker's run report | MST-093 | P5 | Placed, P5 |
@@ -226,7 +227,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** in flight: the re-review of FB-U4a and FB-U4b, the U6 review (Task 15); next: audit both, then C1; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** in flight: FB-U6 (U6-F1 to F5, F7, F8), the spec review of CH-085; U4 closed; next: commit FB-U6 and its short re-review, audit the spec review, then C1; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 

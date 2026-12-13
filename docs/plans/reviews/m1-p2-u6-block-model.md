@@ -130,3 +130,16 @@ the injection rules and their tests) were not touched or read for this review.
 - ING-101 scan: the forms and limits it states are planted and tested; no parser library is imported outside `ingest/parsers/` and the four wrappers.
 - Planted faults from the report re-run in the scratch worktree, each failing as recorded: A10 (`line_of(end)`), P8 (`except Exception`), C2 (`.lower()`), D3 (the guess consulted first), and three of my own: every separator `\n\n` (fails ING-110), `prev` reset after each block (fails ING-110), and the text parser's warnings drawn from a set (fails ING-105's two-seed test).
 - Test cost: the only process test is marked `slow`; monkeypatched module state (`FORMATS`, `importlib.metadata.entry_points`) is restored by `monkeypatch`; no fixed names outside `tmp_path`.
+
+## Audit
+
+| Finding | Outcome | Reason |
+|---|---|---|
+| U6-F1 | Confirmed; fix now (FB-U6) | A broken extra must never stop the base parser (ING-102, MST-102) |
+| U6-F2 | Confirmed; fix now (FB-U6) | Region offsets must follow the `\r\n` normalisation |
+| U6-F3 | Settled by a spec clarification, ING-104 (CH-085); fix now (FB-U6) | Valid multi-byte UTF-8 sequences outnumbering invalid bytes keeps UTF-8; otherwise `charset-normalizer` |
+| U6-F4 | Confirmed; fix now (FB-U6) | An enum switch is on for any value but `off` |
+| U6-F5 | Confirmed; fix now (FB-U6) | D-112: each check gets a test that fails without it |
+| U6-F6 | Placed: Task 19 (`epub`) and Task 21 (`eml`, `msg`, `ipynb`) set `has_tables` where their parser yields tables, and reconcile spec 01 section 7.2 with spec 03 section 8.3 | The formats' parsers decide whether they produce tables |
+| U6-F7 | Confirmed; fix now (FB-U6) | Testing rules: stop the whole tree |
+| U6-F8 | Fix now (FB-U6): `Block` carries `heading_path_source` | The block model is Task 15's; Tasks 17 and 24 use it |
