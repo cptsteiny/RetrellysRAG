@@ -322,3 +322,135 @@ are defence in depth and say so.
 | U1-F13 | Confirmed. Fix now, FB-U1b: the version pin covers the finding-changing constants in `secrets.py` too |
 
 All five are minor; FB-U1b is the second fix round on this unit, so its re-review applies "two rounds, then stop".
+
+## Re-review FB-U1b
+
+Unit: fix batch FB-U1b, commit 907b32d (`security/secrets.py`, `security/secret_rules.toml`,
+`tests/security/test_secrets.py`, `tests/support/regex_check.py`, SEC-065 as worded by CH-077).
+Report: `docs/plans/reports/m1-p2-fb-u1b.md`, judged against its invariants B1 to B4, R1 to R5
+and V1 to V3. The reviewed files are unchanged at the time of writing.
+
+Method: read the diff, the report, the fixed code and tests, SEC-060 to SEC-070 with SEC-061
+(CH-072) and SEC-065 (CH-077). Probes and planted faults ran in a uniquely named scratch worktree
+at 907b32d (`pwd` checked before each run; removed afterwards), with the project venv's Python,
+`PYTHONPATH` set to the worktree's `src` and root, `PYTHONDONTWRITEBYTECODE=1`, `__pycache__`
+deleted before each run, and `python -m pytest -n 0 -q -p no:cacheprovider -p no:randomly
+--timeout=120 tests/security/test_secrets.py`; baseline `79 passed`, the import resolved to the
+worktree's `secrets.py`. In the main tree: `uv run pytest tests/security/test_secrets.py` 79
+passed (3.13), and `uv run --isolated --python 3.12 pytest tests/security/test_secrets.py` 79
+passed.
+
+Counts: 0 blocker, 1 major, 3 minor (U1-F14 to U1-F17). Must-fix: no code defect. U1-F15 is a
+test gap of FB-U1 (code correct) worth closing before the unit is closed, a test-only change;
+the three minors are wording or limits and can be reworded or deferred.
+
+### The second round's findings, checked
+
+| Finding | Fixed | Planted fault (one line) and result |
+|---|---|---|
+| U1-F9 | Yes. B1 holds: a random probe of 4,000 texts of headers, footers, bodies and prose (LF, CRLF, spaces between; kinds mixed) lost no non-space character the old lazy regex masked, and masked no header character | F9a (`range(max(run_start, i - 1), i)`): 4 tests fail (oracle, unclosed-header, pairing, scan-code pin). F9c (`stop = foot.start()`): 9 fail. Dropping each earlier header's span: 4 fail |
+| U1-F10 | Yes for a fixed-count inner repeat | F10a: fixed-count test fails |
+| U1-F11 | Yes, conservatively (deviation 1) | F11a: 5 items fail; F11d (`high == MAXREPEAT`): the `{30}` item fails |
+| U1-F12 | Yes, both rules | F12a: comparison, rule-file pin and scan-code pin fail; connection-string `(?!=)` removed: the same three fail |
+| U1-F13 | Yes for the listed constants and the listed corpus cases; narrower than V2 and V3 claim (U1-F16) | `token = match.group()` (no `rstrip("=")`): only the scan-code pin fails, so the pin does catch code changes the other tests miss |
+
+### U1-F14 (minor): SEC-065 as worded by CH-077 does not match the check, and the refusal gives no hint
+
+| Field | Content |
+|---|---|
+| ID | U1-F14 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | SEC-065 (CH-077), SEC-063 |
+| Where | `docs/specs/15-security-and-privacy.md:150`; `src/retrellysrag/security/secrets.py:268` (`high > 1`), `secrets.py:356-361` (the messages) |
+| Scenario | The spec says a user regex is refused when it holds "a repeat inside an unbounded repeat" and that "the refusal ... suggests spelling the group out or using a character class". The code refuses a varying repeat inside any repeat whose maximum is above 1, bounded or fixed: `(?:\d{1,3}\.){3}\d{1,3}` (an IPv4 shape) and `xox[bp]-(?:[0-9]+-){2}[A-Za-z0-9]+` are refused with "a repeat {3,3} holds a repeat". The messages are `extra rule <id>: the regex has a nested quantifier (...); SEC-065` and `... repeats an alternation (...); SEC-065`, with no hint. |
+| Evidence | Probe through `load_rules`: both regexes above raise `ValueError` with the messages quoted; `(?:[A-Z]{3}_){1,3}KEY` is accepted. The code's choice is the safer one (`(?:a+){30}b` is a degree-30 polynomial), so the spec text is what is wrong. No test asserts the hint. |
+| Suggested fix | Reword SEC-065 to "a repeat of varying count inside a repeat whose maximum is above 1, or an alternation the parser keeps under such a repeat", and either add the hint to the two messages (with a test) or drop it from the spec. |
+
+### U1-F15 (major): the keyword's case-insensitive match is untested; a planted fault loses uppercase `API_KEY = <uuid>` with every test green
+
+| Field | Content |
+|---|---|
+| ID | U1-F15 |
+| Severity | major (test gap; the code is right) |
+| Status | confirmed (planted fault) |
+| Requirement | SEC-060 (the entropy rule's keyword on the line), SEC-061 (exclusions lifted by a keyword), D-112; the rule file's "matched case-insensitively anywhere in a line"; V3 of the report |
+| Where | `src/retrellysrag/security/secrets.py:463-468` (`_keyword_finder`, `re.IGNORECASE`, added by FB-U1); `tests/security/test_secrets.py:227-248` (only lower-case keywords), `behaviour_corpus` at `:759` (no upper-case keyword) |
+| Scenario | Environment files and CI settings write names in upper case: `API_KEY = <uuid>` (a UUID-shaped API key, as several services issue), `Token <24-character token>`, `export API_TOKEN=<token>`. With `re.IGNORECASE` removed from `_keyword_finder`, `API_KEY = <uuid>` loses its `secret.assigned` finding to the UUID exclusion, and `Token <24 characters>` and `API_TOKEN=<token>` lose the entropy finding; the lower-case forms are unchanged. All 79 tests pass, the scan-code pin included, so this change of findings would also pass under the same `version`. |
+| Evidence | Fault `"))", re.IGNORECASE)` to `"))")` at `secrets.py:468`: `79 passed`. Probe on the faulted code: `API_KEY = 123e4567-…` gives `[]` (unfaulted: `secret.assigned`); `Token q7Zp…` (24 characters) gives `[]` (unfaulted: `secret.entropy`). |
+| Suggested fix | In `test_keyword_list_is_the_spec_list_and_each_keyword_counts`, also run each keyword upper-cased (the UUID case and the entropy case), and add `API_KEY = <uuid>` and `TOKEN <24-character token>` to `behaviour_corpus` (re-pin under version `"1"`). |
+
+### U1-F16 (minor): the version pin covers less than V2 and V3 state
+
+| Field | Content |
+|---|---|
+| ID | U1-F16 |
+| Severity | minor |
+| Status | confirmed (planted faults) |
+| Requirement | SEC-064, SEC-073; U1-F13; report V2, V3 and "a new constant cannot slip past" |
+| Where | `tests/security/test_secrets.py:815` (module names matching `_?[A-Z][A-Z0-9_]*` only); `secrets.py:593` (literal `120`, the data-URI look-back); `behaviour_corpus` (data-URI heads of 16 and 22 characters only) |
+| Scenario | A finding-changing value written as a literal in a function, or as a lower-case module name, is outside the classification guard, and the corpus does not sit on its boundary. Shrinking the data-URI look-back from 120 to 30 characters makes a payload after `data:application/octet-stream;base64,` (37 characters) an entropy finding again, under the same `version`, with every test green. U1-F15 is a second instance. |
+| Evidence | Faults, each `79 passed`: `start - 120` to `start - 30`; a new module constant `_head_window = 120`; a constant `WINDOW = 120` inside `_is_excluded`. The report's F13e (`_SPARE_LIMIT = 3`, upper case at module level) is caught. |
+| Suggested fix | Move the `120` to a named module constant in `SCAN_CONSTANTS`, add a data URI with a head over 100 characters and one with a long media type to the corpus, and state in the test's comment that the pin samples behaviour and sees module-level upper-case constants only. |
+
+### U1-F17 (minor): user regexes still accepted can run for minutes on one long line; `_compile` names only two such limits and calls them mild
+
+| Field | Content |
+|---|---|
+| ID | U1-F17 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | SEC-065 ("A scan completes without catastrophic backtracking"), SEC-063, ING-094 |
+| Where | `src/retrellysrag/security/secrets.py:344-351` (`_compile` docstring: "Two known limits ... each polynomial, not exponential"); `nested_quantifier`'s known limits at `:294-304` |
+| Scenario | Common hand-written rules pass both checks and are quadratic or worse in one line: an unbounded greedy run before a literal that is missing (`\w+_secretkey`, `.*password`; only the lazy form is named), and several adjacent repeats over the same characters, whose degree grows with their number (`[a-z]*[a-z]*[a-z]*[a-z]*!` is about degree 5, not "cubic"). `max_line_chars` bounds only the entropy pass, so an extra rule runs on a 1 MB minified line in full. |
+| Evidence | Probe, extra rule through `load_rules`, entropy off: `\w+_secretkey` on runs of `a` 0.06 s, 0.24 s, 0.88 s at 10k, 20k, 40k characters (quadratic; about 9 minutes at 1 MB by extrapolation); `.*password` 0.02, 0.08, 0.30 s at the same sizes; `[a-z]*[a-z]*[a-z]*[a-z]*!` 0.008, 0.17, 3.9 s at 50, 100, 200 characters. |
+| Suggested fix | Name these forms in `_compile`'s docstring and in the spec 12 key help (with the fix report's pending proposal), and give the remaining risk a home: a time budget per file for the scan that sends the file to the dead-letter list (ING-094), with its own requirement, milestone and exit test. |
+
+### The report's deviations, judged
+
+| # | Judgement |
+|---|---|
+| 1 | Acceptable. Every kept alternation under a repeat is refused; linear rules such as `(?:%[0-9A-Fa-f]{2}\|[A-Za-z0-9._~-])+` and `"(?:[^"\\]\|\\.)*"` are refused too, and the second has no accepted rewrite (the unrolled form is a nested quantifier). A secret rule rarely needs either (`[A-Za-z0-9._~%-]+`, `"[^"]*"`), the refusal is at load, not a hang, and exact overlap detection is not simple. The cost should reach users in the spec 12 key help (pending proposal; U1-F17) |
+| 2 | Right. A connection-string password that itself begins with `=` is lost; that is rarer than a comparison in code |
+| 3 | Acceptable before a release, as the first round allowed |
+| 4, 5 | Right: header lines hold no key material, and `b3` was not a value of the old regex either |
+| 6 | Right in substance: the smallest distance of any corpus entropy value from a threshold is 0.082 (probe), not 0.09 as stated, far above any platform's last-bit difference |
+| 7 | Right, and see U1-F17 for the degree growing with the number of repeats |
+
+### Checked and found sound
+
+- B1 to B4: the probe above, plus glued forms (a footer inside a header's dashes, a header inside
+  a footer's dashes, header-header and footer-footer joins): no non-space body character the old
+  regex masked is lost; header characters are masked only where a footer begins inside the next
+  header's dashes, a malformed line, masking more. Whitespace-only values (a header followed at
+  once by another) are dropped as placeholders; the old regex masked only spaces there.
+- Linear pairing: the run loop visits each header once; the many-headers test fails on the
+  report's quadratic F9b; durations 0.17 s and 0.12 s for the two scaling tests.
+- The oracle `OLD_PRIVATE_KEY` equals the rule of 5fa1d94 character for character.
+- `repeated_alternation`: refusals through groups, lookarounds and fixed counts; `?` and classes
+  accepted; no shape found that passes both checks and backtracks exponentially (conditionals
+  and backreferences add no choice points).
+- Operator `(?::=|=>|:|=(?!=))`: `==`, `===`, `!=`, `<=`, `>=` spaced or not give nothing; a
+  keyword inside the right-hand name (`stored_password_hash`) does not match.
+- The findings digest: built from generated text and sorted data (no file line endings, no set
+  order, no hash seed), same on 3.12 and 3.13; the module-constant guard catches a new
+  upper-case module constant.
+- `nested_quantifier`'s contract for Task 6 changes only by R2; `regex_check.py` exports are
+  unchanged.
+- The report's planted faults F9a, F9c, F10a, F11a, F11d and F12a reproduce as recorded.
+
+## Audit of the re-review of FB-U1b
+
+U1-F9 to U1-F13 are closed. U1-F15 is a new major finding after the second fix round. It is a test gap, not a code defect, so by "two rounds, then stop" the fix goes against a written invariant, not as a third patch of the mechanism:
+
+- **Invariant K (keyword case).** A keyword of the rule file counts in any letter case, for every place a keyword decides a finding: the `secret.assigned` keyword, the keyword that lifts SEC-061's exclusions, and the keyword on the line that SEC-060's entropy rule needs.
+- **Cases.** Each keyword of the rule file in lower case, upper case and mixed case, run through the UUID case and the entropy case; `API_KEY = <uuid>`, `TOKEN <24-character token>` and `export API_TOKEN=<token>` in the pinned corpus.
+
+| Finding | Outcome |
+|---|---|
+| U1-F14 | Fix now. SEC-065 reworded to the check the code makes (CH-078); the two refusal messages gain the hint the spec states, with a test (FB-U1c) |
+| U1-F15 | Fix now, test only, against invariant K and its cases (FB-U1c); re-pinned under version "1", since the code does not change |
+| U1-F16 | Fix now (FB-U1c): the data-URI look-back becomes a named module constant in `SCAN_CONSTANTS`; the corpus gains a data URI with a head over 100 characters and one with a long media type; the test's comment states what the pin sees |
+| U1-F17 | Fix now in part (FB-U1c): `_compile`'s docstring names the slow forms the check accepts, and the key help of `ingest.secrets.rules.extra` and `ingest.secrets.allowlist` names them (SEC-065, CH-078). A per-document time budget for the scan is placed in Task 29 (the job owns the document's steps): a scan past the budget is a scan failure, dead-lettered with `ING_SCAN_FAILED` (ING-094). Exit test: an extra rule that runs past the budget on one document dead-letters that document with `ING_SCAN_FAILED`, and the run goes on |
+| Deviation 6 | The report's smallest margin is 0.082, not 0.09; recorded here, no change |
+| T9-3 (from Task 9) | Fix now with FB-U1c: `load_rules` accepts 0 for the four `ingest.secrets` numbers, as CFG-102 allows |

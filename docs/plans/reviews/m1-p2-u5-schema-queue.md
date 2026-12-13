@@ -111,3 +111,88 @@ worktrees and the probe directory are removed.
 | U5-F4 | Confirmed. Fix now, FB-U5 |
 | `unit_details` per-unit `None`; the `document` dead letter's subject | Agreed; plan Interfaces, Task 29 and spec 02's `dead_letters` row updated (CH-073) |
 | Other rulings on deviations | Agreed as the review states |
+
+## Re-review of FB-U5
+
+| | |
+|---|---|
+| Commit | `52e4cd9` (M1 P2 FB-U5: U5-F1 to U5-F4) |
+| Report | `docs/plans/reports/m1-p2-fb-u5.md` |
+| Standard | Spec 02 STO-160, STO-162, STO-164, STO-168 as amended by CH-068 and CH-073; spec 13 OPS-017, OPS-089 |
+
+Counts: 0 must-fix, 0 should-fix, 2 minor. All four findings are fixed and each fix test fails with
+its fix removed.
+
+Planted faults ran in a scratch worktree at HEAD (the main `.venv` with `PYTHONPATH` set to the
+worktree's `src`; `python -m pytest -n 0` over `tests/storage/test_protocols.py`,
+`tests/storage/test_jobs_ingest.py` and `tests/storage/test_jobs.py`). Clean: 247 passed. The worktree
+is removed.
+
+| Finding | Verdict | Planted fault (one line in `src/retrellysrag/storage/jobs.py`) | Result |
+|---|---|---|---|
+| U5-F1 | Fixed | `substr(unit_key, 1, length(?)) = ?` replaced by `(instr(unit_key, ?) > 0 OR ? = '')` | 1 failed: `test_unit_details_by_prefix__STO_162` (`job_queue_contract.py:541`, the new `doc:1:record:x` and `x:record:9` units) |
+| U5-F2 | Fixed | `finish`: `control = self._running_control(...)` replaced by `control = "none"` | 3 failed: `test_a_job_that_is_not_running_under_the_lease_cannot_finish__STO_164`, `test_a_second_finish_keeps_the_first_report__STO_164__STO_168`, `test_pause_reason_lifecycle__STO_164` |
+| U5-F2 | Fixed | `_running_control`: `AND state = 'running'` removed | 2 failed: the two new tests |
+| U5-F2 | Fixed | `_running_control`: `state IN ('running','succeeded')` (a final job may finish again) | 2 failed: the two new tests |
+| U5-F3 | Fixed | `resume`: `approval_id = NULL` removed | 1 failed: `test_resume_of_a_consent_wait_clears_its_fields__STO_160__STO_164` (`job_queue_contract.py:150`) |
+| U5-F4 | Fixed | `enqueue_in`: `log.debug` back to `log.info` | 1 failed: `test_enqueue_in_logs_no_info_before_the_commit__STO_160` (`test_jobs_ingest.py:123`) |
+
+Fault planted alone on the requeue half of U5-F2: `_running_control` with `state IN ('running','queued')`
+gives 247 passed. This is not a test gap. `requeue` sets `lease_generation = NULL` (`jobs.py:733`
+area), so `AND lease_generation = ?` refuses a `finish` after preemption without the state test; the
+requeue clause of the contract test guards that column reset, and the double-finish clause guards the
+state test. Both guards are tested through some clause.
+
+The correctness checks on the fixes:
+
+- U5-F3: `resume` is still one `store.write` transaction; the `UPDATE` adds a column in the same
+  statement, so no new crash window. No other statement sets a `paused` job `queued` (lines 723, 732,
+  874 and 956 are `requeue` and recovery paths from `running`). The spec does not say `approval_id`
+  survives `JobQueue.resume`: STO-160 has `cleared` clear `approval_id` only through
+  `settle_consent`, and OPS-017 and OPS-089 send a `consent` resume through `set_consent_wait` and
+  never through this primitive. A `consent` job resumed here (a P1 primitive, below the OPS-017 rule)
+  leaves its pending request; its later approval then misses the compare-and-set and ends
+  `job_gone` (OPS-089), as it already did when the job went `queued` before the fix. No new defect.
+- U5-F4: the other `jobs.py` info line (`enqueue`, line 383) commits its own transaction first;
+  `vecfile.py` and `rebuild.py` have their own lines and are not the `enqueue_in` path. No test or
+  spec text requires the info line from `enqueue_in`.
+- U5-F2, U5-F1: test-only changes; the code is untouched, so no schema or transaction change.
+  The renamed assertion (`"doc:"` empty replaced by `"none:"`) lost no clause: `"doc:"` is now
+  asserted positively.
+- No schema migration is in the commit; `0002_m1.sql` is unchanged.
+- Tests: all in process, no marker or timing key; the log test uses `caplog` and no sleep.
+- Report: holds a planted-fault record with the command and result for each changed test, and the
+  red run on HEAD for the two tests that could fail there. Documents: the commit changes only the
+  report (a record).
+- Runs on the main tree: `uv run pytest --suite storage-core --suite storage-process`: 1017 passed
+  (exit 0).
+
+### U5-R1 (minor, unverified-by-test, informational): the cancel paths keep `approval_id`
+
+| Field | Content |
+|---|---|
+| Severity | minor |
+| Status | confirmed by reading; no wrong behaviour in P2 |
+| Requirement | STO-160 (`denied` cancels as STO-164 cancels a `paused` job), STO-164 |
+| Where | `src/retrellysrag/storage/jobs.py:654` (`_cancel`) and `:998` (`set_control` cancel of a `paused` job) clear `wait_for` but not `approval_id` |
+| Scenario | A consent-paused job with `approval_id` A is cancelled through `set_control`. It is `cancelled` and `job_status` still shows A. A final job takes no `set_consent_wait`, so nothing blocks; only the display is stale. The report records this choice and leaves `settle_consent(denied)` (P3) to clear it. |
+| Suggested fix | When P3 writes `settle_consent`, have its `denied` and the cancel paths clear `approval_id`, with a test that a cancelled job reads `approval_id` null; or state in spec 02 that a final job keeps it. |
+
+### U5-R2 (minor): the report's wording about F2 claims a guard the fault list does not isolate
+
+| Field | Content |
+|---|---|
+| Severity | minor |
+| Status | confirmed |
+| Where | `docs/plans/reports/m1-p2-fb-u5.md`, "Planted faults", F2 row |
+| Scenario | The report plants only `control = "none"`, which drops the whole job-level guard. Neither the requeue clause nor the final-state clause is shown to catch a narrower fault. This re-review ran both: the final-state clause is caught by `state IN ('running','succeeded')`; the requeue clause is not caught by a state fault alone because `lease_generation = NULL` also refuses the call (above). |
+| Suggested fix | None needed for code. If the coordinator wants the contract test's requeue clause to carry its own state-test fault, plant a requeue that leaves `lease_generation` set; otherwise leave it. |
+
+## Audit of the re-review of FB-U5
+
+U5-F1 to U5-F4 are closed; the unit is closed.
+
+| Finding | Outcome |
+|---|---|
+| U5-R1 | Defer to P3: the cancel paths leave `approval_id` set on a final job. P3's `settle_consent` clears it. Exit test: a job cancelled during a consent wait shows no `approval_id` |
+| U5-R2 | No change: `requeue` sets `lease_generation` to NULL, so that column already refuses a second call; the state clause is redundant, not untested |
