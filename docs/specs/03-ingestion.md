@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-13 (CH-085) |
+| Last changed | 2026-12-13 (CH-086) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-092 for the end-of-run `embed` job and the consent of a `cpu-heavy` run (ING-290); D-101 and D-103 for the processing fingerprint's bytes; D-108; D-114 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -588,5 +588,6 @@ What this spec needs from other specs. These are agreed requirements on those sp
 To be verified when M1 is implemented:
 
 2. How completely `python-docx`, `python-pptx` and `openpyxl` expose footnotes, text boxes and comments (ING-333).
+5. Whether a document whose encoding `charset-normalizer` guessed (ING-104) should carry a warning naming the codec: the library reads some cp1252 French and Portuguese text as cp1250 (`è` becomes `č`) with no replacement, so nothing in the run report shows it.
 
 (Numbers 1, 3 and 4 were used; they are not reused.)

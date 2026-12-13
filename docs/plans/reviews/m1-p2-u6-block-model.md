@@ -143,3 +143,7 @@ the injection rules and their tests) were not touched or read for this review.
 | U6-F6 | Placed: Task 19 (`epub`) and Task 21 (`eml`, `msg`, `ipynb`) set `has_tables` where their parser yields tables, and reconcile spec 01 section 7.2 with spec 03 section 8.3 | The formats' parsers decide whether they produce tables |
 | U6-F7 | Confirmed; fix now (FB-U6) | Testing rules: stop the whole tree |
 | U6-F8 | Fix now (FB-U6): `Block` carries `heading_path_source` | The block model is Task 15's; Tasks 17 and 24 use it |
+
+## Audit of FB-U6
+
+FB-U6 (report `docs/plans/reports/m1-p2-fb-u6.md`) fixes U6-F1 to F5, F7 and F8. Accepted: the entry-point contract (one entry point per format, named by its `format_id`; the descriptor loads before its switch is read; the library is imported only in `create`), stated in the registry's module docstring, since M1 ships no extra; the U+FFFD count of ING-104 counts every U+FFFD in the UTF-8 result, which is the row's wording. The `charset-normalizer` misreading of some cp1252 text is spec 03 open point 5 (CH-086), for the owner at P2's close.
