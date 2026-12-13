@@ -29,6 +29,7 @@ from retrellysrag.engine.facade import CallContext, Engine
 from retrellysrag.engine.session import Session
 from retrellysrag.mcp.catalog import PRODUCTION_CATALOG
 from retrellysrag.mcp.toolspec import Catalog
+from retrellysrag.security.redact import RedactFilter, install_redaction
 from retrellysrag.storage import raise_open_file_limit  # STO-235
 
 __all__ = ["EXIT", "entry", "main"]
@@ -58,6 +59,7 @@ def _debug_logging(stream: IO[str], enabled: bool):  # type: ignore[no-untyped-d
     logger = logging.getLogger("retrellysrag")
     handler = logging.StreamHandler(stream)
     handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    handler.addFilter(RedactFilter())  # SEC-082, also when `main` runs without `entry`
     previous = logger.level
     logger.addHandler(handler)
     logger.setLevel(logging.DEBUG)
@@ -66,6 +68,14 @@ def _debug_logging(stream: IO[str], enabled: bool):  # type: ignore[no-untyped-d
     finally:
         logger.removeHandler(handler)
         logger.setLevel(previous)
+
+
+def setup_logging() -> None:
+    """The ``retrellys`` process's logging: every handler of the root and ``retrellysrag``
+    loggers, now and later, and ``logging.lastResort`` (which prints a warning when no handler
+    is set) redact what they write (SEC-082)."""
+    for logger in (logging.getLogger(), logging.getLogger("retrellysrag")):
+        install_redaction(logger)
 
 
 def main(
@@ -120,6 +130,7 @@ def main(
 
 def entry() -> None:
     """The console script ``retrellys``."""
+    setup_logging()
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:

@@ -108,6 +108,7 @@ from retrellysrag.model.errors import RagError
 from retrellysrag.model.notices import NoticeLog
 from retrellysrag.model.records import CorpusRecord
 from retrellysrag.model.timefmt import to_utc_text, utc_now
+from retrellysrag.security.redact import install_redaction
 from retrellysrag.storage.corpus import Exempt, LeaseLost, SqliteCorpusStore, WriteTxn
 from retrellysrag.storage.jobs import FinalState, JobRecord, LeaseToken, SqliteJobQueue
 from retrellysrag.storage.lease import WorkerLease, file_writes_allowed, run_due_os_lock_hooks
@@ -1136,6 +1137,14 @@ def _idle_arg(text: str) -> float | None:
     return value
 
 
+def setup_logging() -> None:
+    """The worker process's logging: warnings and above to standard error, every handler of the
+    root and `retrellysrag` loggers redacting (SEC-082)."""
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+    for logger in (logging.getLogger(), logging.getLogger("retrellysrag")):
+        install_redaction(logger)
+
+
 def main(
     argv: Sequence[str] | None = None, *, kinds: Mapping[str, JobHandler] | None = None
 ) -> int:
@@ -1152,7 +1161,7 @@ def main(
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
-    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+    setup_logging()
     raise_open_file_limit()  # STO-235
     stop = threading.Event()
 

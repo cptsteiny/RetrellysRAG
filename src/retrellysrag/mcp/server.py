@@ -41,6 +41,7 @@ from retrellysrag.mcp.envelope import outcome_to_wire
 from retrellysrag.mcp.schema import input_schema
 from retrellysrag.mcp.toolspec import Catalog, ToolSpec
 from retrellysrag.model.errors import make_error
+from retrellysrag.security.redact import install_redaction
 from retrellysrag.storage.limits import raise_open_file_limit
 
 __all__ = ["SERVER_NAME", "build_server", "main"]
@@ -132,6 +133,14 @@ def _report_usage(err: UsageError) -> int:
     return EXIT_USAGE
 
 
+def setup_logging() -> None:
+    """The server process's logging: every handler of the root and ``retrellysrag`` loggers,
+    now and later, and ``logging.lastResort`` (standard error; standard output carries the
+    protocol) redact what they write (SEC-082)."""
+    for logger in (logging.getLogger(), logging.getLogger("retrellysrag")):
+        install_redaction(logger)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -148,6 +157,7 @@ def main(
             settings = resolve_process_settings(args, env, role="server")
     except UsageError as err:
         return _report_usage(err)
+    setup_logging()
     engine = Engine(catalog, settings)
     server = build_server(engine, settings.toolsets, Session())
     anyio.run(_serve, server)

@@ -16,7 +16,8 @@ from tests.support.cli_entry import run_main
 
 REPO = Path(__file__).resolve().parents[2]
 CLI_SRC = REPO / "src" / "retrellysrag" / "cli"
-ALLOWED_PACKAGES = {"cli", "config", "engine", "mcp", "model", "storage"}  # the M0 skeleton
+# The M0 skeleton, and `security` for the log redaction every entry point installs (SEC-082).
+ALLOWED_PACKAGES = {"cli", "config", "engine", "mcp", "model", "security", "storage"}
 
 
 # The command a part of PLG-905 or PLG-906 waits for (spec 11 PLG-905, PLG-906, PLG-912): part B
