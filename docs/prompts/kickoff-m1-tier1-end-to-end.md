@@ -227,7 +227,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** check-in C1 reached: U1 to U6 closed, all committed and pushed; next: wave 3 (Tasks 7, 12, 13, 36), then their reviews U7 to U10; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** check-in C1 reached: U1 to U6 closed, all committed and pushed, `ci.yml` green on `da7501c` (run 49177553719; CI fixes C1-CI-1 to C1-CI-5 recorded in the U3 and U4 review files; SEC-045's scaled bound, CH-087, and ING-104's UTF-8 rule, CH-085, decided by the owner); next: wave 3 (Tasks 7, 12, 13, 36), then their reviews U7 to U10; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
