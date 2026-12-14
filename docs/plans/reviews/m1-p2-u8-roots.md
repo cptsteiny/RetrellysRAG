@@ -582,3 +582,14 @@ Two branches have no test that can fail on macOS:
   - `monkeypatch.chdir` is used, which is allowed (CH-076).
   - Mode changes are restored in `finally`.
   - Every scratch name lives under `tmp_path`.
+
+## Audit of the FB-U8b re-review
+
+| Finding | Outcome |
+|---|---|
+| U8-S1 | Fixed in FB-U8c (`9d2d0d4`): one `_resolve` through `os.path.realpath(strict=True)`, which raises `OSError` for a loop on 3.12 and 3.13. The loop test is red on 3.12 on the old code; planted fault N15 fails it. The same form outside roots (`storage/`, `config/`) is U8-S1b, deferred to P2's close in the kickoff. |
+| U8-S2 | Fixed in FB-U8c: `owner_of` is defined through `claim` and raises only for `path` itself. The test of three walk orders is red on the old code. |
+| U8-S3 | Fixed in FB-U8c: a test of the first declaration, proved by planted fault X1. |
+| U8-S4 | Fixed by the coordinator in `a716f3a`: the plan's `claim` line returns `Claims`. |
+
+U8 is closed.
