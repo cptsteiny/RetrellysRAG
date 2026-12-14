@@ -16,8 +16,9 @@ from tests.support.cli_entry import run_main
 
 REPO = Path(__file__).resolve().parents[2]
 CLI_SRC = REPO / "src" / "retrellysrag" / "cli"
-# The M0 skeleton, and `security` for the log redaction every entry point installs (SEC-082).
-ALLOWED_PACKAGES = {"cli", "config", "engine", "mcp", "model", "security", "storage"}
+# The M0 skeleton, and the log redaction every entry point installs (SEC-082): that module only.
+ALLOWED_PACKAGES = {"cli", "config", "engine", "mcp", "model", "storage"}
+ALLOWED_MODULES = {"retrellysrag.security.redact"}
 
 
 # The command a part of PLG-905 or PLG-906 waits for (spec 11 PLG-905, PLG-906, PLG-912): part B
@@ -95,7 +96,7 @@ def test_cli_skeleton_needs_nothing_from_a_later_milestone__PLG_912() -> None:
             for module in modules:
                 parts = module.split(".")
                 assert parts[0] != "sqlite3", path.name  # the CLI opens no database
-                if parts[0] == "retrellysrag":
+                if parts[0] == "retrellysrag" and module not in ALLOWED_MODULES:
                     assert parts[1] in ALLOWED_PACKAGES, (path.name, module)
 
 

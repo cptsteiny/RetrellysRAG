@@ -18,6 +18,10 @@ to 3, 7 and 8):
 - A storage test without the `process` marker that starts a process (`subprocess`, `os`,
   `multiprocessing`), a lease heartbeat or the worker loop fails, naming itself.
 - Each test's suite and markers go to `item.user_properties`, which the JUnit file carries.
+- A test that leaves the process's logging set-up changed (the log record factory, a filter on
+  `logging.lastResort` or on a handler pytest keeps on the root, an `addHandler` wrapper on the
+  root or `retrellysrag` logger: what an entry point's `setup_logging` installs) errors at
+  teardown, and the state is put back (SEC-082 review U7-F2).
 
 This file imports nothing from the `tests` package, so a planted project can copy it with the
 other top-level modules of `tests/` (`tests/support/planted.py`).
@@ -339,6 +343,44 @@ def _process_marker_guard(
     finally:
         _GUARD["nodeid"] = None
         node.stash[_SEEN] = list(_GUARD_SEEN)
+
+
+# --- logging state an entry point's set-up changes ----------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _logging_state_guard() -> Iterator[None]:
+    """Fail a test that leaves the logging set-up changed, and put it back, so a later test in
+    the same worker does not run under it."""
+    import logging
+
+    loggers = (logging.getLogger(), logging.getLogger("retrellysrag"))
+    factory = logging.getLogRecordFactory()
+    last_resort = logging.lastResort
+    handlers = list(loggers[0].handlers)
+    if last_resort is not None:
+        handlers.append(last_resort)
+    filters = [list(h.filters) for h in handlers]
+    wrapped = ["addHandler" in vars(lg) for lg in loggers]
+    yield
+    changed: list[str] = []
+    if logging.getLogRecordFactory() is not factory:
+        changed.append("the log record factory")
+        logging.setLogRecordFactory(factory)
+    if logging.lastResort is not last_resort:
+        changed.append("logging.lastResort")
+        logging.lastResort = last_resort
+    for handler, before in zip(handlers, filters, strict=True):
+        if handler.filters != before:
+            changed.append(f"the filters of {handler!r}")
+            handler.filters[:] = before
+    for lg, had in zip(loggers, wrapped, strict=True):
+        if ("addHandler" in vars(lg)) != had:
+            changed.append(f"the `addHandler` of logger {lg.name!r}")
+            if not had:
+                vars(lg).pop("addHandler", None)
+    if changed:
+        pytest.fail("the test left the logging set-up changed: " + "; ".join(changed))
 
 
 @pytest.hookimpl(wrapper=True)

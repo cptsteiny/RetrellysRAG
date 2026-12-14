@@ -8,18 +8,23 @@ section 5.3: SEC-082, SEC-083).
   other form than these patterns, held in memory only.
 * `redact(message)` applies the registered credentials, then `redact_url` to each URL in the
   text (SEC-083's "log"), then `mask_text` (the bundled rules, SEC-080).
-* `RedactFilter` rewrites a log record before a handler formats it: the message with its
-  arguments (`msg % args`, so `%s` and `%r` arguments and a `repr` of a mapping are covered),
-  the exception text (`exc_text`, formatted here when no handler did it before) and
-  `stack_info`. A record whose arguments do not fit its message is not raised into the
-  caller; its message and arguments are redacted as text.
-* `install_redaction(logger)` puts one `RedactFilter` on every handler of `logger` now and on
-  every handler added to it later (its `addHandler` is wrapped), and on `logging.lastResort`,
-  the handler a record reaches when it finds no other. A filter on handlers, not on a logger,
-  sees records of child and third-party loggers that propagate to them.
+* A record is rewritten in one way, by the record factory and by `RedactFilter`: the message
+  with its arguments (`msg % args`, so `%s` and `%r` arguments and a `repr` of a mapping are
+  covered; `args` is then cleared), the exception text (`exc_text`, formatted when no handler
+  did it before; `exc_info` is then cleared, so no handler renders the exception itself) and
+  `stack_info`. A record whose message cannot be built (arguments that do not fit, a `repr`
+  or `str` that raises) is not raised into the caller: its template and arguments are used
+  as text, or, when even that raises, its template and the error's class, never the argument.
+* `install_redaction(logger)` wraps the process's log record factory once, so every record is
+  redacted as it is made, whichever logger makes it and whichever handler writes it (a
+  handler a library adds to its own logger among them). As a second guard it puts one
+  `RedactFilter` on every handler of `logger` now and on every handler added to it later (its
+  `addHandler` is wrapped), and on `logging.lastResort`, the handler a record reaches when it
+  finds no other.
 
-Known limit: a handler a library adds to its own logger (not the root or a logger passed to
-`install_redaction`) carries no filter.
+Known limit: a record built without the factory (`logging.LogRecord(...)` called directly,
+`logging.makeLogRecord`) is redacted only by the filters, so only on the handlers they are on.
+`extra` fields are not redacted; no formatter in the package prints one.
 """
 
 from __future__ import annotations
@@ -140,37 +145,56 @@ _NAMED_PARAMS = frozenset(
         "password",
         "auth",
         "access_token",
+        "client_secret",
+        "refresh_token",
     }
 )
-_AMZ_PREFIX = "x-amz-"
+_PREFIXES = ("x-amz-", "x-goog-")  # signed-URL parameters (S3, Google Cloud Storage)
 _MASK = "***"
 _AUTHORITY = re.compile(r"\A([A-Za-z][A-Za-z0-9+.\-]*:)?//([^/?#]*)")
+# `user:` right after `//`: the start of user-info whose password may hold a raw `/`, `?` or `#`
+_LOOSE_USER = re.compile(r"\A([A-Za-z][A-Za-z0-9+.\-]*:)?//([^/?#@:\[\]]*):")
 _URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s\"'<>]+")
 
 
 def _named(raw_name: str) -> bool:
     name = urllib.parse.unquote_plus(raw_name).lower()  # names compared case-insensitively
-    return name in _NAMED_PARAMS or name.startswith(_AMZ_PREFIX)
+    return name in _NAMED_PARAMS or name.startswith(_PREFIXES)
+
+
+def _mask_params(params: str) -> str:
+    """`params` (`a=1&b=2`) with the value of each named parameter masked, the rest as is."""
+    pieces = []
+    for piece in params.split("&"):
+        name, eq, value = piece.partition("=")
+        if eq and value and _named(name):
+            piece = name + eq + _MASK
+        pieces.append(piece)
+    return "&".join(pieces)
 
 
 def redact_url(url: str) -> str:
-    """`url` with any user-info and the value of each credential-bearing query parameter
-    masked (SEC-083). Everything else, the order and the encoding, is kept as written."""
+    """`url` with any user-info and the value of each credential-bearing parameter, in the
+    query or in the fragment (an OAuth redirect's `#access_token=`), masked (SEC-083).
+    Everything else, the order and the encoding, is kept as written.
+
+    A password written with a raw `/`, `?` or `#` ends the authority early, so when the
+    authority as parsed holds no `@`, `user:` follows `//`, and the URL has an `@` after it
+    with something other than a port number between, everything up to the last `@` is taken
+    as user-info: a rare `host:port/path/@x` is over-masked, the safe side."""
+    loose = _LOOSE_USER.match(url)
+    parsed = _AUTHORITY.match(url)
+    if loose is not None and parsed is not None and "@" not in parsed.group(2):
+        at = url.rfind("@")
+        if at > loose.end() and not url[loose.end() : at].isdigit():
+            url = url[: loose.start(2)] + _MASK + url[at:]
     head, hash_sep, fragment = url.partition("#")
     base, query_sep, query = head.partition("?")
     authority = _AUTHORITY.match(base)
     if authority is not None and "@" in authority.group(2):
         host = authority.group(2).rpartition("@")[2]
         base = base[: authority.start(2)] + _MASK + "@" + host + base[authority.end(2) :]
-    if query:
-        pieces = []
-        for piece in query.split("&"):
-            name, eq, value = piece.partition("=")
-            if eq and value and _named(name):
-                piece = name + eq + _MASK
-            pieces.append(piece)
-        query = "&".join(pieces)
-    return base + query_sep + query + hash_sep + fragment
+    return base + query_sep + _mask_params(query) + hash_sep + _mask_params(fragment)
 
 
 # --- SEC-082 ---------------------------------------------------------------------------------
@@ -187,28 +211,61 @@ def redact(message: str) -> str:
 _EXC_FORMATTER = logging.Formatter()
 
 
+def _message_text(record: logging.LogRecord) -> str:
+    """The record's message with its arguments, never raising: logging would otherwise print
+    unfit arguments raw from `handleError`, and a `repr` that raises would leave the log call."""
+    try:
+        return record.getMessage()
+    except Exception:  # arguments that do not fit the template
+        pass
+    try:
+        return f"{record.msg!s} {record.args!r}"
+    except Exception as err:  # a `str` or `repr` that raises: never print the argument
+        template = record.msg if isinstance(record.msg, str) else type(record.msg).__name__
+        return f"{template} [message not printable: {type(err).__name__}]"
+
+
+def _scrub(record: logging.LogRecord) -> None:
+    """Rewrite `record`'s message, arguments, exception text and stack text through `redact`."""
+    record.msg = redact(_message_text(record))
+    record.args = None
+    if record.exc_info and not record.exc_text:
+        record.exc_text = _EXC_FORMATTER.formatException(record.exc_info)
+    if record.exc_text:
+        record.exc_text = redact(record.exc_text)
+    record.exc_info = None  # the standard `Formatter` prints `exc_text`
+    if record.stack_info:
+        record.stack_info = redact(record.stack_info)
+
+
 class RedactFilter(logging.Filter):
     """Rewrites a record's message, arguments, exception text and stack text through `redact`
     before its handler formats it. It never drops a record."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            text = record.getMessage()
-        except Exception:  # arguments that do not fit: logging would print them raw
-            text = f"{record.msg!s} {record.args!r}"
-        record.msg = redact(text)
-        record.args = None
-        if record.exc_info and not record.exc_text:
-            record.exc_text = _EXC_FORMATTER.formatException(record.exc_info)
-        if record.exc_text:
-            record.exc_text = redact(record.exc_text)
-        if record.stack_info:
-            record.stack_info = redact(record.stack_info)
+        _scrub(record)
         return True
 
 
 _FILTER = RedactFilter()
 _WRAPPED = "_retrellysrag_redaction"
+
+
+def _install_factory() -> None:
+    """Wrap the current log record factory once, so each record is redacted as it is made. The
+    wrapper keeps the factory it wraps as `__wrapped__`."""
+    previous = logging.getLogRecordFactory()
+    if getattr(previous, _WRAPPED, False):
+        return
+
+    def factory(*args: object, **kwargs: object) -> logging.LogRecord:
+        record = previous(*args, **kwargs)
+        _scrub(record)
+        return record
+
+    setattr(factory, _WRAPPED, True)
+    factory.__wrapped__ = previous  # type: ignore[attr-defined]
+    logging.setLogRecordFactory(factory)
 
 
 def _guard(handler: logging.Handler) -> None:
@@ -217,8 +274,10 @@ def _guard(handler: logging.Handler) -> None:
 
 
 def install_redaction(logger: logging.Logger) -> None:
-    """A `RedactFilter` on every handler of `logger`, now and later, and on
-    `logging.lastResort` (SEC-082). Calling it again changes nothing."""
+    """Every record redacted as it is made (the record factory), and a `RedactFilter` on every
+    handler of `logger`, now and later, and on `logging.lastResort` (SEC-082). Calling it
+    again changes nothing."""
+    _install_factory()
     for handler in list(logger.handlers):
         _guard(handler)
     if logging.lastResort is not None:

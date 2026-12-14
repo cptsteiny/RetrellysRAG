@@ -253,3 +253,146 @@ at each run.
 ## Proposed CH row
 
 None: no plan, spec or kickoff text was changed.
+
+## FB-U7
+
+Fix batch for review U7 (`docs/plans/reviews/m1-p2-u7-redaction.md`): U7-F1 to U7-F5, and
+U7-F6 after the owner widened SEC-083 (the coordinator changes the spec 15 text, CH-088; this
+batch edits no spec). Nothing committed.
+
+### What changed
+
+| Finding | Change | Test |
+|---|---|---|
+| U7-F1 | `install_redaction` now also wraps the process's log record factory once (`_install_factory`; the wrapper is marked and keeps the factory it wraps as `__wrapped__`). Every record is rewritten as it is made by the same `_scrub` the filter uses: message with arguments, `args` cleared, `exc_text` formatted and redacted, `exc_info` cleared, `stack_info` redacted. The per-handler filters stay as the second guard. The three `setup_logging()`s already call `install_redaction`, so their code is unchanged. Open point 3 and Deviation 9 of this report no longer hold: a library's own handler and a handler that renders `exc_info` itself are covered | `test_handler_a_library_puts_on_its_own_logger_never_writes_a_key__SEC_082` (after each of the three set-ups: a handler on a non-propagating third-party logger, and the real `StreamHandler` that importing `huggingface_hub.utils.logging` adds, its stream pointed at a buffer; message, `%s` argument, exception); `test_handler_that_renders_exc_info_itself_writes_no_key__SEC_082`; `test_every_entry_point_installs_the_filter__SEC_082` now asserts one factory wrapper after each set-up and after a second call |
+| U7-F2 | The three in-process `entry()` tests stub `setup_logging` with `monkeypatch`. Guard: an autouse fixture `_logging_state_guard` in `tests/conftest.py` snapshots the record factory, `logging.lastResort`, the filters of the root's handlers and of `lastResort`, and whether the root and `retrellysrag` loggers carry an `addHandler` instance attribute; a test that leaves any changed errors at teardown, and the state is put back | the guard itself; the red run below |
+| U7-F3 | `_message_text`: when `getMessage()` raises, the `msg`/`args` text fallback is tried; when that raises too (a `repr` or `str` that raises), the text is the template (or the message object's type name) and `[message not printable: <error class>]`, never the argument | `test_log_argument_that_cannot_be_printed_does_not_raise_into_the_caller__SEC_082` (filter alone, then with the factory; `%r` argument and a message object whose `str` raises); `test_handler_error_still_goes_to_handle_error__SEC_082` |
+| U7-F4 | `redact_url`: when the authority as parsed holds no `@`, `user:` follows `//`, and an `@` later in the URL has something other than a port number before it, everything up to the last `@` is user-info and becomes `***` | `test_redact_url_masks_userinfo_whose_password_holds_a_delimiter__SEC_083` (`/`, `?`, `#`; `redact_url` and `redact`; four URLs with no user-info unchanged) |
+| U7-F5 | none in `src/` | `test_redact_masks_each_registered_form_and_rule_matches__SEC_082` registers a key with a space and asserts its `quote_plus` form (`+` for the space) is masked |
+| U7-F6 | `redact_url` masks named parameters in the fragment as in the query (`_mask_params`), names starting `X-Goog-` as well as `X-Amz-`, and `client_secret` and `refresh_token`; names compared without regard to case as before | `test_redact_url_masks_fragment_goog_and_oauth_parameters__SEC_083` |
+| PLG-912 note | `tests/cli/test_placement.py`: `ALLOWED_PACKAGES` is the M0 skeleton again; `ALLOWED_MODULES = {"retrellysrag.security.redact"}` admits that one module | `test_cli_skeleton_needs_nothing_from_a_later_milestone__PLG_912` |
+
+Files: `src/retrellysrag/security/redact.py`, `tests/security/test_redact.py`,
+`tests/cli/test_output.py`, `tests/cli/test_approval.py`, `tests/cli/test_placement.py`,
+`tests/conftest.py` (not in the dispatch's list: see Deviations). The `setup_logging` regions
+of `cli/main.py`, `storage/worker.py` and `mcp/server.py` needed no change.
+
+### Error classes at the new boundary (the record factory)
+
+| Error | Class | Test |
+|---|---|---|
+| `msg % args` raises (arguments do not fit) | absorbed: the record is written with template and arguments as text, redacted | `test_record_whose_arguments_do_not_fit_is_redacted_not_raised__SEC_082` (now runs through the factory too) |
+| `repr`/`str` of an argument or of the message raises | absorbed: fixed text naming the error class | `test_log_argument_that_cannot_be_printed_does_not_raise_into_the_caller__SEC_082` |
+| A handler's own write fails | unchanged: the handler's `handleError` | `test_handler_error_still_goes_to_handle_error__SEC_082` |
+
+### Red runs (before the `src/` change)
+
+`uv run pytest -n 0 -p no:randomly tests/security/test_redact.py`, new tests on the previous
+`redact.py`: 4 failed, 10 passed.
+
+- `test_every_entry_point_installs_the_filter__SEC_082`: `AssertionError: cli`, `assert 0 == 1` (no factory wrapper).
+- `test_handler_a_library_puts_on_its_own_logger_never_writes_a_key__SEC_082`: `AssertionError: ['cli/redact-test-library/base64(user:key)/argument: base64(user:key)', ...]`, the key's forms written raw.
+- `test_log_argument_that_cannot_be_printed_does_not_raise_into_the_caller__SEC_082`: `RuntimeError: repr failed near <key>` raised out of `lg.warning`.
+- `test_redact_url_masks_userinfo_whose_password_holds_a_delimiter__SEC_083`: `AssertionError: ('/', 'https://deploy:<left>/<right>@example.invalid/repo.git?ref=main')`.
+
+U7-F6, on the code before the F6 change: `test_redact_url_masks_fragment_goog_and_oauth_parameters__SEC_083`
+failed (`assert 'https://app....arer&state=s1' == ...`, fragment kept raw); an interpreter
+probe of the same code showed each new case unmasked on its own: `#access_token=`,
+`X-Goog-Signature`, `client_secret`, `refresh_token`, `Refresh_Token`.
+
+U7-F2 guard, with the three CLI tests not yet stubbed:
+`uv run pytest -n 0 -p no:randomly tests/cli/test_output.py tests/cli/test_approval.py -k "entry_raises or interrupt_outside"`:
+2 passed, 2 errors, each `Failed: the test left the logging set-up changed: the log record
+factory; the filters of <_LiveLoggingNullHandler ...>; ...; the addHandler of logger 'root';
+the addHandler of logger 'retrellysrag'`.
+
+The new `test_handler_that_renders_exc_info_itself_writes_no_key__SEC_082` and
+`test_handler_error_still_goes_to_handle_error__SEC_082` were written after the factory; their
+power is shown by the planted faults below.
+
+### Planted faults
+
+Each in a scratch worktree at HEAD with this batch's files copied in, one one-line change to
+`src/` at a time, run with
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q tests/security/test_redact.py`.
+Baseline in the worktree: 16 passed. The worktree was removed afterwards.
+
+| # | Fault | Result |
+|---|---|---|
+| M1 | `install_redaction` does not call `_install_factory()` | 3 failed: entry-point, library-handler, own-`exc_info` tests |
+| M2 | `_scrub` keeps `record.exc_info` | 1 failed: `test_handler_that_renders_exc_info_itself_writes_no_key__SEC_082` |
+| M3 | `_install_factory` without its already-wrapped check | 1 failed: `test_every_entry_point_installs_the_filter__SEC_082` (two wrappers) |
+| M4 | the second fallback of `_message_text` unguarded | 1 failed: `test_log_argument_that_cannot_be_printed_does_not_raise_into_the_caller__SEC_082` (`RuntimeError`) |
+| M5 | `RedactFilter.filter` returns `False` | 8 failed, `test_handler_error_still_goes_to_handle_error__SEC_082` among them |
+| M6 | the factory sets `msg = redact(str(msg))`, `args = None` instead of `_scrub` | 5 failed, `test_handler_error_still_goes_to_handle_error__SEC_082` among them |
+| M7 | the loose user-info replacement skipped (`pass`) | 1 failed: `test_redact_url_masks_userinfo_whose_password_holds_a_delimiter__SEC_083` |
+| M8 | the `quote_plus` form line deleted from `_Registry.add` | 1 failed: `test_redact_masks_each_registered_form_and_rule_matches__SEC_082` (the review's run of the old test on this fault: 10 passed) |
+| M9 | the fragment not passed through `_mask_params` | 1 failed: the fragment/Goog/OAuth test |
+| M10 | `_PREFIXES` without `x-goog-` | 1 failed: the same |
+| M11 | `client_secret` removed from the names | 1 failed: the same |
+| M12 | `refresh_token` removed from the names | 1 failed: the same |
+| M13 | `cli/main.py` also imports `retrellysrag.security.secrets` | HEAD's `test_placement.py`: 1 passed; the new one: 1 failed (`assert 'security' in {...}`); the new one without the fault: 1 passed |
+
+### Runs (Python 3.13 unless stated)
+
+| Command | Result |
+|---|---|
+| `uv run pytest --suite pipeline --suite interfaces --suite storage-process` (before U7-F6 and the last two tests) | 1090 passed |
+| `uv run pytest -n 0 -p no:randomly tests/security/test_redact.py` | 16 passed |
+| `uv run pytest -n 0 -p no:randomly tests/cli` | 67 passed, 4 deselected |
+| `uv run ruff check` / `uv run ruff format --check` | all checks passed / 323 files already formatted |
+| `uv run pytest` | 2 failed, 2882 passed. Neither is from this batch: `tests/docs/test_publishable.py::test_tracked_files_are_publishable__RDM_226` flags `docs/plans/reviews/m1-p2-u8-roots.md` (another agent's untracked review file, `user-path`); `tests/docs/test_roadmap_rules.py::test_m0_order_of_work__RDM_210` fails while spec 15 is `in review` for CH-088 (expected, per the coordinator) |
+| `uv run pytest --serial` | 9 passed |
+| `uv run --isolated --python 3.12 pytest tests/security tests/cli` | 305 passed |
+
+The new tests need no marker: `tests/security/test_redact.py` runs in under 0.5 s.
+
+### Deviations and assumptions
+
+1. **`tests/conftest.py` changed**, outside the dispatch's file list. The dispatch asks for "a
+   guard that would catch a future leak if cheap"; only an autouse fixture at the top level
+   catches a leak from any test (a future in-process `mcp_server.main` or `worker.main` call
+   among them), and its cost is a few attribute reads per test. It imports only `logging`, so
+   a planted project that copies the file still works.
+2. **`exc_info` is cleared** on every record, by the factory and the filter (the review's
+   suggestion). A handler that wants the exception object gets `None`; the standard
+   `Formatter` prints `exc_text`. Nothing in `src/` reads `exc_info`.
+3. **U7-F3, "logging's own `handleError` behaviour holds"** is read as: the log call returns as
+   it does without redaction, and a handler whose write fails still reports through its
+   `handleError`. A message that cannot be built is not handed to `handleError`: that path
+   prints `msg` and `args` raw to standard error (`Arguments: %s`), the leak the earlier
+   unfit-arguments test guards against. The record is written with a fixed text instead.
+4. **U7-F4 takes the last `@` in the URL** (the review's text) and treats a non-numeric text
+   between `host:` and that `@` as a password. So `https://h:8443/members/@x` becomes
+   `https://***@x`, and `https://u:a/b@h/x?mail=c@d` becomes `https://***@d`: over-masked,
+   the safe side the review names. A URL whose parsed authority already holds an `@` keeps the
+   earlier handling, so `https://u:pw@h/x?mail=a@b` gives `https://***@h/x?mail=a@b`. IPv6
+   hosts (`[`) are left alone.
+5. **U7-F6 prefix scope.** `X-Goog-` masks every such parameter, `X-Goog-Algorithm` included,
+   as `X-Amz-` already did. `id_token`, in the review's suggestion, was not in the owner's
+   list and is not added. A fragment that is not parameters (`#intro`, `#/route?tab=2`) is
+   unchanged.
+6. **Real `huggingface_hub`.** The test imports `huggingface_hub.utils.logging` (no network,
+   no download, no file written; about 10 ms). The import adds the library's handler to its
+   logger for the rest of that worker, as any import of the library would; the test points the
+   handler's stream at a buffer and puts the old stream back. `huggingface_hub` (Apache-2.0)
+   is a locked dependency through `tokenizers`; the test imports it without `importorskip`, so
+   a lock that drops it fails the test rather than skipping it.
+7. **Known limit kept**: a record built without the factory (`LogRecord(...)` directly,
+   `logging.makeLogRecord`) is redacted only by the filters; `extra` fields are not redacted
+   (the module docstring says so).
+
+### Other callers of the changed code
+
+| Path | Covered by |
+|---|---|
+| `install_redaction` from the three `setup_logging()`s | `test_every_entry_point_installs_the_filter__SEC_082`, the library-handler test |
+| `RedactFilter` on the `--debug` handler (`cli/main.py`) | `test_cli_debug_handler_redacts_without_entry__SEC_082` |
+| `redact_url` inside `redact` | the user-info test (both paths); `test_url_in_a_log_message_passes_through_redact_url__SEC_083` |
+| In-process `entry()` callers | the three stubs; the conftest guard for any other |
+| `tests/security/test_redact.py` fixtures | `logging_state` now restores and asserts the record factory; `_strip_redaction` unwraps it |
+
+### Proposed CH row
+
+None from this batch: no plan, spec or kickoff text was changed (the SEC-083 text is the
+coordinator's CH-088).

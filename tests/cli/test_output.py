@@ -162,6 +162,8 @@ def test_entry_raises_the_open_file_limit_then_exits_with_main__STO_235(
 
     seen: list[int] = []
     monkeypatch.setattr(sys, "argv", ["retrellys"])
+    # The process's logging set-up is not this test's subject and would outlive it (U7-F2).
+    monkeypatch.setattr(cli_main, "setup_logging", lambda: None)
     if sys.platform == "win32":
         monkeypatch.setattr(cli_main, "main", lambda *a, **k: seen.append(0) or 7)
         with pytest.raises(SystemExit) as exit_info:

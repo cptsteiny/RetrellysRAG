@@ -6,8 +6,9 @@ credential is built here at test time; none is a committed string.
 
 Logging is process-wide state. The `logging_state` fixture snapshots the loggers, handlers and
 filters these tests touch (the root and `retrellysrag` loggers, `logging.lastResort` and the
-handlers pytest keeps on the root), puts them back at teardown and asserts they are back; the
-`registry` fixture gives each test an empty credential registry and asserts the old one is back.
+handlers pytest keeps on the root) and the log record factory, puts them back at teardown and
+asserts they are back; the `registry` fixture gives each test an empty credential registry and
+asserts the old one is back.
 """
 
 from __future__ import annotations
@@ -104,7 +105,9 @@ def logging_state() -> Iterator[None]:
     if logging.lastResort is not None:
         seen.append(logging.lastResort)
     filters_before = {id(h): list(h.filters) for h in seen}
+    factory = logging.getLogRecordFactory()
     yield
+    logging.setLogRecordFactory(factory)
     for lg in loggers:
         handlers, level, propagate, had_add = saved[id(lg)]
         seen.extend(h for h in lg.handlers if h not in seen)
@@ -128,6 +131,7 @@ def logging_state() -> Iterator[None]:
     for h in seen:
         if id(h) in filters_before:
             assert h.filters == filters_before[id(h)]
+    assert logging.getLogRecordFactory() is factory
 
 
 @contextlib.contextmanager
@@ -158,6 +162,20 @@ def _strip_redaction() -> None:
     if logging.lastResort is not None:
         for f in _redact_filters(logging.lastResort):
             logging.lastResort.removeFilter(f)
+    factory = logging.getLogRecordFactory()
+    while getattr(factory, redact_mod._WRAPPED, False):
+        factory = factory.__wrapped__  # type: ignore[attr-defined]
+    logging.setLogRecordFactory(factory)
+
+
+def _factory_wrappers() -> int:
+    """How many redacting wrappers the current log record factory holds."""
+    count = 0
+    factory = logging.getLogRecordFactory()
+    while getattr(factory, redact_mod._WRAPPED, False):
+        count += 1
+        factory = factory.__wrapped__  # type: ignore[attr-defined]
+    return count
 
 
 def _capture_after_install() -> tuple[logging.Logger, io.StringIO]:
@@ -307,6 +325,12 @@ def test_redact_masks_each_registered_form_and_rule_matches__SEC_082(registry: N
         assert form not in redact(f"see {form} here"), name
     plus = urllib.parse.quote_plus(key)
     assert plus not in redact(f"q={plus}")
+    spaced = gen(10, ALNUM, "k6-space") + " " + gen(10, ALNUM, "k6-space-b")
+    register_credential(spaced)
+    form_encoded = urllib.parse.quote_plus(spaced, safe="")  # `+` for the space
+    assert form_encoded != urllib.parse.quote(spaced, safe="")  # only `quote_plus` makes it
+    assert mask_text(f"q={form_encoded}") == f"q={form_encoded}"  # the rules alone miss it
+    assert form_encoded not in redact(f"q={form_encoded}&n=1")
     other = make_key("k6-other")
     register_credential(other)
     both = base64.b64encode(f"{key}:{other}".encode()).decode("ascii")  # one run, two matches
@@ -365,6 +389,12 @@ def test_every_entry_point_installs_the_filter__SEC_082(
                 assert len(_redact_filters(h)) == 1, f"{name}: {lg.name} {h!r}"
         assert logging.lastResort is not None
         assert len(_redact_filters(logging.lastResort)) == 1, name
+        assert _factory_wrappers() == 1, name  # every record is redacted as it is made
+        setup()  # a second set-up changes nothing
+        assert _factory_wrappers() == 1, name
+        for lg in (root, pkg):
+            for h in lg.handlers:
+                assert len(_redact_filters(h)) == 1, f"{name} again: {lg.name} {h!r}"
         pkg.removeHandler(later)
 
     class Called(Exception):
@@ -444,3 +474,228 @@ def test_redact_url_masks_named_parameters_and_userinfo__SEC_083() -> None:
     at_in_path = "https://example.invalid/members/@someone?x=1"
     assert redact_url(at_in_path) == at_in_path
     assert redact_url("not a url") == "not a url"
+
+
+def test_handler_a_library_puts_on_its_own_logger_never_writes_a_key__SEC_082(
+    registry: None, logging_state: None
+) -> None:
+    """After each entry point's set-up, a handler that is not on the root or the package logger
+    writes no form of a registered key: one added to a third-party logger that does not
+    propagate, and the `StreamHandler` that importing `huggingface_hub` puts on its own logger
+    (an import only: no network, no download). Message, `%s` argument and exception text."""
+    import huggingface_hub.utils.logging  # noqa: F401  adds the library's handler on import
+
+    key = make_key("k8")
+    forms = forms_of(key)
+    register_credential(key)
+    hub = logging.getLogger("huggingface_hub")
+    hub_handlers = [h for h in hub.handlers if type(h) is logging.StreamHandler]
+    assert hub_handlers, "importing huggingface_hub added no handler to its logger"
+    lone = logging.getLogger("redact-test-library")
+    lone_out = io.StringIO()
+    lone_handler = logging.StreamHandler(lone_out)  # never passes the root's `addHandler`
+    lone_handler.terminator = SEP
+    lone.addHandler(lone_handler)
+    lone.propagate = False
+    lone.setLevel(logging.DEBUG)
+    setups = {
+        "cli": cli_main.setup_logging,
+        "worker": worker.setup_logging,
+        "mcp": mcp_server.setup_logging,
+    }
+    hub_out = io.StringIO()
+    previous_streams = [h.setStream(hub_out) for h in hub_handlers]
+    try:
+        for name, setup in setups.items():
+            _strip_redaction()
+            setup()
+            for who in (lone, logging.getLogger("huggingface_hub.file_download")):
+                for form_name, form in forms.items():
+                    tag = f"{name}/{who.name}/{form_name}"
+                    who.warning(f"in message {form} [{tag}/message]")
+                    who.warning("as argument %s [%s]", form, f"{tag}/argument")
+                    try:
+                        raise RuntimeError(f"download refused {form}")
+                    except RuntimeError:
+                        who.error("in exception [%s]", f"{tag}/exception", exc_info=True)
+    finally:
+        for h, stream in zip(hub_handlers, previous_streams, strict=True):
+            h.setStream(stream)
+        lone.removeHandler(lone_handler)
+        lone.propagate = True
+        lone.setLevel(logging.NOTSET)
+    for out, who_name in ((lone_out, lone.name), (hub_out, "huggingface_hub.file_download")):
+        text = out.getvalue()
+        for name in setups:
+            for form_name in forms:
+                for kind in ("message", "argument", "exception"):
+                    tag = f"{name}/{who_name}/{form_name}/{kind}"
+                    assert f"[{tag}" in text, f"record {tag} was not written"
+        assert "RuntimeError: download refused" in text
+        leaks = sorted({f"{tag}: {form_name}" for tag, form_name in _leaks(text, forms)})
+        assert leaks == [], leaks
+
+
+def test_handler_that_renders_exc_info_itself_writes_no_key__SEC_082(
+    registry: None, logging_state: None
+) -> None:
+    """A library handler that formats `record.exc_info` itself, not `exc_text`, on a logger
+    that does not propagate: after the install it writes the exception's text redacted."""
+    import traceback
+
+    key = make_key("k10")
+    register_credential(key)
+    out = io.StringIO()
+
+    class OwnTraceback(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            out.write(record.getMessage() + "\n")
+            if record.exc_info:
+                out.write("".join(traceback.format_exception(*record.exc_info)))
+            elif record.exc_text:
+                out.write(record.exc_text)
+
+    lg = logging.getLogger("redact-test-own-traceback")
+    handler = OwnTraceback()
+    lg.addHandler(handler)
+    lg.propagate = False
+    install_redaction(logging.getLogger())
+    try:
+        try:
+            raise RuntimeError(f"refused {key}")
+        except RuntimeError:
+            lg.error("call failed", exc_info=True)
+    finally:
+        lg.removeHandler(handler)
+        lg.propagate = True
+    assert "call failed" in out.getvalue() and "RuntimeError: refused" in out.getvalue()
+    assert key not in out.getvalue()
+
+
+class _Unprintable:
+    """An object whose `repr` and `str` raise, as a half-built object in an error path can."""
+
+    def __init__(self, secret: str) -> None:
+        self.secret = secret
+
+    def __repr__(self) -> str:
+        raise RuntimeError(f"repr failed near {self.secret}")
+
+    __str__ = __repr__
+
+
+def test_log_argument_that_cannot_be_printed_does_not_raise_into_the_caller__SEC_082(
+    registry: None, logging_state: None
+) -> None:
+    """A `%r` argument whose `repr` raises, and a message object whose `str` raises: the log call
+    returns, as it does without redaction, a record is written, and no key is in it. Both with
+    the filter on a handler alone and with the installed record factory."""
+    key = make_key("k9")
+    register_credential(key)
+    lg = logging.getLogger("retrellysrag.redact-test-unprintable")
+    out = io.StringIO()
+    handler = logging.StreamHandler(out)
+    handler.terminator = SEP
+    handler.addFilter(RedactFilter())
+    lg.addHandler(handler)
+    lg.propagate = False
+    try:
+        for stage in ("filter", "factory"):
+            if stage == "factory":
+                install_redaction(logging.getLogger())
+            lg.warning(f"job for {key} failed %r [{stage}/argument]", _Unprintable(key))
+            lg.warning(_Unprintable(key))
+    finally:
+        lg.removeHandler(handler)
+        lg.propagate = True
+    records = [r for r in out.getvalue().split(SEP) if r]
+    assert len(records) == 4, records
+    assert "[filter/argument]" in records[0] and "[factory/argument]" in records[2]
+    assert all("RuntimeError" in r for r in records), records
+    assert key not in out.getvalue()
+
+
+def test_handler_error_still_goes_to_handle_error__SEC_082(
+    registry: None, logging_state: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Logging's own error path holds with redaction installed: a handler whose stream fails
+    reports through `handleError`, and the log call returns."""
+
+    class FailingStream(io.StringIO):
+        def write(self, s: str) -> int:
+            raise OSError("stream closed")
+
+    install_redaction(logging.getLogger())
+    handler = logging.StreamHandler(FailingStream())
+    handler.addFilter(RedactFilter())
+    handled: list[logging.LogRecord] = []
+    monkeypatch.setattr(handler, "handleError", handled.append)
+    lg = logging.getLogger("retrellysrag.redact-test-failing")
+    lg.addHandler(handler)
+    lg.propagate = False
+    try:
+        lg.warning("value %s", 3)
+    finally:
+        lg.removeHandler(handler)
+        lg.propagate = True
+    assert [r.getMessage() for r in handled] == ["value 3"]
+
+
+def test_redact_url_masks_userinfo_whose_password_holds_a_delimiter__SEC_083(
+    registry: None,
+) -> None:
+    """A password written with a raw `/`, `?` or `#`: the user and every part of the password
+    are masked, by `redact_url` and inside a logged line; URLs with no user-info keep their
+    `@` in the path and their port."""
+    left, right = gen(6, ALNUM, "pw-left"), gen(6, ALNUM, "pw-right")
+    for delimiter in "/?#":
+        url = f"https://deploy:{left}{delimiter}{right}@example.invalid/repo.git?ref=main"
+        for got in (redact_url(url), redact(f"clone of {url} failed")):
+            for part in ("deploy", left, right):
+                assert part not in got, (delimiter, got)
+            assert "example.invalid/repo.git?ref=main" in got, (delimiter, got)
+    for unchanged in (
+        "https://example.invalid/members/@someone",
+        "https://example.invalid:8443/a",
+        "https://example.invalid:8443/a?x=1#top",
+        "https://[::1]:8443/a",
+    ):
+        assert redact_url(unchanged) == unchanged
+
+
+def test_redact_url_masks_fragment_goog_and_oauth_parameters__SEC_083() -> None:
+    """The widened list: a named parameter in the fragment as in the query (an OAuth implicit
+    redirect), parameters starting `X-Goog-` (Google Cloud Storage signed URLs), and
+    `client_secret` and `refresh_token`, each name in any case; the other parameters, their
+    order and a fragment that is not parameters stay as written."""
+    tok = gen(24, ALNUM, "frag-token")
+    url = f"https://app.example.invalid/cb#access_token={tok}&token_type=bearer&state=s1"
+    assert redact_url(url) == (
+        "https://app.example.invalid/cb#access_token=***&token_type=bearer&state=s1"
+    )
+    both = redact_url(f"https://example.invalid/?key={tok}&a=1#a=2&Token={tok}")
+    assert both == "https://example.invalid/?key=***&a=1#a=2&Token=***"
+
+    sig, cred = gen(32, ALNUM, "goog-sig"), gen(20, ALNUM, "goog-cred")
+    goog = (
+        f"https://storage.example.invalid/b/o?X-Goog-Algorithm=GOOG4-RSA-SHA256"
+        f"&X-Goog-Credential={cred}&x-goog-signature={sig}&v=1"
+    )
+    got = redact_url(goog)
+    assert sig not in got and cred not in got and "GOOG4-RSA-SHA256" not in got
+    assert got.startswith("https://storage.example.invalid/b/o?X-Goog-Algorithm=***&")
+    assert got.endswith("&v=1")
+
+    for name in ("client_secret", "refresh_token", "CLIENT_SECRET", "Refresh_Token"):
+        value = gen(16, ALNUM, f"oauth-{name}")
+        got = redact_url(f"https://auth.example.invalid/token?grant=x&{name}={value}&n=2")
+        assert got == f"https://auth.example.invalid/token?grant=x&{name}=***&n=2", name
+        frag = redact_url(f"https://auth.example.invalid/cb#{name}={value}")
+        assert frag == f"https://auth.example.invalid/cb#{name}=***", name
+
+    for unchanged in (
+        "https://example.invalid/docs#intro",
+        "https://example.invalid/app#/route?tab=2&page=3",
+        "https://example.invalid/?a=1#b=2&c=3",
+    ):
+        assert redact_url(unchanged) == unchanged

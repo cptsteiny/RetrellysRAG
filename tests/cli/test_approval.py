@@ -422,6 +422,8 @@ def test_interrupt_outside_the_prompt_prints_no_traceback__PLG_311(
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli_main, "main", interrupted)
+    # The process's logging set-up is not this test's subject and would outlive it (U7-F2).
+    monkeypatch.setattr(cli_main, "setup_logging", lambda: None)
     with pytest.raises(SystemExit) as stop:
         cli_main.entry()
     assert stop.value.code == 130
