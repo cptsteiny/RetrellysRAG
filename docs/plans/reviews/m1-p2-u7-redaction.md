@@ -174,3 +174,114 @@ Baseline in the worktree: 16 passed. The main tree: `uv run pytest -q tests/secu
 - **F3's replacement text.** It holds the template (redacted) and the error's class name only, never the argument or the exception's message; a message object whose `str` raises gives its type name.
 - **The conftest guard.** Cost: 3,000 trivial tests ran in 0.71 to 0.79 s with the guard and 0.79 to 0.89 s with it overridden by a no-op (noise). `caplog.set_level` and `caplog.at_level` pass it (levels are not watched; pytest's capture handlers are the same objects in every phase). The root conftest's autouse fixture is set up first and torn down last, so `monkeypatch` and the `logging_state` fixture restore before it checks. No module- or session-scoped fixture touches logging. It runs in every xdist worker (each loads the root conftest). It does not see a handler added to the root and left there, or a changed root level; neither is what an entry point's set-up leaves under pytest (`basicConfig` is a no-op when the root has handlers).
 - **The library-handler test** imports `huggingface_hub.utils.logging` only, puts the handler's stream back and needs no marker; `tests/security/test_redact.py` runs in 0.27 s.
+
+## Re-review of FB-U7b
+
+| | |
+|---|---|
+| Unit | Fix batch FB-U7b (commit a48b4a7), the second round on `redact_url`'s user-info rule; report `docs/plans/reports/m1-p2-task-07.md`, section "FB-U7b" |
+| Requirements | SEC-083 as widened by CH-088; SEC-082; D-112; the coordinator's rule for R1 (1 to 5 digits after `host:` is a port) |
+| Result | 0 must-fix, 1 should-fix (FB-U7b-R1, a test gap), 4 minor. FB-U7-R1 and FB-U7-R2 are fixed: every case on the batch's list (C1 to C11) holds, and no valid URL (RFC 3986) shows a credential through `redact_url` itself. The mechanism needs no third round; R1 below is one test |
+
+Method: macOS, Python 3.13. Interpreter probes of `redact_url` and `redact` on about 40 URLs; the
+old `redact_url` (from `a48b4a7~1`) loaded beside the new one for comparison; one scratch worktree
+at HEAD (removed afterwards) for planted faults, each run with
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q tests/security/test_redact.py`
+(baseline 18 passed). Main tree: `tests/security/test_redact.py` and `tests/models/test_sizing.py`,
+149 passed.
+
+### The rule against the batch's list and against valid URLs
+
+- **The list.** C1 to C11 hold (the tests pass, and I re-ran C3, C6 and C9 by hand). The faults F3,
+  F6 and F8 I re-ran fail the tests the report names (2, 1 and 1 failed).
+- **Valid URLs keep their credentials masked.** RFC 3986 user-info holds no raw `/`, `?`, `#` or
+  `@`, and a host holds no `@`, so for a valid URL the parsed authority holds the whole user-info
+  and step 1 masks it. Steps 2 and 3 only ever move the `@` later, so they can mask more, never
+  less. Probed: percent-encoded passwords, sub-delimiters (`'`, `(`, `)`), an empty user, an
+  uppercase scheme, IPv6 with and without a port.
+- **The still-shown cases are acceptable.** Each needs a raw `/`, `?`, `#` or `@` inside the
+  user-info, which RFC 3986 does not allow and which a client building the URL percent-encodes:
+  `u:a@b/c/d@h` (a raw `@` and two raw delimiters), `u:1234/x@h` (the coordinator's port
+  decision; note the whole tail shows, `https://deploy:8080/secretXYZ@h/x` is unchanged, and the
+  bundled rules do not catch it in a log line either), `tok/en@h` (no `:`). In a log line the
+  `?` and `#` forms of the port case are masked by a bundled rule of `mask_text` anyway.
+- **Valid URLs that lose their host.** Only through over-masking: `u:p@h/@x` and `u:p@h?m=a@b`
+  (stated in the docstring), an explicit port of six or more digits (`http://h:000080/@x`; RFC 3986
+  allows any number of digits, rare) and an empty port (`http://h:/x@y`, stated). See R3.
+
+### FB-U7b-R1: step 1's "last `@` in the authority" has no failing test; with the first `@` a password's tail shows
+
+| Field | Content |
+|---|---|
+| ID | FB-U7b-R1 |
+| Severity | should-fix |
+| Status | confirmed |
+| Requirement | SEC-083 ("masks any user-info"), SEC-082; D-112 (each part of the rule has a test that fails without it); the batch's claim "Guards and planted faults" covers step 1 |
+| Where | `src/retrellysrag/security/redact.py:207` (`at = url.rindex("@", start, parsed.end(2))`); `tests/security/test_redact.py` (no URL with two `@` inside the parsed authority) |
+| Scenario | A password with a raw `@` and no raw delimiter, `https://deploy:Zq@9xW2pL@example.net/r`, is masked whole today (`https://***@example.net/r`) only because step 1 takes the last `@`. The report's F1 for step 1 is `return None`, which leaves the "last" untested. Every test URL has one `@` in the parsed authority (C3's passwords put the second `@` after a `/`, `?` or `#`) |
+| Evidence | Planted fault in the worktree: `url.rindex("@", start, parsed.end(2))` to `url.index("@", start, parsed.end(2))`: 18 passed. With the fault, `redact_url` and `redact("GET <url>")` both give `https://***@9xW2pL@example.net/r`: the password tail `9xW2pL` is written |
+| Suggested fix | Add `"@ alone": f"{a}@{b}"` (and `f"{a}@{b}@{c}"`) to the `passwords` table of `test_redact_url_masks_a_password_holding_an_at_and_a_delimiter__SEC_083` |
+| Exit test | That test fails on the planted fault `rindex` to `index` in step 1 and passes on HEAD |
+
+### FB-U7b-R2: step 2's "first later segment holding an `@`" has no failing test
+
+| Field | Content |
+|---|---|
+| ID | FB-U7b-R2 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | D-112; the report's Deviation 2 (`https://u:a/b@h/x?mail=c@d` keeps `h`) |
+| Where | `src/retrellysrag/security/redact.py:212` (`first = url.find("@", parsed.end(2))`) |
+| Scenario | Deviation 2 says step 2 takes the first later segment with an `@`, not the last `@` in the URL, so `https://deploy:Zq9/xW2pL@example.org/x?mail=c@d` gives `https://***@example.org/x?mail=c@d` (probed, holds). No test has a second `@` after the one that ends a loose password, so the old rule (last `@`) comes back unseen; its result is over-masking (`https://***@d`), the safe side, so the impact is a lost host only |
+| Evidence | Planted fault: `first = url.find("@", parsed.end(2))` to `first = url.rfind("@")`: 18 passed |
+| Suggested fix | Add `("/ then @, later @", f"https://deploy:{a}/{b}@h.example.org/x?mail=me@example.org", "https://***@h.example.org/x?mail=me@example.org")` to the R2 test |
+| Exit test | The new case fails on the planted fault and passes on HEAD |
+
+### FB-U7b-R3: valid user-info followed by an `@` in the first path segment now loses its host (was kept before this batch)
+
+| Field | Content |
+|---|---|
+| ID | FB-U7b-R3 |
+| Severity | minor (a trade-off for the coordinator; credentials stay masked) |
+| Status | confirmed |
+| Requirement | SEC-083 (the host is not user-info); FB-U7-R1's reason (a URL naming a different host misleads the reader of a tool result, audit row or run report) |
+| Where | `src/retrellysrag/security/redact.py:216-222` (step 3 runs after step 1 too) |
+| Scenario | `https://deploy:<pw>@registry.example.com/@scope/pkg` (an authenticated npm registry and a scoped package, a common form) gives `https://***@scope/pkg`; `.../@x/@y/z` gives `https://***@y/z`. At `a48b4a7~1` the same input gave `https://***@registry.example.com/@scope/pkg`. Step 3 exists for R2's invalid passwords (`P@ss/word9`), but it also fires when the authority already held valid user-info. The docstring states this as "over-masked, the safe side", so it is a choice, not an accident; it trades a correct host on a valid URL for masking an invalid one |
+| Evidence | Interpreter probe of both versions (outputs above) |
+| Suggested fix | Keep, or limit step 3 to an `@` whose segment does not start with `@` (a scoped-package or handle segment): `P@ss/word9@host` still masks, `h/@scope/pkg` keeps its host, and `u:p@ss/@x@h` (a password holding `/@`) would then show `ss`. The coordinator chooses; the docstring already names the cost |
+| Exit test | If changed: `redact_url("https://deploy:<pw>@registry.example.com/@scope/pkg")` is `https://***@registry.example.com/@scope/pkg` and the R2 table still passes |
+
+### FB-U7b-R4: a URL with user-info nested in another URL's query or fragment shows its credentials through `redact_url`
+
+| Field | Content |
+|---|---|
+| ID | FB-U7b-R4 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | SEC-083 ("URLs shown in any tool result, log, audit row or run report ... masks any user-info") |
+| Where | `src/retrellysrag/security/redact.py:226-236` (`redact_url` masks only the outer URL's user-info and named parameters) |
+| Scenario | `https://example.com/login?next=https://deploy:<pw>@evil.example/x` (valid: a query may hold `:`, `/` and `@`) is returned unchanged by `redact_url`, so a tool result, audit row or run report that calls it directly (SEC-083's other three places) shows `deploy:<pw>`. With an explicit outer port, `https://example.com:8443/login?next=...`, the old rule masked it by over-masking (`https://***@evil.example/x`); R1's port fix now leaves it unchanged. The same in a fragment. In a log line `redact` masks the password through a bundled rule of `mask_text` (`deploy:********@`), so logs are safe; no caller of `redact_url` exists in `src/` yet |
+| Evidence | Interpreter probe: `redact_url` outputs equal to the inputs for the query and fragment forms; the old `redact_url` on the port form gave `https://***@evil.example/x` |
+| Suggested fix | In `redact_url`, apply the user-info mask to each `scheme://` URL found inside the query and the fragment values (for example `_URL_IN_TEXT.sub` over them before `_mask_params`), or run `mask_text` on the result. A percent-encoded nested URL (`next=https%3A%2F%2Fu%3Ap%40h`) is not covered by either; leave it out or decode one level |
+| Exit test | `redact_url` of `https://example.com/login?next=https://deploy:<pw>@evil.example/x`, of the `:8443` form and of the `#next=` form holds neither `deploy` nor `<pw>`, and the R1 table stays unchanged |
+
+### FB-U7b-R5: in a log line, a `'` inside user-info ends the URL early, so a user name or a token user-info shows
+
+| Field | Content |
+|---|---|
+| ID | FB-U7b-R5 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | SEC-082, SEC-083 ("masks any user-info") |
+| Where | `src/retrellysrag/security/redact.py:159` (`_URL_IN_TEXT` stops at `'`); unchanged by this batch |
+| Scenario | `'` is a sub-delimiter, valid in user-info. `redact("GET https://<token>'x@h/x ok")` writes the token whole (the URL match ends at `'`, so `redact_url` sees no `@`, and no bundled rule matches a user-info with no `:`). With a password, `https://deploy:Zq9x'W2pL@example.net/r` gives `https://deploy:*********@...` through a bundled rule: the password is masked, the user name shows. `redact_url` called directly is right in both cases |
+| Evidence | Interpreter probe |
+| Suggested fix | Let `_URL_IN_TEXT` take `'` inside the match and trim one trailing `'` (a quoted URL), or rare enough to note as a known limit in the module docstring |
+| Exit test | `redact` of `"GET https://<token>'x@h/x ok"` does not hold `<token>`, and `redact("url='https://h/x'")` keeps its quotes |
+
+### Checked and found sound (FB-U7b)
+
+- The port check of step 2 is live (F3 fails 2 tests) and reads 1 to 5 ASCII digits only (full-width digits are not a port: `http://h:８０/@x` is over-masked, the safe side).
+- Every output probed is stable under a second `redact_url` and a second `redact`, the over-masked ones included.
+- The second authority pass of the old `redact_url` is gone without loss: step 1 covers user-info inside the authority, and the query and fragment masking is unchanged (the SEC-083 parameter tests pass).
+- Test cost: `tests/security/test_redact.py` runs in 0.26 s, no marker needed, nothing process-wide; the generated passwords come from `gen(...)` and never collide with the host text.

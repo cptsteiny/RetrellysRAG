@@ -303,3 +303,88 @@ One planted fault survived: whole-name limit 512 to 513 (`MAX_NAME_BYTES`), run 
 - `_FACT` `fullmatch`: trailing newline and trailing text refused.
 - Tests cost: 77 items in 0.4 s locally, no marker needed, nothing process-wide (`monkeypatch` for the `Tokenizer` replacement, restored).
 - The report's fault table: 13 of 14 rows I re-ran gave the failing test it names; the batch's claim that the whole-name faults 512 to 5120 and to 510 are killed holds (511-byte name), and 513 is the one gap (R-F6).
+
+## Re-review of FB-U9b
+
+| | |
+|---|---|
+| Unit | Fix batch FB-U9b (commit aa1dfe4), the second round on `models/sizing.py`; report `docs/plans/reports/m1-p2-task-13.md`, section "FB-U9b" |
+| Requirements | MOD-075 (as edited by CH-091), MST-127, MST-100, API-013, API-034; D-112 |
+| Result | 0 must-fix, 1 should-fix (FB-U9b-R1), 1 minor. R-F1 to R-F4 and R-F6 are fixed, each with a test that fails without it; invariants 1 to 8 hold for the cases listed. R-F5 stays with P3 as dispatched |
+
+Method: macOS, Python 3.13. Probe scripts against the code (the real panic fixture, the name check,
+every message length by reason); one scratch worktree at HEAD (removed afterwards) for planted
+faults, each run with
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q tests/models/test_sizing.py`
+(baseline 131 passed). No project file was changed.
+
+### The invariant table, row by row
+
+| # | Holds | Planted fault (worktree) and result |
+|---|---|---|
+| 1 | yes | `_is_panic` returns False: 1 failed (the panic test); the `if not _is_panic(err)` branch made `if False` (every `BaseException` mapped): 3 failed (`KeyboardInterrupt`, `SystemExit`, `GeneratorExit`) |
+| 2 | yes | `_SHOWN_CHARS` 63: 9 failed; 62 (176 + 124 = exactly 300) passes, which is right; `invalid_fact` shown as `repr(name)` uncut: 13 failed |
+| 3 | yes | `detail.tokenizer` of `invalid_fact` as the uncut `repr(name)`: 4 failed |
+| 4 | yes | strict encode back to `surrogatepass`: 8 failed |
+| 5 | yes | `parse_fact` moved after the sub-directories are made in `create_corpus`: 2 failed |
+| 6 | yes | (the panic and `unreadable` tests; no fall-back path exists in the code) |
+| 7 | yes | the report's 255/256 and 512/513 rows; not re-run |
+| 8 | yes, one way | every rule enforced is named; the converse fails for one rule the text and MOD-075 both name (R1) |
+
+Pressed points:
+
+- **`except BaseException`.** It follows `except MemoryError: raise` and `except Exception`, so
+  it sees only non-`Exception` classes, and it re-raises every one but the panic: `KeyboardInterrupt`,
+  `SystemExit`, `GeneratorExit` (tested) and `asyncio.CancelledError` (by the same branch). The
+  match by `__module__` and `__name__` is exact on the installed `tokenizers` (the cause of the
+  `_Unloadable` is `pyo3_runtime.PanicException`), and every pyo3 module shares that class, so the
+  one call it guards cannot raise a look-alike. The library is not left poisoned: three panics in a
+  row, then a good file loads and counts. If a later `tokenizers` turns the panic into an
+  `Exception`, the test still passes and the `except Exception` branch maps it.
+- **300 characters.** Worst cases probed: `absent` 274, `hash_mismatch` 296, `unreadable` 268, hint
+  96, for names of 250 ASCII, 63 emoji and 170 zero-width characters; `invalid_fact` is cut after
+  `repr`, so control, surrogate and zero-width names give at most the 60-character cut. Lengths are
+  counted in code points, as `render_message` does.
+- **Strict encoding.** One `name.encode("utf-8")` serves both length checks; `b"/"` splits the bytes
+  where `"/"` splits the text (an ASCII separator), so part sizes match the parts.
+- **Nothing left by `create_corpus`.** `parse_fact` runs before `_id_taken` and any directory; the
+  new test walks every bad name and then creates `alpha`. Failures after `mkdir` (the database) are
+  the P1 storage matter R-F3 named, unchanged.
+- **`detail.tokenizer` as a cut `repr`.** Spec 03, 07, 09 and 10 do not fix the content of this
+  detail; for `invalid_fact` the raw name cannot always be put on the wire, so the cut `repr` is a
+  sound choice. The other three reasons keep the full (valid) name. Consistent with the docstring.
+
+### FB-U9b-R1: C1 control characters (U+0080 to U+009F) pass the name check and are echoed raw
+
+| Field | Content |
+|---|---|
+| ID | FB-U9b-R1 |
+| Severity | should-fix |
+| Status | confirmed |
+| Requirement | MOD-075 ("none holding `\`, `:`, a control character or a lone surrogate"; CH-091), API-013 (`detail.expected` says "a control character"), API-034 (plain-language message) |
+| Where | `src/retrellysrag/models/sizing.py:70` (`_BAD_SEGMENT_CHARS = [\\:\x00-\x1f\x7f]`); unchanged since U9, but invariant 8 now claims the text and the check agree |
+| Scenario | `fix_sizing_tokenizer("a\x85b", None)` (NEL, a line break to `str.splitlines` and some log readers) and `fix_sizing_tokenizer("a\x9bb", None)` (CSI, the 8-bit escape introducer) are accepted: `chars4` and a notice whose message holds the raw character. The same name recorded in a fact reaches `absent`, `hash_mismatch` and `unreadable` messages raw, and becomes a folder name. Both are Unicode category `Cc`, which is what "control character" means; the caller is told such names are refused |
+| Evidence | Probe: both names `ACCEPTED`, category `Cc`, notice text holds `\x85` and `\x9b` |
+| Suggested fix | `_BAD_SEGMENT_CHARS = re.compile(r"[\\:\x00-\x1f\x7f-\x9f]")` |
+| Exit test | `"a\x85b"` and `"a\x9bb"` in `BAD_NAMES` (creation, open and `create_corpus` tests); they fail on HEAD and pass with the fix |
+
+### FB-U9b-R2: a file that loads but cannot count is recorded as the corpus's tokenizer for life
+
+| Field | Content |
+|---|---|
+| ID | FB-U9b-R2 |
+| Severity | minor |
+| Status | confirmed (the behaviour); unverified that a shipped model file has the form |
+| Requirement | MOD-075 ("a file on disk that cannot be loaded refuses the creation"), COR-003 (the sizing tokenizer never changes), D-037 |
+| Where | `src/retrellysrag/models/sizing.py:95-98` (`_FileTokenizer.count`), `:244-262` (`fix_sizing_tokenizer` loads but never counts) |
+| Scenario | The report's "Not done" names one form; there are more. Each of a Unigram with `unk_id` null, an empty Unigram, and a WordPiece, BPE or WordLevel model whose `unk_token` is not in its vocabulary loads (`from_buffer` succeeds, so creation records `<name>@<sha>`) and then raises a plain `Exception` from `count` on any text with a character outside the vocabulary. No panic and no `BaseException` was found in `count`, so a worker's per-document handler catches it (`ING_DOCUMENT_FAILED`, D-037), but the corpus keeps the counter for life and every such document fails until the 25-document streak ends the job |
+| Evidence | Probe on the installed `tokenizers`: the five models above give `COUNT RAISES builtins Exception` for `"a b zz"` |
+| Suggested fix | At creation, count a fixed probe text holding characters outside any small vocabulary (for example `"a Z 9 é 一"`) inside the same `_Unloadable` boundary, so such a file refuses as `unreadable`; or map an `Exception` from `count` to `ING_TOKENIZER_MISSING` (`unreadable`). Defer to the P2 close with this ID if not done now |
+| Exit test | `fix_sizing_tokenizer` of a WordLevel file whose `unk_token` is missing from its vocabulary raises `ING_TOKENIZER_MISSING` (`unreadable`) |
+
+### Checked and found sound (FB-U9b)
+
+- The panic fixture builds the real panic on the installed library (the test's `pytest.raises(BaseException)` precondition), so the mapping test is not a stub.
+- `invalid_fact` takes the name from `fact.rpartition("@")[0] or fact`, cuts it to 60 before `repr` (a huge fact is not `repr`'d whole) and again after; the message, hint and detail encode as UTF-8 for every name in `UGLY_NAMES`.
+- The tests use `monkeypatch` for `Path.read_bytes` and `tokenizers.Tokenizer`, so nothing outlives a test; `tests/models/test_sizing.py` runs 131 items in about 0.55 s, no marker needed.
+- No existing test was merged or deleted (the lists only gained cases), so no clause lost its test.
