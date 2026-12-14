@@ -141,6 +141,36 @@ def test_unloadable_file_at_creation_refuses_instead_of_recording__MOD_075(
     assert err.value.detail["reason"] == "unreadable"
 
 
+def write_uncounting_tokenizer(models_dir: Path) -> Path:
+    """A word-level file that loads but cannot count: its `unk_token` is not in its vocabulary,
+    so any text with a word outside the vocabulary raises a plain `Exception`."""
+    tok = Tokenizer(models.WordLevel({"hello": 0}, unk_token="[UNK]"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    path = tokenizer_path(models_dir, NAME)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tok.save(str(path))
+    return path
+
+
+def test_a_file_that_loads_but_cannot_count_is_refused_and_never_recorded__MOD_075(
+    models_dir: Path,
+) -> None:
+    """FB-U9b-R2: a file whose model raises on a text with a word it lacks (`unk_token` missing
+    from the vocabulary) refuses as `unreadable`, at creation, so it is not the corpus's counter
+    for life, and at open."""
+    path = write_uncounting_tokenizer(models_dir)
+    loaded = Tokenizer.from_buffer(path.read_bytes())  # the precondition: it loads
+    with pytest.raises(Exception):  # noqa: B017, PT011  (the library's own plain Exception)
+        loaded.encode("zzz qqq", add_special_tokens=False)
+    with pytest.raises(RagError) as at_creation:
+        fix_sizing_tokenizer(NAME, path)
+    with pytest.raises(RagError) as at_open:
+        open_sizing_tokenizer(f"{NAME}@{sha256_of(path)}", models_dir=models_dir)
+    for err in (at_creation.value, at_open.value):
+        assert (err.code, err.detail["reason"]) == ("ING_TOKENIZER_MISSING", "unreadable")
+        assert len(err.message) <= 300 and not err.retryable
+
+
 # --- the fact is written once, at creation (MST-127) ------------------------------------------
 
 
@@ -332,6 +362,8 @@ BAD_NAMES = [
     "a\nb",
     "a\tb",
     "a\x7fb",
+    "a\x85b",  # a C1 control (next line): `Cc`, a line break to `str.splitlines`
+    "a\x9bb",  # a C1 control (the 8-bit escape introducer)
     "x" * 256,  # a folder name over 255 bytes
     "\u00e9" * 128,  # 256 bytes in 128 characters
     "/".join(["a" * 200] * 3),  # a whole name over 512 bytes
@@ -636,6 +668,41 @@ def test_a_base_exception_that_is_not_the_librarys_panic_is_not_swallowed__MOD_0
         open_sizing_tokenizer(fact, models_dir=models_dir)
     with pytest.raises(raised):
         fix_sizing_tokenizer(NAME, path)
+
+
+def test_a_panic_while_counting_the_probe_is_unreadable_and_an_interrupt_is_not__MOD_075(
+    models_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FB-U9b-R2: the probe is counted inside the boundary of the load: the library's panic
+    class (matched by its module and name) maps to `unreadable`; any other `BaseException`
+    propagates."""
+    path = write_tokenizer(models_dir)
+    fact, _ = fix_sizing_tokenizer(NAME, path)
+    panic = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+
+    def fake(raised: type[BaseException]) -> type:
+        class Probe:
+            def no_truncation(self) -> None: ...
+
+            def no_padding(self) -> None: ...
+
+            def encode(self, text: str, add_special_tokens: bool = True) -> object:
+                raise raised
+
+        return type("Tokenizer", (), {"from_buffer": staticmethod(lambda data: Probe())})
+
+    monkeypatch.setattr("tokenizers.Tokenizer", fake(panic))
+    with pytest.raises(RagError) as at_creation:
+        fix_sizing_tokenizer(NAME, path)
+    with pytest.raises(RagError) as at_open:
+        open_sizing_tokenizer(fact, models_dir=models_dir)
+    for err in (at_creation.value, at_open.value):
+        assert (err.code, err.detail["reason"]) == ("ING_TOKENIZER_MISSING", "unreadable")
+    monkeypatch.setattr("tokenizers.Tokenizer", fake(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        fix_sizing_tokenizer(NAME, path)
+    with pytest.raises(KeyboardInterrupt):
+        open_sizing_tokenizer(fact, models_dir=models_dir)
 
 
 # --- the count ignores the file's own truncation and padding (MOD-075, ING-202) ---------------

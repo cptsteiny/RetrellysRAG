@@ -16,7 +16,8 @@ Errors, by class (all fail the run; none is retried):
 
 * `ING_TOKENIZER_MISSING` (`reason` in the detail): `absent` (no file at the place, or a
   directory there), `hash_mismatch` (the file is not the one the fact recorded),
-  `unreadable` (the bytes are the recorded ones but the library cannot load them),
+  `unreadable` (the bytes are the recorded ones but the library cannot load them, or cannot
+  count a short probe text),
   `invalid_fact` (the fact is not `chars4` or `<name>@<64 lowercase hex>`, or its name would
   leave the models directory, or is longer than a file system takes). It never falls back to
   `chars4`.
@@ -67,7 +68,10 @@ MAX_NAME_BYTES: Final = 512
 _SHOWN_CHARS: Final = 60  # twice in the longest message (`hash_mismatch`): 176 + 2 * 60 = 296
 # `fullmatch`, and `.` does not match a newline: a fact with text after the hash is no fact.
 _FACT = re.compile(r"(?P<name>.+)@(?P<sha>[0-9a-f]{64})")
-_BAD_SEGMENT_CHARS = re.compile(r"[\\:\x00-\x1f\x7f]")  # a separator, a drive or stream, a control
+_BAD_SEGMENT_CHARS = re.compile(r"[\\:\x00-\x1f\x7f-\x9f]")  # separator, drive, control
+# Counted once after a file loads: a model that loads but raises on a word it lacks (its
+# `unk_token` missing from its vocabulary) is refused, not recorded for life (MOD-075).
+_PROBE: Final = "a Z 9 é 一"
 
 
 class SizingTokenizer(Protocol):
@@ -216,11 +220,15 @@ def _load(data: bytes) -> object:
     `BaseException` (`KeyboardInterrupt`, `SystemExit`) propagates.
 
     The file's own truncation and padding are switched off: `count` is the size of the whole
-    text, never `max_length` or a padded length (ING-202)."""
+    text, never `max_length` or a padded length (ING-202). A short fixed text is counted once,
+    inside the same boundary: a file that loads but cannot count is unreadable too."""
     from tokenizers import Tokenizer  # noqa: PLC0415  (kept out of module load: see the docstring)
 
     try:
         tokenizer = Tokenizer.from_buffer(data)
+        tokenizer.no_truncation()
+        tokenizer.no_padding()
+        tokenizer.encode(_PROBE, add_special_tokens=False)
     except MemoryError:
         raise
     except Exception as err:
@@ -229,8 +237,6 @@ def _load(data: bytes) -> object:
         if not _is_panic(err):
             raise
         raise _Unloadable from err
-    tokenizer.no_truncation()
-    tokenizer.no_padding()
     return tokenizer
 
 

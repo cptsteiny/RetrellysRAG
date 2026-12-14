@@ -447,3 +447,47 @@ No existing test was merged or deleted; the three lists in the old tests only ga
 ### Proposed `docs/changes.md` rows
 
 None: no spec, plan or kickoff text changed.
+
+## FB-U9c
+
+Closes FB-U9b-R1 and FB-U9b-R2 of the re-review (`docs/plans/reviews/m1-p2-u9-tokenizer.md`).
+
+### Changes
+
+| Item | Change |
+|---|---|
+| FB-U9b-R1 | `_BAD_SEGMENT_CHARS` in `src/retrellysrag/models/sizing.py` is `[\\:\x00-\x1f\x7f-\x9f]`: C1 controls are refused (MOD-075, API-013). `BAD_NAMES` in `tests/models/test_sizing.py` gains `"a\x85b"` and `"a\x9bb"`, so the creation, open (`invalid_fact`) and `create_corpus` tests cover them |
+| FB-U9b-R2 | `_load` (the one call into `tokenizers`) now also switches off truncation and padding and counts a fixed probe text, `"a Z 9 é 一"`, inside its existing `try`: any `Exception` from the probe is `_Unloadable`, the library's panic class is mapped by `_is_panic`, a `MemoryError` and any other `BaseException` propagate. `fix_sizing_tokenizer` and `open_sizing_tokenizer` both go through `_load`, so both refuse with `ING_TOKENIZER_MISSING` (`unreadable`) |
+| New tests | `test_a_file_that_loads_but_cannot_count_is_refused_and_never_recorded__MOD_075` (a WordLevel file whose `unk_token` is not in its vocabulary, built in the test; the test first shows that it loads and that `encode` raises); `test_a_panic_while_counting_the_probe_is_unreadable_and_an_interrupt_is_not__MOD_075` (a stand-in `Tokenizer` whose `encode` raises a class named `PanicException` in module `pyo3_runtime`, then `KeyboardInterrupt`) |
+
+### Red run (HEAD source, new tests; scratch worktree, `-p no:randomly`)
+
+7 failed, 130 passed: `test_a_file_that_loads_but_cannot_count_is_refused_and_never_recorded__MOD_075` (`DID NOT RAISE RagError`), `test_a_bad_name_is_refused_at_creation_with_a_catalogued_error__MOD_075[a\x85b]` and `[a\x9bb]`, `test_a_bad_name_in_a_recorded_fact_is_invalid_fact__MOD_075[a\x85b]` and `[a\x9bb]`, `test_create_corpus_refuses_every_bad_name_and_leaves_nothing__MST_127` (`DID NOT RAISE RagError`), `test_a_panic_while_counting_the_probe_is_unreadable_and_an_interrupt_is_not__MOD_075`. With the change: 137 passed.
+
+### Planted faults (scratch worktree at HEAD with the change and the new tests copied in; each one fault, then restored)
+
+| Fault in `src/retrellysrag/models/sizing.py` | Result |
+|---|---|
+| `\x7f-\x9f` back to `\x7f` | 5 failed (the four `\x85`/`\x9b` cases and the `create_corpus` test) |
+| the probe `encode` line removed | 2 failed (the cannot-count test, the probe-panic test) |
+| `if not _is_panic(err)` made `if True` (the panic re-raised) | 2 failed (`test_a_rust_panic_while_loading_is_unreadable__MOD_075`, the probe-panic test) |
+| `if not _is_panic(err)` made `if False` (every `BaseException` mapped) | 4 failed (the three of `test_a_base_exception_that_is_not_the_librarys_panic_is_not_swallowed__MOD_075`, the probe-interrupt part) |
+| `except MemoryError: raise` removed | 1 failed (`test_a_load_error_that_is_not_the_librarys_is_not_swallowed__MOD_075`) |
+
+### Commands
+
+- `uv run pytest tests/models tests/security`: 379 passed (Python 3.13).
+- `uv run --isolated --python 3.12 pytest tests/models tests/security`: 379 passed.
+- `uv run ruff check`: all checks passed. `uv run ruff format --check`: 323 files already formatted.
+- `uv run pytest tests/docs/test_publishable.py -n 0`: 167 passed.
+- Not run: the full tree and `--serial` (the coordinator runs them at the review unit).
+
+### Assumptions
+
+- The probe is one short fixed text with ASCII letters, a digit, a Latin accent and a CJK character: a vocabulary of a real model counts it; a model with no unknown-token fall-back raises on it. A file that raises only on some other text is still not caught (unverified that a shipped model has such a form).
+- The panic during the probe is tested with a stand-in class, not a real panic: no real file was found that loads and then panics in `encode`. The load-time panic keeps its real-file test.
+- `_load` now includes `no_truncation` and `no_padding` inside the `try` (they moved with the probe); they raise nothing on a loaded tokenizer.
+
+### Proposed `docs/changes.md` rows
+
+None: no spec, plan or kickoff text changed.

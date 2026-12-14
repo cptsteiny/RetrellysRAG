@@ -730,6 +730,32 @@ def test_redact_url_masks_a_password_holding_an_at_and_a_delimiter__SEC_083(
     assert redact(two) == ("fetch http://localhost:4873/@scope/pkg then https://***@example.net/r")
 
 
+def test_redact_url_step_1_ends_the_userinfo_at_the_last_at_of_the_authority__SEC_083(
+    registry: None,
+) -> None:
+    """FB-U7b-R1: a password holding a raw `@` and no raw delimiter has two `@` in the parsed
+    authority; the user-info ends at the last one, so no part of the password is shown."""
+    a, b, c = (gen(6, ALNUM, f"r1-{n}") for n in "abc")
+    for pw in (f"{a}@{b}", f"{a}@{b}@{c}"):
+        url = f"https://deploy:{pw}@example.net/r"
+        for got in (redact_url(url), redact(f"GET {url} took 3 ms")):
+            assert "https://***@example.net/r" in got, got
+            for part in ("deploy", a, b, c):
+                assert part not in got, got
+
+
+def test_redact_url_step_2_takes_the_first_later_segment_holding_an_at__SEC_083(
+    registry: None,
+) -> None:
+    """FB-U7b-R2: a password with a raw `/` ends at the `@` of the first later segment that
+    holds one, not at the last `@` of the URL: the host is kept when a query holds an `@`."""
+    a, b = gen(6, ALNUM, "r2a-a"), gen(6, ALNUM, "r2a-b")
+    url = f"https://deploy:{a}/{b}@h.example.org/x?mail=me@example.org"
+    want = "https://***@h.example.org/x?mail=me@example.org"
+    assert redact_url(url) == want
+    assert redact(f"GET {url} took 3 ms") == f"GET {want} took 3 ms"
+
+
 def test_redact_url_masks_fragment_goog_and_oauth_parameters__SEC_083() -> None:
     """The widened list: a named parameter in the fragment as in the query (an OAuth implicit
     redirect), parameters starting `X-Goog-` (Google Cloud Storage signed URLs), and

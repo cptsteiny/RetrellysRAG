@@ -538,3 +538,35 @@ dispatch named these suites.
 ### Proposed CH row
 
 None: no plan, spec or kickoff text was changed.
+
+## FB-U7c
+
+Closes FB-U7b-R1 and FB-U7b-R2 of the re-review (`docs/plans/reviews/m1-p2-u7-redaction.md`). Two tests added to `tests/security/test_redact.py`; `src/` is unchanged.
+
+| Item | Test | What it asserts |
+|---|---|---|
+| FB-U7b-R1 | `test_redact_url_step_1_ends_the_userinfo_at_the_last_at_of_the_authority__SEC_083` | `https://deploy:<a>@<b>@example.net/r` and `...<a>@<b>@<c>@example.net/r` (values generated at test time with `gen`), through `redact_url` and `redact`: the result holds `https://***@example.net/r` and none of the user, `a`, `b`, `c` |
+| FB-U7b-R2 | `test_redact_url_step_2_takes_the_first_later_segment_holding_an_at__SEC_083` | `https://deploy:<a>/<b>@h.example.org/x?mail=me@example.org` gives `https://***@h.example.org/x?mail=me@example.org`, through `redact_url` and `redact` |
+
+Both pass on HEAD (20 passed in the file, from 18).
+
+### Planted faults (scratch worktree at HEAD with the new test file copied in, `-p no:randomly -n 0`; each restored)
+
+| Fault in `src/retrellysrag/security/redact.py` | Result |
+|---|---|
+| step 1: `url.rindex("@", start, parsed.end(2))` to `url.index(...)` | 1 failed, the R1 test (`https://***@<b>@example.net/r`: the password tail `<b>` shows) |
+| step 2: `first = url.find("@", parsed.end(2))` to `first = url.rfind("@")` | 1 failed, the R2 test (`https://***@example.org`: the host is lost) |
+
+### Commands
+
+- `uv run pytest tests/models tests/security`: 379 passed (Python 3.13); the same on 3.12 (`uv run --isolated --python 3.12 pytest tests/models tests/security`).
+- `uv run ruff check`, `uv run ruff format --check`: clean. `uv run pytest tests/docs/test_publishable.py -n 0`: 167 passed.
+
+### Assumptions
+
+- The R2 test's `me@example.org` is a literal in the test, as in the existing `"/x?mail=me@example.org"` case of the same file; the publishable scan passes. Not run: the full tree and `--serial`.
+- The review's R3 and R4 (minor) are not part of this fix and are untouched.
+
+### Proposed CH row
+
+None.
