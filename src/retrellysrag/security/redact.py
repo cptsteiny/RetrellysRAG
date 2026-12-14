@@ -154,6 +154,8 @@ _MASK = "***"
 _AUTHORITY = re.compile(r"\A([A-Za-z][A-Za-z0-9+.\-]*:)?//([^/?#]*)")
 # `user:` right after `//`: the start of user-info whose password may hold a raw `/`, `?` or `#`
 _LOOSE_USER = re.compile(r"\A([A-Za-z][A-Za-z0-9+.\-]*:)?//([^/?#@:\[\]]*):")
+_PORT = re.compile(r"[0-9]{1,5}")
+_DELIMITER = re.compile(r"[/?#]")
 _URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s\"'<>]+")
 
 
@@ -173,27 +175,64 @@ def _mask_params(params: str) -> str:
     return "&".join(pieces)
 
 
+def _segment_end(url: str, pos: int) -> int:
+    """The index of the first `/`, `?` or `#` at or after `pos`, or the length of `url`."""
+    found = _DELIMITER.search(url, pos)
+    return found.start() if found is not None else len(url)
+
+
+def _userinfo_span(url: str) -> tuple[int, int] | None:
+    """`(start, at)`: the user-info of `url` is `url[start:at]` and `url[at]` is the `@` that
+    ends it; None when `url` has none. Segments are the runs between `/`, `?` and `#`.
+
+    1. The authority as parsed (`//` to the first `/`, `?` or `#`) holds an `@`: the `@` is
+       the last one in it.
+    2. It holds none, `user:` follows `//`, and the text after `user:` up to the first `/`, `?`
+       or `#` is not 1 to 5 digits (a port): a password with a raw `/`, `?` or `#`. The `@` is
+       the last one in the first later segment that holds one. With a port there is no
+       user-info, whatever `@` comes later.
+    3. Then, while the segment after the one holding the `@` holds an `@` too, the `@` moves
+       to the last one in it: a password with a raw `@` before a raw delimiter.
+
+    Over-masked, the safe side: valid user-info followed by an `@` in the first path segment or
+    in a query or fragment right after the host (`u:p@h/@x`, `u:p@h?m=a@b`) loses the host.
+    Still shown: a password with a raw `@` followed by two raw delimiters before the `@` that
+    ends it, a password that is 1 to 5 digits before a raw delimiter, and a user name alone
+    with a raw delimiter (no `:`)."""
+    parsed = _AUTHORITY.match(url)
+    if parsed is None:
+        return None
+    start = parsed.start(2)
+    if "@" in parsed.group(2):
+        at = url.rindex("@", start, parsed.end(2))
+    else:
+        loose = _LOOSE_USER.match(url)
+        if loose is None or _PORT.fullmatch(url, loose.end(), parsed.end(2)):
+            return None
+        first = url.find("@", parsed.end(2))
+        if first < 0:
+            return None
+        at = url.rindex("@", first, _segment_end(url, first))
+    end = _segment_end(url, at)
+    while end < len(url):
+        following = _segment_end(url, end + 1)
+        later = url.rfind("@", end + 1, following)
+        if later < 0:
+            break
+        at, end = later, following
+    return start, at
+
+
 def redact_url(url: str) -> str:
     """`url` with any user-info and the value of each credential-bearing parameter, in the
     query or in the fragment (an OAuth redirect's `#access_token=`), masked (SEC-083).
-    Everything else, the order and the encoding, is kept as written.
-
-    A password written with a raw `/`, `?` or `#` ends the authority early, so when the
-    authority as parsed holds no `@`, `user:` follows `//`, and the URL has an `@` after it
-    with something other than a port number between, everything up to the last `@` is taken
-    as user-info: a rare `host:port/path/@x` is over-masked, the safe side."""
-    loose = _LOOSE_USER.match(url)
-    parsed = _AUTHORITY.match(url)
-    if loose is not None and parsed is not None and "@" not in parsed.group(2):
-        at = url.rfind("@")
-        if at > loose.end() and not url[loose.end() : at].isdigit():
-            url = url[: loose.start(2)] + _MASK + url[at:]
+    Everything else, the order and the encoding, is kept as written. User-info whose password
+    holds a raw `/`, `?`, `#` or `@` is found as `_userinfo_span` says."""
+    span = _userinfo_span(url)
+    if span is not None:
+        url = url[: span[0]] + _MASK + url[span[1] :]
     head, hash_sep, fragment = url.partition("#")
     base, query_sep, query = head.partition("?")
-    authority = _AUTHORITY.match(base)
-    if authority is not None and "@" in authority.group(2):
-        host = authority.group(2).rpartition("@")[2]
-        base = base[: authority.start(2)] + _MASK + "@" + host + base[authority.end(2) :]
     return base + query_sep + _mask_params(query) + hash_sep + _mask_params(fragment)
 
 

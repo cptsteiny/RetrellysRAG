@@ -663,6 +663,73 @@ def test_redact_url_masks_userinfo_whose_password_holds_a_delimiter__SEC_083(
         assert redact_url(unchanged) == unchanged
 
 
+def test_redact_url_keeps_host_and_port_when_an_at_follows_a_port__SEC_083(
+    registry: None,
+) -> None:
+    """FB-U7-R1: a URL with no user-info and an explicit port (1 to 5 digits after `host:`),
+    whose path, query or fragment holds an `@`, is unchanged, by `redact_url` and inside a
+    logged line; IPv6 hosts too. A password of six digits before a raw `/` is not a port and
+    stays masked."""
+    for unchanged in (
+        "http://localhost:4873/@scope/pkg",
+        "http://localhost:8000/search?q=a@example.com",
+        "https://h.example.org:8443/members/@x",
+        "https://h.example.org:8443/a#to=me@example.org",
+        "http://127.0.0.1:8080/?who=a@example.net",
+        "http://localhost:4873",
+        "http://[::1]:4873/@scope/pkg",
+        "https://[2001:db8::1]:8443/a?q=a@example.com",
+        "http://[::1]/@scope/pkg",
+    ):
+        assert redact_url(unchanged) == unchanged
+        assert redact(f"GET {unchanged} took 3 ms") == f"GET {unchanged} took 3 ms"
+    # A port followed by `?` or `#` right away; `redact_url` only, since a bundled rule of
+    # `mask_text` (SEC-080) masks `:8080?who=a@` on its own
+    for unchanged in ("http://127.0.0.1:8080?who=a@example.net", "http://h:8080#to=a@example.net"):
+        assert redact_url(unchanged) == unchanged
+    digits, right = gen(6, DIGITS, "pw-digits"), gen(6, ALNUM, "pw-digits-right")
+    url = f"https://deploy:{digits}/{right}@example.net/repo.git"
+    for got in (redact_url(url), redact(f"clone of {url} failed")):
+        assert "https://***@example.net/repo.git" in got, got
+        for part in ("deploy", digits, right):
+            assert part not in got, got
+
+
+def test_redact_url_masks_a_password_holding_an_at_and_a_delimiter__SEC_083(
+    registry: None,
+) -> None:
+    """FB-U7-R2: a password with a raw `@` before a raw `/`, `?` or `#` (and the mixed forms)
+    is masked whole and the host after it is kept, by `redact_url` and inside a logged line.
+    Valid user-info (user and password, user alone, empty password; IPv6 hosts) is masked
+    whole; a later `@` in a path segment after the first one does not take the host away."""
+    a, b, c, d, e = (gen(6, ALNUM, f"r2-{n}") for n in "abcde")
+    passwords = {
+        "@ then /": f"{a}@{b}/{c}",
+        "@ then ?": f"{a}@{b}?{c}",
+        "@ then #": f"{a}@{b}#{c}",
+        "/ then @": f"{a}/{b}@{c}",
+        "/ then @ then /": f"{a}/{b}@{c}/{d}",
+        "@ then / twice": f"{a}@{b}/{c}@{d}/{e}",
+        "plain": f"{a}{b}",
+        "empty": "",
+    }
+    for name, pw in passwords.items():
+        url = f"https://deploy:{pw}@example.net/repo.git?ref=main"
+        want = "https://***@example.net/repo.git?ref=main"
+        assert redact_url(url) == want, (name, redact_url(url))
+        assert redact(f"clone of {url} failed") == f"clone of {want} failed", name
+    token = gen(20, ALNUM, "r2-token")
+    assert redact_url(f"https://{token}@example.net/r") == "https://***@example.net/r"
+    for pw in (f"{a}{b}", f"{a}/{b}"):
+        got = redact_url(f"https://deploy:{pw}@[::1]:8443/a?x=1")
+        assert got == "https://***@[::1]:8443/a?x=1", got
+    for tail in ("/x?mail=me@example.org", ":8443/members/@x", "/a/b@c"):
+        url = f"https://deploy:{a}@h.example.org{tail}"
+        assert redact_url(url) == f"https://***@h.example.org{tail}", tail
+    two = f"fetch http://localhost:4873/@scope/pkg then https://deploy:{a}@{b}/{c}@example.net/r"
+    assert redact(two) == ("fetch http://localhost:4873/@scope/pkg then https://***@example.net/r")
+
+
 def test_redact_url_masks_fragment_goog_and_oauth_parameters__SEC_083() -> None:
     """The widened list: a named parameter in the fragment as in the query (an OAuth implicit
     redirect), parameters starting `X-Goog-` (Google Cloud Storage signed URLs), and

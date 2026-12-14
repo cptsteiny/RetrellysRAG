@@ -396,3 +396,145 @@ The new tests need no marker: `tests/security/test_redact.py` runs in under 0.5 
 
 None from this batch: no plan, spec or kickoff text was changed (the SEC-083 text is the
 coordinator's CH-088).
+
+## FB-U7b
+
+Second fix round on `redact_url`'s user-info rule (SEC-083 as widened by CH-088), for the
+re-review of FB-U7 (`docs/plans/reviews/m1-p2-u7-redaction.md`, FB-U7-R1 and FB-U7-R2).
+Files: `src/retrellysrag/security/redact.py`, `tests/security/test_redact.py`. Nothing
+committed. Other agents worked in the same tree; only the runs listed below were made.
+
+### The invariant and the cases
+
+**Invariant.** For a URL with user-info, no character of the user name or the password
+appears in the output, and the host, port, path, query and fragment after the `@` that ends
+the user-info are kept. For a URL with no user-info, the output differs from the input only
+in masked parameter values. Where the text is ambiguous (a raw delimiter in a password makes
+the URL malformed), the rule masks, except where the coordinator accepted the reverse
+(a password that is 1 to 5 digits before a raw `/`, `?` or `#` reads as a port).
+
+| # | Case | From | Expected | Test |
+|---|---|---|---|---|
+| C1 | `user:pw@host`, user alone, empty password | U7 | `***@host...` | `..._holding_an_at_and_a_delimiter__SEC_083` (`plain`, `empty`, the token), `..._named_parameters_and_userinfo__SEC_083` |
+| C2 | raw `/`, `?` or `#` in the password, no `@` in it | U7-F4 | masked whole, host kept | `..._password_holds_a_delimiter__SEC_083`; `/ then @`, `/ then @ then /` cases |
+| C3 | raw `@` before a raw `/`, `?` or `#` (`deploy:<P>@<ss>/<word9>@example.net`) | R2 | masked whole, host kept | `@ then /`, `@ then ?`, `@ then #` |
+| C4 | two `@`-then-`/` pairs in the password | this round | masked whole | `@ then / twice` |
+| C5 | raw `/` then raw `@` (`a/b@c`) | this round | masked whole | `/ then @` |
+| C6 | no user-info, explicit port, `@` later in path, query or fragment (`http://localhost:4873/@scope/pkg`, `http://localhost:8000/search?q=a@example.com`, `:8443/members/@x`, `:8443/a#to=me@example.org`, port then `/?`, port then `?` or `#` right away, port at the end) | R1 | unchanged | `..._keeps_host_and_port_when_an_at_follows_a_port__SEC_083` |
+| C7 | a six-digit password before a raw `/` | this round (pins "1 to 5") | masked | the same |
+| C8 | `@` in the path, no port | U7 | unchanged | the U7-F4 test, the R1 test (`http://[::1]/@scope/pkg`), `..._named_parameters_and_userinfo__SEC_083` |
+| C9 | IPv6 host with and without port, with and without user-info, `@` later | U7, R1 | unchanged / `***@[::1]:8443/...` | the R1 and R2 tests, the U7-F4 test (`https://[::1]:8443/a`) |
+| C10 | valid user-info and a later `@` past the first path segment (`/x?mail=me@example.org`, `:8443/members/@x`, `/a/b@c`) | R2's suggested fix would over-mask | `***@h.example.org<tail>` | the R2 test |
+| C11 | URLs inside longer log text, two in one line | U7 | each redacted on its own | the R1 and R2 tests (`redact(...)`), the U7-F4 test |
+
+### The rule (`_userinfo_span`)
+
+Segments are the runs between `/`, `?` and `#`.
+
+1. The authority as parsed (`//` to the first `/`, `?` or `#`) holds an `@`: the user-info ends
+   at the last `@` in it.
+2. It holds none, `user:` follows `//`, and the text after `user:` up to the first `/`, `?` or
+   `#` is not 1 to 5 ASCII digits: the user-info ends at the last `@` of the first later segment
+   that holds one. When that text is 1 to 5 digits it is a port and there is no user-info,
+   whatever `@` comes later (the coordinator's decision for R1).
+3. Then, while the segment right after the one holding that `@` holds an `@` too, the end moves
+   to the last `@` in that segment (R2: a raw `@` in the password before a raw delimiter).
+
+The span from after `//` to that `@` becomes `***`. The old `isdigit` check (always true when
+reached) is gone; the port check of step 2 replaces it and is live (fault F3). The second
+authority pass in `redact_url` is gone too: step 1 covers it.
+
+Accepted results, stated in the docstring:
+
+| Input form | Output | Side |
+|---|---|---|
+| `https://u:p@h/@scope/pkg`, `https://u:p@h?m=a@b` (valid user-info, `@` in the first segment after the host) | `https://***@scope/pkg`, `https://***@b` | over-masked: host lost |
+| `https://h:/x@y` (empty port) | `https://***@y` | over-masked |
+| `https://u:a@b/c/d@h/x` (raw `@`, then two raw delimiters) | `https://***@b/c/d@h/x` | shown: `b`, `c`, `d` |
+| `https://u:1234/x@h/y` (1 to 5 digits, then a raw `/`) | unchanged | shown (accepted by the coordinator) |
+| `https://tok/en@h/x` (user alone with a raw `/`) | unchanged | shown (R2's sibling; no `:`) |
+
+Each output above is stable when redacted again (checked by an interpreter probe).
+
+### Red run (new tests, code before this batch)
+
+In a scratch worktree at HEAD with the new test file copied in:
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q tests/security/test_redact.py`:
+2 failed, 16 passed.
+
+- `test_redact_url_keeps_host_and_port_when_an_at_follows_a_port__SEC_083`:
+  `AssertionError: assert 'http://***@scope/pkg' == 'http://local...73/@scope/pkg'`.
+- `test_redact_url_masks_a_password_holding_an_at_and_a_delimiter__SEC_083`:
+  `AssertionError: ('@ then /', 'https://***@UzpliV/1Wy6hS@example.net/repo.git?ref=main')`.
+
+An interpreter probe of the old code, case by case: red were C6's five port-then-`@` URLs
+(`http://***@scope/pkg`, `http://***@example.com`, `https://***@x`, `https://***@example.org`,
+`http://***@example.net`), C3's three (`https://***@BBBBBB/CCCCCC@example.net/...` and the `?`,
+`#` forms), C4, and the two-URL log line. Already right on the old code, kept as pins with a
+planted fault each: C1, C2, C5, C7, C8, C9, C10, the port at the end.
+
+### Guards and planted faults
+
+Each fault is one line of `src/retrellysrag/security/redact.py`, in a scratch worktree at HEAD
+with both changed files copied in, run with the command above; baseline 18 passed. The
+worktree was removed afterwards.
+
+| # | Part of the rule | Fault | Result |
+|---|---|---|---|
+| F1 | step 1 | `at = url.rindex("@", start, parsed.end(2))` → `return None` | 2 failed: `..._named_parameters_and_userinfo__SEC_083`, `..._holding_an_at_and_a_delimiter__SEC_083` |
+| F2 | step 2 (loose rule) | its condition → `if True:` | 3 failed: `..._password_holds_a_delimiter__SEC_083`, `..._keeps_host_and_port...__SEC_083` (C7), `..._holding_an_at...__SEC_083` |
+| F3 | step 2, port check (R1) | `if loose is None or _PORT.fullmatch(...)` → `if loose is None:` | 2 failed: the R1 test, the R2 test (two-URL line) |
+| F4 | "1 to 5 digits" | `_PORT = [0-9]{1,5}` → `[0-9]+` | 1 failed: the R1 test (C7) |
+| F5 | step 2, last `@` of the segment | `at = url.rindex(...)` → `at = first` | 1 failed: the R2 test (`/ then @`) |
+| F6 | step 3 (R2) | `while end < len(url):` → `while False:` | 1 failed: the R2 test |
+| F7 | step 3 repeats | `at, end = later, following` → `at, end = later, len(url)` | 1 failed: the R2 test (`@ then / twice`) |
+| F8 | step 3 stops at a segment with no `@` | `url.rfind("@", end + 1, following)` → `url.rfind("@", end + 1)` | 1 failed: the R2 test (C10) |
+| F9 | `_LOOSE_USER` leaves `[`/`]` out (IPv6) | class without `\[\]` | 1 failed: the R1 test (`http://[::1]:4873/@scope/pkg`) |
+| F10 | `_LOOSE_USER` needs `user:` | the trailing `:` dropped | 4 failed: the three user-info tests and `..._named_parameters_and_userinfo__SEC_083` |
+| F11 | segments split at `?` | `_DELIMITER = [/#]` | 1 failed: the R2 test (`@ then ?`) |
+| F12 | segments split at `#` | `_DELIMITER = [/?]` | 1 failed: the R2 test (`@ then #`) |
+
+No existing test was changed, merged or deleted.
+
+### Runs (Python 3.13 unless stated)
+
+| Command | Result |
+|---|---|
+| `uv run pytest -n 0 -p no:randomly tests/security/test_redact.py` | 18 passed |
+| `uv run pytest tests/security tests/cli` | 307 passed |
+| `uv run ruff check` | all checks passed |
+| `uv run ruff format --check` | 323 files already formatted |
+| `uv run --isolated --python 3.12 pytest tests/security` | 240 passed |
+| `uv run pytest tests/docs/test_publishable.py -n 0` (after the report) | 167 passed |
+
+The full parallel run and `--serial` were not run: other agents work in the tree and the
+dispatch named these suites.
+
+### Deviations and assumptions
+
+1. **R2's exact rule** (the dispatch left it open): the one-segment look-ahead of step 3,
+   repeated, rather than the review's "up to the last `@` in the URL". It keeps the host of
+   `https://u:pw@h/x?mail=a@b` (C10) and masks every R2 exit case. Cost: a password with a raw
+   `@` followed by two raw delimiters before the `@` that ends it still shows its middle (table
+   above).
+2. **Step 2 takes the first segment holding an `@`, not the last `@` in the URL** (FB-U7's
+   rule), so `https://u:a/b@h/x?mail=c@d` keeps `h` instead of giving `***@d`; step 3 still
+   extends it for C5's mixed forms.
+3. **A bundled rule of `mask_text` (SEC-080)** masks `:8080?who=a@` in
+   `http://127.0.0.1:8080?who=a@example.net` on its own (`http://127.0.0.1:**********@...`).
+   That is the bundled rules' over-masking, not `redact_url`; the test checks the port-then-`?`
+   and port-then-`#` forms through `redact_url` only and the port-then-`/?` form through both.
+   Reported, not changed (outside this batch's files).
+4. **Port** is read as ASCII digits only (`[0-9]{1,5}`; `str.isdigit` also accepts other
+   Unicode digits). No range check (65535): the coordinator's rule says 1 to 5 digits.
+
+### Other callers of the changed code
+
+| Path | Covered by |
+|---|---|
+| `redact_url` called directly (tool results, audit rows, run reports, per SEC-083; no caller in `src/` yet) | the four `redact_url` tests |
+| `redact_url` inside `redact` (each URL in a log message) | the R1, R2 and U7-F4 tests through `redact(...)`; `test_url_in_a_log_message_passes_through_redact_url__SEC_083` |
+
+### Proposed CH row
+
+None: no plan, spec or kickoff text was changed.
