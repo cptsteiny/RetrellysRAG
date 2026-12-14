@@ -109,3 +109,68 @@ directory and the worktree were removed afterwards. An uncommitted one-line edit
 - **Cost.** `redact` of a 244-character line: 0.035 ms; importing `security.redact` (with `security.secrets`): about 20 ms.
 - **PLG-912.** Adding `security` to `ALLOWED_PACKAGES` is consistent: PLG-912 places the M0 conformance parts, and SEC-082 makes redaction part of every entry point from M1. The allowance is package-wide; narrowing it to `security.redact` would keep the test's power over other M1 imports.
 - **Tests.** Each planted fault the report lists was re-read against its test; the `logging_state` and `registry` fixtures restore and assert the state they change; the file runs in 0.24 s with no markers needed.
+
+## Re-review of FB-U7
+
+| | |
+|---|---|
+| Unit | Fix batch FB-U7 for U7 (commit 361a44e); report `docs/plans/reports/m1-p2-task-07.md`, section "FB-U7" |
+| Requirements | SEC-082; SEC-083 as widened by CH-088; PLG-912; D-112; `.claude/rules/testing.md` ("No process-wide state") |
+| Result | 0 must-fix, 1 should-fix, 1 minor. U7-F1 to U7-F6 are fixed, each with a test that fails with its fix removed |
+
+Probes ran on macOS with Python 3.13: interpreter probes of `redact_url` and `redact`, one probe
+directory under `tests/` (removed afterwards) and one scratch worktree at HEAD (removed
+afterwards) for planted faults, each run with
+`PYTHONPATH=<worktree>/src:<worktree> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q <tests>`.
+No code between 361a44e and HEAD touches the files under review.
+
+### The six findings
+
+| Finding | Planted fault (worktree) | Result |
+|---|---|---|
+| U7-F1 | `install_redaction` without its `_install_factory()` call | 3 failed: entry-point, library-handler and own-`exc_info` tests |
+| U7-F1 | `_scrub` keeps `record.exc_info` | 1 failed: `test_handler_that_renders_exc_info_itself_writes_no_key__SEC_082` |
+| U7-F2 | the `setup_logging` stub removed from `tests/cli/test_output.py` and `tests/cli/test_approval.py` | 2 errors at teardown from `_logging_state_guard`; the same with the guard made non-autouse: 2 passed (the leak goes unseen) |
+| U7-F3 | the second fallback of `_message_text` catches only `ZeroDivisionError` | 1 failed: `RuntimeError` raised out of `lg.warning` |
+| U7-F4 | the loose user-info replacement replaced by `pass` | 1 failed: the delimiter test |
+| U7-F5 | the `quote_plus` line deleted from `_Registry.add` | 1 failed: `test_redact_masks_each_registered_form_and_rule_matches__SEC_082` |
+| U7-F6 | the fragment not passed through `_mask_params` | 1 failed: the fragment/Goog/OAuth test |
+| PLG-912 note | `cli/main.py` also imports `retrellysrag.security.secrets` | 1 failed: `test_cli_skeleton_needs_nothing_from_a_later_milestone__PLG_912` |
+
+Baseline in the worktree: 16 passed. The main tree: `uv run pytest -q tests/security tests/cli`, 305 passed.
+
+### FB-U7-R1: the loose user-info rule's port check never holds, so any `host:port` URL with a later `@` loses its host and shows a wrong one
+
+| Field | Content |
+|---|---|
+| ID | FB-U7-R1 |
+| Severity | should-fix |
+| Status | confirmed |
+| Requirement | SEC-083 ("masks any user-info"; a URL with no user-info keeps its host); U7-F4's suggested fix ("a `:` whose right side is not a port number") |
+| Where | `src/retrellysrag/security/redact.py:185-190` (the condition `not url[loose.end() : at].isdigit()`), docstring `:181-184` |
+| Scenario | The check runs on the whole text between `host:` and the last `@`. For it to be all digits there must be no `/`, `?` or `#` before the `@`, but then the parsed authority holds the `@` and the rule is skipped anyway: the check is always true when it is reached. So any URL with an explicit port and an `@` anywhere later, in the path, query or fragment, is rewritten to `***@<what follows the last @>`. The host and port are gone, the path and query up to that `@` are gone, and the text after the `@` reads as the host. `http://localhost:4873/@scope/pkg` (a local npm registry's scoped package) gives `http://***@scope/pkg`; `http://localhost:8000/search?q=a@example.com` gives `http://***@example.com`; `https://h.example:8443/members/@x` gives `https://***@x`; `https://h.example:8443/a#to=me@example.org` gives `https://***@example.org`. Today `redact_url` runs only inside `redact` (logs); SEC-083 also puts it on tool results, audit rows and run reports, where a URL naming a different host misleads the reader about what was fetched |
+| Evidence | Interpreter probe: the four outputs above. Planted fault in the scratch worktree: `and not url[loose.end() : at].isdigit()` deleted, `tests/security/test_redact.py` 16 passed (the check has no effect and no test). The report's Deviation 4 states the `https://h:8443/members/@x` result as intended, but the docstring says the rule applies only when "something other than a port number" lies between, which is never false |
+| Suggested fix | Apply U7-F4's test to the segment between `host:` and the first `/`, `?` or `#`: when it is 1 to 5 digits (a port), the loose rule does not fire. The cost is a raw password whose first segment before a raw `/` is all digits, which then shows; if the coordinator prefers over-masking, keep the rule but say in the docstring that the host is lost, and bring the trade-off to the owner. Either way remove the dead check or make it live |
+| Exit test | `redact_url` leaves `http://localhost:4873/@scope/pkg`, `http://localhost:8000/search?q=a@example.com` and `https://h.example:8443/a#to=me@example.org` unchanged, and the existing delimiter cases stay masked; the planted fault "check deleted" fails it |
+
+### FB-U7-R2: a password with a raw `@` before a raw `/`, `?` or `#` still shows its tail
+
+| Field | Content |
+|---|---|
+| ID | FB-U7-R2 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | SEC-083 ("any user-info"); SEC-082 (logs) |
+| Where | `src/retrellysrag/security/redact.py:187` (the loose rule runs only when the parsed authority holds no `@`) |
+| Scenario | `https://deploy:P@ss/word9@example.net/repo.git` (a symbol-rich password such as `P@ss/word9`). The parsed authority is `deploy:P@ss`, which holds an `@`, so the loose rule is skipped and only `deploy:P` is masked: `redact_url` gives `https://***@ss/word9@example.net/repo.git`, and `redact("fetch <url> failed")` the same; the password's tail `ss/word9` is written. The same with `?` or `#` in place of `/`. A sibling: a token alone as user-info with a raw `/` (`https://<a>/<b>@host`) has no `:` and is not caught at all, though a raw `/` there is malformed and rare |
+| Evidence | Interpreter probe: the outputs above |
+| Suggested fix | When `user:` follows `//`, take user-info up to the last `@` whether or not the parsed authority holds an `@` (with R1's port test). This over-masks `https://u:pw@h/x?mail=a@b` to `https://***@b`, the safe side U7-F4 chose |
+| Exit test | `redact_url` and `redact` of `https://u:a@b/c@h/x`, `https://u:a@b?c@h/x` and `https://u:a@b#c@h/x` hold neither `u`, `a`, `b` nor `c` |
+
+### Checked and found sound
+
+- **`exc_info` cleared.** Nothing in `src/` reads `record.exc_info` or `record.args`; no spec requires `exc_info` on a record. The standard `Formatter` prints `exc_text`, so tracebacks still reach every handler that uses one (`--debug`'s handler, the worker's `basicConfig` handler). An exception whose `__str__` raises does not break `formatException` (`traceback` guards it). Among installed dependencies only `uvicorn`'s access formatter reads `record.args`, and SEC-004 keeps the server stdio only, so it never runs. Cost of clearing: a custom `formatException` on a handler is bypassed; none exists.
+- **Factory chaining.** A factory set before is called by the wrapper. A factory set after that chains keeps the wrapper inside it; a later `install_redaction` then wraps once more and records are scrubbed twice, which is idempotent (re-running `redact` on its own output, the over-masked URLs above included, changes nothing). A later factory that does not chain would drop the wrapper; no installed dependency calls `setLogRecordFactory`. `redact` and `mask_text` log nothing, so the factory cannot recurse. The `extra` keys of `makeRecord` cannot overwrite `msg` or `args` (logging refuses keys already on the record).
+- **F3's replacement text.** It holds the template (redacted) and the error's class name only, never the argument or the exception's message; a message object whose `str` raises gives its type name.
+- **The conftest guard.** Cost: 3,000 trivial tests ran in 0.71 to 0.79 s with the guard and 0.79 to 0.89 s with it overridden by a no-op (noise). `caplog.set_level` and `caplog.at_level` pass it (levels are not watched; pytest's capture handlers are the same objects in every phase). The root conftest's autouse fixture is set up first and torn down last, so `monkeypatch` and the `logging_state` fixture restore before it checks. No module- or session-scoped fixture touches logging. It runs in every xdist worker (each loads the root conftest). It does not see a handler added to the root and left there, or a changed root level; neither is what an entry point's set-up leaves under pytest (`basicConfig` is a no-op when the root has handlers).
+- **The library-handler test** imports `huggingface_hub.utils.logging` only, puts the handler's stream back and needs no marker; `tests/security/test_redact.py` runs in 0.27 s.
