@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-13 (CH-087) |
+| Last changed | 2026-12-13 (CH-088) |
 | Implements decisions | D-039; the security posture of D-038; the guardrails of D-028; the privacy side of D-018 and D-023; observes D-009, D-010, D-045, D-054, D-025, D-034, D-035, D-040; D-041, D-059 to D-061, D-064, D-065; D-068, D-074, D-090; implements D-107, D-108, D-115 to D-117, D-119 to D-124 (SEC-301) |
 | Requirement prefix | `SEC` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12 (section 21) |
@@ -161,7 +161,7 @@ Only the value is a finding. The key name stays readable, so masked text still s
 | SEC-074 | `ingest.secrets.mode = report` stores text unmasked, flags the original and warns once per run that exports will need confirmation (SEC-102). Mode `skip` stores no version and no original (ING-092, ING-093). |
 | SEC-080 | `mask_text(text) -> str` applies the rule set with mode `mask` to any text that is not document content. Spec 14 calls it on `query_text`, feedback notes and `missing` descriptions before they are stored (EVL-018). It cannot be switched off. Spec 13 calls it on configuration values before they are written to an audit event (OPS-092). |
 | SEC-082 | Every log handler carries a filter that passes each message through `redact`, which replaces (a) the exact value of every credential the process has loaded, in any encoding the plugin used (plain, URL-encoded, base64 of `user:key`), and (b) rule matches as in `mask_text`. A test sets a key, logs it in a message, an exception and a repr, and finds it nowhere. |
-| SEC-083 | URLs shown in any tool result, log, audit row or run report pass through `redact_url`, which masks the value of query parameters named `token`, `key`, `api_key`, `apikey`, `secret`, `sig`, `signature`, `password`, `auth`, `access_token`, or starting `X-Amz-`, and any user-info. The stored URL keeps the value so a sync can fetch it (ING-011). |
+| SEC-083 | URLs shown in any tool result, log, audit row or run report pass through `redact_url`, which masks any user-info and the value of every parameter, in the query or the fragment, named `token`, `key`, `api_key`, `apikey`, `secret`, `sig`, `signature`, `password`, `auth`, `access_token`, `client_secret` or `refresh_token`, or starting `X-Amz-` or `X-Goog-`, comparing parameter names without regard to case (CH-088). The stored URL keeps the value so a sync can fetch it (ING-011). |
 
 ## 6. Hostile files and parsers
 
