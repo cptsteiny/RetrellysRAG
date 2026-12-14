@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in review |
+| Status | approved |
 | Last changed | 2026-12-13 (CH-091) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-092 for the end-of-run `embed` job and the consent of a `cpu-heavy` run (ING-290); D-101 and D-103 for the processing fingerprint's bytes; D-108; D-114 |
 | Requirement prefix | `ING` |
