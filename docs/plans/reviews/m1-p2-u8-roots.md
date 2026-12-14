@@ -192,3 +192,196 @@ coordinator's terms: blocker is must-fix, major is should-fix.
   `settle_case_rules`, `claim`, `CaseRules`, `Collision`) are listed in the report. Task 14
   must also honour U8-F4 (ownership), U8-F7 (undecodable names) and a missing rule meaning the
   root is unavailable.
+
+## Re-review of FB-U8
+
+| | |
+|---|---|
+| Unit | Fix batch FB-U8 (commit b8031a8) for U8-F1 to F10; report `docs/plans/reports/m1-p2-task-12.md`, section "FB-U8" |
+| Requirements | ING-011, ING-012, ING-013, ING-014, ING-019, ING-032 as edited by CH-089 and CH-091; D-075, D-077, D-101, D-112 |
+| Result | 0 must-fix, 5 should-fix (U8-R1 to U8-R5), 2 minor (U8-R6, U8-R7). U8-F1 to F10 are fixed, each with a test that fails with its fix removed |
+
+Method: macOS (case-insensitive APFS), Python 3.13. `tests/ingest/test_roots.py` and
+`tests/ingest/test_codes.py`: 55 passed. The full parallel run: 2 failed, 2950 passed; the
+failures are `test_m0_order_of_work__RDM_210` (expected) and `test_publishable.py` on another
+agent's uncommitted review file (`m1-p2-u7-redaction.md`), not on this batch. Planted faults ran
+in one scratch worktree at HEAD (`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir>
+.venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q tests/ingest/test_roots.py
+-k <tests>`), removed afterwards. Probe scripts ran against the code in a scratch directory, and a
+20 MB case-sensitive APFS image was attached at a scratch mount point for the real-file-system
+probes, then detached and deleted. No project file other than this one was changed.
+
+### The ten findings: fixed, and the fault that shows it
+
+| Finding | Fixed | Planted fault (one line of `src/`) and result |
+|---|---|---|
+| U8-F1 | yes | P2 (the root's own name tried before the entries): 1 failed (`first_lettered_entry_first`). Device check removed (`if swapped is not None:`): 1 failed (`roots_own_file_system`) |
+| U8-F2 | yes | `if name in taken:` made `if False:`: 3 failed |
+| U8-F3 | yes | `_entry_key` with `os.stat`: 1 failed. Real file system: on the case-sensitive image a symbolic link `bETA.TXT -> Beta.txt` in a root `789` probes `('exact', True)` |
+| U8-F4 | yes | file key made the unresolved path: 2 failed; `owner = reached[-1]`: 2 failed |
+| U8-F5 | yes | P6 (`claim` loops over the roots that are not `file`): 1 failed |
+| U8-F6 | yes | no NFC after `casefold`: 1 failed |
+| U8-F7 | yes | encode with `surrogatepass`: 1 failed; `except UndecodableName` made `except LookupError`: 1 failed |
+| U8-F8 | yes | round-trip clause dropped: 1 failed; `ascii_only = False`: 1 failed |
+| U8-F9 | yes | P8 (the link filter of the entries removed): 1 failed here. As the report says, it fails only where the file system folds (macOS and Windows CI), which CI covers |
+| U8-F10 | yes | `if not record:` made `if False:`: 1 failed |
+
+Three faults survived; they are U8-R1, U8-R2 and U8-R7 below.
+
+### Answers to the points pressed
+
+- **A parent that cannot be read counted as another device.** Right, and spec 03 now says so
+  (ING-019 step 2, CH-091): the step cannot tell which file system it would test. On POSIX it
+  hardly happens, since `resolve(strict=True)` already looked up the root in its parent. On
+  Windows, `os.stat` of a parent with denied access falls back to the directory listing and
+  reports `st_dev` 0, so the device test fails without an exception. The `except OSError` branch
+  has no test (U8-R7). The `real.parent == real` guard cannot be reached: a file-system root
+  has an empty name, so `_swap_case` returns `None` first. It does no harm.
+- **F8's letter rule.** It matches ING-019 as edited by CH-091. `kısa` swaps to `KıSA`; `ı`, `ς`,
+  `ſ`, `µ`, the Kelvin sign, `ǅ`, `ϐ`, `ẞ` and `ﬀ` are not letters; `ǆ`, `σ`, Georgian `ა` and
+  Cherokee `ꭰ` are. Names in CJK only have no letter and are passed over. On this APFS volume
+  the swapped Georgian and Cherokee names were found (it folds them). A file system whose fold
+  table is older than Python's can miss a non-ASCII swap. The result is then `exact` on a
+  folding file system, which is the mild direction. A name with an ASCII letter swaps only
+  those letters, which every folding file system folds.
+- **`lstat` and `st_ino == 0`.** A link or junction at the swapped name is keyed as itself, so
+  neither comparison follows it. Where `st_ino` is 0, the resolved paths decide. POSIX
+  resolution keeps the typed case, so a folding POSIX volume reporting inode 0 probes `exact`
+  (mild; the test states that branch). One identity hole remains: a hard link at the swapped
+  name (U8-R6).
+- **`claim(roots, found)` and `owner_of(roots, found, path)`.** Ownership no longer depends on
+  where a file resolves: grouping is by `_file_key` over what each walk found. First declared
+  wins, tags merge with the owner's first, and file roots take part. The only resolution left
+  is the CH-057 path fallback for inode 0, which the spec states. No ancestry test remains. Two
+  gaps remain: one root reaching one file by two paths (U8-R1), and a found path that cannot be
+  read (U8-R3). `owner_of` has no caller in `src/`.
+- **`UndecodableName` and the escaped path.** No raw byte and no absolute path reaches the
+  record: the path is relative to the root, and a lone surrogate becomes `\udce9` text. But every
+  valid non-ASCII character is written as UTF-8 byte escapes, against ING-013 as edited by
+  CH-091 (U8-R2).
+- **`settle_case_rules(record=False)`.** It writes nothing: `write` is never entered (the test
+  wraps it), no record appears, and a later real run probes again. It opens one read
+  transaction, which is no write (ING-032).
+- **Tests across systems.** No test skips. The branches follow observed behaviour (the
+  exclusive-create oracle, what a directory lists, whether `dOCS` could be made). The one
+  platform condition is ING-019's default table. Junctions stand in where symbolic links cannot
+  be made. The on-disk half of the undecodable test creates a byte name on Linux and a lone
+  surrogate on Windows; each system refuses the other form, and APFS refuses both.
+
+## U8-R1: one root reaching one file by two paths gives one claim, and its path, so its identifier, depends on the walk's order
+
+| Field | Content |
+|---|---|
+| ID | U8-R1 |
+| Severity | should-fix: identity depends on input order, and the rule is in no spec |
+| Status | confirmed |
+| Requirement | ING-012 (speaks of two roots only), ING-011 (the identifier comes from the path), D-075; D-112 |
+| Where | `src/retrellysrag/ingest/roots.py:500` (`by_key.setdefault(key, {}).setdefault(root.name, path)`), `:506` (`path=paths[owner.name]`) |
+| Scenario | Root `a` (`follow_symlinks = true`) holds `v3.md` and a link `latest.md -> v3.md`, or two hard links to one file. Before FB-U8 each path was claimed on its own, so there were two sources. Now both paths are one claim, and `Claim.path`, from which Task 14 derives the URI, is whichever path the walk passed first. If the walk order changes (`os.scandir` order differs by system and is not sorted), the source's identifier moves between `folder:a:latest.md` and `folder:a:v3.md`. When `latest.md` is repointed to `v4.md`, the URI `latest.md` passes from v3's history to v4's. No spec says that two paths of one root are one source, or which path names it |
+| Evidence | Probe: `claim([a], {"a": [v3, copy, latest]})` gives one claim at `v3.md`, and the reversed list gives one claim at `latest.md`. Planted fault: keep the last path instead of the first (`[root.name] = path`): `-k ING_012` 2 passed |
+| Suggested fix | Choose the owner's path without regard to order: the first in sorted order of the raw relative paths, as ING-019 does for collisions. Have the coordinator state in ING-012 that the paths by which one root reaches one file give one source, named by that path (CH row). Otherwise keep one claim per path and state that |
+| Exit test | `test_one_root_two_paths_to_one_file__ING_012`: a hard link and a followed link inside one root, `found` given in both orders, give the same single claim with the same `path` |
+
+## U8-R2: the escaped path of `ING_NAME_UNDECODABLE` writes every non-ASCII character as UTF-8 byte escapes
+
+| Field | Content |
+|---|---|
+| ID | U8-R2 |
+| Severity | should-fix: breaks ING-013 as edited by CH-091, and the warning cannot tell the user which entry to rename |
+| Status | confirmed |
+| Requirement | ING-013 ("each lone surrogate written as Python's `backslashreplace` escape ... and every other character as itself"; CH-091), ING-011 |
+| Where | `src/retrellysrag/ingest/roots.py:330` (`rel.encode("utf-8", "backslashreplace").decode("ascii", "backslashreplace")`) |
+| Scenario | A Linux folder `日本` holds a file with a Latin-1 byte name. The warning's path is `\xe6\x97\xa5\xe6\x9c\xac/caf\udce9.md`, not `日本/caf\udce9.md`. `Ärger/\ud800.md` on Windows becomes `\xc3\x84rger/\ud800.md` |
+| Evidence | Probe of `assign_uris` with those two paths printed exactly those forms. Planted fault: `rel.encode("ascii", "backslashreplace").decode("ascii")`: the undecodable test passes (1 passed), because its names are ASCII apart from the surrogates |
+| Suggested fix | `rel.encode("utf-8", "backslashreplace").decode("utf-8")`: a lone surrogate becomes `\udce9`, and every other character stays itself and encodes |
+| Exit test | the undecodable test gains `日本/caf\udce9.md`, expecting `日本/caf\\udce9.md` (written with a doubled backslash in Python source) |
+
+## U8-R3: `claim` silently drops a found path it cannot read, so the caller cannot tell an unreadable file from a gone one
+
+| Field | Content |
+|---|---|
+| ID | U8-R3 |
+| Severity | should-fix: maps an error to the wrong class, since an unreadable file looks deleted |
+| Status | confirmed |
+| Requirement | ING-352 (`ING_FILE_UNREADABLE`, retryable: "a permission or I/O error"), ING-013 (a `file` root whose file cannot be read is `unavailable`, and sync never removes its source), ING-292 |
+| Where | `src/retrellysrag/ingest/roots.py:496-499` (`except OSError: continue`) |
+| Scenario | On POSIX, a folder with read but no search permission (mode 600) lists its files, but `stat` of each fails with `EACCES`. The walk finds the files, and `claim` leaves them out with no trace. If Task 14 builds the discovered set from the claims, which is what `claim` is for, their sources are `removed` (or trip the mass-removal guard) instead of being recorded `ING_FILE_UNREADABLE` and kept. The same holds for a `file` root whose path becomes a dangling link, or a network share that fails `stat` with `EIO`. `FileNotFoundError` (the file vanished after the walk) is the only case in which dropping is right |
+| Evidence | Probe: a folder of mode 600 holding `f.md`; `os.listdir` gave `['f.md']`; `claim([a], {"a": [that path]})` returned 0 claims and no other result. The test asserts the drop (`vanished.md`), and no test separates a vanished path from an unreadable one |
+| Suggested fix | Return the paths that could not be read, with the error, beside the claims (for example `Claims(claims, unreadable)`). Drop only on `FileNotFoundError` and `NotADirectoryError`. Record in Task 14's dispatch that an unreadable path is `ING_FILE_UNREADABLE` |
+| Exit test | `test_claim_reports_an_unreadable_path__ING_012`: `os.stat` monkeypatched to raise `PermissionError` for one found path (every system), and a real mode-600 folder where the oracle shows `stat` fails. The path is reported unreadable, not absent, and a vanished path is absent |
+
+## U8-R4: a root at the top of another volume with no lettered entry records the assumed rule for good, even before it has a source
+
+| Field | Content |
+|---|---|
+| ID | U8-R4 |
+| Severity | should-fix, for the owner: a wrong permanent record in the harmful direction, made more likely by U8-F1's fix. Changing it touches ING-019's text, which carries D-077 |
+| Status | confirmed |
+| Requirement | ING-019 steps 2 and 3, "a root declared again with a recorded name uses the record and is not probed"; D-077 |
+| Where | `src/retrellysrag/ingest/roots.py:430-433` (step 3) with `:451-456` (a recorded name is never probed again) |
+| Scenario | On macOS a user declares a new, empty folder root (or one holding only `2024`, `2025` folders) at the top of a case-sensitive volume. Step 2 is skipped by the device check, so the rule is the system default `fold`, recorded with `probed = 0`. Later the root fills with `Readme.md` and `README.md`. They collide under `fold`, and one is skipped with `ING_CASE_COLLISION` on every sync. Before FB-U8 the root's own name was probed (wrongly, U8-F1); now no probe can ever replace the default. On Linux the same case at the top of an exFAT drive records `exact` (the mild direction) |
+| Evidence | On the case-sensitive image, the mount point itself as a root, holding only `123`, `456` and `789`: `probe_case_rule` gave `('fold', False)`. `test_case_rule_probed_once_and_recorded__ING_019` asserts that the `bare` root (assumed) is not probed again |
+| Suggested fix | Propose to the owner: a record with `probed = 0` whose root has no source (active or removed, as `check_rename` tests) is probed again at the next declaration, and replaced when the probe now gives `probed = 1`. No identifier exists yet, so nothing changes identity. Otherwise state in ING-019 that an assumed rule is final, so the user is told to declare a root once it holds a lettered entry |
+| Exit test | `test_assumed_record_is_probed_again_while_the_root_has_no_source__ING_019`: an assumed record, a lettered entry added, and no source: the next settle probes and records `probed = 1`. With one source seeded, it does not probe |
+
+## U8-R5: `parse_roots` accepts a root `path` that is not valid Unicode
+
+| Field | Content |
+|---|---|
+| ID | U8-R5 |
+| Severity | should-fix: a requirement unmet. CH-091 came after this batch, so this is new work, not a defect of the fix |
+| Status | confirmed |
+| Requirement | ING-013 ("a `path` that is not valid Unicode ... is refused with `ING_SOURCE_INVALID`, so the absolute path of ING-061 always encodes"; CH-091); the `ingest` tool's error list |
+| Where | `src/retrellysrag/ingest/roots.py:227-229` (only type and emptiness are checked) |
+| Scenario | `ingest.sources` holds a path such as `/x/caf\udce9` (a JSON `\udce9` escape, or a command-line argument holding the byte `0xE9`). It parses, and the first origin record holding the absolute path fails to encode, as U8-F7 described for a file name |
+| Evidence | Probe: `parse_roots([{"kind": "folder", "path": "/x/caf\udce9", "name": "a"}, {"kind": "file", "path": "/y/\ud800.md", "name": "b"}])` returned both roots |
+| Suggested fix | In `parse_roots`, `path.encode("utf-8")` and refuse a `UnicodeEncodeError` with `ING_SOURCE_INVALID` (reason "path is not valid Unicode") |
+| Exit test | `test_parse_roots_refuses_invalid_declarations__ING_011` gains a folder and a file case, each with a lone surrogate in `path` |
+
+## U8-R6: a hard link at the swapped name, on a file system that keeps both names, probes `fold`
+
+| Field | Content |
+|---|---|
+| ID | U8-R6 |
+| Severity | minor: the harmful direction (a permanent `fold`), but the input is rare |
+| Status | confirmed |
+| Requirement | ING-019 step 1 ("the rule is `fold` when the swapped name is the same file"); D-077 ("whether that file system ignores case") |
+| Where | `src/retrellysrag/ingest/roots.py:365-370` (`_same_file` compares `lstat` identity only) |
+| Scenario | On ext4 or a case-sensitive APFS volume, a root's first lettered entry `Beta.txt` has a hard link `bETA.TXT` beside it (a backup or deduplicating tool that links files under other names). `lstat` of both gives one device and inode, so the rule is `fold`, recorded for good. The two names then collide, and one is skipped on every sync |
+| Evidence | On the case-sensitive image: a root `123` listing `['Beta.txt', 'bETA.TXT']` (hard link) probed `('fold', True)`, while a control root with `Beta.txt` alone probed `('exact', True)` |
+| Suggested fix | Count a match as `fold` only when the swapped name is also absent from the root's listing (an exact string compare): a folding file system lists one form, a case-sensitive one lists both. The listing is already read. One clause in ING-019 step 1 (CH row) |
+| Exit test | `test_probe_hard_link_at_the_swapped_name_is_exact__ING_019`: a real hard link where the oracle shows the file system keeps both names; on every system, a monkeypatched `os.scandir` listing that holds both names with `lstat` giving one identity, which expects `exact` |
+
+## U8-R7: no test catches the "parent that cannot be read" branch
+
+| Field | Content |
+|---|---|
+| ID | U8-R7 |
+| Severity | minor: a guard for a named failure with no test (D-112; `.claude/rules/testing.md`) |
+| Status | confirmed |
+| Requirement | ING-019 step 2 ("or whose parent cannot be read, skips this step"; CH-091) |
+| Where | `src/retrellysrag/ingest/roots.py:402-403` |
+| Scenario | Fault: `except OSError: return False` made `except OSError: raise`. A root with no lettered entry whose parent's `stat` fails then raises, so `settle_case_rules` reports it `unavailable` on every sync, against the spec's "skips this step" |
+| Evidence | That fault in the scratch worktree: `-k ING_019`, 14 passed |
+| Suggested fix | Add a case to `test_probe_tests_the_roots_own_file_system__ING_019`: `os.stat` of the parent raises `PermissionError` (through `fake_lookups`), and the expected result is `(default, False)` |
+| Exit test | that case fails on the fault above |
+
+### Checked and found sound
+
+- **Default names (U8-F2, ING-014 as edited by CH-091).** A name depends only on the declared
+  path. Every subset and order of four roots is tested. A shared default, a default equal to
+  an explicit name, and two explicit names are refused across kinds. The hint and the `detail`
+  reason ask for a name. The slug steps match section 3.1 as edited by CH-091. The remembered-root rules
+  (`ingest` cases 1 to 3) belong to Task 31; `parse_roots` cannot see remembered roots.
+- **NFC after the fold (U8-F6).** The test scans every code point from this Python's tables, so
+  it follows a later Unicode version.
+- **The probe's order and device check (U8-F1).** Step 1 looks the name up in the root, so it
+  tests the root's own file system even when the entry is a mount point. Step 2 runs only on
+  the parent's device, and the review's exit scenario (a different `st_dev`, a folding parent,
+  a lettered entry not found) gives `exact`. Windows per-directory case sensitivity on one
+  volume is not caught by step 2. The owner accepted that (U8-F1's minimal alternative), and
+  it applies only to a root with no lettered entry.
+- **Codes.** `ING_NAME_UNDECODABLE` is a notice, not retryable, and its hint names no path.
+  `test_codes.py` counts 23 codes, as ING-352 lists.
+- **Test cost.** 48 items in about 0.4 s on one process. Nothing starts a process, and nothing
+  needs a marker.
