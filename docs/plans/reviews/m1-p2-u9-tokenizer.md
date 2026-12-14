@@ -189,3 +189,117 @@ includes `[CLS]` and `[SEP]`, so a chunk at the hard maximum 512 can embed as 51
   row constant each fail a test (report table; I re-ran the first).
 - Report: 15 functions and 24 items match the file; the table of planted faults gives the fault and
   the result for each guard.
+
+## Re-review of FB-U9
+
+| | |
+|---|---|
+| Unit | FB-U9 (commit ac46ac0), the fix batch for U9-F1 to F6 above |
+| Result | 0 blocker; 0 must-fix; 3 should-fix (R-F1 to R-F3); 3 minor (R-F4 to R-F6). U9-F1 to F6 are fixed, each with a test that fails with its fix removed (table below) |
+
+Method: `tests/models/test_sizing.py` and `tests/model` ran green (116 passed, `-n 0`, 0.3 s). Fourteen one-line planted faults ran in a scratch worktree at HEAD (removed afterwards; `PYTHONPATH=<dir>/src:<dir>`, `-p no:randomly -n 0 -x`), and two probe scripts and one probe test (under `tests/_review_u9fb/`, deleted) ran against the code. No project file was changed.
+
+### The six findings: fixed, and the test that catches the fix being removed
+
+| Finding | Fixed | Planted fault (one line of `src/`) and the first test that fails |
+|---|---|---|
+| U9-F1 | yes | `no_truncation()` removed: `test_count_ignores_the_files_truncation_and_padding__MOD_075[truncation]`; `no_padding()` removed: `[padding]` |
+| U9-F2 | yes | `fix_sizing_tokenizer` raises `invalid_tokenizer_error(name)` (wrong `detail.parameter`): `test_a_bad_name_is_refused_at_creation_with_a_catalogued_error__MOD_075[]`; `create_corpus` re-raises: `test_create_corpus_refuses_a_malformed_fact_before_anything_is_made__MST_127` |
+| U9-F3 | yes | `models_codes.CODES` left out of `catalog()`: `test_creation_without_tokenizer_file_fixes_chars4__MOD_075` (`LookupError`); `_SHOWN_CHARS` 70 to 75: `test_names_at_the_length_limits_are_absent_not_invalid__MOD_075[name0]` |
+| U9-F4 | yes | control range dropped from `_BAD_SEGMENT_CHARS`: `..._refused_at_creation...[a\x00b]`; `fullmatch` to `match`: `test_a_fact_that_is_not_a_tokenizer_fact_refuses__MOD_075[...\n]` |
+| U9-F5 | yes | segment limit 255 to 256: `..._refused_at_creation...[name15]`; 255 to 254: `test_names_at_the_length_limits_...[name0]`; bytes counted as characters: `[name16]` |
+| U9-F6 | yes (a, b, c) | `invalid_fact` branch removed (download text back): `test_a_fact_that_is_not_a_tokenizer_fact_refuses__MOD_075[]`; `except MemoryError: raise` removed: `test_a_load_error_that_is_not_the_librarys_is_not_swallowed__MOD_075` |
+
+One planted fault survived: whole-name limit 512 to 513 (`MAX_NAME_BYTES`), run 116 passed (R-F6).
+
+### Answers to the questions pressed
+
+- **The catalogued code.** `API_INVALID_PARAMETER` is right. API-033 lets every tool return it; API-013 gives it for a value outside a stated form; `tokenizer` is not in the API-018 table (the owner-checked parameters), so no owner code (`COR_VALUE_INVALID` covers `trust_tier` and `corpus_configure` `set` values only) applies. Spec 10's `corpus_create` error list does not name it, which API-033 allows. `detail.parameter` is `tokenizer` at `fix_sizing_tokenizer` (the wire name in spec 10) and `sizing_tokenizer` at `create_corpus` (a Python keyword, not a wire parameter; see R-F5). Nothing echoes the value or a path: the message is the fixed template, `detail.expected` is constant text (printed for `a:b`).
+- **Catalogue acceptance.** `catalog()` merges `models.codes` with no error: the prefix `MOD` is in `PREFIXES`, there is no per-module list in `tests/model/test_errors.py`, and the catalogue tests (prefix, four fields, 300 characters and no path in the sample message, hint names a real tool, kind `notice`) all pass. The spec 09 row (line 534, CH-090) is in place. `make_notice` gives at most 300 characters for any name: `_shown` cuts to 70 and `render_message` cuts to 300.
+- **The 255-byte and 512-byte limits.** They behave as the report states for names that encode in UTF-8 (bytes, not characters; `[name15]`, `[name16]`, `[name17]`). Two holes: a name that does not encode (R-F3) and the exact 512 boundary (R-F6).
+- **`_FACT` `fullmatch`.** Correct and tested: `name@<hex>\n` and `name@<hex>x` are refused; `fullmatch` to `match` fails the test. Without `DOTALL` the `.` skips `\n`, and `\n` is refused by the control-character check anyway.
+- **`_Unloadable` narrowing.** Probed with real files: arbitrary text, empty bytes, invalid UTF-8, 100,000 nested brackets, `{"model": 1}`, NUL bytes, a Unigram `unk_id` out of range, a BPE merge naming a token that is not in the vocabulary, and a too-large added-token id all raise `ValueError` or `Exception` and map to `unreadable` (message 150 characters), at creation and at open. A corrupt JSON file therefore does not propagate as an internal error. `MemoryError` propagates (tested). One class escapes both the old and the new boundary (R-F1).
+
+## R-F1: a tokenizer file with a bad `precompiled_charsmap` raises a Rust panic, a `BaseException`, through the `unreadable` boundary
+
+| Field | Content |
+|---|---|
+| ID | R-F1 |
+| Severity | should-fix (major when a worker or the server runs the open) |
+| Status | confirmed |
+| Requirement | MOD-075 (a file on disk that cannot be loaded refuses with `ING_TOKENIZER_MISSING`, `unreadable`; never a crash), MST-100, `.claude/rules/python.md` (an unknown error is not swallowed, but a real library error is mapped) |
+| Where | `src/retrellysrag/models/sizing.py:192-203` (`_load`: `except MemoryError: raise`, then `except Exception`) |
+| Scenario | A `tokenizer.json` that is valid JSON but whose normalizer is `{"type": "Precompiled", "precompiled_charsmap": "AAAA"}` (valid base64, not a charsmap). `Tokenizer.from_buffer` panics in Rust and raises `pyo3_runtime.PanicException`, whose base class is `BaseException`, not `Exception` (probe: `['PanicException', 'BaseException', 'object']`; stderr gets the panic text). `except Exception` does not catch it, so `fix_sizing_tokenizer` and `open_sizing_tokenizer` raise it to the caller. A handler of `Exception` (the tool layer's `API_INTERNAL_ERROR` mapping, a worker's job-failure handler) does not catch it either, so the job or the server thread dies instead of the corpus refusing with `ING_TOKENIZER_MISSING`. A damaged sentencepiece-style file (the kind many embedders ship) is the realistic source; the hash check does not help at creation, and at open it matches the recorded hash of the same bad file |
+| Evidence | Probe script on `tokenizers` as installed: cases `precompiled_short` and `precompiled_big` both gave `PanicException` (a `BaseException`); the other malformed-model cases gave `ValueError` |
+| Suggested fix | In `_load`, re-raise `MemoryError`, `KeyboardInterrupt`, `SystemExit` and `GeneratorExit`, and map every other `BaseException` (the panic) to `_Unloadable`; or catch the panic type by name. Exit test: a fixture with `{"normalizer": {"type": "Precompiled", "precompiled_charsmap": "AAAA"}}` gives `ING_TOKENIZER_MISSING` (`unreadable`) at creation and at open; it fails when the broader catch is removed. A file that loads but cannot encode (a Unigram with no `unk_id`: `from_buffer` succeeds, `encode("a b")` raises a plain `Exception`) is a smaller form of the same gap in `_FileTokenizer.count`; unverified whether a real model file can have it |
+
+## R-F2: the 300-character limit holds for the `absent` message only; `hash_mismatch` and `invalid_fact` are over it
+
+| Field | Content |
+|---|---|
+| ID | R-F2 |
+| Severity | should-fix |
+| Status | confirmed |
+| Requirement | API-034 (messages at most 300 characters), MST-100; the batch's own claim "the 80-character cut of the name is now 70: the absent message was 314" |
+| Where | `src/retrellysrag/models/sizing.py:157-191` (`_missing`; the message is built by hand, not through `render_message`); the only test of the limit with a long name is `tests/models/test_sizing.py` `test_a_long_name_is_cut_in_the_error_message__MOD_075` (reason `absent`) |
+| Scenario | A recorded fact with a 200-character name and the file present with another hash: the `hash_mismatch` message is 316 characters, because `why` is 22 characters longer than the `absent` text and the name appears twice at 70 characters each (`absent` 294, `unreadable` 288, `hash_mismatch` 316). For `invalid_fact` the name is shown with `!r`: a name of 100 control characters gave a 402-character message, 100 zero-width spaces or lone surrogates gave 536 (repr escapes each to 4 to 8 characters) |
+| Evidence | Probe: `_missing("n" * 200, reason)` lengths 294, 316 and 288; `open_sizing_tokenizer("\x01" * 100 + "@" + "0" * 64)` message length 402. `test_a_bad_name_in_a_recorded_fact_is_invalid_fact__MOD_075` asserts `<= 300` but only for names of at most 3 characters of escapes, and `test_names_at_the_length_limits_...` only for `absent` |
+| Suggested fix | Build the messages through `render_message` (or `message[:300]` last, after the download step is the tail that matters, so cut the name to fit the budget), and cut the `invalid_fact` name after `repr`. Exit test: parametrise the long-name test over the four reasons and over `"\x01" * 100`, `"​" * 100`; each asserts `len(message) <= 300` and that `tokenizer.json` is still in the download messages. It fails when `hash_mismatch` or `!r` is left uncut |
+
+## R-F3: a name with a lone surrogate passes the name check and fails later as a raw `UnicodeEncodeError`
+
+| Field | Content |
+|---|---|
+| ID | R-F3 |
+| Severity | should-fix |
+| Status | confirmed |
+| Requirement | MOD-075, MST-100, spec 03 section 11 step 1 (an unusable name refuses with a code), the batch's claim that `create_corpus` refuses a bad fact "before anything is made" (`registry.py:310-320`) |
+| Where | `src/retrellysrag/models/sizing.py:128-140` (`len(p.encode("utf-8", "surrogatepass"))` accepts a lone surrogate); `src/retrellysrag/storage/registry.py` `create_corpus` |
+| Scenario | A JSON string `"\ud800"` is accepted by `json.loads`, so a `corpus_create` `tokenizer` of `"\ud800"` or a fact `"\ud800@<64 hex>"` reaches the name check, which passes it (the `surrogatepass` error handler was chosen so the length check would not raise). Then: (1) `fix_sizing_tokenizer("\ud800", None)` returns `chars4` and a notice whose message holds the surrogate, which cannot be written as UTF-8 (probe: `json.dumps(wire, ensure_ascii=False).encode("utf-8")` raised `UnicodeEncodeError`); (2) `open_sizing_tokenizer("\ud800@<hex>", ...)` and `fix_sizing_tokenizer` with a file path raise a raw `UnicodeEncodeError` (a `ValueError`) from the path read; (3) `registry.create_corpus("alpha", sizing_tokenizer="\ud800@<hex>")` raises a raw `UnicodeEncodeError` from the database insert after the corpus directory exists, and a second `create_corpus("alpha")` then gives `COR_ID_EXISTS` while the corpus list is empty: the id is blocked by a leftover directory |
+| Evidence | Probe test outputs: `RAW UnicodeEncodeError`, `DIR EXISTS True`, `NOTICE ENCODE UnicodeEncodeError`, `2nd RagError COR_ID_EXISTS`, `[]` |
+| Suggested fix | In `_segments`, encode strictly (`name.encode("utf-8")`, `UnicodeEncodeError` becomes the refusal) so a name that is not valid Unicode text is refused as `invalid_fact` or `API_INVALID_PARAMETER`. Exit test: `"\ud800"` is in `BAD_NAMES` (both name tests); with `create_corpus`, the directory does not exist afterwards and `create_corpus("alpha")` succeeds; it fails when `surrogatepass` is restored. (The leftover directory after any failure between `mkdir` and the insert is a P1 storage matter; this finding only closes the input that provokes it.) |
+
+## R-F4: the `API_INVALID_PARAMETER` `expected` text is incomplete
+
+| Field | Content |
+|---|---|
+| ID | R-F4 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | API-013 (`detail.expected` states the form), the hint "correct the parameter ... to the form in `detail.expected`" |
+| Where | `src/retrellysrag/models/sizing.py:106-117` |
+| Scenario | The text lists `'..'`, `'.'`, `':'`, a backslash and a control character, but not the empty part (`a//b`, a leading or trailing `/`), a leading or trailing space on a part, or the surrogate case. A caller that sends `"a//b"` or `" a"` is told a form that does not explain the refusal. No test reads `expected` |
+| Suggested fix | State: parts separated by `/`, none empty, `.`, `..`, with a space at either end, or holding `:`, a backslash or a control character. Exit test: `expected` of `fix_sizing_tokenizer("a//b", None)` is non-empty and names "empty" |
+
+## R-F5: `create_corpus` names a parameter the tool does not have
+
+| Field | Content |
+|---|---|
+| ID | R-F5 |
+| Severity | minor |
+| Status | confirmed (the name); the path that reaches it is P3's |
+| Requirement | API-013 (`detail.parameter` names a parameter of the tool), spec 10 `corpus_create` (`tokenizer`) |
+| Where | `src/retrellysrag/storage/registry.py:319-322` (`invalid_tokenizer_error("sizing_tokenizer")`) |
+| Scenario | If P3's `corpus_create` passes a caller string straight to `create_corpus` instead of through `fix_sizing_tokenizer`, the client is told to correct `sizing_tokenizer`, which is not a parameter of `corpus_create`. The plan has the tool build the fact with `fix_sizing_tokenizer` first, so the case is the defence in depth only |
+| Suggested fix | Note in the P3 corpus-create task that the tool must call `fix_sizing_tokenizer` first, and add its exit test there (a bad `tokenizer` returns `detail.parameter == "tokenizer"` through the tool). The notice of a named-but-absent tokenizer (`fix_sizing_tokenizer` returns it with `corpus=None`) also has to be forwarded by that task: U9-F3(c) is not addressed by this batch, and no test joins the two halves |
+
+## R-F6: the whole-name limit is not tested at its boundary
+
+| Field | Content |
+|---|---|
+| ID | R-F6 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | `.claude/rules/testing.md` (each guard has a test that fails when it alone is changed); D-112 |
+| Where | `tests/models/test_sizing.py` `LONG_OK` (`255 + "/" + 255` = 511 bytes) and `BAD_NAMES` (`3 * 200` = 602 bytes) |
+| Scenario | The planted fault `MAX_NAME_BYTES` 512 to 513 gave `116 passed`. No test has a name of exactly 512 bytes (allowed) or 513 (refused), so an off-by-one at the stated limit goes unseen. The limit is the batch's own choice (deviation 2, `[CAL]`) |
+| Suggested fix | Add `"/".join(["x" * 255, "y" * 254, "z"])` (512 bytes) to `LONG_OK` and `"/".join(["x" * 255, "y" * 255, "z"])` (513 bytes) to `BAD_NAMES`. Both fail on the planted 512 to 513 or 512 to 511 fault |
+
+## Checked and found sound (this pass)
+
+- The count: with the file's truncation (3) and padding (16) the counts are 100, 2 and 101, and each setting's removal fails its own case; special tokens are still excluded.
+- `API_INVALID_PARAMETER` at both entry points, non-retryable, with the form named; the bad fact refused before the id lookup and before any directory (tested for the malformed facts; R-F3 is the one input that gets past).
+- `MOD_SIZING_CHARS4` registered once, no duplicate, prefix valid, kind `notice`, hint names `corpus_create` (a real tool); the catalogue tests in `tests/model` and `tests/ingest/test_codes.py` pass with it.
+- `_FACT` `fullmatch`: trailing newline and trailing text refused.
+- Tests cost: 77 items in 0.4 s locally, no marker needed, nothing process-wide (`monkeypatch` for the `Tokenizer` replacement, restored).
+- The report's fault table: 13 of 14 rows I re-ran gave the failing test it names; the batch's claim that the whole-name faults 512 to 5120 and to 510 are killed holds (511-byte name), and 513 is the one gap (R-F6).
