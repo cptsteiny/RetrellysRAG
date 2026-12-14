@@ -388,3 +388,16 @@ Pressed points:
 - `invalid_fact` takes the name from `fact.rpartition("@")[0] or fact`, cuts it to 60 before `repr` (a huge fact is not `repr`'d whole) and again after; the message, hint and detail encode as UTF-8 for every name in `UGLY_NAMES`.
 - The tests use `monkeypatch` for `Path.read_bytes` and `tokenizers.Tokenizer`, so nothing outlives a test; `tests/models/test_sizing.py` runs 131 items in about 0.55 s, no marker needed.
 - No existing test was merged or deleted (the lists only gained cases), so no clause lost its test.
+
+## Audit
+
+| Finding | Outcome |
+|---|---|
+| U9-F1 to U9-F6 | Fixed now by FB-U9 (`ac46ac0`): truncation and padding off; `API_INVALID_PARAMETER` for a bad name; `MOD_SIZING_CHARS4` catalogued; the name checks tested; no raw `OSError` with a path; messages and the `except` narrowed |
+| U9-F7 | Dropped: nothing has been released, so no corpus exists without the fact |
+| Spec questions 1 to 3 | Clarified in specs 03, 07, 09 and 10 (CH-090, CH-091); specs approved (CH-092) |
+| R-F1 to R-F4, R-F6 | Fixed by FB-U9b (`aa1dfe4`), the second round, against its invariant table |
+| R-F5 | Placed in P3 with `corpus_create` (kickoff deferred findings, with its exit test) |
+| FB-U9b-R1, R2 | Fixed by FB-U9c (`2cb6d61`): C1 controls refused; a file that loads but cannot count is refused at creation and open |
+
+U9 is closed.

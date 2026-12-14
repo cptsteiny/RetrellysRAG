@@ -285,3 +285,16 @@ at HEAD (removed afterwards) for planted faults, each run with
 - Every output probed is stable under a second `redact_url` and a second `redact`, the over-masked ones included.
 - The second authority pass of the old `redact_url` is gone without loss: step 1 covers user-info inside the authority, and the query and fragment masking is unchanged (the SEC-083 parameter tests pass).
 - Test cost: `tests/security/test_redact.py` runs in 0.26 s, no marker needed, nothing process-wide; the generated passwords come from `gen(...)` and never collide with the host text.
+
+## Audit
+
+| Finding | Outcome |
+|---|---|
+| U7-F1 to U7-F5 | Fixed now by FB-U7 (`361a44e`): redaction at record creation as well as on every handler; no logging state left by a test (a guard in `tests/conftest.py`); a raising `repr` does not raise into the caller; user-info with raw delimiters masked; the `quote_plus` form tested |
+| U7-F6 | Brought to the owner, who widened SEC-083 (CH-088, refined by CH-091); implemented in FB-U7 |
+| FB-U7-R1, R2 | Fixed by FB-U7b (`a48b4a7`), the second round, against a written invariant and case list; the coordinator decided that 1 to 5 digits after `host:` read as a port |
+| FB-U7b-R1, R2 | Fixed by FB-U7c (`2cb6d61`): tests that fail on `rindex` to `index` and on taking the last `@` in the URL |
+| FB-U7b-R3 | Accepted: an authenticated registry URL with `/@scope` loses its host but keeps its credentials masked |
+| FB-U7b-R4, R5 | Placed before P2's close in the kickoff's deferred findings, each with its exit test |
+
+U7 is closed.
