@@ -382,7 +382,7 @@ def fold_segment(segment: str, rule: CaseRule) -> str              # NFC, then u
 def canonical_uri(root: Root, rel_posix: str, rule: CaseRule) -> str   # ING-011, D-075, D-077
 def assign_uris(root: Root, rel_paths: Collection[str], rule: CaseRule) -> UriAssignment  # collisions; undecodable names skipped (ING_NAME_UNDECODABLE)
 def settle_case_rules(roots, *, read, write, now, record: bool = True) -> CaseRules   # probe outside any transaction; record=False for the dry run
-def claim(roots: Sequence[Root], found: Mapping[str, Iterable[Path]]) -> tuple[Claim, ...]  # first declared wins by file identity over each root's walk; tags merge (ING-012)
+def claim(roots: Sequence[Root], found: Mapping[str, Iterable[Path]]) -> Claims  # (claims, unreadable, vanished): first declared wins by file identity over each root's walk, tags merge (ING-012); an unreadable file keeps its source
 def owner_of(roots: Sequence[Root], found: Mapping[str, Iterable[Path]], path: Path) -> Root | None
 def check_rename(txn: ReadTxn, old: Root, new: Root) -> None         # ING_ROOT_NAME_FIXED
 

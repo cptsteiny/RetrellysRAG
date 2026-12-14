@@ -385,3 +385,200 @@ Three faults survived; they are U8-R1, U8-R2 and U8-R7 below.
   `test_codes.py` counts 23 codes, as ING-352 lists.
 - **Test cost.** 48 items in about 0.4 s on one process. Nothing starts a process, and nothing
   needs a marker.
+
+## Re-review of FB-U8b
+
+| | |
+|---|---|
+| Unit | Fix batch FB-U8b (commit 8d436d7), the last round on U8, for U8-R1 to U8-R7 and the CH-091 writer's notes; report `docs/plans/reports/m1-p2-task-12.md`, section "FB-U8b" |
+| Requirements | ING-011, ING-012, ING-013, ING-014, ING-019, ING-032 as edited by CH-093 and CH-094; D-075, D-077, D-112 |
+| Result | 0 must-fix, 1 should-fix (U8-S1), 3 minor (U8-S2 to U8-S4). No finding breaks the batch's five-point invariant. U8-R1 to U8-R7 are fixed, each with a test that fails with its guard removed |
+
+Method: macOS (case-insensitive APFS), Python 3.13 and 3.12. `tests/ingest/test_roots.py`,
+`tests/storage/test_ingest_records.py` and `tests/ingest/test_codes.py`: 81 passed on 3.13.
+The first two files passed on 3.12 too (74 passed). `test_roots.py` has 57 items and runs in
+0.46 s; its slowest call takes 0.07 s. No test skips. The one platform branch is ING-019's
+default table.
+
+Planted faults ran in one scratch worktree at HEAD, which matches 8d436d7 for these files.
+Each run used `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest
+-p no:randomly -p no:cacheprovider -n 0 -q tests/ingest/test_roots.py
+tests/storage/test_ingest_records.py -k <k>`. Probe tests ran under `tests/_review_u8b/`. The
+worktree and the probe folder were removed afterwards, and no project file other than this
+one was changed.
+
+### The invariant cases, re-run
+
+I re-ran eight of the report's faults, and each failed as the report says:
+- N5, N7: the `claim` and `owner_of` error classes;
+- N10, N11, N12: the source check at read, the source check at write, and the
+  `present.probed` check;
+- N15: an unreadable assumed root kept off the `unavailable` list;
+- N22: the listing check (CH-094);
+- N23: a parent that cannot be read.
+
+I also planted faults of my own:
+
+| # | Fault (one change in `src/`) | `-k` | Result |
+|---|---|---|---|
+| X2 | read-side prefix without the closing `:` (`folder:<name>`) | `probed_again` | 1 failed (`held` beside `held-active`) |
+| X3 | the same on the write side | `probed_again` | 1 failed |
+| X4 | replace only when the probed rule differs from the assumed one | `ING_019 or ING_032` | 1 failed |
+| X5 | `NotADirectoryError` counted as unreadable | `unreadable_path` | 1 failed |
+| X6 | escape decoded as ASCII (`.decode("ascii", "backslashreplace")`) | `undecodable` | 1 failed (`日本/…`) |
+| X7 | storage: the UPDATE leaves `probed = 0` | `replaced_only or probed_again` | 2 failed |
+| X8 | the root `path` Unicode check off | `refuses_invalid or not_unicode` | 4 failed |
+| X9 | `default_name` with `os.path.normpath` instead of `abspath` | `dot_and_dotdot` | 1 failed |
+| X1 | the de-duplication of folder names in `settle_case_rules` removed | `ING_019 or ING_032` | 19 passed: U8-S3 |
+
+Two branches have no test that can fail on macOS:
+- **N3 (ranking by `str(path)`).** I confirmed by reasoning that only Windows CI can show it.
+  On POSIX, `str(path)` and the POSIX relative path order alike, because every path of one root
+  shares its prefix and the separator is `/`. On Windows the test's `x\f.md` against `x0.md`
+  case differs: `\` (U+005C) sorts after `0` (U+0030), so N3 picks `x0.md` and the assertion
+  `only.path == plain` fails. The test runs on Windows with no skip, and its fake `stat` gives
+  an NTFS inode that is not 0. `PureWindowsPath.relative_to` matches the root's case without
+  regard to case and keeps the found path's case (checked on 3.12 and 3.13), so `_raw_rel`
+  gives the same rank there.
+- **The real hard link at the swapped name.** That branch runs only where the file system keeps
+  both names (Linux CI). The played listing runs on every system.
+
+## U8-S1: on Python 3.12 a root that is a symbolic-link loop crashes `settle_case_rules` instead of being `unavailable`, and the new re-probe of an assumed rule adds a second path to the crash
+
+| Field | Content |
+|---|---|
+| ID | U8-S1 |
+| Severity | should-fix: an error mapped to the wrong class on a supported Python. It is not a breach of the batch's five-point invariant: no identifier is wrong, nothing is recorded, nothing is dropped. It does breach the batch's error-boundary table ("re-probe of an assumed rule: `OSError` → the recorded rule is kept") and ING-019's "a root that cannot be resolved ... is reported `unavailable`" |
+| Status | confirmed |
+| Requirement | ING-019 (a root that cannot be resolved is `unavailable`, nothing recorded), ING-013, CH-093 (an assumed rule is probed again); `.claude/rules/testing.md` (Python 3.12 and 3.13 differ) |
+| Where | `src/retrellysrag/ingest/roots.py:464` (`real = root.path.resolve(strict=True)`), reached from `settle_case_rules`, whose `except OSError` does not catch it |
+| Scenario | A folder root's path is a link loop (`la -> lb`, `lb -> la`): a mistaken link, or a root folder replaced by a link that points back. On Python 3.12, `Path.resolve` turns `ELOOP` (and the Windows error 1921) into `RuntimeError("Symlink loop from ...")`. Python 3.13 raises `OSError`. The `RuntimeError` passes through `settle_case_rules`, so the whole ingestion job fails at its start, and no root of the corpus syncs until the user fixes the link. On 3.13 the same root is reported `unavailable` and the other roots sync. Before this batch, only a root with no record reached the probe. Now an assumed root with no sources is probed again at every declaration, so an assumed root that later becomes a loop also crashes, though the batch says such a root keeps its rule |
+| Evidence | A probe test with the real `settle_case_rules` and a real store (the `fx` fixture of `test_roots.py`) gave these results:<br>- 3.13: 3 passed. A new loop root is `unavailable == ("loopy",)`; an assumed loop root keeps `{"loopy": "fold"}`.<br>- `uv run --isolated --python 3.12`: 2 failed, each with `RuntimeError: Symlink loop from '<tmp>/la'`.<br>A direct check shows the same split: `resolve(strict=True)` raises `RuntimeError` on 3.12 and `OSError` on 3.13, while `os.stat` raises `OSError` on both.<br>`_file_key` and `_entry_key` call `os.stat` or `os.lstat` before any `resolve`, so `claim` maps a loop to `unreadable` on both versions. Only the probe is affected |
+| Suggested fix | In `probe_case_rule`, resolve with `os.path.realpath(root.path, strict=True)`, which raises `OSError` on both versions. Otherwise catch `RuntimeError` from `resolve` and raise `OSError(errno.ELOOP, ...)`. Since this is the last U8 round, the coordinator may give it to Task 14, which owns links, loops and unreadable roots (plan, U11 review focus). Task 14 will resolve roots itself and must not repeat the defect. Sibling `Path.resolve()` calls in `storage/` and `config/` (`paths.py`, `slots.py`, `oslock.py`, `migrate.py`, `sqlite.py`, `config/service.py`) raise the same `RuntimeError` on 3.12 for a loop, including non-strict ones. They are outside U8; each needs its own triage |
+| Exit test | `test_loop_root_is_unavailable__ING_019`: a real loop root (a symbolic link pair, or a junction pair where links cannot be made) with no record is `unavailable` and nothing is recorded, and an assumed loop root keeps its rule. The test must run on 3.12 in CI and fail there on the current code |
+
+## U8-S2: `owner_of` raises when any earlier root holds one unreadable file, even one that has nothing to do with the path asked about, and whether it raises depends on the walk's order
+
+| Field | Content |
+|---|---|
+| ID | U8-S2 |
+| Severity | minor: `owner_of` has no caller in `src/`, and Task 14 uses `claim`. It disagrees with `claim` on the same input |
+| Status | confirmed |
+| Requirement | ING-012 (first declared root owns a file); the batch's invariant 1 (nothing depends on the walk's order) |
+| Where | `src/retrellysrag/ingest/roots.py:610-625` (a candidate's non-"gone" `OSError` propagates) |
+| Scenario | Root `a` holds one file that is locked or cannot be searched. Root `b` holds `f.md`, which only `b` found. `claim([a, b], ...)` says `b` owns `f.md`, but `owner_of([a, b], ..., f.md)` raises `PermissionError`. With `found = {"a": [fine, locked]}`, `owner_of(..., fine)` returns `a`; with `[locked, fine]` it raises. The answer depends on the order of the walk |
+| Evidence | Probe: the `claim` call above gave owner `b`, and `owner_of` raised `PermissionError`. The batch's own test asserts the order-dependent raise (`owner_of([a], {"a": [locked, fine]}, fine)` raises) |
+| Suggested fix | Remove `owner_of` from the public interface, since `claim` answers the question and reports unreadable paths. Otherwise define it through `claim`: the owner of the claim holding `path`, `None` when `path` is vanished, and a raise only when `path` itself is unreadable. Update the plan's interface block to match (U8-S4) |
+| Exit test | If kept: with an unrelated unreadable file in an earlier root, `owner_of` returns the same owner as `claim`, for every order of `found` |
+
+## U8-S3: no test covers "a name declared twice is settled once, by its first declaration"
+
+| Field | Content |
+|---|---|
+| ID | U8-S3 |
+| Severity | minor: a guard the batch added with no test (D-112). The input arises only through Task 31's repeat declarations |
+| Status | confirmed |
+| Requirement | ING-019 (the record is keyed by name), ING-014 case (1) (an `ingest` call declares a remembered root again); `.claude/rules/testing.md` (every added guard has a test) |
+| Where | `src/retrellysrag/ingest/roots.py:502-504` |
+| Scenario | Fault X1: `if root.kind == "folder":` without the name check. Two declarations of one name with no record, or with an assumed record and no sources, are both probed, and the last one's answer is recorded instead of the first's. With different paths, as in a rebase that Task 31 passes beside the remembered root, the recorded rule comes from the later path |
+| Evidence | X1: `-k "ING_019 or ING_032"`, 19 passed |
+| Suggested fix | Add a case to `test_case_rule_probed_once_and_recorded__ING_019`. Use two folder roots with one name: the first at a root whose probe gives one rule, the second played (`fake_lookups`) to give the other. Expect one probe and the first root's rule recorded |
+| Exit test | That case fails on X1 |
+
+## U8-S4: the plan's interface block still gives `claim` the old return type
+
+| Field | Content |
+|---|---|
+| ID | U8-S4 |
+| Severity | minor: interface drift in a living document. The kickoff's Task 12 row already says `Claims(claims, unreadable, vanished)` |
+| Status | confirmed |
+| Requirement | Plan `docs/plans/2026-12-10-m1-p2-ingestion.md`, interface block for Task 12; `docs/README.md` conventions (living documents say what is true now) |
+| Where | `docs/plans/2026-12-10-m1-p2-ingestion.md:385-386` |
+| Scenario | Task 14's implementer reads `claim(...) -> tuple[Claim, ...]` and `owner_of(...) -> Root \| None` with no raise. They may iterate the result as a tuple and never read `unreadable` or `vanished`. An unreadable file would then look gone, and its source would be removed: U8-R3 again, one layer up |
+| Evidence | The plan's line 385 and the code's `claim(...) -> Claims` differ. The report states the obligation, but only the report and the kickoff hold it |
+| Suggested fix | Coordinator: edit the interface lines in place (`-> Claims`, with `Claims` and `Unclaimed`; `owner_of`'s raise, or its removal per U8-S2), with a CH row. Add to Task 14's tests a case where an unreadable found file keeps its source (`ING_FILE_UNREADABLE`) and a vanished `file` root is `unavailable` |
+| Exit test | Task 14: `test_unreadable_found_file_keeps_its_source__ING_013` |
+
+### Points pressed, answered
+
+- **`Claims` and what Task 14 needs.** Every found path of a declared root ends in exactly one
+  of `claims`, `unreadable` or `vanished`, and the tests show each. `Unclaimed` carries the
+  root's name, so Task 14 can treat a vanished path of a `file` root as `unavailable` and one of
+  a `folder` root as absent (ING-013).
+- **`PermissionError` on a parent directory.** On POSIX, a parent directory that may not be
+  searched makes `os.stat` raise `EACCES`, and the path goes to `unreadable`. That is right: the
+  walk listed the file, so it exists, and its source is kept (ING-352).
+- **Other errors in `claim`.**
+  - `ENOTDIR` (a path through a file) goes to `vanished`.
+  - `ELOOP`, `EIO`, `ENAMETOOLONG`, and on Windows the errors for a delete-pending file
+    (access denied) and an unready drive, go to `unreadable`. Each is conservative: the source
+    stays and the next sync decides.
+  - A non-`OSError` propagates. A walk's paths cannot hold a NUL or a lone surrogate outside
+    `surrogateescape`, so none arises here.
+- **The "no sources" check.**
+  - It is a prefix test, `folder:<name>:`, on the `sources` table, active or removed. That
+    matches `check_rename`. `canonical_uri` has the default BINARY collation
+    (`0002_m1.sql:189`), so the one-seek test is sound.
+  - The closing `:` matters, and X2 and X3 show it is tested.
+  - Nothing in `src/` deletes a `sources` row, so "removed" stays visible.
+  - The read check is repeated inside the write, and N10 and N11 both fail.
+- **The race in the short write.** Each name in `replacing` is checked inside one write
+  transaction (the record found probed, or a source present) before `replace_assumed`. The
+  UPDATE's `AND probed = 0` and its one-row check make a double replacement impossible (N17,
+  N18).
+  - Content writes need the ingest lease, so two real runs cannot settle and discover one root
+    at once.
+  - A dry run (`record=False`) opens no write and creates no source.
+- **`replace_assumed`.** It is a plain UPDATE that only moves `probed = 0` to `probed = 1`
+  (X7, N16 to N18). `root_identities` has no trigger and no fixed column (spec 02 table, last
+  column "none"), so an UPDATE breaks no guard rule.
+- **`record=False`.** It writes nothing: `written == []` in the test, and the record keeps
+  `NOW`. It returns the rule a real run would use (N14).
+- **An unreadable root keeps its record.**
+  - An assumed root whose re-probe raises `OSError` keeps its recorded rule and is not
+    `unavailable` (N15).
+  - A probed root is never probed, so it never reaches that branch.
+  - U8-S1 is the 3.12 exception.
+- **The escaped warning path.** `encode("utf-8", "backslashreplace").decode("utf-8")` escapes
+  only lone surrogates, since only they fail to encode. `日本/caf\udce9.md` keeps `日本` (X6).
+  ING-013 accepts that the escape can be confused with a literal backslash in a name.
+- **`default_name` through `os.path.abspath`.** It matches spec 03 section 3.1 ("made absolute
+  and normalized without following links").
+  - `.` and `..` name their folder. A trailing separator is dropped.
+  - `/`, and `C:\` on Windows, give an empty base name and so `root`. The test's
+    `abspath(os.sep)` case covers both on CI.
+  - `Alias/..` is taken lexically, so it can name a folder other than the one the system
+    would reach through the link. The spec asks for exactly that, and the name only needs to be
+    stable.
+  - A relative path's name depends on the working directory, as the root's own folder does.
+- **The listing check for a swapped name, and its cost.** `probe_case_rule` reads the whole
+  top-level listing (one `scandir`, not recursive) and keeps a set of its names. The listing
+  was read whole before this batch too, since the first lettered entry needs a sort. The set
+  adds memory in proportion to the listing, not a second pass.
+  - The probe runs only for a name with no record, or for an assumed record whose root has no
+    sources. An assumed record exists only when the top level holds no lettered name, which
+    in practice means a few numbered folders.
+  - The repeated cost is one listing of the top level and one index seek per sync, while the
+    root stays empty of sources.
+  - A link at the swapped name counts as listed, which gives `exact`, the same answer as
+    `lstat` would give.
+- **What CH-093 leaves open.** An assumed record becomes final at the root's first source. A
+  root at the top of a case-sensitive volume that holds only numbered folders with lettered
+  files inside therefore keeps the assumed `fold` for good on macOS. The spec states this, and
+  the owner chose it. It is no defect of the code.
+
+### Checked and found sound
+
+- Each of the batch's 18 cases has a test. The faults re-run here and X2 to X9 fail; X1 is the
+  one gap (U8-S3).
+- `claim` ranks by `_raw_rel`. The rank does not depend on the order of the walk or of other
+  roots, and a path outside the root is still claimed (N24).
+- The Unicode check on `parse_roots`: `ING_SOURCE_INVALID`, with the entry's index in the
+  error's `detail`.
+- `_entry_key` and `_file_key` call `lstat` or `stat` before any `resolve`, so `claim` maps
+  loops and errors on the inode-0 path correctly on both Python versions.
+- Test cost and parallel safety:
+  - No process is started, and no test needs a marker.
+  - `monkeypatch.chdir` is used, which is allowed (CH-076).
+  - Mode changes are restored in `finally`.
+  - Every scratch name lives under `tmp_path`.
