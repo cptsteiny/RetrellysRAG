@@ -341,3 +341,109 @@ The changed existing tests (`..._malformed_fact_before_anything_is_made__MST_127
 
 None from me (no spec, plan or kickoff text changed); the coordinator's rows for the three spec
 edits above are theirs.
+
+## FB-U9b (second fix round on `models/sizing.py`; R-F1 to R-F4, R-F6)
+
+### The invariant, written first
+
+`models/sizing.py` keeps this for every input, and the module docstring now says it:
+
+| # | Invariant | Cases it must hold (the earlier round that broke it, if any) |
+|---|---|---|
+| 1 | Each refusal has one class | `absent` (no file, a directory or a file in place of a folder), `hash_mismatch`, `unreadable` (a library `Exception`, **and the Rust panic**: R-F1), `invalid_fact` (bad name inside a recorded fact), `API_INVALID_PARAMETER` (bad name from a caller or a bad fact given to `create_corpus`). A `MemoryError`, `KeyboardInterrupt`, `SystemExit`, `GeneratorExit` or I/O error propagates |
+| 2 | Every message and hint is at most 300 characters for any name (API-034) | each of the five reasons at open, `unreadable` at creation, the name refused at creation, `invalid_tokenizer_error`, the notice; names of 250 and 512 ASCII bytes, 171 zero-width characters, 63 emoji, 100 control characters, 100 zero-width, 100 lone surrogates, 600 characters, 100 quotes, 100 backslashes (FB-U9: `absent` only; `hash_mismatch` 316, `invalid_fact` up to 536: R-F2) |
+| 3 | No value and no path is echoed | the message shows the name cut; a refused name only through `repr` and cut; `invalid_fact` carries the cut `repr` in `detail.tokenizer`, never the raw name (a raw lone surrogate cannot be encoded on the wire); the models directory never appears |
+| 4 | A name is valid Unicode text | a lone surrogate is refused as `API_INVALID_PARAMETER` (creation) or `invalid_fact` (open) before any read of the disk (R-F3: `surrogatepass` let it through) |
+| 5 | A refusal leaves nothing behind | `create_corpus` parses the fact before it takes the id or makes a directory; after each refused name the directory is absent, the corpus list is empty and a retry is not `COR_ID_EXISTS` |
+| 6 | A named tokenizer never falls back to `chars4` | absent, changed, unreadable (including the panic) and invalid facts all refuse; `chars4` only when the caller named no file |
+| 7 | The limits are exact | 255 bytes a part and 512 bytes in all, inclusive: 255 accepted, 256 refused, 512 accepted, 513 refused, counted in bytes (R-F6) |
+| 8 | `detail.expected` names every rule enforced | parts joined by `/`, 512 and 255 bytes, valid Unicode, no empty part, `.`, `..`, leading or trailing space, `:`, backslash, control character (R-F4) |
+
+### Fixes
+
+- **R-F1.** `_load` maps `pyo3_runtime.PanicException` to `_Unloadable` (`unreadable`). The class cannot be imported (`import pyo3_runtime` fails), so `_is_panic` matches `type(err).__module__` and `__name__`. The handler is `except BaseException`, but it re-raises everything that is not that class (`raise`), so `KeyboardInterrupt`, `SystemExit` and `GeneratorExit` still propagate (tested).
+- **R-F2.** `_SHOWN_CHARS` 70 to 60 (the longest template, `hash_mismatch`, is 176 characters plus two names: 296). The `invalid_fact` name is cut after `repr` (and `name[:60]` before it, so a huge fact is not repr'd whole). `detail.tokenizer` of `invalid_fact` is the same cut text.
+- **R-F3.** `_segments` encodes the whole name strictly once; a lone surrogate is a `ValueError`, which both entry points already map. Segment sizes are taken from those bytes. `create_corpus` needed no change: it already parsed the fact before `_id_taken` and any directory; the new test proves it for the surrogate names and for every other bad name, and that a retry succeeds.
+- **R-F4.** `detail.expected` is now: "a folder-style name: parts separated by '/', at most 512 bytes in all and 255 per part, of valid unicode text; no part is empty, '.' or '..', starts or ends with a space, or holds ':', a backslash or a control character".
+- **R-F6.** `LONG_OK` gains a 512-byte name (`255/254/1`), a 255-byte part of 128 characters (127 two-byte characters and `x`) and `255/127 two-byte characters/z`; `BAD_NAMES` gains the 513-byte name. A new test makes the accepted names work at creation and through `create_corpus`.
+- **R-F5.** No change (P3's `corpus_create`).
+
+Other callers or paths of what changed: `_segments` is called by `tokenizer_path`, `parse_fact`, `fix_sizing_tokenizer` (tests: the open and creation name tests, the facts test); `_missing` by `open_sizing_tokenizer` (four reasons) and `fix_sizing_tokenizer` (`unreadable`); `_load` by both (the panic test covers both). `registry.create_corpus` calls `parse_fact` (the leave-nothing test). `ingest/` and `config/` do not import these names. The fix moves no failure to another case that I found: a file that loads but fails in `encode` (R-F1's smaller form) is untouched, see "Not done".
+
+### Files
+
+Changed: `src/retrellysrag/models/sizing.py`, `tests/models/test_sizing.py`. `src/retrellysrag/storage/registry.py` is unchanged.
+
+### Requirement IDs covered by passing tests
+
+MOD-075, MST-127, API-034 (messages), API-013 (`detail.expected`); `tests/models/test_sizing.py`: 131 passed (76 before this round).
+
+### Red run (before the code, on the FB-U9 `sizing.py`)
+
+26 failed, 105 passed. By cause:
+
+- Lone surrogate names accepted (no `RagError` raised): `test_a_bad_name_is_refused_at_creation_with_a_catalogued_error__MOD_075[\ud800]`, `[a\udfffb]`, `[ok/\ud83d]`, and `test_a_bad_name_in_a_recorded_fact_is_invalid_fact__MOD_075` for the same three: `UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' ... surrogates not allowed`; `test_create_corpus_refuses_every_bad_name_and_leaves_nothing__MST_127`: `UnicodeEncodeError ... in position 0`.
+- `detail.expected` incomplete: `test_the_expected_text_names_every_rule__MOD_075[empty:0]`, `[empty:1]`, `[space:4]`, `[space:5]`, `[unicode:11]`, `['/':12]`: `assert 'empty' in "a folder-style name of at most 512 bytes (255 per part), without '..', ..."`.
+- Messages over 300: `test_every_message_is_at_most_300_characters_for_any_name__API_034[ascii250|ascii512|zero-width-171|emoji63|control100|zero-width100|surrogate100|quotes100]` (`assert 316 <= 300`, `302`, `402`, `536`) and `test_the_download_step_survives_the_cut__MOD_075[...-hash_mismatch]` for four names (`assert 316 <= 300`).
+- Panic: `test_a_rust_panic_while_loading_is_unreadable__MOD_075`: `pyo3_runtime.PanicException: Precompiled: Error("Cannot parse precompiled_charsmap", ...)` raised out of `fix_sizing_tokenizer`.
+- The 512/513 boundary tests passed on the old code (the limit was right; the planted faults below show they now fail on 511 and 513).
+
+### Guards, tests and mutants
+
+| Guard (new or changed) | Test | Mutant it fails on |
+|---|---|---|
+| panic matched and mapped | `test_a_rust_panic_while_loading_is_unreadable__MOD_075` | the `if not _is_panic: raise` branch becomes a bare `raise` |
+| other `BaseException`s propagate | `test_a_base_exception_that_is_not_the_librarys_panic_is_not_swallowed__MOD_075` (3 classes) | `if not _is_panic(err)` becomes `if False` |
+| strict encode of the name | `..._refused_at_creation...[\ud800]`, `..._is_invalid_fact...[\ud800]`, `test_create_corpus_refuses_every_bad_name_and_leaves_nothing__MST_127` | `surrogatepass` restored; the `except UnicodeEncodeError` sets `raw = b""` |
+| `create_corpus` parses before it makes anything | `test_create_corpus_refuses_every_bad_name_and_leaves_nothing__MST_127`, the older malformed-fact test | `parse_fact(fact)` becomes `pass` |
+| name cut 60 | `test_every_message_is_at_most_300_characters_for_any_name__API_034`, `test_the_download_step_survives_the_cut__MOD_075` | `_SHOWN_CHARS` 70 |
+| `invalid_fact` cut after `repr` | the same | `repr(_shown(name))` for `_shown(repr(name[:60]))` |
+| `invalid_fact` detail holds no raw name | `test_a_bad_name_in_a_recorded_fact_is_invalid_fact__MOD_075` (wire encode, length) | `detail` takes `name` |
+| `expected` rules | `test_the_expected_text_names_every_rule__MOD_075` (13 rules; each bad name also gets the same `expected`) | text without `empty`, without the space rule, without `unicode`, without `512` |
+| limits 255 and 512 | the name tests (255/256, 512/513), `test_names_at_the_length_limits_are_accepted_at_creation__MOD_075` | 512 to 513, 512 to 511, 255 to 256, 255 to 254, segment counted in characters |
+
+### Planted-fault record
+
+Scratch worktree at HEAD, the two changed files copied in, one line of `src/` changed per row, `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> python -m pytest -p no:randomly -n 0 -q -x tests/models/test_sizing.py`; the worktree was removed afterwards. All 17 rows KILLED (the run failed), first failing test shown; the two surrogate rows first survived because the per-part strict encode duplicated the whole-name one, so `_segments` was reduced to one strict encode (the table above is the run after that).
+
+| Fault | First failing test |
+|---|---|
+| panic branch re-raises | `test_a_rust_panic_while_loading_is_unreadable__MOD_075` |
+| every `BaseException` mapped | `..._is_not_the_librarys_panic_is_not_swallowed__MOD_075[KeyboardInterrupt]` |
+| `surrogatepass` restored | `..._refused_at_creation_with_a_catalogued_error__MOD_075[\ud800]` |
+| `UnicodeEncodeError` swallowed | same |
+| segment length in characters | `[name16]` of the creation test |
+| `_SHOWN_CHARS` 70 | `test_every_message_is_at_most_300_characters_for_any_name__API_034[ascii250]` |
+| `repr(_shown(name))` | same test `[zero-width-171]` |
+| `expected` without `empty` / space / `unicode` / `512` | `test_the_expected_text_names_every_rule__MOD_075[empty:0]` / `[space:4]` / `[unicode:11]` / `[512:10]` |
+| `MAX_NAME_BYTES` 513 / 511 | `..._refused_at_creation...[name18]` / `test_names_at_the_length_limits_are_absent_not_invalid__MOD_075[name3]` |
+| `MAX_SEGMENT_BYTES` 256 / 254 | `[name15]` / `[name0]` |
+| `create_corpus`: `parse_fact(fact)` to `pass` | `test_create_corpus_refuses_a_malformed_fact_before_anything_is_made__MST_127` |
+| `invalid_fact` detail takes the raw name | `test_a_bad_name_in_a_recorded_fact_is_invalid_fact__MOD_075[name15]` |
+
+No existing test was merged or deleted; the three lists in the old tests only gained cases.
+
+### Runs
+
+- `uv run pytest -n 0 -p no:randomly -q tests/models/test_sizing.py`: 131 passed.
+- `uv run pytest --suite pipeline --suite storage-core`: 1632 passed, 2 failed, both `tests/ingest/test_codes.py` (`test_spec_parse_is_not_vacuous__ING_352`, `test_every_ingest_code_has_message_retryable_hint__ING_352`): the other batch in flight, not touched.
+- `uv run pytest tests/model`: 40 passed. `uv run pytest tests/docs/test_publishable.py -n 0`: 167 passed.
+- `uv run ruff check`: all checks passed; `uv run ruff format --check`: 323 files already formatted.
+- `uv run --isolated --python 3.12 pytest tests/models -n 0`: 131 passed.
+- Not run: the full parallel run and `--serial` (other agents' files are in the tree; the dispatch named the suites).
+
+### Deviations and assumptions
+
+1. `except BaseException` is present in `_load`, narrowed by re-raising anything that is not the panic class; the class is matched by module and name because it cannot be imported. A future `tokenizers` that renames the class would make the panic propagate again (the panic test would then fail, as it builds the real panic).
+2. `detail.tokenizer` of `invalid_fact` is now the cut `repr` of the name, not the raw name (a raw name could hold a lone surrogate, which no wire encoding takes). The other reasons keep the full name, which is valid text of at most 512 bytes.
+3. `_SHOWN_CHARS` is 60; the 296-character worst case depends on the two templates, so a longer template needs a lower number (the 512-byte ASCII name in the test is the guard).
+4. The `unreadable` and `hash_mismatch` messages are tested with `Path.read_bytes` replaced (as an earlier test does) because a real 250-character path fails on Windows path limits.
+
+### Not done
+
+- R-F5 (deferred to P3's `corpus_create`, as dispatched).
+- A file that loads but fails in `count` (a Unigram with no `unk_id`: `encode` raises) is not mapped; unverified that a real model file has it (R-F1's note).
+
+### Proposed `docs/changes.md` rows
+
+None: no spec, plan or kickoff text changed.

@@ -22,8 +22,20 @@ Errors, by class (all fail the run; none is retried):
   `chars4`.
 * `API_INVALID_PARAMETER`: a tokenizer name given by a caller (`fix_sizing_tokenizer`) or a
   fact given to `create_corpus` that is not valid: a bad argument, not a corpus fault.
-* Any other error (a `PermissionError`, an I/O error, a `MemoryError` while loading) propagates
-  unchanged.
+* Any other error (a `PermissionError`, an I/O error, a `MemoryError` or `KeyboardInterrupt`
+  while loading) propagates unchanged. The one `BaseException` that does not is the library's
+  own Rust panic on a damaged file, which is the file's fault (`unreadable`).
+
+What this module keeps, for every input:
+
+* every message and hint it raises or returns is at most 300 characters (API-034): a name is
+  shown cut to `_SHOWN_CHARS`, and the longest template with two names is 296;
+* no value a caller sent and no path of this machine is echoed: a name that is refused is shown
+  through `repr` and cut, and a refused name never reaches the disk;
+* a name is valid Unicode text (a lone surrogate is refused, never encoded), and refusing one
+  touches nothing: `create_corpus` checks the fact before it makes a directory or takes the id;
+* a corpus that names a tokenizer never falls back to `chars4`: an absent, changed, unreadable
+  or invalid file refuses.
 """
 
 from __future__ import annotations
@@ -52,7 +64,7 @@ FILE_NAME: Final = "tokenizer.json"
 NOTICE_CODE: Final = "MOD_SIZING_CHARS4"
 MAX_SEGMENT_BYTES: Final = 255  # what a file system takes for one folder name (UTF-8)
 MAX_NAME_BYTES: Final = 512
-_SHOWN_CHARS: Final = 70
+_SHOWN_CHARS: Final = 60  # twice in the longest message (`hash_mismatch`): 176 + 2 * 60 = 296
 # `fullmatch`, and `.` does not match a newline: a fact with text after the hash is no fact.
 _FACT = re.compile(r"(?P<name>.+)@(?P<sha>[0-9a-f]{64})")
 _BAD_SEGMENT_CHARS = re.compile(r"[\\:\x00-\x1f\x7f]")  # a separator, a drive or stream, a control
@@ -109,8 +121,9 @@ def invalid_tokenizer_error(parameter: str) -> RagError:
         "API_INVALID_PARAMETER",
         detail={
             "parameter": parameter,
-            "expected": "a folder-style name of at most 512 bytes (255 per part), without "
-            "'..', '.', ':', a backslash or a control character",
+            "expected": "a folder-style name: parts separated by '/', at most 512 bytes in all "
+            "and 255 per part, of valid unicode text; no part is empty, '.' or '..', starts or "
+            "ends with a space, or holds ':', a backslash or a control character",
         },
         parameter=parameter,
     )
@@ -119,16 +132,17 @@ def invalid_tokenizer_error(parameter: str) -> RagError:
 def _segments(name: str) -> list[str]:
     """The folders of a tokenizer name; `ValueError` for a name that would leave the models
     directory or that no folder can carry."""
+    try:
+        raw = name.encode("utf-8")  # strict: a lone surrogate is not text, `ValueError`
+    except UnicodeEncodeError:
+        raise ValueError("not a tokenizer name") from None
     parts = name.split("/")
     if (
         not name
-        or len(name.encode("utf-8", "surrogatepass")) > MAX_NAME_BYTES
+        or len(raw) > MAX_NAME_BYTES
+        or any(len(part) > MAX_SEGMENT_BYTES for part in raw.split(b"/"))
         or any(
-            not p
-            or p in (".", "..")
-            or _BAD_SEGMENT_CHARS.search(p)
-            or p != p.strip()
-            or len(p.encode("utf-8", "surrogatepass")) > MAX_SEGMENT_BYTES
+            not p or p in (".", "..") or _BAD_SEGMENT_CHARS.search(p) or p != p.strip()
             for p in parts
         )
     ):
@@ -155,25 +169,27 @@ def parse_fact(fact: str) -> tuple[str, str] | None:
 def _missing(name: str, reason: str) -> RagError:
     """`ING_TOKENIZER_MISSING` naming the tokenizer and the download (spec 03 section 11)."""
     d = lookup("ING_TOKENIZER_MISSING")
-    shown = _shown(name)
-    detail = {"tokenizer": name, "reason": reason}
     if reason == "invalid_fact":
-        # No download can help: the recorded name is refused, so no folder is named. `!r` keeps a
-        # control character of the untrusted name out of the text.
+        # No download can help: the recorded name is refused, so no folder is named. The name is
+        # untrusted: `repr` keeps a control character or a lone surrogate out of the text, and
+        # the cut comes after it, because `repr` can make a character four to ten long.
+        shown = _shown(repr(name[:_SHOWN_CHARS]))
         return RagError(
             d.code,
-            f"The sizing tokenizer recorded for this corpus, {shown!r}, is not a valid "
+            f"The sizing tokenizer recorded for this corpus, {shown}, is not a valid "
             "tokenizer name, so it cannot be opened; no other counter is used.",
             d.retryable,
             "Make the corpus again with a valid tokenizer name, or import it again from its "
             "export; no file can stand for the recorded value",
-            detail,
+            {"tokenizer": shown, "reason": reason},
         )
     why = {
         "absent": "is not on this machine",
         "hash_mismatch": "is not the file this corpus was created with",
         "unreadable": "cannot be loaded",
     }[reason]
+    shown = _shown(name)
+    detail = {"tokenizer": name, "reason": reason}
     message = (
         f"The sizing tokenizer '{shown}' {why}. Download its original tokenizer.json into the "
         f"'{shown}' folder of the models directory; no other counter is used."
@@ -185,10 +201,19 @@ class _Unloadable(Exception):
     """The library cannot load the bytes."""
 
 
+def _is_panic(err: BaseException) -> bool:
+    """The `tokenizers` Rust panic: `pyo3_runtime.PanicException`. Its module cannot be imported,
+    so it is matched by the class's own module and name, not by `isinstance`."""
+    return type(err).__module__ == "pyo3_runtime" and type(err).__name__ == "PanicException"
+
+
 def _load(data: bytes) -> object:
     """The one call into `tokenizers`. The library raises a plain `Exception` for a file that
     is not a tokenizer, so that is caught (as `_Unloadable`), around this call alone; a
-    `MemoryError` is not a fault of the file and propagates.
+    `MemoryError` is not a fault of the file and propagates. The library's Rust panic on a
+    damaged file (a bad `precompiled_charsmap`) is a `BaseException`, `pyo3_runtime.PanicException`:
+    it is the file's fault too, so it is matched by its class and mapped; any other
+    `BaseException` (`KeyboardInterrupt`, `SystemExit`) propagates.
 
     The file's own truncation and padding are switched off: `count` is the size of the whole
     text, never `max_length` or a padded length (ING-202)."""
@@ -199,6 +224,10 @@ def _load(data: bytes) -> object:
     except MemoryError:
         raise
     except Exception as err:
+        raise _Unloadable from err
+    except BaseException as err:  # noqa: BLE001  (re-raised unless it is the library's panic)
+        if not _is_panic(err):
+            raise
         raise _Unloadable from err
     tokenizer.no_truncation()
     tokenizer.no_padding()
