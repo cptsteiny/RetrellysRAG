@@ -227,7 +227,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** wave 3 committed; U10 closed; FB-U7, FB-U8, FB-U9 in flight; spec 15 (CH-088, SEC-083) and spec 03 (U8's owner rules) in review, so `test_m0_order_of_work__RDM_210` fails until the owner approves both texts; next: a spec-reviewer on both, the owner's approval, the U9 spec clarifications (spec 09's notice, MOD-075, spec 03 section 11 step 1, spec 10's `corpus_create` errors), short re-reviews of the fix batches, then wave 4 (Tasks 14, 16, 33, 35); re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** wave 3 committed; U10 closed; FB-U9 (`ac46ac0`) and FB-U7 (`361a44e`) committed, their short re-reviews in flight; FB-U8 in flight; CH-088 to CH-090 committed (`3d751e1`), specs 03 and 15 `in review` (RDM-210 fails until the owner approves the texts), spec review `p2-ch088-090.md` in flight; next: audit the re-reviews and the spec review, ask the owner to approve the texts, commit FB-U8 and re-review it, then wave 4 (Tasks 14, 16, 33, 35); re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
