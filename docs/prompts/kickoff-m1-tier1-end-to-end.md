@@ -99,7 +99,7 @@ before its notification arrives; update the state below after every sub-agent, a
 |---|---|
 | P1 Storage and records | Closed (CH-016, CH-038). Lessons in `docs/plans/m1-lessons.md` |
 | I1 Test and CI foundation | Closed (CH-041). Suite about 80 s on 8 workers in six capability suites, budgeted (RDM-224); CI runs the full matrix on every code push |
-| P2 Ingestion | Implementing: C1 passed (waves 0 to 2, U1 to U6 closed); wave 3 committed, reviews U7 to U10 in flight |
+| P2 Ingestion | Implementing: wave 3 done (U7, U9, U10 closed; U8 in its second fix round); wave 4 in flight (Tasks 16, 33, 35; 14 after U8) |
 | P3 to P7 | Not started; P3's plan is written at P2's check-in C2 |
 
 ### P2 tasks
@@ -120,14 +120,14 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 9 Ingestion keys and error codes | Done (`800c484`); `ingest.special.ocr` and `.formulas` registered in M1 (spec 12 section 13 names only `ingest.ocr.*` as M7) | U4 | Closed with Task 6 |
 | 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | Closed: FB-U5 (`52e4cd9`) re-reviewed, 2 minor (U5-R1 placed in P3) |
 | 15 Block model, assembler, decoding, registry, plain text | Done (`5414a86`); T9-1 closed. For later tasks: parser modules load by static import through `parser_for`/`choose_parser` (SEC-305), so Task 16's child goes through them; a parser imports its third-party library inside `parse`; the assembler refuses block offsets that do not slice to the block's text, so Task 20's Markdown tables carry the file's lines as block text | U6 | Closed: FB-U6 (`8ddb587`) re-reviewed; U6-R1 fixed (`c14369c`); F6 to Tasks 19 and 21; ING-104 decided by the owner (CH-085); spec 03 open point 5 (CH-086) |
-| 7 Redaction | Done (`7ea13af`); `setup_logging()` in `cli/main.py` (`entry`), `storage/worker.py` and `mcp/server.py`; `tests/cli/test_placement.py` lets `cli` import `security` (SEC-082); to U7: handlers a library adds to its own logger, parameters in a URL fragment | U7 | Reviewed (2 should-fix, 4 minor): FB-U7 in flight (F1 to F5); F6: the owner widened SEC-083 (CH-088, spec 15 in review until the owner approves the text) |
-| 12 Roots and source identity | Done (`5a67efd`); adds `DocumentRepo.has_source_with_uri_prefix` in `storage/documents.py`; Task 14 treats a root in `CaseRules.unavailable` as unavailable (ING-013) and passes `claim` only the roots whose filters admit the file; to U8: probing a root's own name tests its parent's file system (a mount point) | U8 | Reviewed (2 blockers, 5 major, 3 minor): owner decided F1 (probe the first lettered entry, the root's own name only on its parent's device), F2 (no suffix; duplicate unnamed roots refused), F6 (NFC again after the fold), F7 (undecodable names skipped with `ING_NAME_UNDECODABLE`); FB-U8 in flight; spec 03's text in writing |
-| 13 Sizing tokenizer | Done (`e927446`; protocol keyword in `eb821ba`); the notice code `MOD_SIZING_CHARS4` is not in the catalogue (to U9); also touched `tests/support/store_fixtures.py`, `tests/config/test_corpus_layer.py`, `tests/api/test_envelope.py`; the coordinator adds the `create_corpus` keyword to the `CorpusRegistry` protocol, since Task 36 owns `storage/protocols.py` in this wave | U9 | FB-U9 (`ac46ac0`) re-reviewed: 3 should-fix, 3 minor; FB-U9b in flight (R-F1 to R-F4, R-F6); R-F5 to P3 |
+| 7 Redaction | Done (`7ea13af`); `setup_logging()` in `cli/main.py` (`entry`), `storage/worker.py` and `mcp/server.py` | U7 | Closed: FB-U7, FB-U7b, FB-U7c (`361a44e`, `a48b4a7`, `2cb6d61`); SEC-083 widened by the owner (CH-088, CH-091); R4, R5 placed before P2's close |
+| 12 Roots and source identity | Done (`5a67efd`); Task 14 builds each root's `found` from its walk and calls `claim`; Task 28 calls `settle_case_rules(record=False)`; Task 31's `remember` writes every root's name and refuses a name clash with `ingest.sources`; `check_rename` needs a caller in Task 31 | U8 | FB-U8 (`b8031a8`) re-reviewed: 5 should-fix, 2 minor; owner rules CH-089, CH-091, CH-093; FB-U8b (second round) in flight |
+| 13 Sizing tokenizer | Done (`e927446`) | U9 | Closed: FB-U9, FB-U9b, FB-U9c (`ac46ac0`, `aa1dfe4`, `2cb6d61`); clarifications CH-090, CH-091; R-F5 placed in P3 |
 | 36 Re-embed marks in `VectorIndex` | Done (`eb821ba`); `delete_space`'s last transaction in `storage/vecfile.py` deletes the space's marks | U10 | Closed: FB-U10 (`97b477d`) |
 | 14 Discovery | Not started | U11 | — |
-| 16 Parser process pool | Not started | U12 | — |
-| 33 `retrellys secrets test` and STO-348's scan | Not started | U13 | — |
-| 35 Chunk drafts, packing helpers and the sentence splitter | Not started | U14 | — |
+| 16 Parser process pool | In flight (wave 4) | U12 | — |
+| 33 `retrellys secrets test` and STO-348's scan | In flight (wave 4) | U13 | — |
+| 35 Chunk drafts, packing helpers and the sentence splitter | In flight (wave 4) | U14 | — |
 | 17 PDF parser | Not started | U16 | — |
 | 18 Word, PowerPoint and Excel | Not started | U16 | — |
 | 25 Metadata | Not started | U15 | — |
@@ -230,7 +230,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** wave 3 committed; U10 closed; FB-U9 (`ac46ac0`) and FB-U7 (`361a44e`) committed, their short re-reviews in flight; FB-U8 in flight; CH-088 to CH-090 committed (`3d751e1`), specs 03 and 15 `in review` (RDM-210 fails until the owner approves the texts), spec review `p2-ch088-090.md` in flight; next: audit the re-reviews and the spec review, ask the owner to approve the texts, commit FB-U8 and re-review it, then wave 4 (Tasks 14, 16, 33, 35); re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** U7, U9, U10 closed; specs 03 and 15 approved by the owner (CH-092), CH-093 (owner rule for an assumed case rule) needs a short spec review; FB-U8b in flight; wave 4 Tasks 16, 33, 35 in flight; next: handle each report, lint and one parallel run, commit by path; re-review FB-U8b (a new must-fix there goes to the owner as an invariant and trade-off), close U8, then dispatch Task 14 and the reviews U11 to U14; then check-in C2 (push, CI) and P3's plan in its own session; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
