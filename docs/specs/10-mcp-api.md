@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-13 (CH-090) |
+| Last changed | 2026-12-13 (CH-091) |
 | Implements decisions | D-001, D-003, D-026, D-038; observes D-010, D-015, D-024, D-039, D-040, D-041; D-054 to D-057; D-068; D-071, D-072, D-074; D-090 |
 | Requirement prefix | `API` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `03-ingestion.md`, `05-query-pipeline.md`, `06-escalation-and-diagnostics.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 11, 12, 15, 16 |
@@ -359,7 +359,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 | `corpus` | `CorpusRef` | yes | - | |
 | `detail` | `basic`, `full` | no | `basic` | `full` adds `storage.disk_usage` (STO-301) |
 
-**`corpus_create`** (`admin`; no approval). Creates or registers a corpus (COR section 3.2, COR-010 to COR-013). Result: the `corpus_info` result (basic) of the new corpus. Errors: `COR_ID_INVALID`, `COR_ID_EXISTS`, `COR_PATH_INVALID`, `STO_PATH_NETWORK`, `STO_PATH_SYNCED`, `STO_CORPUS_DUPLICATE_UID`; `API_INVALID_PARAMETER` for a `tokenizer` that is not a valid name, and `ING_TOKENIZER_MISSING` for a tokenizer file on disk that cannot be loaded (MOD-075; CH-090).
+**`corpus_create`** (`admin`; no approval). Creates or registers a corpus (COR section 3.2, COR-010 to COR-013). Result: the `corpus_info` result (basic) of the new corpus. Errors: `COR_ID_INVALID`, `COR_ID_EXISTS`, `COR_PATH_INVALID`, `STO_PATH_NETWORK`, `STO_PATH_SYNCED`, `STO_CORPUS_DUPLICATE_UID`; `API_INVALID_PARAMETER` for a `tokenizer` outside MOD-075's name form, and `ING_TOKENIZER_MISSING` for a tokenizer file on disk that cannot be loaded (MOD-075; CH-090).
 | Parameter | Type | Req | Default | Meaning or constraint |
 |---|---|---|---|---|
 | `corpus_id` | string, loose (API-018) | yes, unless `register_path` | - | Form of `Slug`; not reserved, not taken, not an alias; else `COR_ID_INVALID` or `COR_ID_EXISTS` (API-124) |
@@ -422,7 +422,7 @@ Blocks use the types of section 3.2; "-" means none. Each block's errors are add
 |---|---|---|---|---|
 | `corpus` | `CorpusRef` | yes | - | |
 | `sources` | list of `{kind: folder, file, url or git, path, url, name, include, exclude, recursive, follow_symlinks, include_untracked, tags}`, at least one | yes | - | Fields per kind as ING section 3.1; a relative `path` resolves against the first project directory (COR section 7) |
-| `remember` | bool | no | true | Keep the roots in `ingest.sources` |
+| `remember` | bool | no | true | Keep the roots in `ingest.sources`, each with its `name` written out (ING-014; CH-091) |
 | `dry_run`, `defer` | bool, bool | no | false, false | ING-032; start the job `paused` (`deferred`) |
 
 **`sync`** (`admin`; no approval; as `ingest`). Processes the difference between roots and ledger (ING section 4). Result: `job_id` and `job`, or the dry-run report; a root held by the mass-removal guard adds notice `ING_MASS_REMOVAL_BLOCKED` and is not an error. Errors: `ING_NO_SOURCES`, `ING_TOKENIZER_MISSING`, `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`.

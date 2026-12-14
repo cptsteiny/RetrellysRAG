@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-13 (CH-090) |
+| Last changed | 2026-12-13 (CH-091) |
 | Implements decisions | D-004, D-009, D-010, D-022, D-023, D-026, D-028, D-032, D-033, D-034, D-035, D-038, D-039, D-041, D-045, D-046, D-048, D-053, D-056; D-063, D-065; D-092, D-096, D-097; D-099 |
 | Requirement prefix | `MOD` |
 | Depends on | 00 (master), 01 (generator record), 02 (job queue, vector files, `activate_space`), 03 (sizing tokenizer), 04 (what tiers do with a role), 06 (estimates for tier changes), 08 (`nli`, `judge`), 10 (tool schemas, `Estimate`), 12 (configuration), 13 (consent, budgets, jobs), 14 (bake-off tests), 15 (model-file safety, privacy, network policy) |
@@ -237,7 +237,7 @@ Decision D-033. The static embedder is the floor on every profile.
 
 | ID | Requirement |
 |---|---|
-| MOD-075 | The sizing tokenizer (MST-127) is fixed when the corpus is created and does not wait for the pick. It is the tokenizer named by `ingest.chunk.tokenizer`, whose default is that of the profile's default embedder (section 2.1). When the pick later differs, chunk boundaries do not change (MOD-153) and the notice of ING-006 applies. If that tokenizer's file is not on disk at creation, the corpus is created with the `chars4` counter (spec 03, section 11) and says so with notice `MOD_SIZING_CHARS4`; a file that is on disk but cannot be loaded refuses the creation with `ING_TOKENIZER_MISSING` and never falls back to `chars4` (CH-090). |
+| MOD-075 | The sizing tokenizer (MST-127) is fixed when the corpus is created and does not wait for the pick. It is the tokenizer named by `ingest.chunk.tokenizer`, whose default is that of the profile's default embedder (section 2.1). When the pick later differs, chunk boundaries do not change (MOD-153) and the notice of ING-006 applies. If that tokenizer's file is not on disk at creation, the corpus is created with the `chars4` counter (spec 03, section 11) and says so with notice `MOD_SIZING_CHARS4`; a file that is on disk but cannot be loaded refuses the creation with `ING_TOKENIZER_MISSING` and never falls back to `chars4` (CH-090). A tokenizer name is one or more `/`-separated segments naming the folder `<models dir>/<name>/` that holds `tokenizer.json`: at most 512 UTF-8 bytes `[CAL]` in all and 255 `[CAL]` per segment, no segment empty, `.` or `..`, none holding `\`, `:`, a control character or a lone surrogate, and none with leading or trailing space; a name outside this form is refused (`API_INVALID_PARAMETER` from `corpus_create`, the key's only writer, CFG-122; CH-091). |
 | MOD-070 | `pick_embedder` runs when the corpus is first sized: at creation if `corpus_create` was given a size hint, otherwise after the discover step of the corpus's first ingestion and before any chunk is embedded. It runs again when the timing results or catalog change enough to alter the pick. The pick only applies to a corpus with no embedder assigned. A backfilled model replaces the assigned one only through section 10.3: the check must pass and the swap needs approval, which `models.embed.backfill = upgrade` gives in advance (MOD-158). |
 | MOD-071 | The user can choose any embedder in the catalog for a corpus, however heavy. The plugin states the expected indexing time (`N / rate`), the query-embedding latency (`query_ms`), the disk size of the new vectors (N times dimensions times bytes) and the download size, then proceeds on approval. It never refuses on speed (D-033, MST-025). It may say a choice is slower than the budget and by how much. |
 | MOD-072 | Every pick records why: the budget, each candidate's `T`, and the reason each was excluded. `model_list` and `corpus_info` show it. |
@@ -531,7 +531,7 @@ Spec 10 turns these into schemas. All five are in the `admin` toolset. `model_as
 | `MOD_CATALOG_EXPIRED` | notice: the community catalog's signed data is past `expires_at`; the previous file is kept (MOD-108) | no |
 | `MOD_BATCH_UNKNOWN`, `MOD_LEASE_EXPIRED`, `MOD_LEASE_SUPERSEDED`, `MOD_WORK_DISABLED` | Work-protocol errors | no |
 | `MOD_TIMING_STALE`, `MOD_PRICE_STALE`, `MOD_EMBED_TRUNCATION` | Notices (MST-201) | not applicable |
-| `MOD_SIZING_CHARS4` | notice: the corpus was created with no tokenizer file on disk, so it counts chunk sizes as characters divided by 4 for life (MOD-075; CH-090) | not applicable |
+| `MOD_SIZING_CHARS4` | notice: the corpus was created with no tokenizer file on disk, so it counts chunk sizes as code points divided by 4, rounded up, for life (spec 03, section 11; MOD-075; CH-090, CH-091) | not applicable |
 
 ## 18. Configuration keys
 

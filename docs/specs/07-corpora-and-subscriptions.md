@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-06 (CH-015) |
+| Last changed | 2026-12-13 (CH-091) |
 | Implements decisions | D-015, D-016 (per-corpus setting), D-024, D-032, D-038 (project file and profiles), D-039 (per-corpus value), D-040 (corpus cards, access rules), D-041; observes D-036; D-066 to D-069; D-095 (a) |
 | Requirement prefix | `COR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `14-evaluation-and-telemetry.md`; interfaces to 04, 05, 06, 10, 12, 13, 15 (section 17) |
@@ -47,7 +47,7 @@ This file defines the life of a corpus (create, configure, rename, delete, regis
 
 1. Validate `corpus_id` against master section 5 (`[a-z0-9][a-z0-9-]{0,47}`), the reserved words (COR-014), any existing `corpus_id`, and every `previous_ids_json` entry of any corpus (COR-031). Else `COR_ID_INVALID` or `COR_ID_EXISTS`. The existing ids include those of corpora hidden by an access rule: the call answers `COR_ID_EXISTS`, which reveals that the id is taken, because access rules guard against mistakes and are not a security boundary (D-068, API-124).
 2. Choose the location: `<data home>/corpora/<corpus_id>/` (`location_kind = home`), or the given `path` (`external`). Apply the path check (STO-013). An external directory must be empty or absent.
-3. Assign a UUIDv7 `corpus_uid`. Fix `sizing_tokenizer` by spec 09's rule (MOD-075: the tokenizer of the profile's default embedder); an explicit `ingest.chunk.tokenizer` argument wins. When the call carries `size_hint_bytes`, ask spec 09 for the embedder assignment now (`pick_embedder`, MOD-070); otherwise the corpus has no embedder yet and the pick runs at its first ingestion, once the discover step has sized it.
+3. Assign a UUIDv7 `corpus_uid`. Fix `sizing_tokenizer` by spec 09's rule (MOD-075: the tokenizer of the profile's default embedder); an explicit `ingest.chunk.tokenizer` argument wins. A tokenizer whose file is not on disk gives the `chars4` counter and the notice `MOD_SIZING_CHARS4`; a file on disk that cannot be loaded refuses the creation with `ING_TOKENIZER_MISSING`; a name outside MOD-075's form refuses it with `API_INVALID_PARAMETER`; nothing is created on a refusal (CH-091). When the call carries `size_hint_bytes`, ask spec 09 for the embedder assignment now (`pick_embedder`, MOD-070); otherwise the corpus has no embedder yet and the pick runs at its first ingestion, once the discover step has sized it.
 4. Create the directory and database with `corpus_meta` (STO-017), then write `corpus_settings` rows that pin today's values of keys whose user-level default must not drift later: `tiers.tier = "T1"` (master section 6.1), `ingest.originals.store` and `ingest.history.searchable` (copied from the user keys, spec 01 section 14). The sizing tokenizer is not a settings row: it is `sizing_tokenizer` in `corpus_meta` (COR-003, CFG-037).
 5. Insert the registry row (state `active`, `cloud_permission = unset`).
 6. If `subscriptions.auto_subscribe_new` is true, append the corpus to the user default set and add it to this session's override.
@@ -499,7 +499,7 @@ All tools return errors with `code`, `message`, `retryable`, `hint` (MST-100). S
 
 Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_MISSING` (still returns identity and the state).
 
-**`corpus_create`** (admin, no approval). Section 3.2. Inputs: `corpus_id`, `description`, `path`, `register_path`, `as_id`, `ingest.chunk.tokenizer` (optional), `size_hint_bytes` (optional), `setup_from_project`. Output: `corpus_info` of the new corpus. Errors: `COR_ID_INVALID`, `COR_ID_EXISTS`, `COR_PATH_INVALID`, `STO_PATH_NETWORK`, `STO_PATH_SYNCED`, `STO_CORPUS_DUPLICATE_UID`.
+**`corpus_create`** (admin, no approval). Section 3.2. Inputs: `corpus_id`, `description`, `path`, `register_path`, `as_id`, `ingest.chunk.tokenizer` (optional), `size_hint_bytes` (optional), `setup_from_project`. Output: `corpus_info` of the new corpus. Errors: `COR_ID_INVALID`, `COR_ID_EXISTS`, `COR_PATH_INVALID`, `STO_PATH_NETWORK`, `STO_PATH_SYNCED`, `STO_CORPUS_DUPLICATE_UID`, `ING_TOKENIZER_MISSING` (MOD-075; CH-091).
 
 **`corpus_configure`** (admin, no approval). Inputs: `corpus`; `set` (map of key to value); `unset` (keys, which return to the user or built-in value); `add_authority_rule`, `remove_authority_rule`; `description`; `rename_to`; `relocate_to`; `forget_aliases` (a boolean: release every former id of the corpus); `refresh_card`. Output: the keys changed with old and new values, whether the epoch was raised, jobs queued (card refresh, reclassification). Errors: `COR_CORPUS_NOT_FOUND`, `COR_CORPUS_READ_ONLY`, `COR_KEY_UNKNOWN`, `COR_KEY_ELSEWHERE`, `COR_KEY_FIXED`, `COR_VALUE_INVALID`, `COR_CONSENT_REQUIRED`, `COR_ID_EXISTS`, `COR_PATH_INVALID`. A change of the cloud permission is reported with the sentence of SEC-176.
 

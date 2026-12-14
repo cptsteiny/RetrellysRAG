@@ -376,11 +376,14 @@ class Root: kind: Literal["folder", "file"]; name: str; path: Path; include: tup
     exclude: tuple[str, ...]; recursive: bool; follow_symlinks: bool; tags: tuple[str, ...]
 CaseRule = Literal["fold", "exact"]
 def parse_roots(value: object) -> list[Root]       # `ingest.sources`; ING_SOURCE_INVALID
-def default_name(path: Path, taken: Collection[str]) -> str
-def probe_case_rule(root: Root) -> tuple[CaseRule, bool]          # rule, probed (an entry inside the root)
-def fold_segment(segment: str, rule: CaseRule) -> str              # NFC, then str.casefold under fold
+def default_name(path: Path) -> str                # slug of the base name, no suffix; a shared name is refused (CH-089, CH-091)
+def probe_case_rule(root: Root) -> tuple[CaseRule, bool]          # rule, probed: the first lettered entry, the root's own name only on its parent's device (CH-089)
+def fold_segment(segment: str, rule: CaseRule) -> str              # NFC, then under fold str.casefold and NFC again (CH-089)
 def canonical_uri(root: Root, rel_posix: str, rule: CaseRule) -> str   # ING-011, D-075, D-077
-def owner_of(roots: Sequence[Root], path: Path) -> Root | None       # first declared wins, by file identity (ING-012)
+def assign_uris(root: Root, rel_paths: Collection[str], rule: CaseRule) -> UriAssignment  # collisions; undecodable names skipped (ING_NAME_UNDECODABLE)
+def settle_case_rules(roots, *, read, write, now, record: bool = True) -> CaseRules   # probe outside any transaction; record=False for the dry run
+def claim(roots: Sequence[Root], found: Mapping[str, Iterable[Path]]) -> tuple[Claim, ...]  # first declared wins by file identity over each root's walk; tags merge (ING-012)
+def owner_of(roots: Sequence[Root], found: Mapping[str, Iterable[Path]], path: Path) -> Root | None
 def check_rename(txn: ReadTxn, old: Root, new: Root) -> None         # ING_ROOT_NAME_FIXED
 
 # models/sizing.py (Task 13)
