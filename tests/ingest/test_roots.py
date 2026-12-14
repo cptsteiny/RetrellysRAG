@@ -10,12 +10,14 @@ spec defines per system. Fixture trees are built by the tests.
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import shutil
+import stat
 import sys
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from retrellysrag.ingest import roots as roots_module
+from retrellysrag.ingest.codes import CODES as INGEST_CODES
 from retrellysrag.ingest.roots import (
     Root,
     assign_uris,
@@ -130,6 +133,49 @@ def zero_inodes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "lstat", fake_lstat)
 
 
+class _Stat:
+    """A real stat result with some fields replaced."""
+
+    def __init__(self, real: object, **fields: int) -> None:
+        self._real = real
+        self.__dict__.update(fields)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+
+Answer = object  # a stat result to return, or an exception class to raise
+
+
+def fake_lookups(
+    monkeypatch: pytest.MonkeyPatch,
+    table: dict[str, Answer],
+    lstat_table: dict[str, Answer] | None = None,
+) -> None:
+    """`os.stat` answers from `table` and `os.lstat` from `lstat_table` (default: `table`) for
+    the paths they name, spelled exactly as the probe builds them; every other path is real.
+    This lets every system play a file system it is not: a folding parent over a
+    case-sensitive volume, a link at a name the file system would fold."""
+    real_stat, real_lstat = os.stat, os.lstat
+
+    def make(real: Callable[..., object], answers: dict[str, Answer]) -> Callable[..., object]:
+        def fake(path: object, *args: object, **kwargs: object) -> object:
+            if isinstance(path, (str, os.PathLike)):
+                answer = answers.get(os.fspath(path), None)  # type: ignore[arg-type]
+                if isinstance(answer, type) and issubclass(answer, BaseException):
+                    raise answer(os.fspath(path))  # type: ignore[arg-type]
+                if answer is not None:
+                    return answer
+            return real(path, *args, **kwargs)
+
+        return fake
+
+    monkeypatch.setattr(os, "stat", make(real_stat, table))
+    monkeypatch.setattr(
+        os, "lstat", make(real_lstat, table if lstat_table is None else lstat_table)
+    )
+
+
 # --- a corpus store for the record tests -------------------------------------------------------
 
 
@@ -170,8 +216,10 @@ class Fx:
                 RootIdentity(name=name, case_rule=rule, probed=probed, created_at=NOW)  # type: ignore[arg-type]
             )
 
-    def settle(self, roots: list[Root]) -> roots_module.CaseRules:
-        return settle_case_rules(roots, read=self.read, write=self.write, now=lambda: NOW)
+    def settle(self, roots: list[Root], *, record: bool = True) -> roots_module.CaseRules:
+        return settle_case_rules(
+            roots, read=self.read, write=self.write, now=lambda: NOW, record=record
+        )
 
 
 @pytest.fixture
@@ -285,6 +333,99 @@ def test_casefold_folds_sharp_s__ING_011(tmp_path: Path) -> None:
         assert list(result.uris.values()) == ["folder:docs:strasse.md"]
 
 
+# The 26 code points whose full case folding is not NFC (U8-F6), and names built from them.
+NOT_NFC_AFTER_CASEFOLD = [
+    0x01F0, 0x0390, 0x03B0, 0x1E96, 0x1E97, 0x1E98, 0x1E99, 0x1F50, 0x1F52, 0x1F54, 0x1F56,
+    0x1FB6, 0x1FB7, 0x1FC6, 0x1FC7, 0x1FD2, 0x1FD3, 0x1FD6, 0x1FD7, 0x1FE2, 0x1FE3, 0x1FE4,
+    0x1FE6, 0x1FE7, 0x1FF6, 0x1FF7,
+]  # fmt: skip
+
+
+def _not_nfc_after_casefold() -> list[int]:
+    """Every code point whose NFC form, fully case-folded, is not NFC (this Python's tables)."""
+    found = []
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        folded = unicodedata.normalize("NFC", chr(cp)).casefold()
+        if not unicodedata.is_normalized("NFC", folded):
+            found.append(cp)
+    return found
+
+
+def test_identifier_is_nfc_under_both_rules__ING_011(tmp_path: Path) -> None:
+    """Every segment of an identifier is NFC (D-077): under `fold` it is NFC(casefold(NFC(s))),
+    since a full case fold can decompose (`ǰ`, polytonic Greek)."""
+    root = folder("d", tmp_path)
+    scanned = _not_nfc_after_casefold()
+    assert set(NOT_NFC_AFTER_CASEFOLD) <= set(scanned)  # the scan is not vacuous
+    names = [chr(cp) for cp in sorted({*NOT_NFC_AFTER_CASEFOLD, *scanned})]
+    names += ["ǰ.md", "Ἀθῆναι/ῷδή.md", "ΐ", DECOMPOSED, COMPOSED.upper(), "Readme.md"]
+    for name in names:
+        for rule in ("fold", "exact"):
+            uri = canonical_uri(root, name, rule)
+            assert unicodedata.is_normalized("NFC", uri), (name, rule)
+        segments = name.split("/")
+        expected = "/".join(
+            unicodedata.normalize("NFC", unicodedata.normalize("NFC", s).casefold())
+            for s in segments
+        )
+        assert canonical_uri(root, name, "fold") == f"folder:d:{expected}"
+        assert fold_segment(segments[0], "fold") == expected.split("/")[0]
+    # A decomposed and a composed form of one folded name are one identifier.
+    assert canonical_uri(root, "j\u030c.md", "fold") == canonical_uri(root, "\u01f0.md", "fold")
+
+
+UNDECODABLE = ["caf\udce9.md", "\ud800.md", "sub/x\udcff/y.md"]  # surrogates: no UTF-8
+
+
+def test_undecodable_name_is_skipped_with_a_warning__ING_011(tmp_path: Path) -> None:
+    """A file name that is not valid Unicode (Linux bytes under surrogateescape, a lone UTF-16
+    surrogate on Windows) never reaches `source_id`: `canonical_uri` refuses it and
+    `assign_uris` skips it with warning `ING_NAME_UNDECODABLE`, the path escaped (U8-F7)."""
+    root = folder("d", tmp_path)
+    for name in UNDECODABLE:
+        with pytest.raises(roots_module.UndecodableName):
+            canonical_uri(root, name, "exact")
+        with pytest.raises(ValueError):
+            canonical_uri(root, name, "fold")
+    result = assign_uris(root, [*UNDECODABLE, "ok.md"], "fold")
+    assert result.uris == {"ok.md": "folder:d:ok.md"}
+    assert result.collisions == ()
+    assert [(u.root, u.path, u.code) for u in result.undecodable] == [
+        ("d", name.encode("utf-8", "backslashreplace").decode("ascii"), "ING_NAME_UNDECODABLE")
+        for name in sorted(UNDECODABLE)
+    ]
+    for skipped in result.undecodable:
+        skipped.path.encode("utf-8")  # the report can carry it
+    assert "ING_NAME_UNDECODABLE" in {d.code for d in INGEST_CODES}
+    notice = next(d for d in INGEST_CODES if d.code == "ING_NAME_UNDECODABLE")
+    assert notice.kind == "notice" and not notice.retryable
+
+    # On disk where the file system allows it: what the directory lists decides.
+    top = tmp_path / "names"
+    top.mkdir()
+    (top / "fine.md").write_bytes(b"f")
+    for raw in (os.fsencode(str(top)) + b"/caf\xe9.md", str(top / "\ud800.md")):
+        try:
+            os.close(os.open(raw, os.O_CREAT | os.O_WRONLY, 0o600))
+        except (OSError, UnicodeError, ValueError):
+            pass  # this file system or platform refuses the name (APFS, UTF-8-only volumes)
+    listed = sorted(os.listdir(top))
+    bad = [n for n in listed if not _encodes(n)]
+    result = assign_uris(folder("names", top), listed, "exact")
+    assert result.uris == {"fine.md": "folder:names:fine.md"}
+    assert len(result.undecodable) == len(bad) == len(listed) - 1
+
+
+def _encodes(name: str) -> bool:
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def test_collision_keeps_first_in_sorted_order_of_raw_names__ING_019(tmp_path: Path) -> None:
     """The ordering rule on raw names alone, so every system runs it (no file system needed)."""
     root = folder("docs", tmp_path)
@@ -345,6 +486,12 @@ def test_case_rule_probed_once_and_recorded__ING_019(
     digits.mkdir()
     (digits / "456").mkdir()
     (digits / "Beta.txt").write_bytes(b"b")
+    # A dangling link sorts before `Beta.txt` and is passed over: a link cannot stand for the
+    # directory's file system (U8-F9). Made as a link to a folder that is then removed.
+    gone = tmp_path / "gone-target"
+    gone.mkdir()
+    make_link(digits / "Alpha", gone)
+    gone.rmdir()
     bare = tmp_path / "789"  # no letter in its name and no lettered entry
     bare.mkdir()
     (bare / "012_3").write_bytes(b"x")  # no letter, extension included
@@ -394,7 +541,7 @@ def test_probe_compares_file_identity_not_existence__ING_019(
     assert rule == ("exact" if swapped_made else "fold")
     assert swapped_made != fs_folds_case(tmp_path)
 
-    real_stat = os.stat
+    real_stat, real_lstat = os.stat, os.lstat
 
     class _Other:
         def __init__(self, real: os.stat_result) -> None:
@@ -404,12 +551,163 @@ def test_probe_compares_file_identity_not_existence__ING_019(
         def __getattr__(self, name: str) -> object:
             return getattr(self._real, name)
 
-    def other_file(path: object, *args: object, **kwargs: object) -> object:
-        info = real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
-        return _Other(info) if Path(str(path)).name == "dOCS" else info
+    def other_file(real: Callable[..., os.stat_result]) -> Callable[..., object]:
+        def fake(path: object, *args: object, **kwargs: object) -> object:
+            info = real(path, *args, **kwargs)
+            return _Other(info) if Path(str(path)).name == "dOCS" else info
 
-    monkeypatch.setattr(os, "stat", other_file)
+        return fake
+
+    monkeypatch.setattr(os, "stat", other_file(real_stat))
+    monkeypatch.setattr(os, "lstat", other_file(real_lstat))
     assert probe_case_rule(folder("docs", root)) == ("exact", True)
+
+
+def test_probe_tries_the_first_lettered_entry_first__ING_019(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entry is tried before the root's own name: the entry's swapped name is looked up in
+    the root's own directory, the root's name in its parent's (U8-F1). Every system plays a
+    root whose parent folds (`dOCS` finds the root) while the root's own directory keeps case
+    apart (`bETA.TXT` is not there): the entry decides, so the rule is `exact`."""
+    root = tmp_path / "Docs"
+    root.mkdir()
+    (root / "Beta.txt").write_bytes(b"b")
+    real = root.resolve(strict=True)
+    fake_lookups(
+        monkeypatch,
+        {
+            str(real.parent / "dOCS"): os.stat(real),
+            str(real / "bETA.TXT"): FileNotFoundError,
+        },
+    )
+    assert probe_case_rule(folder("docs", root)) == ("exact", True)
+    # The reverse: the root's directory folds and the parent does not; the entry still decides.
+    monkeypatch.undo()
+    fake_lookups(
+        monkeypatch,
+        {
+            str(real.parent / "dOCS"): FileNotFoundError,
+            str(real / "bETA.TXT"): os.lstat(real / "Beta.txt"),
+        },
+    )
+    assert probe_case_rule(folder("docs", root)) == ("fold", True)
+
+
+def test_probe_tests_the_roots_own_file_system__ING_019(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A root with no lettered entry falls back to its own name only when it is on its parent's
+    device; a root on another device (a mount point) never probes by its own name, since that
+    lookup would test the parent's file system: the rule is the assumed default (U8-F1)."""
+    default = "fold" if sys.platform in ("win32", "darwin") else "exact"  # ING-019's table
+    root = tmp_path / "Mount"
+    root.mkdir()
+    (root / "123").write_bytes(b"x")  # an entry with no letter
+    real = root.resolve(strict=True)
+    parent_info = os.stat(real.parent)
+    folding_parent = {str(real.parent / "mOUNT"): os.stat(real)}
+
+    # Same device: the parent's answer is the root's, and here the parent folds.
+    fake_lookups(monkeypatch, folding_parent)
+    assert probe_case_rule(folder("mount", root)) == ("fold", True)
+    fake_lookups(monkeypatch, {str(real.parent / "mOUNT"): FileNotFoundError})
+    assert probe_case_rule(folder("mount", root)) == ("exact", True)
+    monkeypatch.undo()
+
+    # Another device than its parent: the folding parent is not consulted.
+    other_device = _Stat(parent_info, st_dev=parent_info.st_dev + 1)
+    fake_lookups(monkeypatch, {**folding_parent, str(real.parent): other_device})
+    assert probe_case_rule(folder("mount", root)) == (default, False)
+    # A lettered entry on that root still decides, whatever the parent says.
+    monkeypatch.undo()
+    (root / "Beta.txt").write_bytes(b"b")
+    fake_lookups(
+        monkeypatch,
+        {
+            **folding_parent,
+            str(real.parent): other_device,
+            str(real / "bETA.TXT"): FileNotFoundError,
+        },
+    )
+    assert probe_case_rule(folder("mount", root)) == ("exact", True)
+
+
+def test_probe_does_not_follow_a_link_at_the_swapped_name__ING_019(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link at the swapped name is its own file: the probe compares `lstat` results (U8-F3).
+    On a file system that keeps both names, a real link `dOCS -> Docs` gives `exact`; on a
+    folding one the name is the root itself and the rule is `fold`. The second half plays the
+    link on every system: `stat` of `dOCS` is the root, `lstat` of it is a link."""
+    root = tmp_path / "Docs"
+    root.mkdir()
+    real = root.resolve(strict=True)
+    swapped = real.parent / "dOCS"
+    if os.path.lexists(swapped):  # the file system folds: no link can take that name
+        assert probe_case_rule(folder("docs", root)) == ("fold", True)
+    else:
+        make_link(swapped, real)
+        assert probe_case_rule(folder("docs", root)) == ("exact", True)
+        if os.path.islink(swapped):
+            os.unlink(swapped)
+        else:  # a junction
+            os.rmdir(swapped)
+
+    entry = real / "Beta.txt"  # the same through the entry fallback: a link beside an entry
+    entry.write_bytes(b"b")
+    target = os.stat(real)
+    link = _Stat(os.lstat(real), st_mode=stat.S_IFLNK | 0o777, st_ino=target.st_ino + 7)
+    fake_lookups(
+        monkeypatch,
+        {str(swapped): target, str(real / "bETA.TXT"): os.stat(entry)},
+        {str(swapped): link, str(real / "bETA.TXT"): _Stat(link, st_ino=link.st_ino + 1)},
+    )
+    assert probe_case_rule(folder("docs", root)) == ("exact", True)
+    entry.unlink()
+    assert probe_case_rule(folder("docs", root)) == ("exact", True)
+
+    # Where `st_ino` is 0 resolved paths decide (CH-057), and resolving a link follows it: the
+    # link at the swapped name is still its own file. Played on every system: `lstat` reports
+    # a link with inode 0, and resolving it reaches the root.
+    monkeypatch.undo()
+    zero_inodes(monkeypatch)
+    fake_lookups(monkeypatch, {}, {str(swapped): _Stat(link, st_ino=0)})
+    real_readlink = os.readlink
+
+    def readlink(path: object, *args: object, **kwargs: object) -> object:
+        if os.fspath(path) == str(swapped):  # type: ignore[arg-type]
+            return str(real)
+        return real_readlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    assert probe_case_rule(folder("docs", root)) == ("exact", True)
+
+
+def test_probe_swaps_only_case_variants__ING_019(tmp_path: Path) -> None:
+    """A letter is swapped only when its swap is a plain case variant that swaps back (`ı`,
+    `ſ`, `ς` and the Kelvin sign are kept), and an ASCII letter is preferred when the name has
+    one: `kısa` probes as `KıSA`, which a folding file system finds (U8-F8)."""
+    swap = roots_module._swap_case
+    assert swap("kısa") == "KıSA"
+    assert swap("ı") is None and swap("0ı") is None
+    assert swap("\u017f") is None  # long s
+    assert swap("\u212a") is None  # Kelvin sign
+    assert swap("Éa") == "ÉA"  # an ASCII letter is preferred
+    assert swap("é") == "É"  # with none, a non-ASCII case variant is swapped
+    assert swap("Straße") == "sTRAßE"
+
+    folds = fs_folds_case(tmp_path)
+    expected = "fold" if folds else "exact"
+    named = tmp_path / "kısa"
+    named.mkdir()
+    assert probe_case_rule(folder("kisa", named)) == (expected, True)
+    # An entry whose only letter has no plain case variant is passed over: `0ı` sorts first.
+    digits = tmp_path / "456"
+    digits.mkdir()
+    create_exclusive(digits / "0ı")
+    create_exclusive(digits / "Beta.txt")
+    assert probe_case_rule(folder("digits", digits)) == (expected, True)
 
 
 def test_probe_reads_identity_when_inode_is_zero__ING_019(
@@ -457,6 +755,35 @@ def test_record_written_once_when_another_declaration_won__ING_019(fx: Fx, tmp_p
     )
     assert dict(settled.rules) == {"docs": other}
     assert fx.identity("docs") == RootIdentity("docs", other, False, NOW)
+
+
+def test_dry_run_settles_rules_without_a_record__ING_032(
+    fx: Fx, probe_spy: list[tuple[str, int]], tmp_path: Path
+) -> None:
+    """With `record=False` (a dry run, ING-032) the rules are read and probed but nothing is
+    written: no write transaction is opened, and a later real run probes again (U8-F10)."""
+    root = tmp_path / "Docs"
+    root.mkdir()
+    expected = "fold" if fs_folds_case(tmp_path) else "exact"
+    fx.record_rule("known", "exact" if expected == "fold" else "fold")
+    opened: list[str] = []
+
+    @contextmanager
+    def no_write() -> Iterator[WriteTxn]:
+        opened.append("write")
+        with fx.write() as txn:
+            yield txn
+
+    roots = [folder("docs", root), folder("known", root)]
+    dry = settle_case_rules(roots, read=fx.read, write=no_write, now=lambda: NOW, record=False)
+    assert dict(dry.rules) == {"docs": expected, "known": "exact" if expected == "fold" else "fold"}
+    assert opened == []
+    assert fx.identity("docs") is None
+    assert probe_spy == [("docs", 0)]
+    real = fx.settle(roots)
+    assert dict(real.rules) == dict(dry.rules)
+    assert fx.identity("docs") == RootIdentity("docs", expected, True, NOW)
+    assert probe_spy == [("docs", 0), ("docs", 0)]  # the dry run left no record to read
 
 
 def test_unreadable_root_is_not_probed_or_recorded__ING_019(
@@ -535,9 +862,17 @@ def test_moved_fixture_keeps_every_identifier__ING_019(
 # --- ING-012: overlap by file identity -----------------------------------------------------------
 
 
+def owners(roots: list[Root], found: dict[str, list[Path]]) -> dict[str, tuple[str, ...]]:
+    """Each claimed file, by the owner's found path, mapped to its roots' names in order."""
+    return {os.fspath(c.path): tuple(r.name for r in c.roots) for c in claim(roots, found)}
+
+
 def test_first_declared_root_owns_overlap_and_tags_merge__ING_012(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Ownership is decided from what each root's walk found, by file identity: the first
+    declared root among those that reached a file owns it and their tags merge. A `file` root
+    takes part like a folder root (U8-F5)."""
     shared = tmp_path / "Shared"
     (shared / "sub").mkdir(parents=True)
     target = shared / "sub" / "f.md"
@@ -552,39 +887,94 @@ def test_first_declared_root_owns_overlap_and_tags_merge__ING_012(
     a = folder("a", shared, tags=("alpha", "both"))
     b = folder("b", link, tags=("both", "beta"))
     other = folder("other", elsewhere, tags=("o",))
+    found = {"a": [target], "b": [through_link], "other": [elsewhere / "g.md"]}
 
-    for path in (target, through_link):
-        assert owner_of([a, b, other], path) == a
-        assert owner_of([b, a, other], path) == b
-        found = claim([a, b, other], path)
-        assert found is not None and found.owner == a
-        assert found.tags == ("alpha", "both", "beta")
-    assert owner_of([a, b], elsewhere / "g.md") is None
-    assert owner_of([other, a], elsewhere / "g.md") == other
-    flat = folder("flat", shared, recursive=False)
-    assert owner_of([flat], target) is None  # not reachable through a non-recursive root
+    for order, owner in (([a, b, other], a), ([b, a, other], b)):
+        claims = claim(order, found)
+        assert len(claims) == 2  # one source per file
+        shared_claim = next(c for c in claims if c.owner != other)
+        assert shared_claim.owner == owner
+        assert shared_claim.path == found[owner.name][0]  # the owner's own path to it
+        assert shared_claim.roots == tuple(r for r in order if r in (a, b))
+        assert set(shared_claim.tags) == {"alpha", "both", "beta"}
+        assert shared_claim.tags[: len(owner.tags)] == owner.tags  # the owner's tags first
+        assert owner_of(order, found, through_link) == owner
+        assert owner_of(order, found, target) == owner
+    assert owner_of([a, b, other], found, elsewhere / "g.md") == other
+    assert owner_of([a, b], found, elsewhere / "g.md") is None  # no declared root found it
+    assert claim([a], {"a": [target, tmp_path / "vanished.md"]})[0].roots == (a,)
+
+    # A file root takes part: declared first it owns the file, declared after it does not;
+    # named directly or through a link.
+    for file_path in (target, through_link):
+        single = Root(kind="file", name="single", path=file_path, tags=("one",))
+        with_file = {**found, "single": [file_path]}
+        assert owner_of([single, a, b], with_file, target) == single
+        assert owner_of([a, single, b], with_file, target) == a
+        first = next(c for c in claim([single, b, a], with_file) if c.owner != other)
+        assert first.owner == single and first.roots == (single, b, a)
+        assert first.tags == ("one", "both", "beta", "alpha")
 
     # The same folder named with other letter case: on a folding file system it overlaps.
     upper = tmp_path / "SHARED"
     if fs_folds_case(tmp_path):
         c = folder("c", upper, tags=("gamma",))
-        found = claim([c, a], target)
-        assert found is not None and found.owner == c and found.tags == ("gamma", "alpha", "both")
+        caps = {"c": [upper / "sub" / "f.md"], "a": [target]}
+        (only,) = claim([c, a], caps)
+        assert only.owner == c and only.tags == ("gamma", "alpha", "both")
     else:  # a case-sensitive file system: SHARED is another folder, no overlap
         (upper / "sub").mkdir(parents=True)
         (upper / "sub" / "f.md").write_bytes(b"F")
         c = folder("c", upper, tags=("gamma",))
-        assert owner_of([c, a], target) == a
-        assert owner_of([a, c], upper / "sub" / "f.md") == c
+        caps = {"c": [upper / "sub" / "f.md"], "a": [target]}
+        assert owners([c, a], caps) == {
+            os.fspath(upper / "sub" / "f.md"): ("c",),
+            os.fspath(target): ("a",),
+        }
 
     # st_ino reported as 0: the resolved paths decide (CH-057).
     zero_inodes(monkeypatch)
     for path in (target, through_link):
-        assert owner_of([b, a], path) == b
-        assert owner_of([a, b], path) == a
-    # Two other folders, both reporting inode 0 on one device, are not one file.
-    assert owner_of([other], target) is None
-    assert owner_of([a], elsewhere / "g.md") is None
+        assert owner_of([b, a], found, path) == b
+        assert owner_of([a, b], found, path) == a
+    # Two other files, both reporting inode 0 on one device, are not one file.
+    assert len(claim([a, other], found)) == 2
+
+
+def test_followed_link_overlap_owned_by_first_declared__ING_012(tmp_path: Path) -> None:
+    """A root that follows links reaches a file through a link into another root's folder, or
+    out of every root: ownership comes from what each walk found, not from where the file
+    resolves (U8-F4)."""
+    a_dir, b_dir, outside = tmp_path / "A", tmp_path / "B", tmp_path / "Outside"
+    for top in (a_dir, b_dir, outside):
+        top.mkdir()
+    (b_dir / "f.md").write_bytes(b"f")
+    (outside / "g.md").write_bytes(b"g")
+    make_link(a_dir / "into-b", b_dir)
+    make_link(a_dir / "out", outside)
+    a = Root(kind="folder", name="a", path=a_dir, follow_symlinks=True, tags=("ta",))
+    b = folder("b", b_dir, tags=("tb",))
+    found = {"a": [a_dir / "into-b" / "f.md", a_dir / "out" / "g.md"], "b": [b_dir / "f.md"]}
+
+    assert owners([a, b], found) == {
+        os.fspath(a_dir / "into-b" / "f.md"): ("a", "b"),
+        os.fspath(a_dir / "out" / "g.md"): ("a",),
+    }
+    assert owners([b, a], found) == {
+        os.fspath(b_dir / "f.md"): ("b", "a"),
+        os.fspath(a_dir / "out" / "g.md"): ("a",),
+    }
+    merged = {c.owner.name: c.tags for c in claim([a, b], found) if len(c.roots) == 2}
+    assert merged == {"a": ("ta", "tb")}
+    assert owner_of([b, a], found, b_dir / "f.md") == b
+    assert owner_of([a, b], found, b_dir / "f.md") == a
+    # Only `a` declared: it owns both files it reached, through either link.
+    only_a = {"a": found["a"]}
+    assert owners([a], only_a) == {
+        os.fspath(a_dir / "into-b" / "f.md"): ("a",),
+        os.fspath(a_dir / "out" / "g.md"): ("a",),
+    }
+    assert owner_of([a], only_a, outside / "g.md") == a
 
 
 # --- ING-014: rebasing a root --------------------------------------------------------------------
@@ -643,27 +1033,27 @@ def test_rename_of_root_with_sources_refused__ING_014(fx: Fx, tmp_path: Path) ->
 
 
 def test_default_name_is_unique_slug__ING_011() -> None:
-    assert default_name(Path("parent") / "My Docs", ()) == "my-docs"
-    assert default_name(Path("My Docs"), {"my-docs"}) == "my-docs-2"
-    assert default_name(Path("My Docs"), {"my-docs", "my-docs-2"}) == "my-docs-3"
-    assert default_name(Path(f"{COMPOSED} Notes"), ()) == "cafe-notes"
-    assert default_name(Path(f"{DECOMPOSED} Notes"), ()) == "cafe-notes"
-    assert default_name(Path("report.PDF"), ()) == "report-pdf"
-    assert default_name(Path("--__--"), ()) == "root"
-    assert default_name(Path("???"), {"root"}) == "root-2"
-    long = default_name(Path("x" * 80), ())
+    """A default name is the slug of the base name alone, never suffixed: it depends on nothing
+    but the path (U8-F2). Uniqueness is `parse_roots`' refusal of a shared default."""
+    assert default_name(Path("parent") / "My Docs") == "my-docs"
+    assert default_name(Path("other") / "My Docs") == "my-docs"
+    assert default_name(Path(f"{COMPOSED} Notes")) == "cafe-notes"
+    assert default_name(Path(f"{DECOMPOSED} Notes")) == "cafe-notes"
+    assert default_name(Path("report.PDF")) == "report-pdf"
+    assert default_name(Path("--__--")) == "root"
+    assert default_name(Path("???")) == "root"
+    long = default_name(Path("x" * 80))
     assert long == "x" * 48
-    long_taken = default_name(Path("x" * 80), {"x" * 48})
-    assert long_taken == "x" * 46 + "-2"
-    for name in ("my-docs", "cafe-notes", long, long_taken):
+    assert default_name(Path("a" * 47 + "-b")) == "a" * 47  # no trailing hyphen
+    for name in ("my-docs", "cafe-notes", long):
         assert SLUG.fullmatch(name)
 
 
 def test_parse_roots_names_and_defaults__ING_011(tmp_path: Path) -> None:
     value = [
         {"kind": "folder", "path": str(tmp_path / "a" / "Notes")},
-        {"kind": "folder", "path": str(tmp_path / "b" / "Notes"), "tags": ["t"]},
-        {"kind": "folder", "path": str(tmp_path / "c"), "name": "notes"},
+        {"kind": "folder", "path": str(tmp_path / "b" / "Notes"), "tags": ["t"], "name": "b"},
+        {"kind": "folder", "path": str(tmp_path / "c"), "name": "notes-c"},
         {"kind": "file", "path": str(tmp_path / "Report.md")},
         {
             "kind": "folder",
@@ -676,12 +1066,11 @@ def test_parse_roots_names_and_defaults__ING_011(tmp_path: Path) -> None:
         },
     ]
     parsed = parse_roots(value)
-    # An explicit name is reserved first; defaults take the next free slug in order.
-    assert [r.name for r in parsed] == ["notes-2", "notes-3", "notes", "report-md", "d"]
+    assert [r.name for r in parsed] == ["notes", "b", "notes-c", "report-md", "d"]
     assert [r.kind for r in parsed] == ["folder", "folder", "folder", "file", "folder"]
     assert parsed[0] == Root(
         kind="folder",
-        name="notes-2",
+        name="notes",
         path=tmp_path / "a" / "Notes",
         include=(),
         exclude=(),
@@ -693,6 +1082,37 @@ def test_parse_roots_names_and_defaults__ING_011(tmp_path: Path) -> None:
     assert parsed[4].include == ("*.md",) and parsed[4].exclude == ("drafts/",)
     assert parsed[4].recursive is False and parsed[4].follow_symlinks is True
     assert parse_roots([]) == []
+
+
+def test_default_name_does_not_depend_on_other_roots__ING_014(tmp_path: Path) -> None:
+    """For every sublist and every order of a list of unnamed roots, each root that parses gets
+    the same name, so adding, removing or reordering a root never renames another (D-075,
+    U8-F2). Two unnamed roots that would share a default name, or an unnamed root whose default
+    is another root's explicit name, are refused with `ING_SOURCE_INVALID`."""
+    tables = [
+        {"kind": "folder", "path": str(tmp_path / "work" / "Notes")},
+        {"kind": "folder", "path": str(tmp_path / "work" / "My Docs")},
+        {"kind": "file", "path": str(tmp_path / "Report.md")},
+        {"kind": "folder", "path": str(tmp_path / "home" / "Archive")},
+    ]
+    alone = {t["path"]: parse_roots([t])[0].name for t in tables}
+    assert sorted(alone.values()) == ["archive", "my-docs", "notes", "report-md"]
+    for size in range(1, len(tables) + 1):
+        for chosen in itertools.permutations(tables, size):
+            parsed = parse_roots(list(chosen))
+            assert [r.name for r in parsed] == [alone[t["path"]] for t in chosen]
+
+    clash = {"kind": "folder", "path": str(tmp_path / "home" / "Notes")}  # default "notes" too
+    named = {"kind": "folder", "path": str(tmp_path / "x"), "name": "notes"}
+    for other in (clash, named):
+        for chosen in itertools.permutations([*tables, other]):
+            with pytest.raises(RagError) as refused:
+                parse_roots(list(chosen))
+            assert refused.value.code == "ING_SOURCE_INVALID"
+            assert "name" in str(refused.value.detail["reason"])
+    # Naming one of the pair cures it, and the other keeps its default.
+    cured = parse_roots([tables[0], {**clash, "name": "home-notes"}])
+    assert [r.name for r in cured] == ["notes", "home-notes"]
 
 
 @pytest.mark.parametrize(
@@ -721,6 +1141,8 @@ def test_parse_roots_names_and_defaults__ING_011(tmp_path: Path) -> None:
         [{"kind": "folder", "path": "x", "exclude": ["a\nb"]}],
         [{"kind": "folder", "path": "x", "recursive": "yes"}],
         [{"kind": "folder", "path": "x", "tags": [1]}],
+        [{"kind": "folder", "path": "a/Notes"}, {"kind": "folder", "path": "b/notes"}],
+        [{"kind": "folder", "path": "a/Notes"}, {"kind": "file", "path": "z", "name": "notes"}],
     ],
 )
 def test_parse_roots_refuses_invalid_declarations__ING_011(value: object) -> None:

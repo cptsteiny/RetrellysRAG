@@ -2,10 +2,12 @@
 CH-044 (`ING_FILE_UNREADABLE`, `ING_SCAN_FAILED`, `ING_DOCUMENT_FAILED`).
 
 Retryable are `ING_FILE_UNSTABLE`, `ING_FILE_UNREADABLE` and `ING_URL_FETCH_FAILED`; the spec
-says "others are not retryable". `ING_CASE_COLLISION` (ING-019, a run-report warning) and
-`ING_MASS_REMOVAL_BLOCKED` (ING-041, reported per root and not fatal) are notices. The spec
-gives no hint text; each hint names the next step. A hint names a parameter in plain words, and a
-tool in backticks, so the hint check of `tests/model/test_errors.py` finds only real tools.
+says "others are not retryable". `ING_CASE_COLLISION` (ING-019, a run-report warning),
+`ING_NAME_UNDECODABLE` (a run-report warning: a file whose name is not valid Unicode is skipped,
+U8-F7) and `ING_MASS_REMOVAL_BLOCKED` (ING-041, reported per root and not fatal) are notices.
+The spec gives no hint text; each hint names the next step. A hint names a parameter in plain
+words, and a tool in backticks, so the hint check of `tests/model/test_errors.py` finds only
+real tools.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ CODES: tuple[ErrorDef, ...] = (
         "error",
         False,
         "Fix the pattern, URL scheme, git name or path (a path inside the data home or a "
-        "corpus directory is never ingested), then call `ingest` again",
+        "corpus directory is never ingested); where two sources would share a name, give one "
+        "an explicit name; then call `ingest` again",
         "A source declaration is not valid.",
     ),
     ErrorDef(
@@ -173,5 +176,12 @@ CODES: tuple[ErrorDef, ...] = (
         False,
         "Rename one of the files; the first in sorted order was kept",
         "Two names in one root map to the same identifier, so one file was skipped.",
+    ),
+    ErrorDef(
+        "ING_NAME_UNDECODABLE",
+        "notice",
+        False,
+        "Rename the file to a name that is valid Unicode; the rest of the root was ingested",
+        "A file name is not valid Unicode, so the file was skipped.",
     ),
 )
