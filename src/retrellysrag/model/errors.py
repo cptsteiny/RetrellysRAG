@@ -105,6 +105,7 @@ def catalog() -> Mapping[str, ErrorDef]:
     from retrellysrag.ingest import codes as ingest_codes
     from retrellysrag.mcp import codes as mcp_codes
     from retrellysrag.model import codes_shared
+    from retrellysrag.models import codes as models_codes
     from retrellysrag.storage import codes as storage_codes
     from retrellysrag.tiers import codes as tiers_codes
 
@@ -116,6 +117,7 @@ def catalog() -> Mapping[str, ErrorDef]:
             mcp_codes.CODES,
             cli_codes.CODES,
             ingest_codes.CODES,
+            models_codes.CODES,
             tiers_codes.CODES,
         ]
     )

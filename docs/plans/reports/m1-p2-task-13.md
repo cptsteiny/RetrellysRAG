@@ -202,3 +202,142 @@ None: no plan, spec or kickoff text was changed. If the coordinator adds the two
 Nothing. `storage/protocols.py` needs the one signature above. The hand-off check of this
 report's names and counts against the tree was done: 15 test functions, 24 items, 14 table rows
 of faults, each fault run.
+
+## FB-U9
+
+Fix batch for the review `docs/plans/reviews/m1-p2-u9-tokenizer.md`. U9-F7 was dropped by the
+coordinator and is not touched. No commit, no spec edit.
+
+### What changed
+
+| Finding | Change | Test (all in `tests/models/test_sizing.py`) |
+|---|---|---|
+| F1 | `_load` calls `no_truncation()` and `no_padding()` on the loaded tokenizer; `write_tokenizer` takes `truncation=` and `padding=` to save a fixture with each | `test_count_ignores_the_files_truncation_and_padding__MOD_075` (cases `truncation`, `padding`, `both`: 100 and 2 and 101 where the file would give 3, 16 and 3) |
+| F2 | `fix_sizing_tokenizer` raises `API_INVALID_PARAMETER` (`detail.parameter` `tokenizer`) for a bad name; `create_corpus` raises it (`sizing_tokenizer`) for a bad fact, before anything is made. Built by `models.sizing.invalid_tokenizer_error`; the value is not echoed. No new code was needed: spec 10 names no error for `corpus_create`'s `tokenizer` and this is the catalogued code of a bad argument | `test_a_bad_name_is_refused_at_creation_with_a_catalogued_error__MOD_075` (18 names); `test_create_corpus_refuses_a_malformed_fact_before_anything_is_made__MST_127` (now `RagError`) |
+| F3 | New `src/retrellysrag/models/codes.py` (`MOD_SIZING_CHARS4`, notice, not retryable, template `{subject} {why}, so ...`), registered in `catalog()` (`model/errors.py`, the list only); `chars4_notice` builds with `make_notice`; the name is cut to 70 characters | `test_the_chars4_notice_is_in_the_catalogue__MST_201`, `test_the_chars4_notice_message_is_cut_to_the_limit__API_034` (1,000-character name, 500 two-byte characters, none, a normal name) |
+| F4 | Tests for each of the seven faults (below); the colon case is `C:foo` | the name tests above plus `test_a_file_in_place_of_a_name_folder_is_absent__MOD_075`, `test_a_long_name_is_cut_in_the_error_message__MOD_075`, two new facts in `test_a_fact_that_is_not_a_tokenizer_fact_refuses__MOD_075` |
+| F5 | A folder name over 255 UTF-8 bytes, or a whole name over 512 bytes, is refused by `_segments` (so `invalid_fact` at open, `API_INVALID_PARAMETER` at creation); 255 and 512 are allowed | `test_a_bad_name_in_a_recorded_fact_is_invalid_fact__MOD_075` (256 bytes, 128 two-byte characters, three 200-byte parts), `test_names_at_the_length_limits_are_absent_not_invalid__MOD_075` (255, 127 two-byte, 255 + 255) |
+| F6 | `invalid_fact` has its own message (the recorded name in `repr`, so no raw newline) and hint, with no download instruction; control characters and DEL are refused in a name; `except Exception` is narrowed to a private `_Unloadable` raised by `_load`, and `MemoryError` propagates | `test_a_bad_name_in_a_recorded_fact_is_invalid_fact__MOD_075` (no "download" in message or hint, no newline, at most 300 characters), `test_a_load_error_that_is_not_the_librarys_is_not_swallowed__MOD_075` (`open_sizing_tokenizer` and `fix_sizing_tokenizer`) |
+
+Also found while testing and fixed in the same lines: `_FACT` was `^...$` with `match`, and `$`
+accepts a trailing newline, so `name@<hash>\n` was a valid fact. It is now `fullmatch`, and
+`DOTALL` is gone (a newline in a name is refused by the control-character check; with `fullmatch`
+and no `DOTALL`, the review's `DOTALL` fault can no longer be planted: removing it is not a
+change, so the row is replaced by the `fullmatch` to `match` fault). Tests: two new facts, one
+with a trailing newline and one with trailing text.
+
+The 80-character cut of the name is now 70: the absent message was 314 characters with 80 (two
+occurrences of the name), over the 300 of API-034; the test of the cut found it.
+
+### Error classes at the boundary (task rule 5)
+
+| Error | Class |
+|---|---|
+| A bad name or fact given by a caller | fail the call, `API_INVALID_PARAMETER`, not retryable |
+| A recorded fact that is not valid, a file absent, a hash that differs, a file the library cannot load | fail the run, `ING_TOKENIZER_MISSING` with `reason` `invalid_fact`, `absent`, `hash_mismatch`, `unreadable`; not retryable; never `chars4` |
+| `MemoryError`, `PermissionError`, other `OSError` | propagate unchanged |
+
+### Red runs (before the code, on the current tree, `-n 0 -p no:randomly`)
+
+`uv run pytest -n 0 -p no:randomly tests/models/test_sizing.py -q`: `49 failed, 27 passed`. The
+failures, by reason:
+
+- Names: `ValueError: not a tokenizer name: 'a:b'` (and `'../x'`, `''`, `'C:foo'`, `'a\x00b'`,
+  `'a/./b'`, `' a'`, `'a '`, `'a/b '`) from `fix_sizing_tokenizer` and `create_corpus`, where a
+  `RagError` is required; `Failed: DID NOT RAISE RagError` (6: the two 256-byte names, the
+  three-part name, the newline, tab and DEL names, which `fix_sizing_tokenizer` accepted).
+- Message: `AssertionError: assert 'download' not in 'the sizing ...'` for 6 invalid facts (the
+  message told the user to download into the refused folder); `assert 'absent' == 'invalid_fact'`
+  for the trailing-newline fact.
+- Notice: `LookupError: unknown error or notice code 'MOD_SIZING_CHARS4'` (`lookup`);
+  `assert 1150 <= 300` and `assert 650 <= 300` for the notice of a 1,000-character and a
+  500-character name.
+- Count: the three truncation and padding cases fail on the old `_load`; the red run of those
+  cases is the behaviour (the count is the file's `max_length`), shown by the planted faults
+  below on the new code.
+
+Result after the code: `76 passed`.
+
+### Planted faults (scratch worktree at HEAD, the changed files copied in, `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir>`, `python -m pytest -p no:randomly -n 0 -q -x tests/models/test_sizing.py`; worktree removed)
+
+Every row was KILLED (the run failed), on the first test shown.
+
+| Fault (one line of `src/`) | First failing test |
+|---|---|
+| `:` removed from `_BAD_SEGMENT_CHARS` | `..._refused_at_creation_with_a_catalogued_error[a:b]` (the `C:foo` case also) |
+| control range `\x00-\x1f\x7f` removed (NUL, newline, tab, DEL) | `[a\x00b]` |
+| `p in (".", "..")` to `p in ("..",)` | `[a/./b]` |
+| `or p != p.strip()` removed | `[ a]` |
+| `NotADirectoryError` removed from `_read` | `test_a_file_in_place_of_a_name_folder_is_absent__MOD_075` |
+| the `_segments` check removed from `fix_sizing_tokenizer` | `..._catalogued_error[]` |
+| the name cut (`_SHOWN_CHARS`) widened | `..._is_invalid_fact__MOD_075[name15]` (and `test_a_long_name_is_cut_in_the_error_message__MOD_075`) |
+| `_FACT.fullmatch` to `_FACT.match` | `test_a_fact_that_is_not_a_tokenizer_fact_refuses__MOD_075[...\n]` |
+| `no_truncation()` removed | `test_count_ignores_the_files_truncation_and_padding__MOD_075[truncation]` |
+| `no_padding()` removed | `test_count_ignores_the_files_truncation_and_padding__MOD_075[padding]` |
+| `except MemoryError: raise` removed | `test_a_load_error_that_is_not_the_librarys_is_not_swallowed__MOD_075` |
+| segment limit 255 to 256 / to 254 | `[name15]` of the creation test / `test_names_at_the_length_limits_are_absent_not_invalid__MOD_075[name0]` |
+| segment length counted in characters, not bytes | `[name16]` (128 two-byte characters) |
+| whole-name limit 512 to 5120 / to 510 | `[name17]` / `..._limits_are_absent_not_invalid__MOD_075[name2]` |
+| `invalid_fact` hint says download / `invalid_fact` takes the download message | `..._is_invalid_fact__MOD_075[]` / `test_a_fact_that_is_not_a_tokenizer_fact_refuses__MOD_075[]` |
+| `{shown!r}` to `'{shown}'` (raw newline in the message) | `..._is_invalid_fact__MOD_075[a\x00b]` |
+| the notice name not cut | `test_the_chars4_notice_message_is_cut_to_the_limit__API_034[name0]` |
+| `fix_sizing_tokenizer` re-raises the `ValueError` | `..._catalogued_error[]` |
+| `create_corpus` re-raises the `ValueError` | `test_create_corpus_refuses_a_malformed_fact_before_anything_is_made__MST_127` |
+| `models_codes.CODES` left out of `catalog()` | `test_creation_without_tokenizer_file_fixes_chars4__MOD_075` (`LookupError`) |
+
+The changed existing tests (`..._malformed_fact_before_anything_is_made__MST_127`, `..._is_not_a_tokenizer_fact_refuses__MOD_075`) keep their clauses and gain the rows above.
+
+### Runs (Python 3.13)
+
+- `uv run pytest --suite pipeline --suite storage-core --suite interfaces`: 1775 passed.
+- `uv run ruff check`: all checks passed; `uv run ruff format --check`: 323 files already formatted.
+- `uv run pytest` (full, parallel): 2882 passed.
+- `uv run --isolated --python 3.12 pytest tests/models`: 76 passed.
+- `uv run pytest tests/docs/test_publishable.py -n 0`: 1 failed, 166 passed. The failure is
+  `docs/plans/reviews/m1-p2-u8-roots.md [user-path]`, a file of another agent's (U8 review), not
+  mine; my files have none. `uv run pytest --serial` was not run (another agent's `tests/conftest.py`
+  change is in the tree, and no test of mine is `serial`).
+- Not mine and not touched: `tests/docs/test_roadmap_rules.py::test_m0_order_of_work__RDM_210`
+  (spec 15 in review, per the coordinator); it passed in my full run.
+
+### Spec text the coordinator must add
+
+1. **Spec 09, section 17 table (line of `MOD_TIMING_STALE, MOD_PRICE_STALE, MOD_EMBED_TRUNCATION`):**
+   add the row
+
+   `| `MOD_SIZING_CHARS4` | notice: a corpus was created with no tokenizer file on disk, so it counts chunk size as characters divided by 4 for life (MOD-075) | not applicable |`
+
+   (or add the code to the `Notices (MST-201)` row). No test parses this table: the catalogue
+   entry is `src/retrellysrag/models/codes.py`. Hint of the entry: "Nothing is needed: the corpus
+   counts with chars4 for its whole life. To size chunks with a tokenizer, download its
+   tokenizer.json into the models directory, then make a new corpus with `corpus_create`".
+2. **Spec 10, `corpus_create` errors (line 362):** add `API_INVALID_PARAMETER` (the `tokenizer`
+   parameter is not a valid tokenizer name: a folder-style name of at most 512 bytes, 255 per
+   part, with no empty part, `.`, `..`, `:`, backslash, control character, or leading or trailing
+   space), and `ING_TOKENIZER_MISSING` (a tokenizer file that is on disk but cannot be loaded,
+   from the review's question 2). `detail.parameter` is `tokenizer`; the Python API of the
+   registry names its keyword `sizing_tokenizer`.
+3. **Spec 09, MOD-075 and spec 03 section 11 step 1** (the review's answers, unchanged by this
+   batch): a tokenizer file that is on disk but cannot be loaded refuses with
+   `ING_TOKENIZER_MISSING` (`unreadable`); `chars4` is characters (code points) divided by 4,
+   rounded up; the count excludes special tokens, and the file's own truncation and padding
+   settings are ignored (the count is the size of the whole text).
+
+### Deviations and assumptions
+
+1. `create_corpus` also raises `API_INVALID_PARAMETER` (with the keyword's name) rather than the
+   `ValueError` the review suggested keeping: the dispatch asked for a catalogued error from both
+   entry points. `parse_fact` and `tokenizer_path` still raise `ValueError` for internal callers.
+2. The limits (255 bytes a folder, 512 bytes a name) are mine; no spec states them. 255 is the
+   common file-system limit; 512 is a round bound well under a path limit. `[CAL]` if the spec
+   names them.
+3. A name too long only for the whole path (a long models directory) still gives the file
+   system's own error; not handled (outside the name's limit).
+4. `MemoryError` is the one error let through; `RecursionError` from a deeply nested corrupt file
+   still reads as `unreadable`.
+5. Count: `tests/models/test_sizing.py` has 76 items after the batch (24 before): the two name tests have 18 cases each, the limits test 3, the truncation and padding test 3.
+
+### Proposed `docs/changes.md` rows
+
+None from me (no spec, plan or kickoff text changed); the coordinator's rows for the three spec
+edits above are theirs.

@@ -22,9 +22,11 @@ from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
 from retrellysrag.config.corpus_layer import corpus_layer
 from retrellysrag.config.registry import default_registry
-from retrellysrag.model.errors import RagError
+from retrellysrag.model.errors import RagError, lookup
+from retrellysrag.model.notices import make_notice
 from retrellysrag.models.sizing import (
     CHARS4,
+    chars4_notice,
     fix_sizing_tokenizer,
     open_sizing_tokenizer,
     tokenizer_path,
@@ -38,13 +40,25 @@ NAME = "fixture/word-level"
 WORDS = {"[UNK]": 0, "hello": 1, "world": 2, "foo": 3, "[CLS]": 4, "[SEP]": 5}
 
 
-def write_tokenizer(models_dir: Path, name: str = NAME, *, words: dict[str, int] = WORDS) -> Path:
+def write_tokenizer(
+    models_dir: Path,
+    name: str = NAME,
+    *,
+    words: dict[str, int] = WORDS,
+    truncation: int | None = None,
+    padding: int | None = None,
+) -> Path:
     """A word-level `tokenizer.json` at the place `open_sizing_tokenizer` looks for `name`.
 
     The post-processor wraps a text in `[CLS]` and `[SEP]`, so a count that includes special
-    tokens is two too many."""
+    tokens is two too many. `truncation` and `padding` save the file with those settings on, as
+    a model's own `tokenizer.json` often is."""
     tok = Tokenizer(models.WordLevel(dict(words), unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    if truncation is not None:
+        tok.enable_truncation(max_length=truncation)
+    if padding is not None:
+        tok.enable_padding(length=padding, pad_id=0, pad_token="[UNK]")
     tok.post_processor = processors.TemplateProcessing(
         single="[CLS] $A [SEP]", special_tokens=[("[CLS]", 4), ("[SEP]", 5)]
     )
@@ -181,8 +195,10 @@ def test_create_corpus_refuses_a_malformed_fact_before_anything_is_made__MST_127
         "x@" + "A" * 64,
         "@" + "0" * 64,
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(RagError) as err:
             registry.create_corpus("alpha", sizing_tokenizer=bad)
+        assert err.value.code == "API_INVALID_PARAMETER"
+        assert err.value.detail["parameter"] == "sizing_tokenizer"
         assert not (registry.data_home / "corpora" / "alpha").exists()
     assert registry.create_corpus("alpha").corpus_id == "alpha"  # the id was never taken
 
@@ -273,6 +289,8 @@ def test_unknown_read_error_is_not_swallowed__MOD_075(
         f"/abs@{'0' * 64}",
         f"back\\slash@{'0' * 64}",
         f"a//b@{'0' * 64}",
+        f"{NAME}@{'0' * 64}\n",  # trailing text after the hash
+        f"{NAME}@{'0' * 64}x",
     ],
 )
 def test_a_fact_that_is_not_a_tokenizer_fact_refuses__MOD_075(fact: str, models_dir: Path) -> None:
@@ -292,6 +310,146 @@ def test_a_name_never_reaches_a_file_outside_the_models_directory__MOD_075(
     with pytest.raises(RagError) as err:
         open_sizing_tokenizer(fact, models_dir=models_dir)
     assert err.value.detail["reason"] == "invalid_fact"
+
+
+# --- the name check, guard by guard (MOD-075; U9-F2, F4, F5, F6) -----------------------------
+
+BAD_NAMES = [
+    "",
+    "../x",
+    "/abs",
+    "a//b",
+    "a\\b",
+    "a:b",  # a stream on Windows
+    "C:foo",  # a drive-relative path on Windows: `joinpath` drops the folders before it
+    "a\x00b",
+    "a/./b",
+    " a",
+    "a ",
+    "a/b ",
+    "a\nb",
+    "a\tb",
+    "a\x7fb",
+    "x" * 256,  # a folder name over 255 bytes
+    "\u00e9" * 128,  # 256 bytes in 128 characters
+    "/".join(["a" * 200] * 3),  # a whole name over 512 bytes
+]
+LONG_OK = ["x" * 255, "\u00e9" * 127, "/".join(["x" * 255, "y" * 255])]  # at the limits
+
+
+@pytest.mark.parametrize("name", BAD_NAMES)
+def test_a_bad_name_is_refused_at_creation_with_a_catalogued_error__MOD_075(name: str) -> None:
+    """The name comes from a caller (`corpus_create` `tokenizer`): a bad one is a bad
+    argument, `API_INVALID_PARAMETER`, never a `ValueError` or a file read."""
+    with pytest.raises(RagError) as err:
+        fix_sizing_tokenizer(name, None)  # no file: `chars4` would be recorded without the check
+    assert err.value.code == "API_INVALID_PARAMETER"
+    assert err.value.detail["parameter"] == "tokenizer"
+    assert err.value.retryable is False
+    assert len(err.value.message) <= 300
+    assert len(name) < 8 or name[:8] not in err.value.message  # the value is not echoed
+
+
+@pytest.mark.parametrize("name", BAD_NAMES)
+def test_a_bad_name_in_a_recorded_fact_is_invalid_fact__MOD_075(
+    name: str, models_dir: Path
+) -> None:
+    with pytest.raises(RagError) as err:
+        open_sizing_tokenizer(f"{name}@{'0' * 64}", models_dir=models_dir)
+    assert err.value.code == "ING_TOKENIZER_MISSING"
+    assert err.value.detail["reason"] == "invalid_fact"
+    # No file of ours is to be downloaded into a folder that was refused, and the text of an
+    # untrusted name never puts a raw newline or a path into the message.
+    assert "download" not in (err.value.message + err.value.hint).lower()
+    assert "\n" not in err.value.message and "\x00" not in err.value.message
+    assert str(models_dir) not in err.value.message and len(err.value.message) <= 300
+
+
+@pytest.mark.parametrize("name", LONG_OK)
+def test_names_at_the_length_limits_are_absent_not_invalid__MOD_075(
+    name: str, models_dir: Path
+) -> None:
+    with pytest.raises(RagError) as err:
+        open_sizing_tokenizer(f"{name}@{'0' * 64}", models_dir=models_dir)
+    assert err.value.detail["reason"] == "absent"
+    assert str(models_dir) not in err.value.message
+    assert len(err.value.message) <= 300
+
+
+def test_a_file_in_place_of_a_name_folder_is_absent__MOD_075(models_dir: Path) -> None:
+    (models_dir / "fixture").write_text("a file, not a folder", encoding="utf-8")
+    with pytest.raises(RagError) as err:
+        open_sizing_tokenizer(f"{NAME}@{'0' * 64}", models_dir=models_dir)
+    assert (err.value.code, err.value.detail["reason"]) == ("ING_TOKENIZER_MISSING", "absent")
+
+
+def test_a_long_name_is_cut_in_the_error_message__MOD_075(models_dir: Path) -> None:
+    long_name = "x" * 250
+    with pytest.raises(RagError) as err:
+        open_sizing_tokenizer(f"{long_name}@{'0' * 64}", models_dir=models_dir)
+    assert err.value.detail["reason"] == "absent"
+    assert len(err.value.message) <= 300  # API-034
+    assert "tokenizer.json" in err.value.message  # the download step is not cut off
+
+
+def test_a_load_error_that_is_not_the_librarys_is_not_swallowed__MOD_075(
+    models_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write_tokenizer(models_dir)
+    fact, _ = fix_sizing_tokenizer(NAME, path)
+
+    class Exhausted:
+        @staticmethod
+        def from_buffer(data: bytes) -> object:
+            raise MemoryError
+
+    monkeypatch.setattr("tokenizers.Tokenizer", Exhausted)
+    with pytest.raises(MemoryError):
+        open_sizing_tokenizer(fact, models_dir=models_dir)
+    with pytest.raises(MemoryError):
+        fix_sizing_tokenizer(NAME, path)
+
+
+# --- the count ignores the file's own truncation and padding (MOD-075, ING-202) ---------------
+
+
+@pytest.mark.parametrize(
+    ("saved_with", "text", "expected"),
+    [
+        ({"truncation": 3}, "hello " * 100, 100),
+        ({"padding": 16}, "hello hello", 2),
+        ({"truncation": 3, "padding": 16}, "hello " * 100 + "foo", 101),
+    ],
+    ids=["truncation", "padding", "both"],
+)
+def test_count_ignores_the_files_truncation_and_padding__MOD_075(
+    models_dir: Path, saved_with: dict[str, int], text: str, expected: int
+) -> None:
+    path = write_tokenizer(models_dir, **saved_with)
+    fact, notices = fix_sizing_tokenizer(NAME, path)
+    assert notices == []
+    counter = open_sizing_tokenizer(fact, models_dir=models_dir)
+    assert counter.count(text) == expected  # a long text is never counted as `max_length`
+
+
+# --- the notice is catalogued (MST-101, MST-201, API-034) -------------------------------------
+
+
+def test_the_chars4_notice_is_in_the_catalogue__MST_201() -> None:
+    d = lookup("MOD_SIZING_CHARS4")  # raises LookupError when it is not registered
+    assert d.kind == "notice" and d.retryable is False
+    assert d.hint.strip() and d.hint.strip() != d.message.strip()
+    made = make_notice("MOD_SIZING_CHARS4", why="was named", subject="No sizing tokenizer")
+    assert made.code == "MOD_SIZING_CHARS4"
+
+
+@pytest.mark.parametrize("name", ["x" * 1000, "\u00e9" * 500, None, NAME])
+def test_the_chars4_notice_message_is_cut_to_the_limit__API_034(name: str | None) -> None:
+    notice = chars4_notice(name, corpus="alpha")
+    assert notice.code == "MOD_SIZING_CHARS4" and notice.corpus == "alpha"
+    assert len(notice.message) <= 300
+    assert "characters divided by 4" in notice.message  # the point is never the part cut off
+    assert notice.message.startswith("No sizing tokenizer" if name is None else "The sizing")
 
 
 # --- offline (MOD-075) ------------------------------------------------------------------------

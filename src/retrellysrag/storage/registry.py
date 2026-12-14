@@ -54,7 +54,7 @@ from retrellysrag.model.records import (
     RediscoverReport,
 )
 from retrellysrag.model.timefmt import utc_now
-from retrellysrag.models.sizing import CHARS4, chars4_notice, parse_fact
+from retrellysrag.models.sizing import CHARS4, chars4_notice, invalid_tokenizer_error, parse_fact
 from retrellysrag.security.files import private_dir
 from retrellysrag.storage.corpus import CORPUS_SUBDIRS, LeaseToken, SqliteCorpusStore
 from retrellysrag.storage.migrate import Migrator
@@ -308,12 +308,16 @@ class SqliteRegistry:
         `chars4` or `<name>@<sha256>`, as `models.sizing.fix_sizing_tokenizer` makes it. It is
         written with the identity rows, once, and nothing changes it afterwards (COR-003).
         `None` records `chars4` and raises the notice `MOD_SIZING_CHARS4` (the default
-        embedder's tokenizer is P3's to pass). A string that is not a fact is a `ValueError`,
-        raised before anything is created."""
+        embedder's tokenizer is P3's to pass). A string that is not a fact is
+        `API_INVALID_PARAMETER` (parameter `sizing_tokenizer`), raised before anything is
+        created."""
         self._require_writable()
         validate_corpus_id(corpus_id)
         fact = CHARS4 if sizing_tokenizer is None else sizing_tokenizer
-        parse_fact(fact)
+        try:
+            parse_fact(fact)
+        except ValueError:
+            raise invalid_tokenizer_error("sizing_tokenizer") from None
         if self._id_taken(corpus_id):
             raise make_error("COR_ID_EXISTS")
         directory = self.data_home / "corpora" / corpus_id
