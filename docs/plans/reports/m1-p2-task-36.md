@@ -236,3 +236,86 @@ None: no plan, spec or kickoff text changed.
 
 Nothing in the task is left. Every test name in this report was checked against the tree
 (11 tests in `test_reembed_marks.py`, 7 new contract obligations).
+
+## FB-U10
+
+Fix batch for the four findings of `docs/plans/reviews/m1-p2-u10-reembed-marks.md`. Files
+changed: `src/retrellysrag/storage/embeddings.py` (U10-F3 only), `tests/storage/test_reembed_marks.py`
+(four new tests, one parametrized in two cases). `vecfile.py` and the contract file are
+unchanged (see Deviations).
+
+### What changed
+
+| Finding | Change | Test |
+|---|---|---|
+| U10-F1 | none in `src/`; the per-space `NOT EXISTS` was right | `test_mark_again_after_one_space_used_its_mark__STO_109__TIR_063`: a retired space keeps an id's mark while the active space's mark is used up by `add`; the next `mark_reembed` returns 1, the active space holds a mark with a higher `mark_seq`, the other row is unchanged |
+| U10-F2 | none in `src/` | `test_count_leaves_out_unindexed_chunks_and_unindexable_artifacts__ING_251`: an indexed chunk, an unindexed chunk, a valid indexed-kind artifact, a `stale` one, a `tombstoned` one and a valid `entity` one; none has a vector; the count over the whole bound equals `wanting` (3 ids) |
+| U10-F3 | `marked`: `(?3 IS NULL OR chunk_seq > ?3)` became `chunk_seq > COALESCE(?3, -1)` (index ids are positive; the docstring says why) | `test_marked_after_searches_an_index_range__STO_109`: records the statement `marked` sends (a recording stand-in for the read transaction), runs `EXPLAIN QUERY PLAN` on it with its parameters and requires a `SEARCH ... reembed_marks_space_chunk` line with `chunk_seq>?`. No timing |
+| U10-F4 | none in `src/` | `test_space_row_and_marks_leave_in_one_transaction__STO_107[space_row_gone|marks_gone]`: `store.write` is wrapped so a `vector.delete_space` transaction raises after its body once the space row (or once the marks) is gone; `delete_space` must raise and both the space row and the marks must still be present |
+
+### Red runs (before the fix or on the planted fault)
+
+Scratch worktree at HEAD with the new test file copied in, `PYTHONDONTWRITEBYTECODE=1`
+`PYTHONPATH=<dir>/src:<dir>`, `-p no:randomly -n 0 -k <test>`, `__pycache__` removed before each
+run; the worktree was removed afterwards.
+
+| Finding | Fault (one line of `src/`, or the old SQL) | Result |
+|---|---|---|
+| U10-F3 | the old SQL itself (HEAD) | red: `AssertionError: ['SEARCH reembed_marks USING COVERING INDEX reembed_marks_space_chunk (model_fingerprint=?)']`; 1 failed, 4 passed; green after the fix (4 passed); the old clause put back on the fixed tree fails the same way |
+| U10-F1 | M7: `embeddings.py` `r.model_fingerprint = s.model_fingerprint` to `s.model_fingerprint IS NOT NULL` | `assert 0 == 1` on `mark_reembed(txn, [a])`; 1 failed |
+| U10-F2 | M1: `count_wanting_or_marked` `WHERE c.indexed = 1 AND c.chunk_seq <= ?2` to `WHERE c.chunk_seq <= ?2` | `assert 4 == 3`; 1 failed |
+| U10-F2 | M2: the count's artifact branch `WHERE {_ARTIFACTS_SQL}` to `WHERE 1` | `assert 6 == 3`; 1 failed |
+| U10-F2 | M2a: same line to `WHERE a.status = 'valid'` (kind filter dropped) | `assert 4 == 3`; 1 failed |
+| U10-F2 | M2b: same line to `WHERE a.kind IN ({_KINDS_SQL})` (status filter dropped) | `assert 5 == 3`; 1 failed |
+| U10-F4 | `vecfile.delete_space`: a transaction of its own that deletes the marks, before the transaction that deletes the space row | `[space_row_gone]` fails (`[(1,)] != [] and [] == [1, 2]`: the space row is back, the marks are gone); `[marks_gone]` passes |
+| U10-F4 | the marks delete in a transaction of its own after the space row's | `[marks_gone]` fails (`assert ([] != [])`: the space row is gone, the marks remain); `[space_row_gone]` passes |
+
+On the committed `vecfile.py` and the committed SQL of the other three, the new tests pass
+(F4: 2 passed).
+
+### Guard or branch table
+
+| Guard | Test | Fails on |
+|---|---|---|
+| `marked`'s range term (U10-F3) | `test_marked_after_searches_an_index_range__STO_109` | the `?3 IS NULL OR` form |
+| `mark_reembed`'s per-space `NOT EXISTS` | `test_mark_again_after_one_space_used_its_mark__STO_109__TIR_063` | M7 |
+| count's `c.indexed = 1`; artifact status and kind filters | `test_count_leaves_out_unindexed_chunks_and_unindexable_artifacts__ING_251` | M1, M2, M2a, M2b |
+| `delete_space`'s marks in the space row's transaction | `test_space_row_and_marks_leave_in_one_transaction__STO_107` | marks delete before or after, in a transaction of its own |
+
+Error classes: no new catching boundary; the F4 test raises its own exception out of the
+`delete_space` transaction and requires it to propagate with a full rollback.
+
+### Other callers and paths
+
+`marked` is called by the contract's `_marked` (after `None`, limit large) and by
+`test_marked_and_count_read_marks_only__STO_109` (after given); both pass. The change does not
+move the failure to another case: `after=None` becomes `chunk_seq > -1`, true for every id.
+`count_marked` has no `after` term.
+
+### Deviations and assumptions
+
+1. **Contract fixture not extended (U10-F2's suggestion to add an unindexed chunk to
+   `test_contract_wanting_or_marked_brute_force__ING_251`).** The contract's `seed` fixture
+   belongs to `tests/storage/test_protocols.py`, outside this batch's files, and the protocol
+   has no way to make an unindexed chunk. The exit test of U10-F2 (fails under M1 and M2) is
+   met by the SQLite test above, which uses `wanting` as its oracle. Moving the case into the
+   contract needs a `seed(n, indexed=True)` parameter there; not done.
+2. **F1 is a new test, not an extension of the existing mark-once test**: the existing test
+   keeps its one scenario and a separate test names the clause it holds.
+3. **F4's failure injection** wraps `store.write` on the instance through `monkeypatch.context`
+   and asserts after the block that the original is back. It fails after the body so the real
+   commit never runs; the wrapper reads the space row or the marks inside the same transaction.
+
+### Runs (Python 3.13.18, macOS)
+
+| Command | Result |
+|---|---|
+| `uv run pytest --suite storage-core` | 869 passed |
+| `uv run ruff check` | All checks passed |
+| `uv run ruff format --check` | 322 files already formatted |
+| `uv run pytest` (full, parallel) | 2826 passed |
+| `uv run pytest tests/docs/test_publishable.py -n 0` | 167 passed |
+| `uv run pytest --serial` | not run (this batch adds no `serial` test; the coordinator runs it) |
+| `mypy` | not installed in the uv environment; not run |
+
+CH rows proposed: none (no plan, spec or kickoff text changed).

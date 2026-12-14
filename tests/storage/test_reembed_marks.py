@@ -273,6 +273,27 @@ def test_mark_written_once_per_space_in_callers_transaction__STO_109__TIR_025(
     assert env.store.epoch().epoch == epoch
 
 
+def test_mark_again_after_one_space_used_its_mark__STO_109__TIR_063(env: Env) -> None:
+    """An id whose mark was used up in one space, while another space still holds its mark,
+    gets a new mark in the first space: the `NOT EXISTS` is per space (TIR-063; STO-124: the
+    retired space keeps its marks)."""
+    make_space(env)
+    plant_space(env, FP2, "retired")
+    (a,) = seed_version(env.store, ["a"])[1]
+    with write(env.store, None) as txn:
+        assert env.index.mark_reembed(txn, [a]) == 2
+    first = {r[0]: r for r in mark_rows(env.store)}
+    with write(env.store) as txn:  # the active space re-embeds `a`: its mark goes, FP2's stays
+        env.index.add(txn, FP, [vrow(a, [1.0, 0, 0, 0], "a-new")])
+    assert marks_of(env.store, FP) == [] and marks_of(env.store, FP2) == [a]
+    with write(env.store, None) as txn:  # the index text changed again
+        assert env.index.mark_reembed(txn, [a]) == 1
+    second = {r[0]: r for r in mark_rows(env.store)}
+    assert marks_of(env.store, FP) == [a] and marks_of(env.store, FP2) == [a]
+    assert second[FP][2] > first[FP][2]  # a new mark_seq in the space that had used its mark
+    assert second[FP2] == first[FP2]  # the space still holding its mark keeps that row
+
+
 # --- deleting a mark (STO-102, STO-103, STO-107, STO-109) --------------------------------------
 
 
@@ -362,6 +383,52 @@ def test_deleting_a_space_deletes_its_marks__STO_107(env: Env) -> None:
     with pytest.raises(ValueError):  # the active space is refused, and keeps its marks
         env.index.delete_space(Token(env.record.corpus_uid, "holder", 0), FP)
     assert marks_of(env.store, FP) == [a, b]
+
+
+@pytest.mark.parametrize("fails_when", ["space_row_gone", "marks_gone"])
+def test_space_row_and_marks_leave_in_one_transaction__STO_107(
+    env: Env, monkeypatch: pytest.MonkeyPatch, fails_when: str
+) -> None:
+    """The deletion of a space deletes its marks in the transaction that deletes the space row
+    (spec 02 section 5, Re-embed marks, Deletion). A `delete_space` transaction made to fail once
+    the space row, or once the marks, are gone must roll both back: a mark delete in a separate
+    transaction, before or after the row's, leaves one without the other."""
+    make_space(env)
+    plant_space(env, FP2, "retired")
+    a, b = seed_version(env.store, ["a", "b"])[1]
+    with write(env.store) as txn:
+        env.index.add(txn, FP2, [vrow(a, [1.0, 0, 0, 0])])
+        env.index.mark_reembed(txn, [a, b])
+    set_lease_verifier(lambda token: True)  # reset by the storage conftest
+    real_write = env.store.write
+
+    class Interrupted(Exception):
+        pass
+
+    @contextmanager
+    def failing_write(*args: object, **kwargs: object) -> Iterator[WriteTxn]:
+        with real_write(*args, **kwargs) as txn:  # type: ignore[arg-type]
+            yield txn
+            if kwargs.get("name") == "vector.delete_space":
+                gone = {
+                    "space_row_gone": not txn.query(
+                        "SELECT 1 FROM embedding_spaces WHERE model_fingerprint = ?", (FP2,)
+                    ),
+                    "marks_gone": not txn.query(
+                        "SELECT 1 FROM reembed_marks WHERE model_fingerprint = ?", (FP2,)
+                    ),
+                }[fails_when]
+                if gone:
+                    raise Interrupted
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.store, "write", failing_write)
+        with pytest.raises(Interrupted):
+            env.index.delete_space(Token(env.record.corpus_uid, "holder", 0), FP2)
+    assert env.store.write == real_write  # the patch is undone
+    with env.store.read() as txn:
+        space_rows = txn.query("SELECT 1 FROM embedding_spaces WHERE model_fingerprint = ?", (FP2,))
+    assert space_rows != [] and marks_of(env.store, FP2) == [a, b]
 
 
 # --- reading marks (STO-105, STO-109) ----------------------------------------------------------
@@ -486,6 +553,77 @@ def test_wanting_or_marked_counted_once_within_bound__ING_251(env: Env) -> None:
     assert ("embeddings", "vector") not in reads
     assert any(table == "embeddings" for table, _ in reads)  # the check is not vacuous
     assert any(table == "reembed_marks" for table, _ in reads)
+
+
+def insert_artifact(store: SqliteCorpusStore, kind: str, status: str) -> int:
+    """A bare `derived_artifacts` row of this kind and status; returns its index id."""
+    with write(store, "artifact") as txn:
+        seq = int(
+            txn.query("SELECT COALESCE(MAX(artifact_seq), 0) + 1 FROM derived_artifacts")[0][0]
+        )
+        txn.execute(
+            "INSERT INTO derived_artifacts (artifact_id, artifact_seq, kind, text, text_sha256,"
+            " generator_kind, parameters_json, code_version, generator_fingerprint,"
+            " input_fingerprint, status, generated_at) VALUES (?, ?, ?, 'x', ?, 'algorithm', '{}',"
+            " '1', 'gf', 'if', ?, ?)",
+            (f"art_{seq:020d}", seq, kind, "0" * 64, status, NOW),
+        )
+    return INDEX_ID_BASE + seq
+
+
+def test_count_leaves_out_unindexed_chunks_and_unindexable_artifacts__ING_251(env: Env) -> None:
+    """The count wants only what `wanting` lists (STO-105, STO-108): an unindexed chunk, and an
+    artifact that is `stale`, `tombstoned` or of a kind that is not indexed, add nothing, though
+    none has a vector (spec 04 section 5.3, write step 1; CH-057)."""
+    make_space(env)
+    (c1,) = seed_version(env.store, ["indexed"], uri="file:one")[1]
+    (c2,) = seed_version(env.store, ["unindexed"], uri="file:two", indexed=False)[1]
+    valid = seed_artifact(env.store, c1)
+    insert_artifact(env.store, "table_summary", "stale")
+    insert_artifact(env.store, "figure_description", "tombstoned")
+    insert_artifact(env.store, "entity", "valid")  # a kind that is not indexed in M1
+    top_art = insert_artifact(env.store, "figure_description", "valid") - INDEX_ID_BASE
+    with env.store.read() as txn:
+        wanting = set(env.index.wanting(txn, FP, limit=100))
+        count = env.index.count_wanting_or_marked(
+            txn, FP, max_chunk_seq=c2, max_artifact_seq=top_art + 1, max_mark_seq=0
+        )
+    assert wanting == {c1, valid, INDEX_ID_BASE + top_art}
+    assert count == len(wanting) == 3
+
+
+def captured_marked_statement(env: Env) -> tuple[str, tuple[object, ...]]:
+    """The SQL text and parameters `marked` hands the transaction when `after` is given."""
+
+    class Recorder:
+        calls: list[tuple[str, tuple[object, ...]]]
+
+        def __init__(self, inner: object) -> None:
+            self.inner = inner
+            self.calls = []
+
+        def query(self, sql: str, params: tuple[object, ...] = ()) -> list[tuple[object, ...]]:
+            self.calls.append((sql, tuple(params)))
+            return self.inner.query(sql, params)  # type: ignore[attr-defined, no-any-return]
+
+    with env.store.read() as txn:
+        recorder = Recorder(txn)
+        env.index.marked(recorder, FP, max_mark_seq=None, after=5, limit=10)  # type: ignore[arg-type]
+    assert len(recorder.calls) == 1
+    return recorder.calls[0]
+
+
+def test_marked_after_searches_an_index_range__STO_109(env: Env) -> None:
+    """Paging `marked` by `after` starts at `after` in the (space, id) index instead of walking
+    the space's marks from the first (a plan with `chunk_seq>?` in its SEARCH line)."""
+    make_space(env)
+    sql, params = captured_marked_statement(env)
+    with env.store.read() as txn:
+        plan = [str(r[3]) for r in txn.query("EXPLAIN QUERY PLAN " + sql, params)]
+    assert any(
+        line.startswith("SEARCH") and "reembed_marks_space_chunk" in line and "chunk_seq>?" in line
+        for line in plan
+    ), plan
 
 
 # --- the bound's chunk_seq (spec 02 section 18; ING-251) --------------------------------------

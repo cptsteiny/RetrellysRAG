@@ -456,14 +456,16 @@ class SqliteVectorIndex:
     ) -> list[int]:
         """The ids marked in the space with `mark_seq` at most `max_mark_seq` (`None`: no
         limit), above `after` (`None`: from the start), in id order, at most `limit`. Reads no
-        `embeddings`."""
+        `embeddings`. The `COALESCE` (index ids are positive) lets SQLite start at `after` in the
+        (space, id) index; `?3 IS NULL OR ...` made each page walk the space from its first
+        mark."""
         if limit <= 0:
             return []
         return [
             int(r[0])
             for r in txn.query(
                 "SELECT chunk_seq FROM reembed_marks WHERE model_fingerprint = ?1"
-                " AND (?2 IS NULL OR mark_seq <= ?2) AND (?3 IS NULL OR chunk_seq > ?3)"
+                " AND (?2 IS NULL OR mark_seq <= ?2) AND chunk_seq > COALESCE(?3, -1)"
                 " ORDER BY chunk_seq LIMIT ?4",
                 (fingerprint, max_mark_seq, after, int(limit)),
             )

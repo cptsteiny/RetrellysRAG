@@ -107,3 +107,14 @@ Planted faults run against the unit's 53 test items (`tests/storage/test_reembed
 - Test cost: no test above 0.3 s, no process, no sleep, the clock patched through `monkeypatch` and its restoration asserted, all state under `tmp_path`.
 - The report's planted-fault table and its changed-test record name tests that exist (11 in `test_reembed_marks.py`, 7 contract obligations); the faults I re-ran (M4 to M6, M8, close to the report's G9 to G19) fail as it says.
 - No living document was changed by the commit.
+
+## Audit
+
+| Finding | Outcome |
+|---|---|
+| U10-F1 | Fixed now by FB-U10: `test_mark_again_after_one_space_used_its_mark__STO_109__TIR_063` fails on M7 |
+| U10-F2 | Fixed now by FB-U10: `test_count_leaves_out_unindexed_chunks_and_unindexable_artifacts__ING_251` fails on M1, M2, M2a and M2b. The contract's brute-force fixture keeps indexed chunks only, because the protocol cannot create an unindexed chunk; the SQLite test meets the exit test |
+| U10-F3 | Fixed now by FB-U10: `chunk_seq > COALESCE(?3, -1)`; `test_marked_after_searches_an_index_range__STO_109` reads the query plan and fails on the old clause |
+| U10-F4 | Fixed now by FB-U10: `test_space_row_and_marks_leave_in_one_transaction__STO_107` fails when the mark deletion moves to its own transaction, before or after the space row |
+
+The coordinator read the one-line SQL change as the short re-review: index ids are never negative, so `COALESCE(?3, -1)` keeps the meaning of `?3 IS NULL`. U10 is closed.
