@@ -469,3 +469,344 @@ None for files I changed: I edited no plan, spec or kickoff. The ING-019 wording
   - the junction branches on Windows;
   - the on-disk undecodable names on Linux (bytes) and Windows (lone surrogate);
   - P8 on a case-sensitive file system, where it passes, as stated above.
+
+## FB-U8b
+
+Second fix round for review unit U8: U8-R1 to U8-R7 of the re-review in
+`docs/plans/reviews/m1-p2-u8-roots.md`, and the three code gaps of
+`docs/specs/reviews/03-ch091-writer.md`, against spec 03 as approved (CH-089, CH-091,
+CH-093). This is the second round on one mechanism, so the invariant and its cases come first,
+and the fixes were made against that list. Three other agents worked in the same tree, so I
+ran my own suites and not the full parallel or serial run. Nothing was committed.
+
+### The invariant `ingest/roots.py` keeps
+
+1. **Identifiers never change for an unchanged file and name.** A URI depends on the root's
+   name, the raw relative path and the root's recorded rule, and on nothing else: not on the
+   walk's order, the order of other roots, or where the root sits.
+2. **A rule is final once probed or once the root has sources.** Only an assumed rule
+   (`probed = 0`) whose root has no source, active or removed, is probed again; only a
+   successful probe (`probed = 1`) replaces it, in one short write outside any probe.
+3. **The probe tests the root's own file system.** It uses an entry of the root first. It uses
+   the root's own name only when the root is on its parent's device and the parent can be
+   read. A link, a junction, or a name the directory also lists is never "the same file".
+4. **Nothing is ingested without a valid identifier.** A relative path or a root `path` that
+   is not valid Unicode gets no URI: the path is skipped with a warning and the root is
+   refused.
+5. **Nothing is silently dropped.**
+   - `assign_uris` puts every raw path in exactly one of `uris`, `collisions` or
+     `undecodable`.
+   - `claim` puts every found path of a declared root in a claim, in `unreadable` or in
+     `vanished`.
+
+### Cases, with the earlier faults
+
+| # | Case | Invariant | Test |
+|---|---|---|---|
+| C1 | One folder reached by two roots: the first declared owns it and tags merge, whatever the resolution (U8-F4, P6 file roots) | 1 | `test_first_declared_root_owns_overlap_and_tags_merge__ING_012`, `test_followed_link_overlap_owned_by_first_declared__ING_012` |
+| C2 | One root reaches one file by two paths (hard link, followed link): one claim, at the sorted-first raw relative path, in every walk order (U8-R1, CH-093) | 1 | `test_one_root_two_paths_to_one_file__ING_012` |
+| C3 | Collisions keep the first raw name in sorted order (M3, M3b) | 1 | `test_collision_keeps_first_in_sorted_order_of_raw_names__ING_019` |
+| C4 | NFC before and after the fold (U8-F6, M13, M13b) | 1 | `test_identifier_is_nfc_under_both_rules__ING_011` |
+| C5 | Default names depend only on the path (U8-F2); `.` and `..` name their folder (writer's note 2) | 1 | `test_default_name_does_not_depend_on_other_roots__ING_014`, `test_default_name_of_dot_and_dotdot_is_the_folder__ING_014` |
+| C6 | A probed rule is read, not probed again; a recorded rule wins over this file system (M4, M6) | 2 | `test_case_rule_probed_once_and_recorded__ING_019` |
+| C7 | An assumed rule with no source is probed again; a successful probe replaces it, an assumed answer keeps it, a source (active or removed) makes it final, and a race in the short write keeps the record found there (U8-R4) | 2 | `test_assumed_record_is_probed_again_while_the_root_has_no_source__ING_019`, `test_assumed_identity_replaced_only_by_a_probed_one__ING_019` |
+| C8 | A dry run writes nothing and reports what a real run would use (U8-F10) | 2 | `test_dry_run_settles_rules_without_a_record__ING_032`, the dry-run half of C7's test |
+| C9 | A root that cannot be read and has no record: no rule, no record (it is probed later) | 2 | `test_unreadable_root_is_not_probed_or_recorded__ING_019` |
+| C10 | The entry before the root's name (U8-F1, P2) | 3 | `test_probe_tries_the_first_lettered_entry_first__ING_019` |
+| C11 | Root's name only on the parent's device (U8-F1); a parent that cannot be read skips step 2 (U8-R7) | 3 | `test_probe_tests_the_roots_own_file_system__ING_019` |
+| C12 | A link or junction at the swapped name is its own file, by `lstat` and with inode 0 (U8-F3) | 3 | `test_probe_does_not_follow_a_link_at_the_swapped_name__ING_019` |
+| C13 | Links and junctions among entries are passed over (U8-F9, P8) | 3 | `test_case_rule_probed_once_and_recorded__ING_019` |
+| C14 | A letter swaps only to a one-character case variant, and ASCII is preferred (U8-F8) | 3 | `test_probe_swaps_only_case_variants__ING_019` |
+| C15 | A directory listing both names is `exact`, even for a hard link (U8-R6) | 3 | `test_probe_hard_link_at_the_swapped_name_is_exact__ING_019` |
+| C16 | A file name that is not valid Unicode gets no URI; the warning escapes only lone surrogates (U8-F7, U8-R2) | 4, 5 | `test_undecodable_name_is_skipped_with_a_warning__ING_011` |
+| C17 | A root `path` that is not valid Unicode is refused (U8-R5) | 4 | `test_parse_roots_refuses_a_path_that_is_not_unicode__ING_013`, three cases of `test_parse_roots_refuses_invalid_declarations__ING_011` |
+| C18 | An unreadable found path is `unreadable`; a gone one is `vanished`; `owner_of` raises rather than guess (U8-R3) | 5 | `test_claim_reports_an_unreadable_path__ING_012` |
+
+### Findings handed over
+
+| Item | How it is met | Test |
+|---|---|---|
+| U8-R1 (CH-093) | `claim` ranks one root's paths to one file by `_raw_rel` (the path relative to the root as declared, joined by `/`) and keeps the least. A path outside the root ranks by its own POSIX form | `test_one_root_two_paths_to_one_file__ING_012`: a real hard link `copy.md`, a followed link `latest -> v3`, every permutation of the found paths, with and without a second root; `x/f.md` before `x0.md` played as one file; a path outside the root still claimed |
+| U8-R2, writer's note 1 | `rel.encode("utf-8", "backslashreplace").decode("utf-8")` | `test_undecodable_name_is_skipped_with_a_warning__ING_011` gains `日本/caf\udce9.md` and `Ärger/\ud800.md`, expecting `日本/caf\\udce9.md` and `Ärger/\\ud800.md` |
+| U8-R3 | `claim` returns `Claims(claims, unreadable, vanished)`. Each `Unclaimed` holds the root, the path, the `OSError` class name and `errno`. `FileNotFoundError` and `NotADirectoryError` mean `vanished`; any other `OSError` means `unreadable`. `owner_of` raises for an unreadable path or candidate | `test_claim_reports_an_unreadable_path__ING_012`: `stat` raising `PermissionError` (every system); a real mode-600 folder where `stat` fails (it does on this Mac); a vanished path; a path through a file |
+| U8-R4 (owner, CH-093) | The read transaction marks the roots whose record has `probed = 0` and that have no source (`DocumentRepo.has_source_with_uri_prefix("folder:<name>:")`). They are probed outside any transaction. A successful probe goes into the same short write as first records; there, a record already probed, or a source added since the read, keeps the record found, and otherwise `RootIdentities.replace_assumed` replaces it. An assumed answer writes nothing. An assumed root that cannot be read keeps its rule and is not listed `unavailable`. `record=False` writes nothing and returns the probed rule | `test_assumed_record_is_probed_again_while_the_root_has_no_source__ING_019` (each branch, both races, the dry run, one write for two roots); `test_case_rule_probed_once_and_recorded__ING_019` (an assumed answer re-probed, no write); `test_assumed_identity_replaced_only_by_a_probed_one__ING_019` (storage) |
+| U8-R5, writer's note 3 | `parse_roots` refuses a `path` that does not encode as UTF-8: `ING_SOURCE_INVALID`, reason "path is not valid Unicode", `detail.source` the entry's index | `test_parse_roots_refuses_a_path_that_is_not_unicode__ING_013`, and the folder, file and unnamed cases in `test_parse_roots_refuses_invalid_declarations__ING_011` |
+| Writer's note 2 | `default_name` slugs `os.path.basename(os.path.abspath(path))`. `abspath` normalizes lexically and never follows a link. `Root.path` stays as declared | `test_default_name_of_dot_and_dotdot_is_the_folder__ING_014`: `.`, `..`, `Alias/..` through a real link, `sub/Deep/..`, a file-system root, `parse_roots` with `.` |
+| U8-R6 | `probe_case_rule` keeps every listed name (links included). When the swapped name of the first lettered entry is itself listed, the rule is `exact` before any identity check | `test_probe_hard_link_at_the_swapped_name_is_exact__ING_019`: a real hard link where the file system keeps both names (here APFS folds, so `os.link` raised `FileExistsError` and the test took the `fold` branch); on every system, a played listing of both names with one `lstat` identity gives `exact`, and the entry alone gives `fold` |
+| U8-R7 | No code change | A case in `test_probe_tests_the_roots_own_file_system__ING_019`: `stat` of the parent raises `PermissionError` (only `stat` is played, so resolution stays real), expecting `(default, False)` |
+
+The coordinator agreed to `storage/ingest_records.py` and `tests/storage/test_ingest_records.py` for U8-R4. `RootIdentities` had only `get` and `record`, and writing the UPDATE from `ingest/` would be raw SQL from ingest (PR-37, R9-F7). `root_identities` has no trigger and no fixed column (`0002_m1.sql`).
+
+### Files
+
+Changed:
+- `src/retrellysrag/ingest/roots.py`
+- `src/retrellysrag/storage/ingest_records.py`: `RootIdentities.replace_assumed`
+- `tests/ingest/test_roots.py`
+- `tests/storage/test_ingest_records.py`
+- this report
+
+`storage/documents.py` was not touched.
+
+### Requirements covered by passing tests
+
+ING-011, ING-012 (two paths in one root, unreadable and vanished paths), ING-013 (escape form,
+a root `path` that is not valid Unicode), ING-014 (default names of `.` and `..`), ING-019
+(re-probing an assumed rule, a listing with both names, a parent that cannot be read) and
+ING-032.
+
+`tests/ingest/test_roots.py` has 33 test functions and 57 collected items.
+`tests/storage/test_ingest_records.py` has 17. All pass, and none starts a process; the
+slowest call takes 0.08 s.
+
+New tests:
+- `test_probe_hard_link_at_the_swapped_name_is_exact__ING_019`
+- `test_assumed_record_is_probed_again_while_the_root_has_no_source__ING_019`
+- `test_one_root_two_paths_to_one_file__ING_012`
+- `test_claim_reports_an_unreadable_path__ING_012`
+- `test_default_name_of_dot_and_dotdot_is_the_folder__ING_014`
+- `test_parse_roots_refuses_a_path_that_is_not_unicode__ING_013`
+- `test_assumed_identity_replaced_only_by_a_probed_one__ING_019` (storage)
+
+Changed tests:
+- `test_undecodable_name_is_skipped_with_a_warning__ING_011`: two names, literal escapes
+- `test_identifier_is_nfc_under_both_rules__ING_011`: adds `ᾀ` with a combining grave
+- `test_case_rule_probed_once_and_recorded__ING_019`: `bare` is now probed again
+- `test_probe_tests_the_roots_own_file_system__ING_019`: the unreadable parent
+- the two `claim` tests: read `.claims`, and the vanished path is now asserted in `vanished`
+- `test_parse_roots_refuses_invalid_declarations__ING_011`: three cases
+
+No assertion was removed.
+
+### Red run
+
+The tests above were run on the unchanged `src/`, which equalled HEAD:
+
+```
+$ timeout 300 uv run pytest -n 0 -q -p no:randomly tests/ingest/test_roots.py --tb=short
+test_undecodable_name_is_skipped_with_a_warning__ING_011
+  E   At index 2 diff: ('d', '\\xc3\\x84rger/\\ud800.md', ...) != ('d', 'Ärger/\\ud800.md', ...)   [R2]
+test_case_rule_probed_once_and_recorded__ING_019
+  E   AssertionError: assert [] == [('bare', 0)]                                            [R4]
+test_probe_hard_link_at_the_swapped_name_is_exact__ING_019
+  E   AssertionError: assert ('fold', True) == ('exact', True)                              [R6]
+test_assumed_record_is_probed_again_while_the_root_has_no_source__ING_019
+  E   AssertionError: assert ([] == [] and [] == [('bare', 0)])                             [R4]
+test_default_name_of_dot_and_dotdot_is_the_folder__ING_014
+  E   AssertionError: assert 'root' == 'field-notes'                                       [note 2]
+test_parse_roots_refuses_invalid_declarations__ING_011[value22], [value23], [value24]
+  E   Failed: DID NOT RAISE RagError                                                       [R5]
+test_parse_roots_refuses_a_path_that_is_not_unicode__ING_013
+  E   Failed: DID NOT RAISE RagError                                                       [R5]
+the four claim tests: AttributeError: 'tuple' object has no attribute 'claims'             [R1, R3: new API]
+13 failed, 44 passed in 0.51s
+
+$ timeout 300 uv run pytest -n 0 -q -p no:randomly tests/storage/test_ingest_records.py -k replaced_only
+E   AttributeError: 'RootIdentities' object has no attribute 'replace_assumed'
+1 failed, 16 deselected
+```
+
+R1, R3 and the storage method failed only on a new interface, so their behaviour red was shown
+separately:
+- **R1 and R3.** A probe file through the old interface, in a scratch worktree of HEAD
+  (`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<scratch dir>/src:<scratch dir> .venv/bin/python -m
+  pytest -p no:randomly -p no:cacheprovider -n 0 -q tests/ingest/test_zz_old_api.py`), removed
+  afterwards:
+  - `claim([a], {"a": [v3/f.md, copy.md]})` claimed `v3/f.md`, and the reversed list claimed
+    `copy.md`. The two orders differ.
+  - `claim` of a path whose `stat` raised `PermissionError` returned `()`: dropped with no
+    trace.
+  - Result: 2 failed.
+- **The storage method.** Its guards are shown by N16 to N18 below.
+
+### Guards added for a named failure
+
+| Guard or branch | Test | Mutant it fails on |
+|---|---|---|
+| Least raw relative path among one root's paths (R1) | `one_root_two_paths` | N1, N2 (N3 on Windows only, see below) |
+| A path outside the root ranks by its own form (R1) | `one_root_two_paths` | N24 |
+| Escape only lone surrogates (R2) | `undecodable` | N4 |
+| `OSError` other than "gone" is `unreadable` (R3) | `unreadable_path` | N5, N6 |
+| `owner_of` raises for an unreadable path or candidate (R3) | `unreadable_path` | N7, N8 |
+| Re-probe an assumed rule (R4) | `probed_again`, `probed_once` | N9 |
+| ... only while the root has no source, checked at read (R4) | `probed_again` | N10 |
+| ... and again in the write (race: a source added) (R4) | `probed_again` | N11 |
+| A record probed by another declaration in between stands (R4) | `probed_again` | N12 |
+| Only a successful probe replaces (R4) | `probed_again`, `probed_once` | N13 |
+| A dry run reports the replacement (R4) | `probed_again` | N14 |
+| An assumed root that cannot be read keeps its rule (R4) | `probed_again` | N15 |
+| `replace_assumed` refuses an unprobed identity, a probed record, no record | `replaced_only` | N16, N17, N18 |
+| Root `path` must be valid Unicode (R5) | `not_unicode`, `refuses_invalid` | N19 |
+| Base name after lexical normalization, links not followed (note 2) | `dot_and_dotdot` | N20, N21 |
+| Both names listed means `exact` (R6) | `hard_link_at_the_swapped` | N22 |
+| A parent that cannot be read skips step 2 (R7) | `roots_own_file_system` | N23 |
+
+### Error boundaries
+
+| Boundary | Error | Class |
+|---|---|---|
+| `claim`, a found path | `FileNotFoundError`, `NotADirectoryError` | `vanished`: the file is gone, and the caller treats it as absent |
+| `claim`, a found path | any other `OSError` (`PermissionError`, `EIO`, a link loop) | `unreadable`: the caller records `ING_FILE_UNREADABLE` (retryable) and keeps the source (ING-352, ING-013) |
+| `claim` | anything else | propagates |
+| `owner_of` | "gone" | `None` for `path`; a candidate is passed over |
+| `owner_of` | any other `OSError` | propagates: the owner cannot be told |
+| `settle_case_rules`, re-probe of an assumed rule | `OSError` | the recorded rule is kept, nothing is written, the root is not `unavailable` |
+| `settle_case_rules`, re-probe | anything else | propagates (as for a first probe; `test_probe_error_outside_oserror_propagates__ING_019`) |
+| `RootIdentities.replace_assumed` | an unprobed identity, no record, a probed record (the `UPDATE ... WHERE name = ? AND probed = 0` changed no row), bad values | `ValueError`, nothing changed; a read transaction gives `TypeError` |
+
+### Planted faults
+
+Each fault was run in a scratch worktree set up the same way:
+- `git worktree add --detach <scratch dir> HEAD`;
+- the four changed files copied in;
+- for each fault: apply one change, run `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<scratch
+  dir>/src:<scratch dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q
+  <test file> -k <k>`, then restore the file.
+
+A script applied the faults in turn. The worktree was removed with
+`git worktree remove --force` after each batch. The table holds the final run against the final
+tests. N11, N12 and N24 come from a second worktree, made after a last edit; the others were not
+affected by that edit.
+
+| # | Fault (one change in `src/`) | `-k` | Result |
+|---|---|---|---|
+| N1 | R1: keep the last path (`if True:`) | `one_root_two_paths` | exit 1, 1 failed |
+| N2 | R1: keep the first path found (`if held is None:`) | `one_root_two_paths` | exit 1, 1 failed |
+| N3 | R1: rank by `str(path)` | `one_root_two_paths` | exit 0, 1 passed: survives on POSIX (see below) |
+| N4 | R2: `.decode("ascii", "backslashreplace")` | `undecodable` | exit 1, 1 failed |
+| N5 | R3: an unreadable path appended to `vanished` | `unreadable_path` | exit 1, 1 failed |
+| N6 | R3: an unreadable path dropped (`pass`) | `unreadable_path` | exit 1, 1 failed |
+| N7 | `owner_of` passes over an unreadable candidate (`except OSError`) | `unreadable_path` | exit 1, 1 failed |
+| N8 | `owner_of` returns None for an unreadable path | `unreadable_path` | exit 1, 1 failed |
+| N9 | R4: `assumed.add(...)` becomes `pass` | `probed_again or probed_once` | exit 1, 2 failed |
+| N10 | R4: the read-side source check removed | `probed_again` | exit 1, 1 failed |
+| N11 | R4: the write-side source check removed | `probed_again` | exit 1, 1 failed |
+| N12 | R4: the write-side `present.probed` check removed | `probed_again` | exit 1, 1 failed |
+| N13 | R4: `elif probed:` becomes `else:` | `probed_again or probed_once` | exit 1, 1 failed |
+| N14 | R4: the dry run leaves out replacements | `probed_again` | exit 1, 1 failed. It survived the first run, where the record and the probe agreed on this Mac; the test now adds a root assumed with the rule the file system does not have |
+| N15 | R4: an unreadable assumed root listed `unavailable` | `probed_again` | exit 1, 1 failed |
+| N16 | storage: `if identity.probed is not True:` becomes `if False:` | `replaced_only` | exit 1, 1 failed |
+| N17 | storage: `AND probed = 0` dropped from the UPDATE | `replaced_only` | exit 1, 1 failed |
+| N18 | storage: `if changed != 1:` becomes `if False:` | `replaced_only` | exit 1, 1 failed |
+| N19 | R5: the Unicode check becomes `if False:` | `refuses_invalid or not_unicode` | exit 1, 4 failed |
+| N20 | note 2: `base = path.name` | `dot_and_dotdot` | exit 1, 1 failed |
+| N21 | note 2: `os.path.realpath` (links followed) | `dot_and_dotdot` | exit 1, 1 failed |
+| N22 | R6: `if swapped in names:` becomes `if False:` | `hard_link_at_the_swapped` | exit 1, 1 failed |
+| N23 | R7: `except OSError: return False` becomes `raise` | `roots_own_file_system` | exit 1, 1 failed |
+| N24 | R1: the `_raw_rel` fallback removed | `one_root_two_paths` | exit 1, 1 failed |
+| P2 | root's name before the entries | `first_lettered_entry_first` | exit 1, 1 failed |
+| P6 | file roots left out of `claim` | `owns_overlap_and_tags_merge` | exit 1, 1 failed |
+| P8 | links not passed over among entries | `probed_once_and_recorded` | exit 1, 1 failed |
+| F1-dev | own name tried on another device | `roots_own_file_system` | exit 1, 1 failed |
+| F3-stat | `_entry_key` with `os.stat` | `follow_a_link_at_the_swapped` | exit 1, 1 failed |
+| F3-nolink | the link and junction check becomes `if False:` | `follow_a_link_at_the_swapped` | exit 1, 1 failed |
+| F6 | no NFC after the fold | `nfc_under_both_rules` | exit 1, 1 failed |
+| F7 | `_encodes` with `surrogatepass` | `undecodable` | exit 1, 1 failed |
+| F7b | `except UndecodableName` becomes `except LookupError` | `undecodable` | exit 1, 1 failed |
+| F8-roundtrip | `_swappable` without the swap-back clause | `swaps_only_case_variants` | exit 1, 1 failed |
+| F8-ascii | `ascii_only = False` | `swaps_only_case_variants` | exit 1, 1 failed |
+| F2 | `if name in taken:` becomes `if False:` | `default_name_does_not_depend or refuses_invalid` | exit 1, 3 failed |
+| F2-slug | no trailing-hyphen strip | `default_name_is_unique_slug` | exit 1, 1 failed |
+| F10 | `if not record:` becomes `if False:` | `dry_run_settles` | exit 1, 1 failed |
+| M9 | `_same_file` returns True | `compares_file_identity_not_existence` | exit 1, 1 failed |
+| F4-path | the claim key becomes the unresolved path | `followed_link_overlap or owns_overlap` | exit 1, 2 failed |
+| M17 | `owner = reached[-1]` | same | exit 1, 2 failed |
+| M16 | only the first root's tags | same | exit 1, 2 failed |
+| M2 | inode-0 fallback in `_file_key` off | `owns_overlap_and_tags_merge` | exit 1, 1 failed |
+| M1 | no entry step | `probed_once_and_recorded` | exit 1, 1 failed |
+| M22 | default returned with `probed = True` | `probed_once_and_recorded or roots_own_file_system` | exit 1, 2 failed |
+| M4 | records never read | `probed_once_and_recorded` | exit 1, 1 failed |
+| M6 | the probe inside `with read():` | `probed_once_and_recorded` | exit 1, 1 failed |
+| M13 | FB-U8's form: no NFC before the rule (`normal = segment`) | `nfc_and_case_rule_in_identity or nfc_under_both_rules` | exit 1, 1 failed |
+| M13b | NFC only after the fold (`NFC(segment.casefold())`) | same | exit 1, 1 failed. It survived the first run; a search found `ᾀ` followed by U+0300, where the two forms differ, and the test now holds that name |
+| M14 | `casefold()` becomes `lower()` | `sharp_s` | exit 1, 1 failed |
+| M15 | `if rule != "fold":` becomes `if True:` | `nfc_and_case_rule_in_identity` | exit 1, 1 failed |
+| M3 | collisions sorted in reverse | `collision_keeps_first` | exit 1, 1 failed |
+| M3b | collisions in input order | `collision_keeps_first` | exit 1, 1 failed |
+
+That makes 53 faults. 52 failed and one survived:
+- **N3** survives on POSIX by construction. Every path of one root shares the root's prefix,
+  and POSIX writes `/`, so `str(path)` orders as the relative POSIX path does. On Windows the
+  separator is `\` (U+005C), which sorts after `0`. The test's `x/f.md` against `x0.md` case
+  then fails, so CI on Windows covers N3.
+
+### Commands and results
+
+All runs used Python 3.13 unless marked.
+
+| Command | Result |
+|---|---|
+| `timeout 300 uv run pytest -n 0 -q tests/ingest/test_roots.py` | 57 passed |
+| `timeout 300 uv run pytest -n 0 -q -p no:randomly tests/storage/test_ingest_records.py` | 17 passed |
+| `timeout 900 uv run pytest --suite pipeline -q` | first run: 7 failed, 806 passed. All 7 were in `tests/ingest/test_drafts.py`, the drafts agent's uncommitted work. Final run: 813 passed, exit 0 |
+| `timeout 900 uv run pytest --suite storage-core -q` | 873 passed, exit 0 |
+| `timeout 900 uv run --isolated --python 3.12 pytest tests/ingest -q` | final run: 357 passed, exit 0. The first run had the same 7 `test_drafts.py` failures |
+| `uv run --isolated --python 3.12 pytest -q tests/storage/test_ingest_records.py` | 17 passed |
+| `uv run ruff check` on my four files | All checks passed. The whole tree reports 3 E501 lines, in `ingest/drafts.py`, `tests/ingest/test_drafts.py` and `tests/ingest/test_sentences.py`, which are other agents' files |
+| `uv run ruff format --check` on my four files | 4 files already formatted. The whole tree lists the same 3 files of other agents |
+| `uv run pytest tests/docs/test_publishable.py -n 0` (after this report) | 167 passed, exit 0 |
+
+The full parallel run and `--serial` were not run, because other agents are in flight. The coordinator runs them once per wave.
+
+### Deviations and assumptions
+
+1. **`claim` returns `Claims`, not a tuple.** It holds `claims`, `unreadable` and `vanished`,
+   with the new public names `Claims` and `Unclaimed`.
+   - **Why.** U8-R3 asks for unreadable paths to be reported. I also list vanished paths, so
+     that every found path has a fate (invariant 5).
+   - **`owner_of`** now raises an unreadable error instead of returning `None` or passing to the
+     next root. Before this, a first root that could not read its path let a later root own the
+     file. It has no caller in `src/`.
+2. **The dry run reports the replacement.** With `record=False`, an assumed rule that a probe
+   would replace is returned as the probed rule.
+   - ING-032: a dry run reports what the sync would do.
+3. **A replaced record takes the replacement time as `created_at`.** ING-019 says "a
+   successful probe replaces it". I read the replacement as a new record.
+4. **An assumed root that cannot be read now keeps its recorded rule.** It is not listed
+   `unavailable` by `settle_case_rules`.
+   - ING-019 "A root that cannot be resolved, read or listed is reported `unavailable` ... and
+     nothing is recorded for it": for a root with a record, discovery reports it unavailable
+     (ING-013), as before this change.
+5. **The "same source" check is by URI prefix `folder:<name>:`, active or removed.** This
+   follows `check_rename`, since ING-014 counts removed sources.
+   - ING-019 says only "while the root has no sources". A removed source still holds
+     identifiers in history, so I treat it as a source.
+6. **U8-R6 applies to step 1 only.** In step 2 the root's own name is looked up in its parent.
+   That would need a listing of the parent, which may be readable by `stat` but not listable.
+   Directories cannot be hard-linked on the supported systems. A bind mount of the root at its
+   swapped name would still probe `fold`.
+7. **A record found as `None` in the replacing write** cannot occur, because no API deletes a
+   `root_identities` row. If it did, `replace_assumed` would refuse with `ValueError`. There is
+   no test of it.
+8. **`default_name` of a relative path depends on the working directory.** Section 3.1 says
+   "made absolute".
+
+### Spec text needed (coordinator)
+
+- **ING-019 step (1), U8-R6.** Proposed clause: "an entry whose swapped name the root's
+  listing also holds, as a separate entry, is `exact`, whatever their file identity (a hard
+  link at the swapped name)". The code does this now; the spec does not say it.
+- **Spec 02 `root_identities`, if it lists the repository's operations.** Add
+  `replace_assumed`: it replaces only a row with `probed = 0`, by one with `probed = 1`.
+
+### Obligations for later tasks
+
+- **Task 14 (discovery).**
+  - It reads `Claims.unreadable` as `ING_FILE_UNREADABLE` (retryable) and keeps those sources.
+  - It reads `Claims.vanished` as absent. For a `file` root, absent means `unavailable`, not
+    removed (ING-013).
+- **Task 28 (dry run).** It already calls `settle_case_rules(..., record=False)`, which now
+  also reports the re-probe of an assumed rule.
+
+### CH rows proposed
+
+None. I edited no plan, spec or kickoff. The ING-019 clause above would need one.
+
+### Not completed
+
+- **N3** fails only on Windows (CI).
+- **The real-hard-link branch of `test_probe_hard_link_at_the_swapped_name_is_exact__ING_019`**
+  runs only where the file system keeps both names (Linux CI). Here APFS folds, and the test
+  took the `fold` branch; the played half runs everywhere.
+- **The mode-600 branch of `test_claim_reports_an_unreadable_path__ING_012`** runs where
+  `stat` is refused. That holds on this Mac and on Linux CI. On Windows the other branch runs.

@@ -48,6 +48,7 @@ from retrellysrag.storage.jobs import LeaseToken, SqliteJobQueue
 from tests.support.maint_fixtures import make_env, seed_document
 
 NOW = "2026-12-13T09:00:00.000Z"
+LATER = "2026-12-14T10:30:00.000Z"
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 COMPOSED = "café"  # é as one code point (NFC)
 DECOMPOSED = "café"  # e followed by a combining acute accent (NFD)
@@ -361,6 +362,9 @@ def test_identifier_is_nfc_under_both_rules__ING_011(tmp_path: Path) -> None:
     assert set(NOT_NFC_AFTER_CASEFOLD) <= set(scanned)  # the scan is not vacuous
     names = [chr(cp) for cp in sorted({*NOT_NFC_AFTER_CASEFOLD, *scanned})]
     names += ["ǰ.md", "Ἀθῆναι/ῷδή.md", "ΐ", DECOMPOSED, COMPOSED.upper(), "Readme.md"]
+    # NFC before the fold matters: for `ᾀ` with a combining grave, NFC(casefold(s)) differs
+    # from NFC(casefold(NFC(s))), the form D-077 gives.
+    names += ["\u1f80\u0300.md"]
     for name in names:
         for rule in ("fold", "exact"):
             uri = canonical_uri(root, name, rule)
@@ -376,7 +380,22 @@ def test_identifier_is_nfc_under_both_rules__ING_011(tmp_path: Path) -> None:
     assert canonical_uri(root, "j\u030c.md", "fold") == canonical_uri(root, "\u01f0.md", "fold")
 
 
-UNDECODABLE = ["caf\udce9.md", "\ud800.md", "sub/x\udcff/y.md"]  # surrogates: no UTF-8
+UNDECODABLE = [
+    "caf\udce9.md",
+    "\ud800.md",
+    "sub/x\udcff/y.md",
+    "日本/caf\udce9.md",
+    "Ärger/\ud800.md",
+]
+# Each lone surrogate is written as its `backslashreplace` escape; every other character stays
+# itself (ING-013, CH-091), so the warning names the entry the user can find and rename.
+ESCAPED = {
+    "caf\udce9.md": "caf\\udce9.md",
+    "\ud800.md": "\\ud800.md",
+    "sub/x\udcff/y.md": "sub/x\\udcff/y.md",
+    "日本/caf\udce9.md": "日本/caf\\udce9.md",
+    "Ärger/\ud800.md": "Ärger/\\ud800.md",
+}
 
 
 def test_undecodable_name_is_skipped_with_a_warning__ING_011(tmp_path: Path) -> None:
@@ -393,9 +412,9 @@ def test_undecodable_name_is_skipped_with_a_warning__ING_011(tmp_path: Path) -> 
     assert result.uris == {"ok.md": "folder:d:ok.md"}
     assert result.collisions == ()
     assert [(u.root, u.path, u.code) for u in result.undecodable] == [
-        ("d", name.encode("utf-8", "backslashreplace").decode("ascii"), "ING_NAME_UNDECODABLE")
-        for name in sorted(UNDECODABLE)
+        ("d", ESCAPED[name], "ING_NAME_UNDECODABLE") for name in sorted(UNDECODABLE)
     ]
+    assert ESCAPED["日本/caf\udce9.md"] == "日本/caf" + "\\" + "udce9.md"  # one backslash
     for skipped in result.undecodable:
         skipped.path.encode("utf-8")  # the report can carry it
     assert "ING_NAME_UNDECODABLE" in {d.code for d in INGEST_CODES}
@@ -510,11 +529,15 @@ def test_case_rule_probed_once_and_recorded__ING_019(
     assert fx.identity("numbers") == RootIdentity("numbers", expected, True, NOW)
     assert fx.identity("bare") == RootIdentity("bare", default, False, NOW)
 
-    # A second declaration of the same names reads the record and does not probe.
+    # A second declaration of the same names reads the record and does not probe a probed
+    # rule. The assumed rule of `bare`, whose root has no sources, is probed again (CH-093);
+    # with still nothing to test the record stays as it was.
     probe_spy.clear()
     again = fx.settle([folder("docs", tmp_path / "moved"), *roots[1:]])
     assert dict(again.rules) == dict(settled.rules)
-    assert probe_spy == []
+    assert probe_spy == [("bare", 0)]
+    assert fx.identity("bare") == RootIdentity("bare", default, False, NOW)
+    probe_spy.clear()
 
     # A recorded rule wins over what this file system would say (the record travels, D-077).
     other = "exact" if folds else "fold"
@@ -631,6 +654,69 @@ def test_probe_tests_the_roots_own_file_system__ING_019(
         },
     )
     assert probe_case_rule(folder("mount", root)) == ("exact", True)
+
+    # A parent that cannot be read: step (2) is skipped, not an error, and the root gets the
+    # assumed default (ING-019 step 2, CH-091). `lstat` stays real, so resolution still works.
+    monkeypatch.undo()
+    (root / "Beta.txt").unlink()
+    fake_lookups(monkeypatch, {**folding_parent, str(real.parent): PermissionError}, {})
+    assert probe_case_rule(folder("mount", root)) == (default, False)
+
+
+def test_probe_hard_link_at_the_swapped_name_is_exact__ING_019(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory that lists both an entry and its swapped name keeps case apart, even when
+    the swapped name is a hard link to the entry (one device and inode): the rule is `exact`.
+    A folding directory never lists both (U8-R6)."""
+    root = tmp_path / "123"
+    root.mkdir()
+    entry = root / "Beta.txt"
+    entry.write_bytes(b"b")
+    try:
+        os.link(entry, root / "bETA.TXT")
+    except FileExistsError:
+        pass  # the file system folds: the swapped name is the entry itself
+    listed = sorted(os.listdir(root))
+    if listed == ["Beta.txt", "bETA.TXT"]:  # a hard link at the swapped name
+        assert os.lstat(root / "bETA.TXT").st_ino == os.lstat(entry).st_ino
+        assert probe_case_rule(folder("n", root)) == ("exact", True)
+    else:
+        assert listed == ["Beta.txt"]
+        assert probe_case_rule(folder("n", root)) == ("fold", True)
+
+    # Played on every system: the listing holds both names and `lstat` gives one identity.
+    real = root.resolve(strict=True)
+    one = os.lstat(real / "Beta.txt")
+    fake_lookups(monkeypatch, {}, {str(real / "bETA.TXT"): one})
+    real_scandir = os.scandir
+
+    @dataclass
+    class _Entry:
+        name: str
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def is_junction(self) -> bool:
+            return False
+
+    names: list[str] = []
+
+    @contextmanager
+    def listing_of(path: object) -> Iterator[list[_Entry]]:
+        if os.fspath(path) == str(real):  # type: ignore[arg-type]
+            yield [_Entry(name) for name in names]
+        else:
+            with real_scandir(path) as listing:  # type: ignore[arg-type]
+                yield list(listing)  # type: ignore[misc]
+
+    monkeypatch.setattr(os, "scandir", listing_of)
+    names[:] = ["bETA.TXT", "Beta.txt"]
+    assert probe_case_rule(folder("n", root)) == ("exact", True)
+    # The same identity with only the entry listed is a folding directory.
+    names[:] = ["Beta.txt"]
+    assert probe_case_rule(folder("n", root)) == ("fold", True)
 
 
 def test_probe_does_not_follow_a_link_at_the_swapped_name__ING_019(
@@ -786,6 +872,115 @@ def test_dry_run_settles_rules_without_a_record__ING_032(
     assert probe_spy == [("docs", 0), ("docs", 0)]  # the dry run left no record to read
 
 
+def test_assumed_record_is_probed_again_while_the_root_has_no_source__ING_019(
+    fx: Fx, probe_spy: list[tuple[str, int]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rule recorded as `assumed` is probed again at each declaration while the root has no
+    sources; a successful probe replaces it in one short write outside the probe, and once the
+    root has sources, or the rule was probed, the record is final (CH-093)."""
+    default = "fold" if sys.platform in ("win32", "darwin") else "exact"  # ING-019's table
+    expected = "fold" if fs_folds_case(tmp_path) else "exact"
+    other = "exact" if expected == "fold" else "fold"  # never what the probe will find
+    top = tmp_path / "123"
+    top.mkdir()
+    bare = folder("bare", top)
+    assert fx.settle([bare]).rules == {"bare": default}
+    assert fx.identity("bare") == RootIdentity("bare", default, False, NOW)
+
+    # A lettered entry arrives; the root still has no source.
+    (top / "Beta.txt").write_bytes(b"b")
+    probe_spy.clear()
+    written: list[str] = []
+
+    @contextmanager
+    def counted_write() -> Iterator[WriteTxn]:
+        written.append("write")
+        with fx.write() as txn:
+            yield txn
+
+    # `flip` was assumed elsewhere with the rule this file system does not have (an imported
+    # corpus, D-077), so its record and the probe's answer differ on every system.
+    fx.record_rule("flip", other, probed=False)
+    flip = folder("flip", top)
+
+    # A dry run probes and reports the rules a real run would record, and writes nothing.
+    dry = settle_case_rules(
+        [bare, flip], read=fx.read, write=counted_write, now=lambda: LATER, record=False
+    )
+    assert dict(dry.rules) == {"bare": expected, "flip": expected}
+    assert written == [] and probe_spy == [("bare", 0), ("flip", 0)]
+    assert fx.identity("bare") == RootIdentity("bare", default, False, NOW)
+    assert fx.identity("flip") == RootIdentity("flip", other, False, NOW)
+
+    real = settle_case_rules([bare, flip], read=fx.read, write=counted_write, now=lambda: LATER)
+    assert dict(real.rules) == {"bare": expected, "flip": expected} and real.unavailable == ()
+    assert written == ["write"]  # one short write for both
+    assert probe_spy == [("bare", 0), ("flip", 0)] * 2  # outside any transaction
+    assert fx.identity("bare") == RootIdentity("bare", expected, True, LATER)
+    assert fx.identity("flip") == RootIdentity("flip", expected, True, LATER)
+    # Now probed: final, never probed again.
+    probe_spy.clear()
+    assert dict(fx.settle([bare, flip]).rules) == {"bare": expected, "flip": expected}
+    assert probe_spy == []
+
+    # An assumed record whose root has a source (active or removed) is final: not probed.
+    for status in ("active", "removed"):
+        name = f"held-{status}"
+        fx.record_rule(name, other, probed=False)
+        uri = f"folder:{name}:Beta.txt"
+        with fx.store.write(name="test.source") as txn:
+            txn.execute(
+                "INSERT INTO sources (source_id, canonical_uri, uri_kind, status, first_seen_at)"
+                " VALUES (?, ?, 'file', ?, ?)",
+                (source_id(fx.record.corpus_uid, uri), uri, status, NOW),
+            )
+            fx.store.bump_epoch(txn, "ingest")
+        assert dict(fx.settle([folder(name, top)]).rules) == {name: other}
+        assert fx.identity(name) == RootIdentity(name, other, False, NOW)
+    # A root named `held` is not held by the sources of `held-active` (the prefix ends at `:`).
+    fx.record_rule("held", other, probed=False)
+    assert dict(fx.settle([folder("held", top)]).rules) == {"held": expected}
+    assert probe_spy == [("held", 0)]
+
+    # An assumed record whose root cannot be read now keeps its rule: nothing is written and
+    # the root is not reported unavailable here, since it has a rule (discovery reports it).
+    fx.record_rule("away", other, probed=False)
+    written.clear()
+    away = settle_case_rules(
+        [folder("away", tmp_path / "missing")], read=fx.read, write=counted_write, now=lambda: LATER
+    )
+    assert dict(away.rules) == {"away": other} and away.unavailable == ()
+    assert written == []
+    assert fx.identity("away") == RootIdentity("away", other, False, NOW)
+
+    # Races in the short write: a source added, or another declaration's probe recorded,
+    # between the read and the write; the record found in the write stands.
+    for race in ("source", "probed"):
+        name = f"race-{race}"
+        fx.record_rule(name, other, probed=False)
+
+        @contextmanager
+        def racing_write(name: str = name, race: str = race) -> Iterator[WriteTxn]:
+            with fx.write() as txn:
+                if race == "source":
+                    uri = f"folder:{name}:Beta.txt"
+                    txn.execute(
+                        "INSERT INTO sources (source_id, canonical_uri, uri_kind, status,"
+                        " first_seen_at) VALUES (?, ?, 'file', 'active', ?)",
+                        (source_id(fx.record.corpus_uid, uri), uri, NOW),
+                    )
+                    fx.store.bump_epoch(txn, "ingest")
+                else:
+                    RootIdentities(txn).replace_assumed(RootIdentity(name, other, True, NOW))
+                yield txn
+
+        settled = settle_case_rules(
+            [folder(name, top)], read=fx.read, write=racing_write, now=lambda: LATER
+        )
+        assert dict(settled.rules) == {name: other}
+        assert fx.identity(name) == RootIdentity(name, other, race == "probed", NOW)
+
+
 def test_unreadable_root_is_not_probed_or_recorded__ING_019(
     fx: Fx, probe_spy: list[tuple[str, int]], tmp_path: Path
 ) -> None:
@@ -864,7 +1059,7 @@ def test_moved_fixture_keeps_every_identifier__ING_019(
 
 def owners(roots: list[Root], found: dict[str, list[Path]]) -> dict[str, tuple[str, ...]]:
     """Each claimed file, by the owner's found path, mapped to its roots' names in order."""
-    return {os.fspath(c.path): tuple(r.name for r in c.roots) for c in claim(roots, found)}
+    return {os.fspath(c.path): tuple(r.name for r in c.roots) for c in claim(roots, found).claims}
 
 
 def test_first_declared_root_owns_overlap_and_tags_merge__ING_012(
@@ -890,7 +1085,7 @@ def test_first_declared_root_owns_overlap_and_tags_merge__ING_012(
     found = {"a": [target], "b": [through_link], "other": [elsewhere / "g.md"]}
 
     for order, owner in (([a, b, other], a), ([b, a, other], b)):
-        claims = claim(order, found)
+        claims = claim(order, found).claims
         assert len(claims) == 2  # one source per file
         shared_claim = next(c for c in claims if c.owner != other)
         assert shared_claim.owner == owner
@@ -902,7 +1097,11 @@ def test_first_declared_root_owns_overlap_and_tags_merge__ING_012(
         assert owner_of(order, found, target) == owner
     assert owner_of([a, b, other], found, elsewhere / "g.md") == other
     assert owner_of([a, b], found, elsewhere / "g.md") is None  # no declared root found it
-    assert claim([a], {"a": [target, tmp_path / "vanished.md"]})[0].roots == (a,)
+    # A path that vanished after the walk is absent: reported as vanished, never claimed.
+    gone = claim([a], {"a": [target, tmp_path / "vanished.md"]})
+    assert [c.roots for c in gone.claims] == [(a,)]
+    assert [(u.root, u.path) for u in gone.vanished] == [("a", tmp_path / "vanished.md")]
+    assert gone.unreadable == ()
 
     # A file root takes part: declared first it owns the file, declared after it does not;
     # named directly or through a link.
@@ -911,7 +1110,7 @@ def test_first_declared_root_owns_overlap_and_tags_merge__ING_012(
         with_file = {**found, "single": [file_path]}
         assert owner_of([single, a, b], with_file, target) == single
         assert owner_of([a, single, b], with_file, target) == a
-        first = next(c for c in claim([single, b, a], with_file) if c.owner != other)
+        first = next(c for c in claim([single, b, a], with_file).claims if c.owner != other)
         assert first.owner == single and first.roots == (single, b, a)
         assert first.tags == ("one", "both", "beta", "alpha")
 
@@ -920,7 +1119,7 @@ def test_first_declared_root_owns_overlap_and_tags_merge__ING_012(
     if fs_folds_case(tmp_path):
         c = folder("c", upper, tags=("gamma",))
         caps = {"c": [upper / "sub" / "f.md"], "a": [target]}
-        (only,) = claim([c, a], caps)
+        (only,) = claim([c, a], caps).claims
         assert only.owner == c and only.tags == ("gamma", "alpha", "both")
     else:  # a case-sensitive file system: SHARED is another folder, no overlap
         (upper / "sub").mkdir(parents=True)
@@ -938,7 +1137,7 @@ def test_first_declared_root_owns_overlap_and_tags_merge__ING_012(
         assert owner_of([b, a], found, path) == b
         assert owner_of([a, b], found, path) == a
     # Two other files, both reporting inode 0 on one device, are not one file.
-    assert len(claim([a, other], found)) == 2
+    assert len(claim([a, other], found).claims) == 2
 
 
 def test_followed_link_overlap_owned_by_first_declared__ING_012(tmp_path: Path) -> None:
@@ -964,7 +1163,7 @@ def test_followed_link_overlap_owned_by_first_declared__ING_012(tmp_path: Path) 
         os.fspath(b_dir / "f.md"): ("b", "a"),
         os.fspath(a_dir / "out" / "g.md"): ("a",),
     }
-    merged = {c.owner.name: c.tags for c in claim([a, b], found) if len(c.roots) == 2}
+    merged = {c.owner.name: c.tags for c in claim([a, b], found).claims if len(c.roots) == 2}
     assert merged == {"a": ("ta", "tb")}
     assert owner_of([b, a], found, b_dir / "f.md") == b
     assert owner_of([a, b], found, b_dir / "f.md") == a
@@ -975,6 +1174,108 @@ def test_followed_link_overlap_owned_by_first_declared__ING_012(tmp_path: Path) 
         os.fspath(a_dir / "out" / "g.md"): ("a",),
     }
     assert owner_of([a], only_a, outside / "g.md") == a
+
+
+def test_one_root_two_paths_to_one_file__ING_012(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file one root reaches by two paths (a hard link, a followed link inside the root) is
+    one claim, at the first of those paths in sorted order of the raw relative paths, whatever
+    order the walk found them in (CH-093), so its identifier never depends on the walk."""
+    top = tmp_path / "A"
+    (top / "v3").mkdir(parents=True)
+    target = top / "v3" / "f.md"
+    target.write_bytes(b"v3")
+    make_link(top / "latest", top / "v3")  # a followed link inside the root
+    paths = [top / "v3" / "f.md", top / "latest" / "f.md"]
+    try:
+        os.link(target, top / "copy.md")  # a hard link
+        paths.append(top / "copy.md")
+    except OSError:
+        pass  # this file system has no hard links; the played half below covers it
+    a = Root(kind="folder", name="a", path=top, follow_symlinks=True, tags=("ta",))
+    b = folder("b", tmp_path / "B", tags=("tb",))
+    expected = min(paths, key=lambda p: p.relative_to(top).as_posix())
+    assert expected.relative_to(top).as_posix() in ("copy.md", "latest/f.md")
+    for order in itertools.permutations(paths):
+        result = claim([a], {"a": list(order)})
+        assert [(c.owner, c.path, c.roots) for c in result.claims] == [(a, expected, (a,))]
+        # With another root that found it too, the owner's path is still the sorted first.
+        both = claim([b, a], {"a": list(order), "b": [target]})
+        assert [(c.owner, c.path) for c in both.claims] == [(b, target)]
+        assert claim([a, b], {"a": list(order), "b": [target]}).claims[0].path == expected
+
+    # Sorted by the raw relative path with `/` between segments, on every system: `x/f.md`
+    # sorts before `x0.md` (`/` is U+002F, `0` U+0030), though `\` (U+005C) would not.
+    (top / "x").mkdir()
+    (top / "x" / "f.md").write_bytes(b"x")
+    (top / "x0.md").write_bytes(b"x0")
+    plain = top / "x" / "f.md"
+    fake_lookups(monkeypatch, {str(top / "x0.md"): os.stat(plain)})  # played as one file
+    for order in ([top / "x0.md", plain], [plain, top / "x0.md"]):
+        (only,) = claim([a], {"a": order}).claims
+        assert only.path == plain
+    # A path outside the root as declared (not what a walk gives) ranks by its own POSIX form
+    # and is still claimed, never dropped.
+    outside = tmp_path / "elsewhere.md"
+    outside.write_bytes(b"e")
+    assert [c.path for c in claim([a], {"a": [outside]}).claims] == [outside]
+
+
+def test_claim_reports_an_unreadable_path__ING_012(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A found path that cannot be read is reported `unreadable` with its error, so the caller
+    records `ING_FILE_UNREADABLE` and keeps the source (ING-352, ING-013); a path that vanished
+    is reported `vanished`, and only that one is absent (U8-R3)."""
+    top = tmp_path / "A"
+    top.mkdir()
+    fine, locked, gone = top / "fine.md", top / "locked.md", top / "gone.md"
+    fine.write_bytes(b"f")
+    locked.write_bytes(b"l")
+    a = folder("a", top)
+    found = {"a": [fine, locked, gone]}
+    fake_lookups(monkeypatch, {str(locked): PermissionError}, {})
+    result = claim([a], found)
+    assert [c.path for c in result.claims] == [fine]
+    assert [(u.root, u.path, u.error) for u in result.unreadable] == [
+        ("a", locked, "PermissionError")
+    ]
+    assert [(u.root, u.path, u.error) for u in result.vanished] == [
+        ("a", gone, "FileNotFoundError")
+    ]
+    # A path through a file that is not a folder is gone too, not unreadable.
+    through = fine / "x.md"
+    assert [u.path for u in claim([a], {"a": [through]}).vanished] == [through]
+    # owner_of cannot say who owns a file it cannot read: the error propagates.
+    with pytest.raises(PermissionError):
+        owner_of([a], found, locked)
+    with pytest.raises(PermissionError):
+        owner_of([a], {"a": [locked, fine]}, fine)
+    assert owner_of([a], found, gone) is None
+    monkeypatch.undo()
+
+    # On disk: a folder that lists its files but may not be searched (mode 600), where the
+    # system enforces it; what `stat` does decides the expectation.
+    shut = tmp_path / "Shut"
+    shut.mkdir()
+    inside = shut / "f.md"
+    inside.write_bytes(b"s")
+    os.chmod(shut, 0o600)
+    try:
+        try:
+            os.stat(inside)
+            blocked = False
+        except PermissionError:
+            blocked = True
+        result = claim([folder("s", shut)], {"s": [inside]})
+        if blocked:
+            assert result.claims == () and result.vanished == ()
+            assert [(u.path, u.error) for u in result.unreadable] == [(inside, "PermissionError")]
+        else:  # Windows, or an account the mode does not bind
+            assert [c.path for c in result.claims] == [inside]
+    finally:
+        os.chmod(shut, 0o700)
 
 
 # --- ING-014: rebasing a root --------------------------------------------------------------------
@@ -1047,6 +1348,29 @@ def test_default_name_is_unique_slug__ING_011() -> None:
     assert default_name(Path("a" * 47 + "-b")) == "a" * 47  # no trailing hyphen
     for name in ("my-docs", "cafe-notes", long):
         assert SLUG.fullmatch(name)
+
+
+def test_default_name_of_dot_and_dotdot_is_the_folder__ING_014(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The base name is the last component of the path made absolute and normalized without
+    following links, so `.` and `..` name the folder they stand for (section 3.1, CH-091)."""
+    inner = tmp_path / "My Projects" / "Field Notes"
+    inner.mkdir(parents=True)
+    target = tmp_path / "Target"
+    target.mkdir()
+    make_link(inner / "Alias", target)
+    monkeypatch.chdir(inner)
+    assert default_name(Path(".")) == "field-notes"
+    assert default_name(Path("..")) == "my-projects"
+    assert default_name(Path("Alias")) == "alias"  # the link's own name, not its target's
+    assert default_name(Path("Alias") / "..") == "field-notes"  # `..` taken lexically
+    assert default_name(Path("Alias") / ".") == "alias"
+    assert default_name(Path("sub") / "Deep" / "..") == "sub"
+    assert [r.name for r in parse_roots([{"kind": "folder", "path": "."}])] == ["field-notes"]
+    assert parse_roots([{"kind": "folder", "path": "."}])[0].path == Path(".")  # as declared
+    anchor = Path(os.path.abspath(os.sep))
+    assert default_name(anchor) == "root"  # a file-system root has no base name
 
 
 def test_parse_roots_names_and_defaults__ING_011(tmp_path: Path) -> None:
@@ -1143,9 +1467,26 @@ def test_default_name_does_not_depend_on_other_roots__ING_014(tmp_path: Path) ->
         [{"kind": "folder", "path": "x", "tags": [1]}],
         [{"kind": "folder", "path": "a/Notes"}, {"kind": "folder", "path": "b/notes"}],
         [{"kind": "folder", "path": "a/Notes"}, {"kind": "file", "path": "z", "name": "notes"}],
+        [{"kind": "folder", "path": "/x/caf\udce9", "name": "a"}],  # not valid Unicode
+        [{"kind": "file", "path": "/y/\ud800.md", "name": "b"}],
+        [{"kind": "folder", "path": "x/\udcff"}],
     ],
 )
 def test_parse_roots_refuses_invalid_declarations__ING_011(value: object) -> None:
     with pytest.raises(RagError) as refused:
         parse_roots(value)
     assert refused.value.code == "ING_SOURCE_INVALID"
+
+
+def test_parse_roots_refuses_a_path_that_is_not_unicode__ING_013() -> None:
+    """A root `path` that is not valid Unicode is refused with `ING_SOURCE_INVALID`, naming the
+    entry, so the absolute path of ING-061 always encodes (CH-091)."""
+    for kind, path in (("folder", "/x/caf\udce9"), ("file", "/y/\ud800.md")):
+        with pytest.raises(RagError) as refused:
+            parse_roots(
+                [{"kind": "folder", "path": "ok", "name": "ok"}, {"kind": kind, "path": path}]
+            )
+        assert refused.value.code == "ING_SOURCE_INVALID"
+        assert refused.value.detail["source"] == 1
+        assert "Unicode" in str(refused.value.detail["reason"])
+    assert [r.name for r in parse_roots([{"kind": "folder", "path": "/x/日本 Ärger"}])] == ["arger"]

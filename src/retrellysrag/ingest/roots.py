@@ -4,10 +4,11 @@ D-075, D-077).
 * `parse_roots` reads `ingest.sources` (a list of tables; spec 10 section 12.4 lists the keys)
   into `Root`s. M1 has `folder` and `file` roots; `url` and `git` roots wait for M7 (spec 03
   section 21) and are refused with `ING_SOURCE_INVALID`, as is any malformed declaration. A
-  root without a `name` gets `default_name`: the slug of the path's base name (the slug form of
-  master section 5), with no suffix, so a name depends on nothing but its own path. Two roots
-  of the list with one name, explicit or default, are refused with `ING_SOURCE_INVALID`, which
-  asks for an explicit `name` (U8-F2).
+  root without a `name` gets `default_name`: the slug of the path's base name, taken after the
+  path is made absolute and normalized without following links (the slug form of master
+  section 5), with no suffix, so a name depends on nothing but its own path. Two roots of the
+  list with one name, explicit or default, are refused with `ING_SOURCE_INVALID`, which asks for
+  an explicit `name` (U8-F2); so is a `path` that is not valid Unicode (ING-013).
 * Identity: `folder:<name>:<posix relative path>` and `file:<name>` (ING-011, D-075). Each path
   segment is NFC-normalized; under a `fold` root it is then case-folded with `str.casefold` and
   normalized to NFC again, since a full case fold can decompose (D-077, U8-F6). The identifier
@@ -18,26 +19,30 @@ D-075, D-077).
   one URI (case folding under `fold`, NFC under either rule) keep the first in sorted order of
   the raw names; the others are returned as `Collision`s, code `ING_CASE_COLLISION`, a
   run-report warning (ING-019). A name that is not valid Unicode is returned as an
-  `Undecodable`, code `ING_NAME_UNDECODABLE`, with its path escaped, and gets no URI.
+  `Undecodable`, code `ING_NAME_UNDECODABLE`, with each lone surrogate escaped and every other
+  character kept (ING-013), and gets no URI.
 * The case rule (ING-019): `probe_case_rule` tests the root's own directory first. It takes
   the root's first entry (sorted raw names, links and junctions passed over) whose name has a
   letter to swap, and looks the swapped name up in the root. With no such entry it looks up the
   root's own name, swapped, in its parent, but only when the root is on its parent's device
   (`st_dev`): the parent of a mount point is another file system (U8-F1). The rule is `fold`
   when the swapped name is the same file by `lstat`, so a link at the swapped name is its own
-  file (U8-F3). A letter is swapped only when its swap is one character that swaps back and
-  folds alike (`ı`, `ſ`, `ς` are kept), and only ASCII letters are swapped when the name has
-  one (U8-F8). With nothing to test the rule is the system default (`fold` on Windows and
-  macOS, `exact` elsewhere) and `probed` is false. `settle_case_rules` reads the records in one
-  read transaction, probes the folder roots that have none outside any transaction, and
-  records the answers in one short write; a root declared again with a recorded name uses the
-  record and is not probed. With `record=False` (a dry run, ING-032) it writes nothing. Plan
-  choice 14.
+  file (U8-F3), and `exact` when the directory lists both names (U8-R6). A letter is swapped
+  only when its swap is one character that swaps back and folds alike (`ı`, `ſ`, `ς` are
+  kept), and only ASCII letters are swapped when the name has one (U8-F8). With nothing to
+  test the rule is the system default (`fold` on Windows and macOS, `exact` elsewhere) and
+  `probed` is false. `settle_case_rules` reads the records in one
+  read transaction, probes outside any transaction the folder roots that have none and those
+  whose rule is assumed while they have no sources, and writes the answers in one short write
+  (a successful probe replaces an assumed rule, CH-093); a probed rule, or an assumed one whose
+  root has sources, is final and not probed. With `record=False` (a dry run, ING-032) it
+  writes nothing. Plan choice 14.
 * File identity (ING-012, ING-017): `(st_dev, st_ino)` after resolution, or the resolved
   absolute path where the system reports `st_ino` as 0 (CH-057). `claim` groups what each
   root's walk found by file identity: the first declared root that found a file owns it and
   the tags of all of them merge, so a file reached through a followed link belongs to the
-  first declared root that reached it (U8-F4).
+  first declared root that reached it (U8-F4). A file one root reaches by several paths is
+  named by the first in sorted order of the raw relative paths (CH-093).
 * `check_rename` refuses a new name for a root that has sources (`ING_ROOT_NAME_FIXED`,
   ING-014); a path change keeps the name and so every identifier.
 
@@ -45,10 +50,13 @@ Error classes. `probe_case_rule` raises `OSError` when the root cannot be resolv
 listed; `settle_case_rules` then leaves that root out of the rules and lists it in
 `unavailable`, records nothing for it (an assumed rule recorded now would fix a wrong answer
 for good), and goes on with the other roots: discovery reports the root `unavailable`
-(ING-013). A swapped name that does not exist, or a path component that is not a directory,
-means "not the same file". A parent that cannot be read counts as another device. Any other
-exception propagates. A database error propagates unchanged; the caller's job maps it.
-`claim` leaves out a found path that can no longer be read.
+(ING-013). A root whose rule is recorded keeps it when it cannot be probed again. A swapped
+name that does not exist, or a path component that is not a directory, means "not the same
+file". A parent that cannot be read counts as another device. Any other exception propagates.
+A database error propagates unchanged; the caller's job maps it. `claim` lists a found path
+that is gone (`FileNotFoundError`, `NotADirectoryError`) as `vanished` and one that cannot be
+read for another `OSError` as `unreadable` (`ING_FILE_UNREADABLE`, retryable: the caller keeps
+its source); `owner_of` raises such an error, since the owner cannot be told.
 """
 
 from __future__ import annotations
@@ -77,9 +85,11 @@ __all__ = [
     "CaseRule",
     "CaseRules",
     "Claim",
+    "Claims",
     "Collision",
     "Root",
     "RootKind",
+    "Unclaimed",
     "Undecodable",
     "UndecodableName",
     "UriAssignment",
@@ -178,6 +188,28 @@ class Claim:
     path: Path
 
 
+@dataclass(frozen=True)
+class Unclaimed:
+    """A found path that no claim holds: `error` is the `OSError` class that `stat` raised
+    (`FileNotFoundError` for a vanished path, `PermissionError` for an unreadable one)."""
+
+    root: str
+    path: Path
+    error: str
+    errno: int | None
+
+
+@dataclass(frozen=True)
+class Claims:
+    """What `claim` made of the found paths: every path is in a claim, in `unreadable` (it
+    exists but cannot be read: `ING_FILE_UNREADABLE`, the source kept) or in `vanished` (gone
+    since the walk)."""
+
+    claims: tuple[Claim, ...]
+    unreadable: tuple[Unclaimed, ...] = ()
+    vanished: tuple[Unclaimed, ...] = ()
+
+
 # --- declarations ---------------------------------------------------------------------------------
 
 
@@ -227,6 +259,8 @@ def parse_roots(value: object) -> list[Root]:
         path = table.get("path")
         if not isinstance(path, str) or not path:
             _invalid(index, "path is a non-empty string")
+        if not _encodes(str(path)):
+            _invalid(index, "path is not valid Unicode")
         if "name" in table:
             name = table["name"]
             if not isinstance(name, str) or not _SLUG.fullmatch(name):
@@ -265,9 +299,13 @@ def parse_roots(value: object) -> list[Root]:
 
 def default_name(path: Path) -> str:
     """The slug of `path`'s base name (accents dropped, other runs of characters as `-`, cut to
-    the 48 characters of the slug form), or `root` when nothing is left. It depends on nothing
-    but `path`: `parse_roots` refuses a list in which two roots would share it (U8-F2)."""
-    ascii_text = unicodedata.normalize("NFKD", path.name).encode("ascii", "ignore").decode()
+    the 48 characters of the slug form), or `root` when nothing is left. The base name is the
+    last component of `path` made absolute and normalized without following links, so `.` and
+    `..` name the folder they stand for (spec 03 section 3.1). It depends on nothing but `path`
+    (and, for a relative one, the working directory): `parse_roots` refuses a list in which two
+    roots would share it (U8-F2)."""
+    base = os.path.basename(os.path.abspath(path))
+    ascii_text = unicodedata.normalize("NFKD", base).encode("ascii", "ignore").decode()
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
     return slug[:SLUG_MAX].rstrip("-") or "root"
 
@@ -289,6 +327,15 @@ def check_rename(txn: ReadTxn, old: Root, new: Root) -> None:
 # --- identity -------------------------------------------------------------------------------------
 
 
+def _encodes(text: str) -> bool:
+    """Whether `text` is valid Unicode: it encodes as UTF-8, so it holds no lone surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def fold_segment(segment: str, rule: CaseRule) -> str:
     """One path segment as identity holds it: NFC; under `fold` then `str.casefold` and NFC
     again, since a full case fold can decompose (`ǰ`, polytonic Greek), so every segment is
@@ -308,10 +355,8 @@ def canonical_uri(root: Root, rel_posix: str, rule: CaseRule) -> str:
     segments = rel_posix.split("/")
     if not rel_posix or any(s in ("", ".", "..") for s in segments):
         raise ValueError("a relative path is one or more named segments joined by '/'")
-    try:
-        rel_posix.encode("utf-8")
-    except UnicodeEncodeError:
-        raise UndecodableName("a file name that is not valid Unicode has no identifier") from None
+    if not _encodes(rel_posix):
+        raise UndecodableName("a file name that is not valid Unicode has no identifier")
     return f"folder:{root.name}:" + "/".join(fold_segment(s, rule) for s in segments)
 
 
@@ -327,7 +372,7 @@ def assign_uris(root: Root, rel_paths: Collection[str], rule: CaseRule) -> UriAs
         try:
             uri = canonical_uri(root, rel, rule)
         except UndecodableName:
-            escaped = rel.encode("utf-8", "backslashreplace").decode("ascii", "backslashreplace")
+            escaped = rel.encode("utf-8", "backslashreplace").decode("utf-8")
             undecodable.append(Undecodable(root=root.name, path=escaped))
             continue
         kept = holder.get(uri)
@@ -411,8 +456,9 @@ def default_case_rule() -> CaseRule:
 def probe_case_rule(root: Root) -> tuple[CaseRule, bool]:
     """The case rule of a folder root's file system and whether it was probed (ING-019): its
     first lettered entry, else its own name when it shares its parent's device, else the
-    system default (`probed` false). Raises `OSError` when the root cannot be resolved or
-    listed."""
+    system default (`probed` false). An entry whose swapped name the directory also lists is
+    `exact`, whatever their identity (a hard link at the swapped name, U8-R6). Raises `OSError`
+    when the root cannot be resolved or listed."""
     if root.kind != "folder":
         raise ValueError("only a folder root has a case rule")
     real = root.path.resolve(strict=True)
@@ -420,13 +466,16 @@ def probe_case_rule(root: Root) -> tuple[CaseRule, bool]:
     if not stat.S_ISDIR(info.st_mode):
         raise NotADirectoryError(f"the root {root.name} is not a directory")
     with os.scandir(real) as listing:
-        entries = sorted(
-            entry.name for entry in listing if not (entry.is_symlink() or entry.is_junction())
-        )
+        listed = [(entry.name, entry.is_symlink() or entry.is_junction()) for entry in listing]
+    names = {name for name, _link in listed}
+    entries = sorted(name for name, link in listed if not link)
     for name in entries:
         swapped = _swap_case(name)
-        if swapped is not None:
-            return ("fold" if _same_file(real / name, real / swapped) else "exact"), True
+        if swapped is None:
+            continue
+        if swapped in names:  # both listed: the directory keeps them apart (U8-R6)
+            return "exact", True
+        return ("fold" if _same_file(real / name, real / swapped) else "exact"), True
     swapped = _swap_case(real.name)
     if swapped is not None and _on_parent_device(real, info):
         return ("fold" if _same_file(real, real.parent / swapped) else "exact"), True
@@ -441,35 +490,53 @@ def settle_case_rules(
     now: Callable[[], str] = utc_now,
     record: bool = True,
 ) -> CaseRules:
-    """The case rule of every folder root: recorded ones read in one read transaction, new ones
-    probed outside any transaction and recorded in one short write (plan choice 14). A name
-    recorded by another declaration between the read and the write keeps that record. With
-    `record=False` (a dry run, ING-032) the probed rules are returned, `write` is never
-    called, and a later run probes again."""
-    folders = [r for r in roots if r.kind == "folder"]
+    """The case rule of every folder root (ING-019, plan choice 14). Records are read in one
+    read transaction; roots with none, and roots whose rule is recorded as assumed while they
+    have no sources (CH-093), are probed outside any transaction; the answers are written in one
+    short write. A probed record, or an assumed one whose root has sources, is final. In the
+    write a record found there stands: another declaration's first record or probe, or a
+    source added since the read, wins. An assumed root that cannot be read now keeps its
+    recorded rule. With `record=False` (a dry run, ING-032) the rules a real run would use are
+    returned, `write` is never called, and a later run probes again."""
+    folders: list[Root] = []
+    for root in roots:  # a name declared twice is settled once, by its first declaration
+        if root.kind == "folder" and all(root.name != f.name for f in folders):
+            folders.append(root)
     rules: dict[str, CaseRule] = {}
+    assumed: set[str] = set()
     with read() as txn:
         records = RootIdentities(txn)
+        repo = DocumentRepo(txn)
         for root in folders:
             found = records.get(root.name)
-            if found is not None:
-                rules[root.name] = found.case_rule
+            if found is None:
+                continue
+            rules[root.name] = found.case_rule
+            if not found.probed and not repo.has_source_with_uri_prefix(f"folder:{root.name}:"):
+                assumed.add(root.name)
     pending: dict[str, RootIdentity] = {}
+    replacing: dict[str, RootIdentity] = {}
     unavailable: list[str] = []
     for root in folders:
-        if root.name in rules or root.name in pending or root.name in unavailable:
+        if root.name in rules and root.name not in assumed:
             continue
         try:
             rule, probed = probe_case_rule(root)
         except OSError:
-            unavailable.append(root.name)
+            if root.name not in rules:
+                unavailable.append(root.name)
             continue
-        pending[root.name] = RootIdentity(root.name, rule, probed, now())
+        identity = RootIdentity(root.name, rule, probed, now())
+        if root.name not in rules:
+            pending[root.name] = identity
+        elif probed:
+            replacing[root.name] = identity
     if not record:
-        rules.update((name, identity.case_rule) for name, identity in pending.items())
-    elif pending:
+        rules.update((name, i.case_rule) for name, i in (*pending.items(), *replacing.items()))
+    elif pending or replacing:
         with write() as txn:
             records = RootIdentities(txn)
+            repo = DocumentRepo(txn)
             for name, identity in pending.items():
                 present = records.get(name)
                 if present is None:
@@ -477,48 +544,82 @@ def settle_case_rules(
                     rules[name] = identity.case_rule
                 else:
                     rules[name] = present.case_rule
+            for name, identity in replacing.items():
+                present = records.get(name)  # never None: no step deletes a record
+                if present is not None and (
+                    present.probed or repo.has_source_with_uri_prefix(f"folder:{name}:")
+                ):
+                    rules[name] = present.case_rule
+                else:
+                    records.replace_assumed(identity)
+                    rules[name] = identity.case_rule
     return CaseRules(rules=rules, unavailable=tuple(unavailable))
 
 
 # --- overlap ------------------------------------------------------------------------------------
 
 
-def claim(roots: Sequence[Root], found: Mapping[str, Iterable[Path]]) -> tuple[Claim, ...]:
+def _raw_rel(root: Root, path: Path) -> str:
+    """The raw path of `path` relative to `root`, segments joined by `/`: the order in which
+    one root's paths to one file are ranked (ING-012, CH-093). A path outside the root's path
+    as declared ranks by its own POSIX form."""
+    try:
+        return path.relative_to(root.path).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def claim(roots: Sequence[Root], found: Mapping[str, Iterable[Path]]) -> Claims:
     """Group the files each root's walk found by file identity (ING-012): `found` maps a root's
     name to the paths its walk reached (links followed only where that root follows them; a
     file root's own path). Each file is owned by the first declared root that found it, and
     the tags of all of them merge, so ownership never depends on where a file resolves to
-    (U8-F4). Names in `found` that no declared root has are ignored; a path that cannot be
-    read is left out. Claims come in the order the owners found them."""
-    by_key: dict[tuple[object, ...], dict[str, Path]] = {}
+    (U8-F4). A file one root reached by several paths is named by the first of them in sorted
+    order of the raw relative paths, whatever the walk's order (CH-093). A path that is gone
+    (`FileNotFoundError`, `NotADirectoryError`) is listed in `vanished`; one that cannot be read
+    for another `OSError` is listed in `unreadable`, so the caller records
+    `ING_FILE_UNREADABLE` and keeps its source (U8-R3). Names in `found` that no declared root
+    has are ignored. Claims come in the order the owners found them."""
+    by_key: dict[tuple[object, ...], dict[str, tuple[str, Path]]] = {}
+    unreadable: list[Unclaimed] = []
+    vanished: list[Unclaimed] = []
     for root in roots:
         for path in found.get(root.name, ()):
             try:
                 key = _file_key(path)
-            except OSError:
+            except (FileNotFoundError, NotADirectoryError) as exc:
+                vanished.append(Unclaimed(root.name, path, type(exc).__name__, exc.errno))
                 continue
-            by_key.setdefault(key, {}).setdefault(root.name, path)
+            except OSError as exc:
+                unreadable.append(Unclaimed(root.name, path, type(exc).__name__, exc.errno))
+                continue
+            rank = _raw_rel(root, path)
+            paths = by_key.setdefault(key, {})
+            held = paths.get(root.name)
+            if held is None or rank < held[0]:
+                paths[root.name] = (rank, path)
     claims: list[Claim] = []
     for paths in by_key.values():
         reached = tuple(root for root in roots if root.name in paths)
         tags = tuple(dict.fromkeys(tag for root in reached for tag in root.tags))
         owner = reached[0]
-        claims.append(Claim(owner=owner, roots=reached, tags=tags, path=paths[owner.name]))
-    return tuple(claims)
+        claims.append(Claim(owner=owner, roots=reached, tags=tags, path=paths[owner.name][1]))
+    return Claims(claims=tuple(claims), unreadable=tuple(unreadable), vanished=tuple(vanished))
 
 
 def owner_of(roots: Sequence[Root], found: Mapping[str, Iterable[Path]], path: Path) -> Root | None:
-    """The first declared root whose walk found the file at `path` (ING-012), or None. `found`
-    is as for `claim`."""
+    """The first declared root whose walk found the file at `path` (ING-012), or None when no
+    root found it or it is gone. `found` is as for `claim`. A path that cannot be read, at
+    `path` or among the candidates, raises its `OSError`: the owner cannot be told (U8-R3)."""
     try:
         key = _file_key(path)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
     for root in roots:
         for candidate in found.get(root.name, ()):
             try:
                 if _file_key(candidate) == key:
                     return root
-            except OSError:
+            except (FileNotFoundError, NotADirectoryError):
                 continue
     return None

@@ -524,7 +524,56 @@ def test_root_identity_recorded_once__ING_019(fx: Fx) -> None:
         assert RootIdentities(txn).get("notes") is None
 
 
-# --- the visible set (STO-151) ------------------------------------------------------------------
+def test_assumed_identity_replaced_only_by_a_probed_one__ING_019(fx: Fx) -> None:
+    """A rule recorded as `assumed` (`probed` = 0) is replaced by a probed one; a probed record,
+    a missing record and an assumed replacement are refused with `ValueError` and nothing
+    changes (CH-093). Whether the root has sources is the caller's check."""
+    assumed = RootIdentity(name="bare", case_rule="fold", probed=False, created_at=NOW)
+    final = RootIdentity(name="docs", case_rule="fold", probed=True, created_at=NOW)
+    with fx.store.write(name="test.roots", lease=fx.token(), content=True) as txn:
+        RootIdentities(txn).record(assumed)
+        RootIdentities(txn).record(final)
+
+    probed = RootIdentity(name="bare", case_rule="exact", probed=True, created_at=LATER)
+    with fx.store.write(name="test.replace", lease=fx.token(), content=True) as txn:
+        RootIdentities(txn).replace_assumed(probed)
+        assert RootIdentities(txn).get("bare") == probed
+    with fx.store.read() as txn:
+        assert RootIdentities(txn).get("bare") == probed
+    assert sorted(fx.sql("SELECT name, case_rule, probed, created_at FROM root_identities")) == [
+        ("bare", "exact", 1, LATER),
+        ("docs", "fold", 1, NOW),
+    ]
+
+    refused = [
+        RootIdentity(name="bare", case_rule="fold", probed=True, created_at=LATER),  # now final
+        RootIdentity(name="docs", case_rule="exact", probed=True, created_at=LATER),  # probed
+        RootIdentity(name="none", case_rule="exact", probed=True, created_at=LATER),  # no record
+        RootIdentity(name="code", case_rule="exact", probed=False, created_at=LATER),
+        RootIdentity(name="docs", case_rule="upper", probed=True, created_at=LATER),  # type: ignore[arg-type]
+        RootIdentity(name="docs", case_rule="exact", probed=True, created_at="yesterday"),
+    ]
+    with fx.store.write(name="test.assumed", lease=fx.token(), content=True) as txn:
+        RootIdentities(txn).record(
+            RootIdentity(name="code", case_rule="fold", probed=False, created_at=NOW)
+        )
+    for identity in refused:
+        with fx.store.write(name="test.refused", lease=fx.token(), content=True) as txn:
+            with pytest.raises(ValueError):
+                RootIdentities(txn).replace_assumed(identity)
+    assert sorted(fx.sql("SELECT name, case_rule, probed, created_at FROM root_identities")) == [
+        ("bare", "exact", 1, LATER),
+        ("code", "fold", 0, NOW),
+        ("docs", "fold", 1, NOW),
+    ]
+    with fx.store.read() as txn:
+        with pytest.raises(TypeError):
+            RootIdentities(txn).replace_assumed(
+                RootIdentity(name="code", case_rule="exact", probed=True, created_at=LATER)
+            )
+
+
+# --- the visible set (STO-151)------------------------------------------------------------------
 
 
 def test_ingest_records_and_marks_are_outside_the_visible_set__STO_151(fx: Fx) -> None:

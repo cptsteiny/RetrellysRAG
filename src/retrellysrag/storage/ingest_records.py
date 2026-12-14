@@ -239,3 +239,22 @@ class RootIdentities:
             "INSERT INTO root_identities (name, case_rule, probed, created_at) VALUES (?, ?, ?, ?)",
             (identity.name, identity.case_rule, 1 if identity.probed else 0, identity.created_at),
         )
+
+    def replace_assumed(self, identity: RootIdentity) -> None:
+        """Replace a rule recorded as `assumed` (`probed` = 0) by the probed `identity` (ING-019,
+        CH-093). Refused with `ValueError`, changing nothing, when `identity` is not probed or
+        the name has no assumed record: a probed rule never changes (D-077). The caller checks
+        that the root has no sources, in the same write transaction."""
+        txn = _writer(self._txn)
+        if identity.probed is not True:
+            raise ValueError("only a probed rule replaces an assumed one")
+        if identity.case_rule not in get_args(CaseRule):
+            raise ValueError(f"case_rule is one of {get_args(CaseRule)}")
+        _check_time(identity.created_at, "created_at")
+        changed = txn.execute(
+            "UPDATE root_identities SET case_rule = ?, probed = 1, created_at = ?"
+            " WHERE name = ? AND probed = 0",
+            (identity.case_rule, identity.created_at, identity.name),
+        )
+        if changed != 1:  # no row, or a probed one: nothing was changed
+            raise ValueError(f"the root {identity.name!r} has no assumed rule to replace")
