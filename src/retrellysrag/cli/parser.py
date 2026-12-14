@@ -14,7 +14,9 @@ A flag that is absent is not sent (PLG-203): every parameter default is ``argpar
 The parser checks the command line only. Its faults, a malformed JSON file included, raise
 ``UsageError`` (exit 2, ``PLG_USAGE``) and never reach the engine (PLG-204).
 
-The global flags of section 11.1 are accepted before and after the command words.
+The global flags of section 11.1 are accepted before and after the command words. A command
+with no tool (``LocalCommand``, section 11.3) adds its own arguments; its leaf's ``_command`` is
+the ``LocalCommand``.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import json
 from collections.abc import Sequence
 from typing import IO, Any
 
-from retrellysrag.cli.commands import CommandSpec
+from retrellysrag.cli.commands import LOCAL_COMMANDS, CommandSpec, LocalCommand
 from retrellysrag.config.process import UsageError
 from retrellysrag.mcp.toolspec import Catalog, ParamSpec, ToolSpec
 
@@ -227,7 +229,11 @@ def _new_parser(*, title: str, prog: str) -> CliParser:
     return parser
 
 
-def build_parser(catalog: Catalog, commands: Sequence[CommandSpec]) -> CliParser:
+def build_parser(
+    catalog: Catalog,
+    commands: Sequence[CommandSpec],
+    local_commands: Sequence[LocalCommand] = LOCAL_COMMANDS,
+) -> CliParser:
     """The parser of ``retrellys`` for these commands. Each command's tool must be in the
     catalog and each positional a parameter of that tool (``ValueError`` otherwise)."""
     root = _new_parser(
@@ -278,6 +284,16 @@ def build_parser(catalog: Catalog, commands: Sequence[CommandSpec]) -> CliParser
             if spec.name not in command.positionals:
                 _add_flag(leaf, spec)
         leaf.set_defaults(_command=command)
+    for local in local_commands:
+        if local.words in leaves or local.words in groups:
+            raise ValueError(f"duplicate command {' '.join(local.words)!r}")
+        leaves.add(local.words)
+        parent = group(local.words[:-1])
+        leaf = parent.add_parser(local.words[-1], help=local.title, allow_abbrev=False)
+        leaf.title_line = local.title  # type: ignore[attr-defined]
+        _add_globals(leaf, root=False)
+        local.configure(leaf)
+        leaf.set_defaults(_command=local)
     return root
 
 

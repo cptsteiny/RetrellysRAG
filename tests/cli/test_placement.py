@@ -16,9 +16,10 @@ from tests.support.cli_entry import run_main
 
 REPO = Path(__file__).resolve().parents[2]
 CLI_SRC = REPO / "src" / "retrellysrag" / "cli"
-# The M0 skeleton, and the log redaction every entry point installs (SEC-082): that module only.
+# The M0 skeleton, the log redaction every entry point installs (SEC-082), and the secret scan
+# `secrets test` runs in the CLI process (PLG-269): those modules only.
 ALLOWED_PACKAGES = {"cli", "config", "engine", "mcp", "model", "storage"}
-ALLOWED_MODULES = {"retrellysrag.security.redact"}
+ALLOWED_MODULES = {"retrellysrag.security.redact", "retrellysrag.security.secrets"}
 
 
 # The command a part of PLG-905 or PLG-906 waits for (spec 11 PLG-905, PLG-906, PLG-912): part B

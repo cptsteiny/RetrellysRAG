@@ -19,7 +19,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import IO
 
-from retrellysrag.cli.commands import PRODUCTION_COMMANDS, CommandSpec
+from retrellysrag.cli.commands import LOCAL_COMMANDS, PRODUCTION_COMMANDS, CommandSpec, LocalCommand
 from retrellysrag.cli.output import EXIT, render_outcome, render_usage_error
 from retrellysrag.cli.parser import build_parser, collect_params, global_arguments
 from retrellysrag.cli.terminal import TerminalConfirmer
@@ -83,6 +83,7 @@ def main(
     *,
     catalog: Catalog = PRODUCTION_CATALOG,
     commands: Sequence[CommandSpec] = PRODUCTION_COMMANDS,
+    local_commands: Sequence[LocalCommand] = LOCAL_COMMANDS,
     env: Mapping[str, str] | None = None,
     stdin: IO[str] | None = None,
     stdout: IO[str] | None = None,
@@ -98,13 +99,16 @@ def main(
     inp = stdin if stdin is not None else sys.stdin
 
     try:
-        parser = build_parser(catalog, commands)
+        parser = build_parser(catalog, commands, local_commands)
         try:
             with contextlib.redirect_stdout(out):  # `--help` prints here
                 parsed = parser.parse_args(args_in)
         except SystemExit as stop:  # `--help`
             return int(stop.code or 0)
         settings = resolve_process_settings(global_arguments(parsed), variables, role="cli")
+        if isinstance(parsed._command, LocalCommand):  # a command with no tool (section 11.3)
+            with _debug_logging(err, bool(parsed.debug)):
+                return parsed._command.run(parsed, settings, out, err)
         command: CommandSpec = parsed._command
         tool = catalog.get(command.tool)
         assert tool is not None  # build_parser checked it

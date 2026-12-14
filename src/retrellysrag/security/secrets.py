@@ -476,6 +476,15 @@ def _active_rules(rules: RuleSet) -> list[_Rule]:
     return active
 
 
+def rules_in_force(rules: RuleSet) -> tuple[str, ...]:
+    """The ids of the rules `scan` runs for ``rules``: each bundled and extra rule that is not
+    disabled, and `secret.entropy` unless it is disabled (`retrellys secrets test --rules`)."""
+    ids = [rule.id for rule in _active_rules(rules)]
+    if ENTROPY_RULE not in rules.disabled:
+        ids.append(ENTROPY_RULE)
+    return tuple(ids)
+
+
 @lru_cache(maxsize=4)
 def _keyword_finder(keywords: tuple[str, ...]) -> re.Pattern[str]:
     """Every start of a keyword, overlaps included. No keyword of the list is a prefix of
