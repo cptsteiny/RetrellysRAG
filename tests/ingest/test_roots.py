@@ -995,6 +995,71 @@ def test_unreadable_root_is_not_probed_or_recorded__ING_019(
     assert fx.identity("here") is not None
 
 
+def test_loop_root_is_unavailable__ING_019(
+    fx: Fx, probe_spy: list[tuple[str, int]], tmp_path: Path
+) -> None:
+    """A root that is a link loop (`la -> lb`, `lb -> la`) cannot be resolved: with no record it
+    is `unavailable` and nothing is recorded, and an assumed record of it keeps its rule, on
+    every Python (3.12 raises `RuntimeError` from `Path.resolve`, 3.13 an `OSError`); the other
+    roots are settled (U8-S1)."""
+    la, lb = tmp_path / "la", tmp_path / "lb"
+    make_link(la, lb)
+    make_link(lb, la)
+    present = tmp_path / "Present"
+    present.mkdir()
+    with pytest.raises(OSError):
+        probe_case_rule(folder("loopy", la))
+
+    settled = fx.settle([folder("loopy", la), folder("here", present)])
+    assert settled.unavailable == ("loopy",)
+    assert set(settled.rules) == {"here"}
+    assert fx.identity("loopy") is None
+    assert fx.identity("here") is not None
+
+    # An assumed record whose root became a loop keeps its rule and is not unavailable.
+    fx.record_rule("kept", "exact" if fs_folds_case(tmp_path) else "fold", probed=False)
+    probe_spy.clear()
+    again = fx.settle([folder("kept", la), folder("here", present)])
+    assert probe_spy == [("kept", 0)]  # it was probed again, and the loop kept its record
+    assert again.unavailable == ()
+    assert again.rules["kept"] == fx.identity("kept").case_rule  # type: ignore[union-attr]
+    assert fx.identity("kept") == RootIdentity(
+        "kept", "exact" if fs_folds_case(tmp_path) else "fold", False, NOW
+    )
+
+
+def test_name_declared_twice_is_settled_by_its_first_declaration__ING_019(
+    fx: Fx, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two declarations of one name (an `ingest` call that repeats a remembered root, ING-014)
+    are probed once, by the first, and its answer is the one recorded (U8-S3). The probe is
+    played: the first path answers `fold`, any other `exact`."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    calls: list[Path] = []
+
+    def played(root: Root) -> tuple[str, bool]:
+        calls.append(root.path)
+        return ("fold" if root.path == first else "exact"), True
+
+    monkeypatch.setattr(roots_module, "probe_case_rule", played)
+
+    # No record yet.
+    settled = fx.settle([folder("twin", first), folder("twin", second)])
+    assert calls == [first]
+    assert dict(settled.rules) == {"twin": "fold"}
+    assert fx.identity("twin") == RootIdentity("twin", "fold", True, NOW)
+
+    # An assumed record with no sources is probed again, once, by the first declaration.
+    calls.clear()
+    fx.record_rule("assumed", "exact", probed=False)
+    settled = fx.settle([folder("assumed", first), folder("assumed", second)])
+    assert calls == [first]
+    assert dict(settled.rules) == {"assumed": "fold"}
+    assert fx.identity("assumed") == RootIdentity("assumed", "fold", True, NOW)
+
+
 def test_probe_error_outside_oserror_propagates__ING_019(
     fx: Fx, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1247,11 +1312,11 @@ def test_claim_reports_an_unreadable_path__ING_012(
     # A path through a file that is not a folder is gone too, not unreadable.
     through = fine / "x.md"
     assert [u.path for u in claim([a], {"a": [through]}).vanished] == [through]
-    # owner_of cannot say who owns a file it cannot read: the error propagates.
+    # owner_of cannot say who owns a file it cannot read: the error propagates. An unrelated
+    # unreadable file among the candidates does not matter (U8-S2).
     with pytest.raises(PermissionError):
         owner_of([a], found, locked)
-    with pytest.raises(PermissionError):
-        owner_of([a], {"a": [locked, fine]}, fine)
+    assert owner_of([a], {"a": [locked, fine]}, fine) == a
     assert owner_of([a], found, gone) is None
     monkeypatch.undo()
 
@@ -1276,6 +1341,33 @@ def test_claim_reports_an_unreadable_path__ING_012(
             assert [c.path for c in result.claims] == [inside]
     finally:
         os.chmod(shut, 0o700)
+
+
+def test_owner_of_agrees_with_claim_in_every_order__ING_012(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`owner_of` is defined through `claim`: the owner of a file is the owner of the claim
+    that holds it, whatever the order of the walks or the roots, and it raises only when the
+    asked path itself cannot be read. An unrelated unreadable file in an earlier root does not
+    make it raise (U8-S2)."""
+    a_dir, b_dir = tmp_path / "A", tmp_path / "B"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    locked, fine_a, f = a_dir / "locked.md", a_dir / "fine.md", b_dir / "f.md"
+    for path in (locked, fine_a, f):
+        path.write_bytes(b"x")
+    a, b = folder("a", a_dir), folder("b", b_dir)
+    fake_lookups(monkeypatch, {str(locked): PermissionError}, {})
+
+    for a_walk in ([locked], [locked, fine_a], [fine_a, locked]):
+        found = {"a": a_walk, "b": [f]}
+        by_claim = {c.path: c.owner for c in claim([a, b], found).claims}
+        assert by_claim[f] == b  # only `b` found it
+        assert owner_of([a, b], found, f) == b
+        if fine_a in a_walk:
+            assert owner_of([a, b], found, fine_a) == by_claim[fine_a] == a
+        with pytest.raises(PermissionError):
+            owner_of([a, b], found, locked)  # the asked path itself cannot be read
 
 
 # --- ING-014: rebasing a root --------------------------------------------------------------------

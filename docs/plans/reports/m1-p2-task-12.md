@@ -810,3 +810,49 @@ None. I edited no plan, spec or kickoff. The ING-019 clause above would need one
   took the `fold` branch; the played half runs everywhere.
 - **The mode-600 branch of `test_claim_reports_an_unreadable_path__ING_012`** runs where
   `stat` is refused. That holds on this Mac and on Linux CI. On Windows the other branch runs.
+
+## FB-U8c
+
+Closing batch for review unit U8: U8-S1 to U8-S3 of the re-review of FB-U8b in
+`docs/plans/reviews/m1-p2-u8-roots.md`. U8-S4 (the plan's interface block) is the
+coordinator's. Files changed: `src/retrellysrag/ingest/roots.py`, `tests/ingest/test_roots.py`.
+Nothing was committed.
+
+| Finding | Change | Test |
+|---|---|---|
+| U8-S1 | `_resolve(path)` is `Path(os.path.realpath(path, strict=True))`; the three `Path.resolve(strict=True)` calls (`_file_key`, `_entry_key`, `probe_case_rule`) use it. A loop raises `OSError` on 3.12 and 3.13 (checked: `realpath(strict=True)` raises `OSError` on both, `resolve(strict=True)` raises `RuntimeError` on 3.12) | `test_loop_root_is_unavailable__ING_019`: a real link loop (`make_link`, so a junction pair where links cannot be made); `probe_case_rule` raises `OSError`; a new loop root is `unavailable` with no record and `here` still settles; an assumed record of a loop root is probed again, keeps its rule and is not `unavailable` |
+| U8-S2 | `owner_of` is defined through `claim`: the owner of the claim whose file is `path`'s file; it raises only the `OSError` of `path` itself (gone gives `None`) | `test_owner_of_agrees_with_claim_in_every_order__ING_012`: an unrelated unreadable file in an earlier root, three walk orders |
+| U8-S3 | none (the guard exists) | `test_name_declared_twice_is_settled_by_its_first_declaration__ING_019`: the probe is played (first path `fold`, any other `exact`); both a name with no record and an assumed record with no sources are probed once, by the first declaration, and its answer is recorded |
+
+Deviation: `test_claim_reports_an_unreadable_path__ING_012` asserted
+`owner_of([a], {"a": [locked, fine]}, fine)` raises, which is the order-dependent behaviour
+U8-S2 names. It now asserts the owner `a`; its other `owner_of` assertions are unchanged.
+
+Red runs (before the change, on the committed `roots.py`):
+- `uv run --isolated --python 3.12 pytest -n 0 tests/ingest/test_roots.py -k loop_root`:
+  `test_loop_root_is_unavailable__ING_019` failed with `RuntimeError: Symlink loop from ...`
+  raised at `probe_case_rule`'s `resolve`. On 3.13 it passed before the fix, as the review says.
+- On 3.13: `test_owner_of_agrees_with_claim_in_every_order__ING_012` and the edited
+  `test_claim_reports_an_unreadable_path__ING_012` failed with `PermissionError` from
+  `owner_of` (the unrelated `locked.md`).
+- The S3 test passes on the current code (the guard exists), so it was checked by fault.
+
+Planted faults (scratch worktree at HEAD with the new files copied in; command
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly
+-p no:cacheprovider -n 0 -q tests/ingest/test_roots.py -k <k>`; worktree removed):
+
+| Fault | `-k` | Result |
+|---|---|---|
+| X1: `if root.kind == "folder":` in `settle_case_rules` (no name check) | `declared_twice` | 1 failed |
+| N15: an assumed root whose probe raises `OSError` is added to `unavailable` | `loop_root` | 1 failed |
+| the committed `owner_of` and test assertions of the old form | `agrees_with_claim or unreadable_path` | 2 failed |
+| no planted fault for the `resolve` swap on 3.13 (the loop already raises `OSError` there); its red run is the 3.12 one above | | |
+
+Commands and results: `uv run pytest tests/ingest/test_roots.py
+tests/storage/test_ingest_records.py` 77 passed (exit 0); `uv run --isolated --python 3.12
+pytest tests/ingest/test_roots.py` 60 passed (exit 0); `uv run ruff check` clean;
+`uv run ruff format --check` on both files clean. Other agents' suites were not run.
+
+Assumptions: `owner_of` skips a claimed path that fails to read on its second look (it was read
+in `claim` a moment ago), instead of raising, so only `path` itself can raise. No CH row is
+proposed: no plan, spec or kickoff text was changed (U8-S4's plan edit is the coordinator's).

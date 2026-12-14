@@ -387,12 +387,20 @@ def assign_uris(root: Root, rel_paths: Collection[str], rule: CaseRule) -> UriAs
 # --- file identity and the case rule ---------------------------------------------------------
 
 
+def _resolve(path: Path) -> Path:
+    """`path` with every link followed, which must exist. Raises `OSError` for a missing path
+    and for a symbolic-link loop alike: `Path.resolve(strict=True)` raises `RuntimeError` for a
+    loop on Python 3.12 and `OSError` on 3.13, `os.path.realpath(strict=True)` `OSError` on
+    both (U8-S1)."""
+    return Path(os.path.realpath(path, strict=True))
+
+
 def _file_key(path: Path) -> tuple[object, ...]:
     """The identity of the file at `path` after resolution: `(st_dev, st_ino)`, or the resolved
     absolute path where `st_ino` is 0 (CH-057). Raises `OSError` when it cannot be read."""
     info = os.stat(path)
     if info.st_ino == 0:
-        return ("path", str(path.resolve(strict=True)))
+        return ("path", str(_resolve(path)))
     return ("id", info.st_dev, info.st_ino)
 
 
@@ -403,7 +411,7 @@ def _entry_key(path: Path) -> tuple[object, ...]:
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _JUNCTION_TAG:
         return ("link", str(path))
     if info.st_ino == 0:
-        return ("path", str(path.resolve(strict=True)))
+        return ("path", str(_resolve(path)))
     return ("id", info.st_dev, info.st_ino)
 
 
@@ -461,7 +469,7 @@ def probe_case_rule(root: Root) -> tuple[CaseRule, bool]:
     when the root cannot be resolved or listed."""
     if root.kind != "folder":
         raise ValueError("only a folder root has a case rule")
-    real = root.path.resolve(strict=True)
+    real = _resolve(root.path)
     info = os.stat(real)
     if not stat.S_ISDIR(info.st_mode):
         raise NotADirectoryError(f"the root {root.name} is not a directory")
@@ -608,18 +616,18 @@ def claim(roots: Sequence[Root], found: Mapping[str, Iterable[Path]]) -> Claims:
 
 
 def owner_of(roots: Sequence[Root], found: Mapping[str, Iterable[Path]], path: Path) -> Root | None:
-    """The first declared root whose walk found the file at `path` (ING-012), or None when no
-    root found it or it is gone. `found` is as for `claim`. A path that cannot be read, at
-    `path` or among the candidates, raises its `OSError`: the owner cannot be told (U8-R3)."""
+    """The owner of the file at `path` (ING-012): the owner of the claim, by `claim`, whose
+    file is `path`'s file, or None when no root found it or it is gone. `found` is as for
+    `claim`, and so is the answer, whatever the order of the walks. It raises the `OSError`
+    of `path` itself when that cannot be read (U8-R3), and of nothing else (U8-S2)."""
     try:
         key = _file_key(path)
     except (FileNotFoundError, NotADirectoryError):
         return None
-    for root in roots:
-        for candidate in found.get(root.name, ()):
-            try:
-                if _file_key(candidate) == key:
-                    return root
-            except (FileNotFoundError, NotADirectoryError):
-                continue
+    for held in claim(roots, found).claims:
+        try:
+            if _file_key(held.path) == key:
+                return held.owner
+        except OSError:  # it was read a moment ago, in `claim`; now it is gone or locked
+            continue
     return None
