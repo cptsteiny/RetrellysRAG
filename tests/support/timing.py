@@ -87,3 +87,24 @@ def worker_toml(**changes: object) -> str:
     for key, value in worker_overrides(**changes).items():
         lines.append(f"{key.removeprefix('data__worker__')} = {value}")
     return "\n".join(lines) + "\n"
+
+
+# --- The parse pool (M1 P2 Task 16, ING-103; plan choice 4) ---------------------------------------
+# `ingest.limits.parse_timeout_s` in the tests that need a parse to time out or a child's watchdog
+# to fire: short, so a test waits little, and still far above a plain parse once the child has
+# reported ready (the pool's start handshake keeps the child's start-up out of the limit).
+PARSE_TIMEOUT_TEST_S = 2
+# The child's watchdog grace of plan choice 4 (`parse_timeout_s` plus 10 s [CAL]), written here
+# as a literal so a change to the product's grace fails the watchdog test.
+PARSE_WATCHDOG_GRACE_S = 10
+PARSE_WATCHDOG_TEST_S = PARSE_TIMEOUT_TEST_S + PARSE_WATCHDOG_GRACE_S  # the watchdog's bound: 12 s
+# `parse_timeout_s` in every other parse-pool test: a plain parse on a loaded hosted runner must
+# never reach it.
+PARSE_GENEROUS_TIMEOUT_S = 60
+# How long a process that has ended or been killed may take to leave the process table on a
+# loaded hosted runner (Windows showed 1.5 s writes and 3.4 s gaps in I1).
+PROCESS_GONE_S = 8
+# A parse child whose parent died is gone within this (stdin's end on POSIX, the job object on
+# Windows). It is below PARSE_WATCHDOG_TEST_S, so the watchdog alone cannot meet it: each of
+# those two guards is shown on its own.
+PARSE_PARENT_GONE_S = 6
