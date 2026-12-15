@@ -121,10 +121,10 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 10 Schema additions and ingestion records | Done (`e5e3d9f`); `unit_details` gives `dict | None` per unit; `failure_of` keyed by the canonical URI (Task 29 records document failures with the URI as subject) | U5 | Closed: FB-U5 (`52e4cd9`) re-reviewed, 2 minor (U5-R1 placed in P3) |
 | 15 Block model, assembler, decoding, registry, plain text | Done (`5414a86`); T9-1 closed. For later tasks: parser modules load by static import through `parser_for`/`choose_parser` (SEC-305), so Task 16's child goes through them; a parser imports its third-party library inside `parse`; the assembler refuses block offsets that do not slice to the block's text, so Task 20's Markdown tables carry the file's lines as block text | U6 | Closed: FB-U6 (`8ddb587`) re-reviewed; U6-R1 fixed (`c14369c`); F6 to Tasks 19 and 21; ING-104 decided by the owner (CH-085); spec 03 open point 5 (CH-086) |
 | 7 Redaction | Done (`7ea13af`); `setup_logging()` in `cli/main.py` (`entry`), `storage/worker.py` and `mcp/server.py` | U7 | Closed: FB-U7, FB-U7b, FB-U7c (`361a44e`, `a48b4a7`, `2cb6d61`); SEC-083 widened by the owner (CH-088, CH-091); R4, R5 placed before P2's close |
-| 12 Roots and source identity | Done (`5a67efd`); Task 14 builds each root's `found` from its walk and calls `claim`, which returns `Claims(claims, unreadable, vanished)` (an unreadable file keeps its source, `ING_FILE_UNREADABLE`); Task 28 calls `settle_case_rules(record=False)`; Task 31's `remember` writes every root's name and refuses a name clash with `ingest.sources`; `check_rename` needs a caller in Task 31 | U8 | FB-U8b (`8d436d7`, the last round) in re-review; owner rules CH-089, CH-091, CH-093; CH-094 |
+| 12 Roots and source identity | Done (`5a67efd`); Task 14 builds each root's `found` from its walk and calls `claim`, which returns `Claims(claims, unreadable, vanished)` (an unreadable file keeps its source, `ING_FILE_UNREADABLE`); Task 28 calls `settle_case_rules(record=False)`; Task 31's `remember` writes every root's name and refuses a name clash with `ingest.sources`; `check_rename` needs a caller in Task 31 | U8 | Closed: FB-U8c (`9d2d0d4`) last; owner rules CH-089, CH-091, CH-093; CH-094; audit `1bd2d7a` |
 | 13 Sizing tokenizer | Done (`e927446`) | U9 | Closed: FB-U9, FB-U9b, FB-U9c (`ac46ac0`, `aa1dfe4`, `2cb6d61`); clarifications CH-090, CH-091; R-F5 placed in P3 |
 | 36 Re-embed marks in `VectorIndex` | Done (`eb821ba`); `delete_space`'s last transaction in `storage/vecfile.py` deletes the space's marks | U10 | Closed: FB-U10 (`97b477d`) |
-| 14 Discovery | Not started | U11 | — |
+| 14 Discovery | In flight (wave 4) | U11 | — |
 | 16 Parser process pool | In flight (wave 4) | U12 | — |
 | 33 `retrellys secrets test` and STO-348's scan | Done (`a081a11`); local commands (`LocalCommand`) dispatched in `cli/main.py`; `rules_in_force` public in `security/secrets.py` | U13 | In review |
 | 35 Chunk drafts, packing helpers and the sentence splitter | In flight (wave 4) | U14 | — |
@@ -231,7 +231,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** U7, U9, U10 closed; FB-U8b committed (`8d436d7`), its re-review in flight (a new must-fix goes to the owner); Task 33 committed (`a081a11`), U13 review in flight; Tasks 16 and 35 in flight; CH-093 and CH-094 need a short spec review; next: close U8, dispatch Task 14, the reviews U12 and U14, then check-in C2 (push, CI) and P3's plan in its own session; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** U7 to U10 closed; Task 33 committed (`a081a11`) with FB-U13 in flight; Tasks 14 and 16 in flight; the U14 review in flight; CH-093 and CH-094 need a short spec review; next: audit those reports, the reviews U11 and U12, then check-in C2 (push, CI) and P3's plan in its own session; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
