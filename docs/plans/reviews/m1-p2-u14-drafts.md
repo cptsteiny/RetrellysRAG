@@ -283,3 +283,87 @@ against those two files may have seen the faults.
 | U14-R1 | Fix now, in FB-U14b (the second round on U14): the loader repeats its pass over the cross-key rules until a pass drops nothing, as CFG-103's "the layer below supplies them" implies when two rules share a key |
 | U14-R2 | Fix now, in FB-U14b: the work-count test also counts reads of the index's own lists, and fails the three quadratic faults |
 | The accident | The scratch worktree vanished mid-run, so six planted faults reached the shared tree for about a minute; the coordinator checked both files equal `66ec0a1` afterwards. Later briefs check that the worktree exists before each planted edit |
+
+## Re-review of FB-U14b
+
+| | |
+|---|---|
+| Fix under review | commit f08789f (FB-U14b), unchanged at the review's HEAD; spec 03 ING-204; spec 12 CFG-103, CFG-110, CFG-251 step 5 |
+| Result | 0 blocker, 1 major, 1 minor. U14-R1 is fixed: every rule holds at once after a load in both layers, each dropped key is listed once, the loop ends. U14-R2 is fixed for the five faults it names, but the work count still misses quadratic scans that read a slice of the text (U14-S1). The fixed point depends on the order the rules are registered in (U14-S2) |
+
+Method: macOS, Python 3.13. One scratch worktree at HEAD (a unique name under the session
+scratchpad, removed afterwards); a helper refused each planted edit unless `<dir>/.git` existed
+and the file was under `<dir>`, and each fault was restored from a saved copy. Runs:
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly
+-p no:cacheprovider -n 0 -q --rootdir=<dir> -c <dir>/pyproject.toml <tests>`, from inside the
+worktree. Baseline: 77 passed on the three changed test files. No file in the shared tree was
+edited.
+
+### U14-S1: the work-count test does not count reads of a slice of the text, so a quadratic `line_of` or `_byte_of` passes it
+
+| Field | Content |
+|---|---|
+| ID | U14-S1 |
+| Severity | major (D-112) |
+| Status | confirmed |
+| Requirement | U14-F5 and U14-R2 (placements linear in the version's size), ING-200, spec 03 section 19; D-112 |
+| Where | `tests/ingest/test_drafts.py:676-696` (`_CountingText` counts only `count`, `__iter__`, `find` and `splitlines` of the whole text; a slice `text[a:b]` of a `str` subclass is a plain `str`, so every scan of it is free); `src/retrellysrag/ingest/drafts.py:517` and `:562` |
+| Scenario | One-line faults that read a prefix of the text per placement, each O(n) per call and O(n²) per version: P4 `line_of` as `return min(1 + self.text[:offset].count("\n"), self._lines)`; P5 `_byte_of`'s last line as `return bs + len(self.text[:offset].encode(self.encoding)) - counts[cs] + step * before`; P6 `line_of` as `return min(1 + len(re.findall("\n", self.text[:offset])), self._lines)`. Each gives the same placements, so only the work test could catch it |
+| Evidence | Scratch worktree at HEAD, `tests/ingest/test_drafts.py`: P4 19 passed, P5 19 passed, P6 (`-k work_grows`) 1 passed. Timed over every block's placement (a piece inside each block, blocks with byte ranges) for 4,000, 16,000 and 64,000 blocks: fixed code 0.047, 0.212, 0.904 s; P4 0.194, 2.5, 36.3 s; P5 0.062, 0.404, 3.97 s. P1 and D15 do fail the test, `(616650, 8313954)` each, as the report says |
+| Suggested fix | `_CountingText` also counts a slice's length in `__getitem__` (a slice is where every other scan starts), and counts the whole length in `encode`, `rfind`, `index`, `rindex` and `__contains__`; the test's docstring names what it cannot see (a regex run on the whole text, a C call that takes the buffer directly). Exit test: P4, P5 and P6 each fail `test_placement_work_grows_linearly__ING_200`, P1, P2, P3, D13 and D15 still do, the fixed code still passes under the 6 times bound; record the eight in the report |
+
+### U14-S2: which of two broken rules' values survive a load depends on the rules' registration order
+
+| Field | Content |
+|---|---|
+| ID | U14-S2 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | ING-204 ("when the effective values break it, the values of all three keys from the highest layer that sets any of them are ignored"), CFG-103, CFG-110 |
+| Where | `src/retrellysrag/config/userfile.py:155-161` and `src/retrellysrag/config/resolver.py:123-129` (each rule is checked on the view left by the drops of the rules before it in the same pass; `registry.rules()` lists `OVERLAP_RULE` before `CHUNK_SIZE_RULE`) |
+| Scenario | A user file with `target_tokens = 100`, `overlap_tokens = 20`, `min_tokens = 200`. The file's effective values break both rules (20 > 10 % of 100; 200 > 100). The overlap rule, checked first, drops `overlap_tokens` and `target_tokens`; the size rule then holds on the default target 350, so `min_tokens = 200` applies, although the size rule was broken on the values the load read and ING-204 says its keys from that layer are ignored. With `overlap_tokens = 5` instead (only the size rule broken) the load keeps the overlap and drops the minimum and target. Swapping the registration order would keep the overlap of 20 and drop the minimum in the first case. Every outcome keeps every rule, so no document fails; the defect is that the kept set is an accident of order the spec does not state |
+| Evidence | Probe on the shared tree's code (`parse_user_bytes` with the default registry): first file gives values `{min_tokens: 200}`, ignored `overlap_tokens`, `target_tokens`; second gives values `{overlap_tokens: 5}`, ignored `min_tokens`, `target_tokens`. The corpus loop has the same form |
+| Suggested fix | Either check every rule of a pass on the same view and drop the union of the broken rules' keys before the next pass (order-free, and literal to "when the effective values break it"), or state in CFG-103 that rules are checked in the registry's order, each on the values the earlier drops leave. Exit test (config suite): the first file above ignores `min_tokens` too (or, under the second option, a test pins the stated order); the grid test still passes |
+
+### Checked and found sound
+
+| Item | What was checked |
+|---|---|
+| Invariant, user file | The loop ends only after a pass in which every validator passed and every rule with a key in the file held on one `_View` of the final values; rules with no key in the file hold on the defaults (350, 512, 60, 0; heartbeat 10, lapse 60). M1 (rule pass's `dropped = True` removed) fails 3 tests, M3 (validator pass's) fails 1, as the report says |
+| Invariant, corpus layer | The same argument over the base snapshot's effective values; the user layer is already at its fixed point, so a corpus drop falls back to values that keep the rule. None of the three registered rules holds a `corpus_meta` fact key, so the `is_fact_key` exclusion cannot leave a broken rule with nothing to drop. M2 fails 2 tests |
+| Termination | A repeating pass drops at least one key from a finite dict (`present` is non-empty, or a validator raised for a key in `values`); a dropped key leaves `values`, so it is not checked or listed again |
+| One notice per key and layer | Each `IgnoredKey` comes from a key leaving `values`; the user file's earlier type and layer checks never put a key into `values`; the corpus `drop` appends only for keys still in `values`, and `log_ignored` logs only `added`. The probe tests assert one `CFG_KEY_IGNORED` per key through the notice log and `corpus_notices`; the grid asserts no key twice per layer over 72 user files and, for each that keeps a value, 24 corpus layerings |
+| Validators inside the loop | No registered validator reads the view (`_scope_rules_problem`, both `_scan_rules_problem` checks read only their value), so the extra passes change no production result and no M0 test; CFG-103 counts owners' validators over other keys as its rules, so the deviation is within its text. The test-only `REG_CHAIN` proves the branch (M3, M4) |
+| User write path | `_check_result` parses the would-be file through `parse_user_bytes`, so the cascade reaches it; a cross-key drop always takes the written key with it (a rule drops every key of the layer it holds), so no write is accepted while a key the file applies now is lost. The new test fails on M1 |
+| Corpus write path | `check_corpus_write` checks each rule of the written key on the effective values, which already lack a stored row the size rule drops; `_check_layer_after` loads the rows through the looping `with_corpus`. With no validator reading other keys, a write cannot keep its own row and lose another through a cascade. The report's M5 and M6 rows show each guard alone refuses the stored-600 case |
+| U14-R2 faults | P1 and D15 fail the work test in the scratch worktree with `(616650, 8313954)`. The counts are exact (`bisect` reads a list subclass through `__getitem__`; dict and list walks count their length), so the 6 times bound against a ratio of 4.67 cannot flake |
+| Test cost | The three changed files run in under 2 s in one process; the grid test is the slowest at about 0.5 s, unmarked as allowed |
+
+## Audit of the FB-U14b re-review
+
+U14-R1 and U14-R2 are closed. The re-review of the second round found a new major, so by the
+"two rounds, then stop" rule the last round, FB-U14c, works against these written lists. It
+dispatches no open-ended patch.
+
+**Invariant 1 (U14-S1): the work-count test of `placement_for` fails every super-linear form of the index's helpers.** Each case is a planted fault that must fail the test:
+
+| Case | Fault |
+|---|---|
+| P1 to P3 | `holder`, `line_of`, `byte_at` scan every block or every line break (U14-R2) |
+| P4 | `line_of` as `text[:offset].count("\n")` |
+| P5 | `_byte_of` as `len(text[:offset].encode(...))` |
+| P6 | `line_of` through `re.findall` on a slice |
+| P7 | any other method of `str` the module calls on the text (`find`, `rfind`, `index`, `count`, `encode`, `in`, `splitlines`, `split`), applied to a prefix |
+| D13, D15 | the report's earlier faults |
+
+The count is in exact operations, never time.
+
+**Invariant 2 (U14-S2): the values a load keeps do not depend on the order the rules are registered in.** Each pass checks every rule against the same view, and drops together the keys of every rule broken in it. Cases:
+
+| Case | What holds |
+|---|---|
+| (a) | The reviewer's user file (target 100, overlap 20, minimum 200): both rules are broken, so the keys of both are dropped |
+| (b) | The FB-U14b cases still hold |
+| (c) | Registering the rules in reverse order gives the same result for each case of the FB-U14b grid |
+
+If FB-U14c's re-review finds a new must-fix, it goes to the owner.
