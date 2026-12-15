@@ -26,11 +26,20 @@ The helpers:
   the result stays within the maximum. The caller passes one run of units of one section with
   no special unit in it (a chunk never spans two sections and never holds a special unit), so
   the tail rule never crosses a section.
-* `split_oversize` (step 6): sentences (the built-in splitter, `ingest.sentences`), then
+* `split_oversize` (step 6): sentences (the built-in splitter, `ingest.sentences`, one rule set
+  for every language, so no helper here takes a language: ING-172, ING-201, CH-097), then
   whitespace, then characters; the pieces are packed to the target. With `overlap` above 0,
   whole sentences of a piece's end, up to `overlap` tokens and never the whole piece, repeat at
   the start of the next piece. Overlap happens here only, never in `pack`'s ordinary packing.
-* `placement_for` (step 10): the lines, pages, regions and ids of a span of the extracted text.
+* `effective_splitter` (step 6, ING-207): the splitter that runs for the one chosen; the
+  caller builds `ChunkSettings` with it, so `chunker_version` hashes the splitter that cut the
+  chunks, and adds ING-132's notice when the choice needs a missing extra.
+* `PlacementIndex` and `placement_for` (step 10): the lines, pages, regions, ids, byte range and
+  `native` of a span of the extracted text. The index is built once per version, in time
+  linear in the text and n log n in the blocks; each placement then costs about the log of the
+  block count plus the blocks it reports, so a version's placements are not quadratic
+  (U14-F5). Nothing is cached at module level: the index holds the text only while its caller
+  holds the index.
 
 Errors: `ChunkSettings` and `ChunkDraft` refuse inconsistent values with `ValueError`, a bug of
 their caller (a per-document failure, choice 15). Nothing here catches an exception.
@@ -39,11 +48,11 @@ their caller (a per-document failure, choice 15). Nothing here catches an except
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from array import array
+from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
 from typing import Final
 
 from retrellysrag.ingest.assemble import Assembled, line_count
@@ -63,8 +72,11 @@ __all__ = [
     "Pack",
     "Piece",
     "PlacementDraft",
+    "PlacementIndex",
+    "SplitterChoice",
     "TablePlan",
     "Unit",
+    "effective_splitter",
     "links",
     "native_of",
     "occurrences",
@@ -76,6 +88,34 @@ __all__ = [
 FLAG_OVERSIZE: Final = "oversize"  # ING-202: an indivisible unit above the maximum
 FLAG_ROW_SPLIT: Final = "row_split"  # ING-143: a table row split by the oversize rule
 SPLITTERS: Final = ("builtin", "pysbd")  # `ingest.chunk.sentence_splitter`
+# The splitters this installation can run: `pysbd` comes with the `[sentences]` extra (M7),
+# which this release does not ship.
+RUNNABLE_SPLITTERS: Final = ("builtin",)
+SPLITTER_EXTRAS: Final = {"pysbd": "sentences"}
+
+
+@dataclass(frozen=True)
+class SplitterChoice:
+    """The splitter that runs for a choice (`name`, what `ChunkSettings.splitter` holds and
+    `chunker_version` hashes) and the extra the choice needed and did not find (ING-132: the
+    caller adds the missing-extra notice and counts the document), None when nothing is
+    missing."""
+
+    name: str
+    missing_extra: str | None
+
+
+def effective_splitter(
+    chosen: str, *, runnable: Collection[str] = RUNNABLE_SPLITTERS
+) -> SplitterChoice:
+    """The splitter that runs for `ingest.chunk.sentence_splitter = chosen` (spec 03 section 11
+    step 6, CH-097): `chosen` when it can run here, else `builtin` with the extra it needs.
+    Raises `ValueError` for a name that is not a splitter."""
+    if chosen not in SPLITTERS:
+        raise ValueError(f"the sentence splitter must be one of {', '.join(SPLITTERS)}")
+    if chosen in runnable:
+        return SplitterChoice(name=chosen, missing_extra=None)
+    return SplitterChoice(name="builtin", missing_extra=SPLITTER_EXTRAS[chosen])
 
 
 @dataclass(frozen=True)
@@ -83,7 +123,9 @@ class ChunkSettings:
     """The effective chunk settings: `ingest.chunk.target_tokens`, `max_tokens`, `min_tokens`,
     `overlap_tokens`, `sentence_splitter`, `ingest.tables.wide_columns` and
     `ingest.code.max_error_fraction`. With the tokenizer id they are what `chunker_version`
-    hashes (ING-207)."""
+    hashes (ING-207). `splitter` is the splitter that runs (`effective_splitter`), so settings
+    naming one this installation cannot run are refused. The guards are a bug check of the
+    caller: the configuration refuses the same values (CFG-102, CFG-103, CH-097)."""
 
     target: int
     maximum: int
@@ -101,8 +143,11 @@ class ChunkSettings:
             raise ValueError("the chunk minimum must be between 0 and the target")
         if not 0 <= self.overlap < self.target:
             raise ValueError("the chunk overlap must be at least 0 and below the target")
-        if self.splitter not in SPLITTERS:
-            raise ValueError(f"the sentence splitter must be one of {', '.join(SPLITTERS)}")
+        if self.splitter not in RUNNABLE_SPLITTERS:
+            raise ValueError(
+                f"the sentence splitter must be one that runs here ({', '.join(RUNNABLE_SPLITTERS)}"
+                "); resolve the setting with effective_splitter"
+            )
         if self.wide_columns < 1:
             raise ValueError("wide_columns must be at least 1")
         if not 0.0 <= self.max_error_fraction <= 1.0:
@@ -282,17 +327,11 @@ def _word_split(
 
 
 def _fragments(
-    text: str,
-    start: int,
-    end: int,
-    tokens: SizingTokenizer,
-    settings: ChunkSettings,
-    language: str | None,
+    text: str, start: int, end: int, tokens: SizingTokenizer, settings: ChunkSettings
 ) -> list[_Fragment]:
-    # `pysbd` comes with the `[sentences]` extra, which this release does not ship; the
-    # built-in splitter serves both names until it does.
+    # `settings.splitter` is `builtin`, the only one that runs here (`RUNNABLE_SPLITTERS`).
     out: list[_Fragment] = []
-    for s, e in split_sentences(text[start:end], language=language):
+    for s, e in split_sentences(text[start:end]):
         a, b = _trimmed(text, start + s, start + e)
         if a == b:
             continue
@@ -340,13 +379,11 @@ def split_oversize(
     end: int,
     tokens: SizingTokenizer,
     settings: ChunkSettings,
-    *,
-    language: str | None,
 ) -> list[Piece]:
     """The span `start:end` of `text` cut by the oversize rule (step 6): at sentence boundaries,
     then whitespace, then characters, the pieces packed to the target, with overlap. Offsets
     are into `text`; each piece's edges are trimmed of whitespace."""
-    frags = _fragments(text, start, end, tokens, settings, language)
+    frags = _fragments(text, start, end, tokens, settings)
     pieces: list[Piece] = []
     current: list[_Fragment] = []
     for frag in frags:
@@ -367,10 +404,11 @@ def pack(
     units: Sequence[Unit],
     tokens: SizingTokenizer,
     settings: ChunkSettings,
-    *,
-    language: str | None = None,
 ) -> list[Pack]:
-    """Pack one run of units of one section (see the module docstring)."""
+    """Pack one run of units of one section (see the module docstring). Step 7 applies to the
+    run's last pack: the caller passes each run of text units between special units, or up
+    to the section's end, so each run's small last chunk merges into the one before it
+    (CH-097)."""
     packs: list[Pack] = []
     open_: Pack | None = None
     for i, unit in enumerate(units):
@@ -382,9 +420,7 @@ def pack(
             if unit.indivisible:
                 packs.append(Pack(unit.start, unit.end, i, i, n, flags=(FLAG_OVERSIZE,)))
                 continue
-            for p in split_oversize(
-                text, unit.start, unit.end, tokens, settings, language=language
-            ):
+            for p in split_oversize(text, unit.start, unit.end, tokens, settings):
                 packs.append(Pack(p.start, p.end, i, i, p.token_count, split=True, flags=p.flags))
             continue
         if open_ is not None:
@@ -416,28 +452,144 @@ def pack(
 # --- emit (step 10) ------------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=2)
-def _newlines(text: str) -> tuple[int, ...]:
-    return tuple(i for i, ch in enumerate(text) if ch == "\n")
+class PlacementIndex:
+    """What `placement_for` needs of one version, built once (U14-F5): the offsets of the
+    text's line breaks, its line count, and the blocks sorted by start with a max-end tree over
+    them, so the blocks overlapping a span are found in about log n steps per block found.
 
+    `encoding` is the source's encoding (a codec with no byte-order mark, such as `utf-8` or
+    `utf-16-le`), used to map a character inside a block to its byte (ING-242)."""
 
-def _line_of(text: str, offset: int) -> int:
-    """The line holding `offset`, as the assembler counts it: 1 plus the `\\n` before it, kept
-    within the text's lines."""
-    return min(1 + bisect_right(_newlines(text), offset - 1), line_count(text))
+    def __init__(self, assembled: Assembled, *, encoding: str = "utf-8") -> None:
+        text = assembled.text
+        self.text = text
+        self.encoding = encoding
+        self._newlines = [i for i, ch in enumerate(text) if ch == "\n"]
+        self._lines = line_count(text)
+        placed: list[tuple[int, int, int, Block]] = [
+            (b.char_start, b.char_end, i, b)
+            for i, b in enumerate(assembled.blocks)
+            if b.char_start is not None and b.char_end is not None
+        ]
+        placed.sort(key=lambda t: (t[0], t[2]))
+        self._starts = [s for s, _, _, _ in placed]
+        self._ends = [e for _, e, _, _ in placed]
+        self._order = [i for _, _, i, _ in placed]  # document position of each sorted block
+        self._blocks = [b for _, _, _, b in placed]
+        size = 1
+        while size < len(placed):
+            size *= 2
+        tree = [-1] * (2 * size)  # tree[node]: the largest end below node; leaves from `size`
+        for k, e in enumerate(self._ends):
+            tree[size + k] = e
+        for node in range(size - 1, 0, -1):
+            tree[node] = max(tree[2 * node], tree[2 * node + 1])
+        self._size, self._tree = size, tree
+        self._empty: dict[int, list[int]] = {}
+        for k, (s, e) in enumerate(zip(self._starts, self._ends, strict=True)):
+            if s == e:
+                self._empty.setdefault(s, []).append(k)
+        self._bytes: array[int] | None = None  # bytes before each character, on first need
 
+    def _found(self, hi: int, above: int) -> list[int]:
+        """The sorted blocks `k < hi` whose end is above `above`, in sorted order."""
+        out: list[int] = []
+        stack = [(1, 0, self._size)]
+        while stack:
+            node, lo, top = stack.pop()
+            if lo >= hi or self._tree[node] <= above:
+                continue
+            if node >= self._size:
+                out.append(node - self._size)
+                continue
+            mid = (lo + top) // 2
+            stack.append((2 * node + 1, mid, top))
+            stack.append((2 * node, lo, mid))
+        return out
 
-def _covered(assembled: Assembled, start: int, end: int) -> list[Block]:
-    if start == end:
-        return [b for b in assembled.blocks if b.char_start == b.char_end == start]
-    return [
-        b
-        for b in assembled.blocks
-        if b.char_start is not None
-        and b.char_end is not None
-        and b.char_start < end
-        and b.char_end > start
-    ]
+    @property
+    def line_count(self) -> int:
+        return self._lines
+
+    def line_of(self, offset: int) -> int:
+        """The line holding `offset`, as the assembler counts it: 1 plus the `\\n` before it,
+        kept within the text's lines."""
+        return min(1 + bisect_right(self._newlines, offset - 1), self._lines)
+
+    def covered(self, start: int, end: int) -> list[Block]:
+        """The blocks the span overlaps, in document order; for an empty span, the empty
+        blocks at its place."""
+        if start == end:
+            found = self._empty.get(start, [])
+        else:
+            found = self._found(bisect_left(self._starts, end), start)
+        return [self._blocks[k] for k in sorted(found, key=self._order.__getitem__)]
+
+    def holder(self, start: int, end: int) -> Block | None:
+        """The innermost block that holds the whole span (the shortest; of equal ones, the
+        later in the document), or None."""
+        found = self._found(bisect_right(self._starts, start), end - 1)
+        if not found:
+            return None
+        k = min(found, key=lambda k: (self._ends[k] - self._starts[k], -self._order[k]))
+        return self._blocks[k]
+
+    def _byte_of(self, block: Block, offset: int) -> int | None:
+        """The byte of the source at character `offset` of `block`, from the block's byte
+        range: exact at its edges; inside it, only when the block's byte length is its text's
+        in `encoding`, with every line break one byte or every one two (`\\r\\n` folded by
+        the parser)."""
+        bs, be = block.byte_start, block.byte_end
+        cs, ce = block.char_start, block.char_end
+        if bs is None or be is None or cs is None or ce is None:
+            return None
+        if offset == cs:
+            return bs
+        if offset == ce:
+            return be
+        counts = self._byte_counts()
+        if counts is None:
+            return None
+        breaks = bisect_left(self._newlines, ce) - bisect_left(self._newlines, cs)
+        encoded = counts[ce] - counts[cs]
+        if be - bs == encoded:
+            step = 0
+        elif be - bs == encoded + breaks:
+            step = 1
+        else:
+            return None
+        before = bisect_left(self._newlines, offset) - bisect_left(self._newlines, cs)
+        return bs + counts[offset] - counts[cs] + step * before
+
+    def _byte_counts(self) -> array[int] | None:
+        """The bytes of the text before each character in `encoding`, built once on first
+        need; None when the text cannot be encoded so."""
+        if self._bytes is None:
+            counts = array("q", [0])
+            total = 0
+            try:
+                for ch in self.text:
+                    total += len(ch.encode(self.encoding))
+                    counts.append(total)
+            except (UnicodeEncodeError, LookupError):
+                return None
+            self._bytes = counts
+        return self._bytes
+
+    def byte_at(self, offset: int, *, edge: str) -> int | None:
+        """The byte at `offset` from the innermost block with a byte range that holds it: a
+        `start` edge in a block where a character follows it, an `end` edge where one
+        precedes it."""
+        if edge == "start":
+            found = self._found(bisect_right(self._starts, offset), offset)
+        else:
+            found = self._found(bisect_left(self._starts, offset), offset - 1)
+        found.sort(key=lambda k: (self._ends[k] - self._starts[k], -self._order[k]))
+        for k in found:
+            byte = self._byte_of(self._blocks[k], offset)
+            if byte is not None:
+                return byte
+        return None
 
 
 def _one(values: set[str | None]) -> str | None:
@@ -458,28 +610,55 @@ def _regions(blocks: list[Block], start: int, end: int) -> tuple[Region, ...]:
     return tuple(out)
 
 
-def placement_for(assembled: Assembled, start: int, end: int) -> PlacementDraft:
-    """The placement of the span `start:end` of the extracted text (step 10): its lines, the
-    pages and regions of the blocks it covers (regions clipped to the span, a region with no
-    range kept as it is), a table, figure or symbol id shared by every covered block, the byte
-    range when the span is exactly whole code blocks, and the first covered block's `native`.
+def _flags(value: object) -> list[str]:
+    """The flags of a `native.flags` value: the texts of a list or a tuple (the in-process parse
+    runner keeps Python types); anything else holds none."""
+    if not isinstance(value, list | tuple):
+        return []
+    return [f for f in value if isinstance(f, str)]
+
+
+def placement_for(index: PlacementIndex, start: int, end: int) -> PlacementDraft:
+    """The placement of the span `start:end` of the extracted text (step 10).
+
+    * Lines: of the span's first and last characters (none for an empty text, DAT-104).
+    * Pages and regions: of the blocks it covers (regions clipped to the span, a region with no
+      range kept as it is); `page_end` is the latest page of any covered block.
+    * `table_id`, `figure_id`: the id every covered block shares.
+    * `symbol_path` and `native`: of the innermost block holding the whole span (a method
+      inside its class, U14-F4); with none, the symbol every covered block shares and the first
+      covered block's `native`. `native.flags` is the union of every covered block's flags,
+      in document order (ING-095, ING-152).
+    * Byte range (ING-242): each edge's byte from the innermost block with a byte range that
+      holds it, exact at block edges and mapped inside a block (`PlacementIndex._byte_of`);
+      None for both ends when either cannot be found.
+
     `cell_range` is the table packer's to set."""
-    text = assembled.text
-    if line_count(text) == 0:
+    if index.line_count == 0:
         first_line: int | None = None
         last_line: int | None = None
     else:
-        first_line = _line_of(text, start)
-        last_line = _line_of(text, end - 1) if end > start else first_line
-    covered = _covered(assembled, start, end)
+        first_line = index.line_of(start)
+        last_line = index.line_of(end - 1) if end > start else first_line
+    covered = index.covered(start, end)
+    holder = index.holder(start, end)
     pages = [b.page_start for b in covered if b.page_start is not None]
     ends = [b.page_end if b.page_end is not None else b.page_start for b in covered]
     page_ends = [p for p in ends if p is not None]
-    whole = bool(covered) and covered[0].char_start == start and covered[-1].char_end == end
-    byte_start = covered[0].byte_start if whole else None
-    byte_end = covered[-1].byte_end if whole else None
+    byte_start = index.byte_at(start, edge="start")
+    byte_end = index.byte_at(end, edge="end")
     if byte_start is None or byte_end is None:
         byte_start = byte_end = None
+    base = holder if holder is not None else (covered[0] if covered else None)
+    native: dict[str, object] = dict(base.native) if base is not None else {}
+    sources = covered if base is None or base in covered else [base, *covered]
+    flags = list(dict.fromkeys(f for b in sources for f in _flags(b.native.get("flags"))))
+    if flags:
+        native["flags"] = flags
+    if holder is not None:
+        symbol_path = holder.symbol_path
+    else:
+        symbol_path = _one({b.symbol_path for b in covered})
     return PlacementDraft(
         line_start=first_line,
         line_end=last_line,
@@ -489,10 +668,10 @@ def placement_for(assembled: Assembled, start: int, end: int) -> PlacementDraft:
         regions=_regions(covered, start, end),
         table_id=_one({b.table_id for b in covered}),
         figure_id=_one({b.figure_id for b in covered}),
-        symbol_path=_one({b.symbol_path for b in covered}),
+        symbol_path=symbol_path,
         byte_start=byte_start,
         byte_end=byte_end,
-        native=dict(covered[0].native) if covered else {},
+        native=native,
     )
 
 
@@ -536,6 +715,6 @@ def native_of(draft: ChunkDraft) -> Mapping[str, object] | None:
     native = dict(draft.placement.native)
     if draft.flags:
         earlier = native.get("flags")
-        kept = list(earlier) if isinstance(earlier, list) else []
+        kept = _flags(earlier)
         native["flags"] = list(dict.fromkeys([*kept, *draft.flags]))
     return native or None

@@ -8,7 +8,10 @@ matches a format id of spec 03 (CFG-043), and its default is unset (no pin).
 
 Defaults are `[CAL]` as the rows mark them. Ranges follow CFG-102 (counts, sizes and durations at
 least 0; the two fractions 0 to 1); the owner states no other bound, so none is registered, except
-the rule of CFG-103 on `ingest.chunk.overlap_tokens` (at most 10 % of `target_tokens`).
+spec 03's: `ingest.chunk.target_tokens` and `ingest.tables.wide_columns` at least 1, and two
+cross-key rules (CFG-103), `ingest.chunk.overlap_tokens` at most 10 % of `target_tokens`, and
+`min_tokens` <= `target_tokens` <= `max_tokens` (CH-097). Chunking refuses settings that break
+them (`ingest.drafts.ChunkSettings`), so the configuration refuses them first, naming the key.
 
 The security keys (class S: `ingest.secrets.*`, `ingest.injection.*`,
 `ingest.limits.max_archive_*`, `ingest.url.allow_private`) are restrictive (CFG-116). Their held
@@ -54,6 +57,8 @@ KB = 1024
 OVERLAP_MAX_PERCENT = 10
 OVERLAP_KEY = "ingest.chunk.overlap_tokens"
 TARGET_KEY = "ingest.chunk.target_tokens"
+MAX_KEY = "ingest.chunk.max_tokens"
+MIN_KEY = "ingest.chunk.min_tokens"
 
 # ING-017, in the spec's order.
 DEFAULT_EXCLUDES: tuple[str, ...] = (
@@ -91,6 +96,21 @@ OVERLAP_RULE = CrossKeyRule(
     expected=(
         f"{OVERLAP_KEY} at most {OVERLAP_MAX_PERCENT} % of {TARGET_KEY} (spec 03 section 20)"
     ),
+    owner="spec 03 section 20",
+)
+
+
+def _sizes_ordered(view: EffectiveView) -> bool:
+    low, target, high = view.get(MIN_KEY), view.get(TARGET_KEY), view.get(MAX_KEY)
+    if not (_is_count(low) and _is_count(target) and _is_count(high)):
+        return True  # a value that is not a count is refused by its own key's check
+    return low <= target <= high  # type: ignore[operator]
+
+
+CHUNK_SIZE_RULE = CrossKeyRule(
+    keys=(MIN_KEY, TARGET_KEY, MAX_KEY),
+    holds=_sizes_ordered,
+    expected=f"{MIN_KEY} <= {TARGET_KEY} <= {MAX_KEY} (spec 03 section 20)",
     owner="spec 03 section 20",
 )
 
@@ -245,7 +265,7 @@ INGEST_SPECS: tuple[KeySpec, ...] = (
     _key("ingest.special.ocr", "enum", "auto", enum=("auto", "off", "force")),
     _key("ingest.special.formulas", "enum", "auto", enum=("auto", "on", "off")),
     _count("ingest.ocr.min_chars_per_page", 20),  # M1: the base PDF parser reads it (CH-047)
-    _count("ingest.tables.wide_columns", 12),
+    _key("ingest.tables.wide_columns", "int", 12, minimum=1),  # at least 1 (CH-097)
     _count("ingest.tables.summary_rows", 3),
     _key("ingest.pdf.strip_running_headers", "bool", True),
     _key("ingest.pdf.heading_size_ratio", "number", 1.15, minimum=0),
@@ -275,10 +295,10 @@ INGEST_SPECS: tuple[KeySpec, ...] = (
         layers=_CORPUS,
         klass="F",
     ),
-    _count(TARGET_KEY, 350, rules=(OVERLAP_RULE,)),
+    _key(TARGET_KEY, "int", 350, minimum=1, rules=(OVERLAP_RULE, CHUNK_SIZE_RULE)),  # CH-097
     _count(OVERLAP_KEY, 0, rules=(OVERLAP_RULE,)),
-    _count("ingest.chunk.max_tokens", 512),
-    _count("ingest.chunk.min_tokens", 60),
+    _count(MAX_KEY, 512, rules=(CHUNK_SIZE_RULE,)),
+    _count(MIN_KEY, 60, rules=(CHUNK_SIZE_RULE,)),
     _key("ingest.chunk.sentence_splitter", "enum", "builtin", enum=("builtin", "pysbd")),
     _fraction("ingest.code.max_error_fraction", 0.3),
     _count("ingest.refresh.startup_check_budget_ms", 1500),

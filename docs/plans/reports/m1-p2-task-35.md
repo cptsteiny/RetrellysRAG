@@ -278,3 +278,189 @@ None: no plan, spec or kickoff text was changed.
 
 Nothing in the task is left. The whole-tree runs are not clean because of Task 16's
 in-progress files, which this task does not own (see Commands run).
+
+## FB-U14
+
+Fix round for review unit U14 (`docs/plans/reviews/m1-p2-u14-drafts.md`), findings U14-F1 to
+U14-F10 and step 7; U14-F11 is Task 27's and is not in this round. Spec inputs: CH-097 (commit
+ebae1d8) and ING-204 (commit 3285e96, CH-100). macOS, Python 3.13 unless stated.
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `src/retrellysrag/ingest/sentences.py` | Linear stop pattern; one abbreviation list; no `language`; dotted abbreviations of letters only; sentence-opener rule for single letters |
+| `src/retrellysrag/ingest/drafts.py` | `effective_splitter` and `SplitterChoice`; `ChunkSettings` refuses a splitter that cannot run; no `language` on `split_oversize` and `pack`; `PlacementIndex` and the new `placement_for(index, start, end)`; flags union; `native_of` keeps tuple flags; module `lru_cache` removed |
+| `src/retrellysrag/config/keys_ingest.py` | `target_tokens` and `wide_columns` minimum 1; `CHUNK_SIZE_RULE` (`min_tokens` <= `target_tokens` <= `max_tokens`) on the three keys |
+| `tests/ingest/test_sentences.py`, `tests/ingest/test_drafts.py`, `tests/config/test_keys_ingest.py` | Tests below; existing calls lose `language`; `test_placement_for_a_span__ING_200` builds an index and now expects a piece's byte range; `test_ingest_key_ranges__CFG_102` reads minimum 1 for the two keys and checks ranges with `cross_key=False`; the overlap test writes `max_tokens = 1000` before its target of 700 |
+
+### Findings, fixes and tests
+
+| Finding | Fix | Test (all pass) |
+|---|---|---|
+| U14-F1 quadratic stop pattern | `_END` starts a stop run only at its first stop: `(?<![.!?])([.!?]+)...`. The other patterns of both files were checked: `_CJK_END` and `_BLANK_LINE` cannot fail after a partial run (`[ \t]*` excludes `\n`), `_DOTTED` consumes two characters per repeat, `_NEXT_WORD` and `_WORD` (`\S+`) scan each word once, and `_word_before` scans words that are disjoint between matches. All linear | `test_sentences.py::test_long_stop_runs_split_in_linear_time__ING_200` (8 shapes: runs of `.`, `!`, `?`, `.!?`, `.)` pairs, a blank-line prefix of 40,000 spaces, a 40,000-character word before `. Y`, a 40,000-character dotted word; bound 2.0 s each, the linear code takes milliseconds); `test_stop_runs_keep_their_spans__ING_200` (spans on text with stop runs) and the existing `CASES` |
+| U14-F2 packing bounds | Tests only (code right) | `test_drafts.py::test_packing_bounds_are_inclusive__ING_202`: `[4, 6]` joins at the target; a 16-word splittable unit stays whole and unsplit; `[9, 2]` merges; `[9, 4]` stays; `[13, 3]` merges at 16; `[14, 3]` does not |
+| U14-F3 one list (CH-097) | `ABBREVIATIONS` is the union of the English, German and French lists; `split_sentences(text)`, `split_oversize(...)` and `pack(...)` take no `language` (no caller needs it, so the result cannot depend on it) | `test_sentences.py::test_one_abbreviation_list_for_every_language__ING_172__ING_201` (signature is `text` only; `Nr.`, `bzw.`, `Mme.`, `Mr.`, `z.B.` hold in one call); `test_drafts.py::test_oversize_split_independent_of_language__ING_201` (the review's probe gives the `de` pieces; neither helper has a `language` parameter) |
+| U14-F4 nested code blocks, partial byte range | `placement_for` takes `symbol_path` and `native` from the innermost block holding the span (shortest; of equal ones the later); each byte edge comes from the innermost block with a byte range holding it: exact at block edges, mapped inside a block when the block's byte length equals its text in `encoding` (default `utf-8`, a `PlacementIndex` argument) with every line break one byte or every one two; else no range (both ends or neither) | `test_code_placement_in_nested_blocks__ING_242[False/True]` (LF and CRLF originals, `é` two bytes: the method chunk gives `A.f` and its bytes; class; class line; a piece; a piece across a line break; a span over class and function); `test_code_piece_bytes_need_a_consistent_block__ING_242` (latin-1 bytes under `utf-8` give none; `encoding="latin-1"` maps) |
+| U14-F5 quadratic placements | `PlacementIndex(assembled)` is built once: newline offsets, line count, blocks sorted by start with a max-end segment tree, empty blocks by position; the byte counts per character are built on first need. A placement reads only the blocks it reports. No module-level cache | `test_placement_work_grows_linearly__ING_200` (counts characters read by whole-text scans and block field reads, 400 against 1,600 blocks, must grow under 6 times; it reads 7,600 and 30,400, exactly 4 times; HEAD read 10,519,688 and 172,639,688); `test_placement_keeps_no_text_after_the_call__ING_200` (the text's reference count is back to its start after the index is dropped) |
+| U14-F6 / ING-204 | `_key(TARGET_KEY, "int", 350, minimum=1, rules=(OVERLAP_RULE, CHUNK_SIZE_RULE))`, `_key("ingest.tables.wide_columns", "int", 12, minimum=1)`, `CHUNK_SIZE_RULE` on `min_tokens`, `target_tokens`, `max_tokens`, modelled on `OVERLAP_RULE`. `ChunkSettings`' guards are kept | `test_keys_ingest.py::test_chunk_size_bounds_and_cross_key_rule__ING_204` (each key alone that breaks the rule is refused through `write_user`, file bytes unchanged, `detail.expected` names the three keys; minimum = target = maximum accepted; a corpus write of target 600 refused on the defaults; at load the user layer's target and its valid minimum are ignored and the defaults supply the three; a corpus `max_tokens` of 300 under a user target of 400 is ignored with one `CFG_KEY_IGNORED` notice, reason `invalid_value`, the user value applies; when the user layer breaks the rule too, its target is ignored at its load and the corpus maximum is then ignored against the default target, so the defaults apply; a valid corpus pair applies); `test_chunk_sizes_at_least_one__ING_204` (0 refused on the key's check and through `write_user`, file unchanged; a 0 in the file is ignored at load) |
+| U14-F7 effective splitter | `effective_splitter(chosen, *, runnable=RUNNABLE_SPLITTERS) -> SplitterChoice(name, missing_extra)`: `pysbd` while not runnable gives `builtin` and `missing_extra="sentences"`; `RUNNABLE_SPLITTERS = ("builtin",)` in this release. `ChunkSettings` refuses a splitter that cannot run, so settings that name `pysbd` cannot reach `chunker_version` | `test_effective_splitter_is_the_one_that_runs__ING_207__ING_132` |
+| U14-F8 flags | `native.flags` is the union, in document order (the holder's first when it is not covered), of every covered block's list or tuple of text flags; `native_of` keeps a tuple | `test_flags_are_the_union_of_covered_blocks__ING_095__ING_202` |
+| U14-F9 numbers and letters | `_DOTTED` takes letters only (`[^\W\d_]`), so `3.5` and `4.2.1` are numbers; a single letter before `.` is an initial unless the next word is in `SENTENCE_OPENERS` (a short English, German and French list of sentence openers, single letters left out) | `test_numbers_and_letters_end_sentences__ING_200` (the four texts split; `by J. Smith`, `J. A. Smith`, `e.g. This` do not) |
+| U14-F10 three survivors | Tests only | `test_overlap_never_repeats_a_word_group__ING_200` (a `Letters` counter: the piece `x cc. Ok.` repeats only `Ok.`); `test_tail_merged_into_a_split_piece_keeps_split__ING_200`; `test_page_end_is_the_latest_page__ING_200` |
+| Step 7 (CH-097) | Checked: `pack` takes one run of text units and merges that run's last pack, so each run's small last chunk merges; docstring says so | F2's `[9, 2]`, `[9, 4]`, `[13, 3]`, `[14, 3]` cases and the existing `[9, 9, 2]`, `[9, 15, 2]`, `[9, 3, 9, 9]` |
+
+What the single-letter rule does not cover (U14-F9): a letter that ends a sentence before a word
+outside the opener list stays an initial (`Take vitamin C. Rest now.` is one sentence), and an
+initial before an opener splits (`J. The Smith`). The module docstring records both.
+
+### Red run (before any `src/` change)
+
+Config, in the tree on the unchanged `keys_ingest.py`
+(`uv run pytest -n 0 -p no:randomly -q tests/config/test_keys_ingest.py`): 4 failed, 18 passed,
+including `test_ingest_key_ranges__CFG_102` (`assert 0 == 1`, the `wide_columns` minimum) and
+`DID NOT RAISE RagError` for the size rule. After the coordinator's ING-204 renames the same file
+was run against HEAD's `keys_ingest.py` in a scratch worktree: `test_ingest_key_ranges__CFG_102`,
+`test_chunk_sizes_at_least_one__ING_204` and `test_chunk_size_bounds_and_cross_key_rule__ING_204`
+failed (`assert 0 == 1`, `DID NOT RAISE RagError`), 18 passed.
+
+Drafts and sentences, scratch worktree at HEAD with the new test files and a shim (the calls pass
+`language=None`, `PlacementIndex` is the identity, `effective_splitter` raises), so the old code
+is reached past the changed signatures: 18 failed, 40 passed. Behaviour failures:
+
+| Test | Failure on HEAD |
+|---|---|
+| `test_long_stop_runs_split_in_linear_time__ING_200` (`.`, `!`, `?`, `.!?`) | `assert 8.56 < 2.0`, 8.49, 8.34, 8.38 s |
+| `test_numbers_and_letters_end_sentences__ING_200` (4 texts) | one span each, e.g. `['Take vitamin C. Then rest.']` |
+| `test_oversize_split_independent_of_language__ING_201` | `['Siehe Nr.', ...]`: the split after `Nr.` |
+| `test_placement_for_a_span__ING_200` | `('f', None, None) == ('f', 40, 43)` |
+| `test_code_placement_in_nested_blocks__ING_242` | `(None, None, None) == ('A.f', 13, 46)` and `('A.f', 14, 49)` |
+| `test_code_piece_bytes_need_a_consistent_block__ING_242` | `(None, None) == (0, 5)` |
+| `test_flags_are_the_union_of_covered_blocks__ING_095__ING_202` | `{'paragraph': 1} == {..., 'flags': [...]}` |
+| `test_placement_work_grows_linearly__ING_200` | `172639688 < 6 * 10519688` |
+| `test_placement_keeps_no_text_after_the_call__ING_200` | `assert 4 == 2` (the `lru_cache` holds the text) |
+| `test_one_abbreviation_list_for_every_language__ING_172__ING_201` | `['text', 'language'] == ['text']` |
+| `test_effective_splitter_is_the_one_that_runs__ING_207__ING_132` | API new (`NotImplementedError` from the shim); behaviour shown by D1 and D2 below |
+
+The F2 and F10 tests passed on HEAD, as expected; their planted faults are below.
+
+### Planted faults
+
+Command for each row: a scratch worktree (`git worktree add --detach <dir> HEAD`), the one-line
+change in `src/`, then `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m
+pytest -p no:randomly -p no:cacheprovider -n 0 -q <test file>`; the worktree was removed
+afterwards. Rows H1 to H8 ran on HEAD's code (the tests pass there), the rest on the fixed code
+copied into the worktree.
+
+| Row | Fault | Test file | Result |
+|---|---|---|---|
+| H1 | `joined <= settings.target` to `<` (U14-F2 a) | `test_drafts.py` | `test_packing_bounds_are_inclusive__ING_202` FAILED |
+| H2 | `n > settings.maximum` to `>=` (b) | same | same test FAILED |
+| H3 | `len(packs) >= 2` to `> 2` (c) | same | same test FAILED |
+| H4 | tail `< settings.minimum` to `<=` (d) | same | same test FAILED |
+| H5 | `merged <= settings.maximum` to `<` (e) | same | same test FAILED |
+| H6 | `candidate[0].sentence` to `candidate[-1]` | same | `test_overlap_never_repeats_a_word_group__ING_200` FAILED |
+| H7 | merged pack `split=False` | same | `test_tail_merged_into_a_split_piece_keeps_split__ING_200` FAILED |
+| H8 | `page_end` from the last covered block | same | `test_page_end_is_the_latest_page__ING_200` FAILED |
+| S1 | lookbehind removed from `_END` | `test_sentences.py` | the 4 stop-run shapes FAILED (about 8.4 s each) |
+| S2 | `_DOTTED` back to `\w` | same | `3.5.` and `4.2.1.` cases FAILED |
+| S3 | single letter: `return False` (no opener rule) | same | `vitamin C.` and `I.` cases FAILED |
+| S4 | single letter: `return True` (always ends) | same | `J. R. Tolkien`, `by J. Smith`, `J. A. Smith` FAILED |
+| S5 | `"nr"` dropped from the list | `test_sentences.py`, `test_drafts.py` | both F3 tests FAILED |
+| S6 | `"mme"` dropped from the list | `test_sentences.py` | the F3 test FAILED |
+| D1 | `effective_splitter` returns the choice always | `test_drafts.py` | `test_effective_splitter_is_the_one_that_runs__ING_207__ING_132` FAILED |
+| D2 | `ChunkSettings` checks `SPLITTERS` again | same | same test FAILED |
+| D3 | `native` from the first covered block, not the holder | same | `test_code_placement_in_nested_blocks__ING_242` both FAILED |
+| D4 | `symbol_path` from `_one` only | same | same, both FAILED |
+| D5 | holder is the outermost block | same | same, both FAILED |
+| D6 | no two-byte line-break step | same | `[True]` FAILED |
+| D7 | no byte-length consistency check | same | `test_code_piece_bytes_need_a_consistent_block__ING_242` FAILED |
+| D8 | edge byte tried from the outermost block first | same | SURVIVED: equivalent mutant. The loop goes on to the next block when one cannot map, and two blocks that both map give the same byte, so the order changes the work, not the result |
+| D9 | start edge looked up as an end edge | same | 4 tests FAILED |
+| D10 | `encoding` ignored (always `utf-8`) | same | `test_code_piece_bytes_need_a_consistent_block__ING_242` FAILED |
+| D11 | flags from the base block only | same | `test_flags_are_the_union_of_covered_blocks__ING_095__ING_202` FAILED |
+| D12 | `_flags` takes lists only | same | same test FAILED |
+| D13 | per-call `line_count(index.text)` | same | `test_placement_work_grows_linearly__ING_200` FAILED |
+| D14 | `page_end` last covered (fixed code) | same | `test_page_end_is_the_latest_page__ING_200` FAILED |
+| D15 | `covered` scans every block | same | `test_placement_work_grows_linearly__ING_200` FAILED |
+| C1 | `CHUNK_SIZE_RULE` holds always | `test_keys_ingest.py` | `test_chunk_size_bounds_and_cross_key_rule__ING_204` FAILED (removing the rule from one key's spec instead fails the registry's own check that every key of a rule carries it, so 18 tests fail at import) |
+| C2 | `low <= target` dropped | same | same test FAILED |
+| C3 | `target <= high` dropped | same | same test FAILED |
+| C4 | bounds strict (`<`) | same | same test FAILED |
+| C5 | `target_tokens` minimum 0 | same | `test_ingest_key_ranges__CFG_102`, `test_chunk_sizes_at_least_one__ING_204` FAILED |
+| C6 | `wide_columns` minimum 0 | same | the same two FAILED |
+
+### Guards and branches added
+
+| Guard or branch | Named failure | Test | Mutant it fails on |
+|---|---|---|---|
+| `_END` lookbehind | U14-F1 quadratic backtracking | `test_long_stop_runs_split_in_linear_time__ING_200` | S1 |
+| `_DOTTED` letters only | U14-F9 numbers | `test_numbers_and_letters_end_sentences__ING_200` | S2 |
+| opener rule for a single letter | U14-F9 letters | same, and `CASES` | S3, S4 |
+| `ChunkSettings` runnable-splitter check | U14-F7 hash names a splitter that did not run | `test_effective_splitter_is_the_one_that_runs__ING_207__ING_132` | D2 |
+| `effective_splitter` fallback | U14-F7 | same | D1 |
+| holder (innermost) | U14-F4 nested blocks | `test_code_placement_in_nested_blocks__ING_242` | D3, D4, D5 |
+| byte-length consistency check and CRLF step | U14-F4 wrong bytes for a piece | `test_code_piece_bytes_need_a_consistent_block__ING_242`, `[True]` | D7, D6 |
+| index (no per-call scan) | U14-F5 | `test_placement_work_grows_linearly__ING_200` | D13, D15 |
+| no module cache | U14-F5 retention | `test_placement_keeps_no_text_after_the_call__ING_200` | the HEAD `lru_cache` (red run) |
+| flags union, tuple flags | U14-F8 | `test_flags_are_the_union_of_covered_blocks__ING_095__ING_202` | D11, D12 |
+| `CHUNK_SIZE_RULE`, minimums of 1 | U14-F6 / ING-204 | the two ING-204 tests | C1 to C6 |
+
+### Other callers of the changed code
+
+`split_sentences` is called only by `drafts._fragments`; `split_oversize`, `pack`,
+`placement_for` and `native_of` have no caller outside their tests yet (Tasks 22, 23, 24 and 27
+will call them). The size rule reaches every config path through the registry: the user file's
+load (`userfile.parse_user_bytes`), `ConfigSnapshot.with_corpus`, `ConfigService.write_user` and
+`check_corpus_write`; the `config` suite (all pass) covers each. The fix moves no failure to
+another case found: a corpus or user value that broke `ChunkSettings` now stops at the
+configuration with `CFG_VALUE_INVALID` or is ignored at load, and `ChunkSettings` keeps its
+guards as a bug check.
+
+### Commands run
+
+| Command | Result |
+|---|---|
+| `uv run ruff check` on the six files | All checks passed |
+| `uv run ruff format --check` on the six files | 6 files already formatted |
+| `uv run pytest --suite pipeline --suite config -q` | 1118 passed, 1 skipped |
+| `uv run --isolated --python 3.12 pytest tests/ingest/test_drafts.py tests/ingest/test_sentences.py tests/config/test_keys_ingest.py` | 79 passed |
+| `uv run pytest tests/ingest/test_drafts.py tests/ingest/test_sentences.py tests/config/test_keys_ingest.py --durations=5` | 79 passed; slowest call 0.06 s, so no marker is needed |
+| `uv run pytest tests/docs/test_publishable.py` | 167 passed |
+
+Other agents were working in the same tree, so only these suites were run, not the whole tree or
+the serial pass.
+
+### Deviations and assumptions
+
+1. **No `language` parameter.** The brief allows one only if callers need it; none does, so
+   `split_sentences(text)`, `split_oversize(...)` and `pack(...)` take none, and the test checks
+   the signature in place of comparing `de`, `en`, `fr` and None. ING-172: "The language does
+   not select sentence-splitter rules". The plan's interface block still shows
+   `split_sentences(text: str, *, language: str | None)`; a CH row is proposed below.
+2. **`placement_for(index, start, end)`** takes a `PlacementIndex` built once per version
+   instead of `Assembled` (U14-F5's suggested fix). Tasks 22, 23, 24 and 27 build one index per
+   version and pass it; `PlacementIndex(assembled, encoding=...)` takes the source's encoding
+   for code files (a codec without a byte-order mark).
+3. **Partial byte ranges** (ING-242: "Each code chunk records ... byte range") are mapped from
+   the block's own byte range, assuming the bytes between two characters of one block are the
+   encoded characters, plus one per line break when the parser folded `\r\n`. A block whose
+   byte length fits neither form gives no range; both ends or neither.
+4. **Holder ties**: of blocks with the same range, the later one in the document is the
+   innermost (a parser lists a container before what it holds).
+5. **ING-132's notice**: there is no notice code for a missing extra in the catalogue, so
+   `effective_splitter` returns `missing_extra` and the caller (Task 24 or 27) adds the notice
+   and counts the document. Open: which code the notice uses.
+6. **Opener list** (U14-F9): a judgement list, one for every language like the abbreviations.
+
+### CH rows proposed
+
+| Files | Change | Why |
+|---|---|---|
+| `docs/plans/2026-12-10-m1-p2-ingestion.md` (interface block) | `split_sentences(text: str) -> list[tuple[int, int]]`, no `language`; add `effective_splitter`, `SplitterChoice`, `PlacementIndex` and `placement_for(index, start, end)` to the `drafts.py` lines | U14-F3 (CH-097), U14-F5, U14-F7; `docs/plans/reviews/m1-p2-u14-drafts.md` |
+
+### Not completed
+
+Nothing in the round is left. Not changed, as the review raised it as no finding: the character
+cut's binary search in `_char_split` starts at the whole remaining span, so one very long word
+costs about n log n counts of long prefixes with a tokenizer whose cost grows with the text.

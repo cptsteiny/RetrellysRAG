@@ -15,13 +15,17 @@ from pathlib import Path
 import pytest
 
 from retrellysrag import __version__
+from retrellysrag.config.corpus_layer import check_corpus_write, corpus_layer, corpus_notices
 from retrellysrag.config.keys import canonical_key
 from retrellysrag.config.keys_ingest import INGEST_SPECS
 from retrellysrag.config.keys_m1 import M1_SPECS
 from retrellysrag.config.registry import Derived, KeySpec, default_registry
+from retrellysrag.config.resolver import ConfigSnapshot
 from retrellysrag.config.service import ConfigService
+from retrellysrag.config.userfile import parse_user_bytes
 from retrellysrag.model.errors import RagError
 from retrellysrag.model.notices import NoticeLog
+from retrellysrag.model.records import CorpusMeta
 from tests.config.test_keys_m1 import expected_takes_effect, takes_effect_table
 from tests.support import repo_parse
 from tests.support.config_fixtures import write_config
@@ -370,9 +374,14 @@ def test_ingest_keys_match_owner_tables__CFG_061() -> None:
     assert checked >= 40, checked
 
 
+# Spec 03 section 20: "at least 1" (CH-097).
+AT_LEAST_ONE = frozenset({"ingest.chunk.target_tokens", "ingest.tables.wide_columns"})
+
+
 def test_ingest_key_ranges__CFG_102() -> None:
     """CFG-102: counts, sizes and durations are at least 0; fractions are 0 to 1. The owner
-    states no other bound, so none is registered, except the cross-key rule of CFG-103."""
+    states no other bound, so none is registered, except the two keys spec 03 sets at least 1
+    and the cross-key rules of CFG-103 (checked apart, below)."""
     registry = default_registry()
     fractions = {"ingest.sync.max_removed_fraction", "ingest.code.max_error_fraction"}
     checked = 0
@@ -381,12 +390,13 @@ def test_ingest_key_ranges__CFG_102() -> None:
             continue
         checked += 1
         layer = "corpus" if "corpus" in spec.layers else "user"
-        assert spec.minimum == 0, spec.key
+        low = 1 if spec.key in AT_LEAST_ONE else 0
+        assert spec.minimum == low, spec.key
         assert spec.maximum == (1 if spec.key in fractions else None), spec.key
         with pytest.raises(RagError) as exc:
-            registry.validate(spec.key, -1, layer)
+            registry.validate(spec.key, low - 1, layer, cross_key=False)
         assert exc.value.code == "CFG_VALUE_INVALID", spec.key
-        assert registry.validate(spec.key, 0, layer) == 0, spec.key
+        assert registry.validate(spec.key, low, layer, cross_key=False) == low, spec.key
         if spec.key in fractions:
             assert registry.validate(spec.key, 1, layer) == 1
             with pytest.raises(RagError):
@@ -454,6 +464,7 @@ def test_overlap_tokens_at_most_ten_percent_of_target__CFG_103(data_home: Path) 
         svc.write_user(key_t, 349, actor="t")
     assert exc.value.code == "CFG_VALUE_INVALID"
     assert svc.snapshot().get(key_t) == 350
+    svc.write_user("ingest.chunk.max_tokens", 1000, actor="t")  # room for a larger target
     svc.write_user(key_t, 700, actor="t")
     svc.write_user(key_o, 70, actor="t")
     # A corpus-layer write is checked on the same rule (CFG-103 reads the effective view).
@@ -482,6 +493,130 @@ def test_overlap_rule_at_load_ignores_both_keys__CFG_103(data_home: Path) -> Non
     snap = ConfigService(data_home / "config.toml", default_registry(), NoticeLog()).snapshot()
     assert (snap.get(key_t), snap.get(key_o)) == (350, 35)
     assert snap.user_layer.ignored == ()
+
+
+TARGET, MAXIMUM, MINIMUM = (
+    "ingest.chunk.target_tokens",
+    "ingest.chunk.max_tokens",
+    "ingest.chunk.min_tokens",
+)
+_META = CorpusMeta(
+    corpus_uid="0190a000-0000-7000-8000-000000000001",
+    corpus_id="alpha",
+    schema_version=2,
+    min_compatible_version=1,
+    created_at="2026-12-01T00:00:00.000Z",
+)
+
+
+def _corpus(rows: list[tuple[str, str]]) -> object:
+    return corpus_layer(rows, corpus_id="alpha", meta=_META, registry=default_registry(), log=False)
+
+
+def test_chunk_sizes_at_least_one__ING_204(data_home: Path) -> None:
+    # `target_tokens` and `wide_columns` are at least 1 (ING-204), on their own key's check and
+    # through the file write path; at load a 0 is ignored as CFG-110 says.
+    registry = default_registry()
+    for key in AT_LEAST_ONE:
+        with pytest.raises(RagError) as exc:
+            registry.validate(key, 0, "corpus", cross_key=False)
+        assert exc.value.code == "CFG_VALUE_INVALID", key
+        assert registry.validate(key, 1, "corpus", cross_key=False) == 1, key
+    data_home.mkdir(parents=True)
+    path = data_home / "config.toml"
+    svc = ConfigService(path, registry, NoticeLog())
+    svc.write_user("ingest.tables.wide_columns", 1, actor="t")
+    before = path.read_bytes()
+    for key in AT_LEAST_ONE:
+        with pytest.raises(RagError) as exc:
+            svc.write_user(key, 0, actor="t")
+        assert exc.value.code == "CFG_VALUE_INVALID", key
+        assert path.read_bytes() == before, key
+    write_config(data_home, "[ingest.tables]\nwide_columns = 0\n")
+    snap = ConfigService(path, registry, NoticeLog()).snapshot()
+    assert (snap.get("ingest.tables.wide_columns"), snap.source("ingest.tables.wide_columns")) == (
+        12,
+        "default",
+    )
+
+
+def test_chunk_size_bounds_and_cross_key_rule__ING_204(data_home: Path) -> None:
+    """`min_tokens` <= `target_tokens` <= `max_tokens` (ING-204, CFG-103): a write of any of the
+    three that breaks it is refused with `CFG_VALUE_INVALID` and the file is unchanged; at load,
+    the values of all three from the highest layer that sets any of them are ignored, and the
+    check repeats with the next layer down until the rule holds."""
+    registry = default_registry()
+    data_home.mkdir(parents=True)
+    path = data_home / "config.toml"
+    svc = ConfigService(path, registry, NoticeLog())
+    svc.write_user("data.jobs.retention_days", 7, actor="t")
+    before = path.read_bytes()
+    # Each key written alone so that the rule breaks against the defaults (60, 350, 512): a
+    # target of 600 above the maximum, a minimum above the target, a maximum below it.
+    for key, value in ((TARGET, 600), (MINIMUM, 351), (MAXIMUM, 349)):
+        with pytest.raises(RagError) as exc:
+            svc.write_user(key, value, actor="t")
+        assert exc.value.code == "CFG_VALUE_INVALID" and exc.value.retryable is False, key
+        expected = str((exc.value.detail or {})["expected"])
+        assert MINIMUM in expected and TARGET in expected and MAXIMUM in expected, key
+        assert path.read_bytes() == before, key
+    # The bounds are inclusive: a triple with minimum = target = maximum is accepted.
+    svc.write_user(MINIMUM, 350, actor="t")
+    svc.write_user(MAXIMUM, 350, actor="t")
+    snap = svc.snapshot()
+    assert (snap.get(MINIMUM), snap.get(TARGET), snap.get(MAXIMUM)) == (350, 350, 350)
+    # A corpus-layer write is checked on the effective values it would produce.
+    defaults = ConfigSnapshot(registry, parse_user_bytes(b"", registry))
+    with pytest.raises(RagError) as exc:
+        check_corpus_write(TARGET, "600", registry=registry, effective=defaults)
+    assert exc.value.code == "CFG_VALUE_INVALID"
+    assert check_corpus_write(TARGET, "512", registry=registry, effective=defaults)[1] == "512"
+
+    # At load, user layer alone: target 600 against the default maximum breaks the rule, so the
+    # layer's values of the three keys (target and its valid minimum) are ignored and the
+    # defaults supply all three; an unrelated key of the layer still applies.
+    write_config(
+        data_home,
+        "[ingest.chunk]\ntarget_tokens = 600\nmin_tokens = 100\n[data.jobs]\nretention_days = 7\n",
+    )
+    snap = ConfigService(path, registry, NoticeLog()).snapshot()
+    assert [(snap.get(k), snap.source(k)) for k in (MINIMUM, TARGET, MAXIMUM)] == [
+        (60, "default"),
+        (350, "default"),
+        (512, "default"),
+    ]
+    assert snap.get("data.jobs.retention_days") == 7
+    found = {(i.key, i.layer, i.reason) for i in snap.user_layer.ignored}
+    assert found == {(TARGET, "user", "invalid_value"), (MINIMUM, "user", "invalid_value")}
+
+    # A corpus layer setting only `max_tokens` below the user layer's target: its maximum is
+    # ignored with one notice, and the user layer's values apply.
+    user = ConfigSnapshot(
+        registry, parse_user_bytes(b"[ingest.chunk]\ntarget_tokens = 400\n", registry)
+    )
+    layered = user.with_corpus(_corpus([(MAXIMUM, "300")]))  # type: ignore[arg-type]
+    assert (layered.get(TARGET), layered.source(TARGET)) == (400, "user")
+    assert (layered.get(MAXIMUM), layered.source(MAXIMUM)) == (512, "default")
+    notices = corpus_notices(layered.corpus_layer, corpus_id="alpha")  # type: ignore[arg-type]
+    assert [(n.code, n.corpus) for n in notices] == [("CFG_KEY_IGNORED", "alpha")]
+    assert "invalid_value" in notices[0].message and "max_tokens" in notices[0].message
+    # When the user layer breaks the rule too (target 600 against the default maximum), its
+    # values are ignored in turn: the corpus maximum of 300 is then checked against the
+    # default target of 350, breaks it, and the defaults apply to all three.
+    user = ConfigSnapshot(
+        registry, parse_user_bytes(b"[ingest.chunk]\ntarget_tokens = 600\n", registry)
+    )
+    layered = user.with_corpus(_corpus([(MAXIMUM, "300")]))  # type: ignore[arg-type]
+    assert [(layered.get(k), layered.source(k)) for k in (MINIMUM, TARGET, MAXIMUM)] == [
+        (60, "default"),
+        (350, "default"),
+        (512, "default"),
+    ]
+    assert {(i.key, i.layer) for i in layered.user_layer.ignored} == {(TARGET, "user")}
+    assert {(i.key, i.layer) for i in layered.corpus_layer.ignored} == {(MAXIMUM, "corpus")}
+    # A corpus triple that keeps the rule applies over the user layer.
+    ok = user.with_corpus(_corpus([(TARGET, "600"), (MAXIMUM, "800")]))  # type: ignore[arg-type]
+    assert (ok.get(TARGET), ok.get(MAXIMUM)) == (600, 800)
 
 
 def _refused(key: str, value: object, layer: str = "user") -> RagError:
