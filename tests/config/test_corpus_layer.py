@@ -789,6 +789,73 @@ def test_set_refused_when_a_stored_ignored_row_would_make_it_ignored__CFG_103__C
     assert (effective.get("t6.pair.low"), effective.get("t6.pair.high")) == (3, 5)
 
 
+def test_corpus_write_refused_when_a_dropped_row_breaks_another_rule__ING_204__CFG_103(
+    env,  # type: ignore[no-untyped-def]
+) -> None:
+    """U14-R1 on the corpus write path (CFG-251 step 5): with a stored `target_tokens` of 600
+    (ignored by the size rule, so the target is the default 350), an overlap of 55 passes the
+    overlap rule against 600 but breaks it against 350, so the next load would ignore it. The
+    write is refused and writes nothing; an overlap within 10 % of 350 is written."""
+    store, _, _ = env
+    target, overlap = "ingest.chunk.target_tokens", "ingest.chunk.overlap_tokens"
+    _plant(store, target, "600")
+    before, epoch = _rows(store), store.epoch().epoch
+    with pytest.raises(RagError) as err:
+        _set_kw(store, overlap, "55")
+    assert err.value.code == "CFG_VALUE_INVALID"
+    assert _rows(store) == before and store.epoch().epoch == epoch
+    _set_kw(store, overlap, "35")
+    effective = _effective(store, user_snapshot())
+    assert (effective.get(overlap), effective.get(target)) == (35, 350)
+
+
+def _chain_a(value: object, view: EffectiveView) -> str | None:
+    # While `t14.c` is below 10, `t14.a` is at most `t14.b`.
+    c, b = view.get("t14.c"), view.get("t14.b")
+    if isinstance(c, int) and c < 10 and isinstance(b, int) and isinstance(value, int):
+        return None if value <= b else "t14.a at most t14.b while t14.c is below 10"
+    return None
+
+
+def _chain_b(value: object, view: EffectiveView) -> str | None:
+    c = view.get("t14.c")
+    if isinstance(c, int) and isinstance(value, int) and value > c:
+        return "t14.b at most t14.c"
+    return None
+
+
+REG_CHAIN = KeyRegistry(
+    [
+        *default_registry().keys(),
+        _spec("t14.a", "int", 1, validator=_chain_a),
+        _spec("t14.b", "int", 1, validator=_chain_b),
+        _spec("t14.c", "int", 100),
+    ]
+)
+
+
+def test_a_validator_drop_rechecks_the_validators_checked_before_it__CFG_103() -> None:
+    """U14-R1 for owners' validators: a layer with `a = 20`, `b = 50`, `c = 5`. Checked in that
+    order on the layer's values, `a` holds against `b = 50`, then `b` breaks against `c = 5` and
+    is ignored, so `b` is the default 1 and `a = 20` breaks its rule: it is ignored in a further
+    pass. Each key is ignored once, in the user layer and in the corpus layer."""
+    raw = b"[t14]\na = 20\nb = 50\nc = 5\n"
+    loaded = parse_user_bytes(raw, REG_CHAIN)
+    assert loaded.values == {"t14.c": 5}
+    assert sorted((i.key, i.reason) for i in loaded.ignored) == [
+        ("t14.a", "invalid_value"),
+        ("t14.b", "invalid_value"),
+    ]
+    base = ConfigSnapshot(REG_CHAIN, parse_user_bytes(b"", REG_CHAIN))
+    rows = [("t14.a", "20"), ("t14.b", "50"), ("t14.c", "5")]
+    layered = base.with_corpus(corpus_layer(rows, corpus_id="alpha", meta=META, registry=REG_CHAIN))
+    assert [layered.get(k) for k in ("t14.a", "t14.b", "t14.c")] == [1, 1, 5]
+    assert sorted((i.key, i.layer) for i in layered.corpus_layer.ignored) == [  # type: ignore[union-attr]
+        ("t14.a", "corpus"),
+        ("t14.b", "corpus"),
+    ]
+
+
 # --- CFG-116, CFG-118, D-105: a held key of a type with no order (R3-F3) --------------------
 
 _POLICY = _spec(

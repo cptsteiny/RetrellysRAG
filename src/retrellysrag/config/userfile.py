@@ -106,7 +106,9 @@ def parse_user_bytes(
     """Parse and validate the bytes of a user file. Unparseable bytes give ``UNPARSEABLE``.
 
     ``wrong_layer_keys`` names keys that this file may not hold although the registry allows
-    the user layer, such as ``data.home`` in a redirected data home (CFG-053).
+    the user layer, such as ``data.home`` in a redirected data home (CFG-053). Owners'
+    validators and cross-key rules are checked on the file's values over the defaults until
+    every rule holds at once (CFG-103, U14-R1).
     """
     if raw.startswith(BOM):
         raw = raw[len(BOM) :]
@@ -130,25 +132,33 @@ def parse_user_bytes(
                 "wrong_layer" if exc.code == "CFG_KEY_NOT_WRITABLE" else "invalid_value"
             )
             ignored.append(IgnoredKey(key, "user", reason))
-    # Cross-key rules of owners (CFG-103) are checked on the file's own valid values.
-    view = _View(registry, values)
-    for key in list(values):
-        spec = registry.lookup(key)
-        if spec is not None and spec.validator is not None:
-            try:
-                registry.validate(key, values[key], "user", view=view, cross_key=False)
-            except RagError:
-                del values[key]
-                ignored.append(IgnoredKey(key, "user", "invalid_value"))
-    # A rule over several keys that the effective values break: this layer is the highest that
-    # sets any of them, so each of its keys that the layer sets is ignored and the layer below
-    # supplies it (CFG-103, CFG-110; STO-199).
-    for rule in registry.rules():
-        present = [k for k in rule.keys if k in values]
-        if present and not rule.holds(_View(registry, values)):
-            for key in present:
-                del values[key]
-                ignored.append(IgnoredKey(key, "user", "invalid_value"))
+    # Owners' validators and cross-key rules (CFG-103) are checked on the file's own valid values
+    # over the defaults. A rule over several keys that the effective values break: this layer
+    # is the highest that sets any of them, so each of its keys that the layer sets is ignored
+    # and the layer below supplies it (CFG-103, CFG-110; STO-199). A drop changes the effective
+    # value of a key that other rules may share (`target_tokens` is in two), so the pass is
+    # repeated until one drops nothing and every rule holds at once (U14-R1). Each pass that
+    # repeats drops at least one key, so it ends; a dropped key is listed once.
+    dropped = True
+    while dropped:
+        dropped = False
+        view = _View(registry, values)
+        for key in list(values):
+            spec = registry.lookup(key)
+            if spec is not None and spec.validator is not None:
+                try:
+                    registry.validate(key, values[key], "user", view=view, cross_key=False)
+                except RagError:
+                    del values[key]
+                    ignored.append(IgnoredKey(key, "user", "invalid_value"))
+                    dropped = True
+        for rule in registry.rules():
+            present = [k for k in rule.keys if k in values]
+            if present and not rule.holds(_View(registry, values)):
+                for key in present:
+                    del values[key]
+                    ignored.append(IgnoredKey(key, "user", "invalid_value"))
+                dropped = True
     return LoadedLayer(values, tuple(ignored), unknown, True)
 
 

@@ -619,6 +619,184 @@ def test_chunk_size_bounds_and_cross_key_rule__ING_204(data_home: Path) -> None:
     assert (ok.get(TARGET), ok.get(MAXIMUM)) == (600, 800)
 
 
+# --- U14-R1: every cross-key rule holds at once after a load -----------------------------------
+
+OVERLAP = "ingest.chunk.overlap_tokens"
+
+
+def _rules_hold(snap: ConfigSnapshot) -> list[str]:
+    """The cross-key rules the effective values break (none after any load, CFG-103)."""
+    return [rule.expected for rule in default_registry().rules() if not rule.holds(snap)]
+
+
+def _chunk_settings(snap: ConfigSnapshot) -> object:
+    from retrellysrag.ingest.drafts import ChunkSettings
+
+    return ChunkSettings(
+        target=snap.get(TARGET),  # type: ignore[arg-type]
+        maximum=snap.get(MAXIMUM),  # type: ignore[arg-type]
+        minimum=snap.get(MINIMUM),  # type: ignore[arg-type]
+        overlap=snap.get(OVERLAP),  # type: ignore[arg-type]
+    )
+
+
+def _ignored_rows(layer: object) -> list[tuple[str, str, str]]:
+    return sorted((i.key, i.layer, i.reason) for i in layer.ignored)  # type: ignore[attr-defined]
+
+
+def test_size_rule_drop_rechecks_the_overlap_rule_in_the_user_file__ING_204__CFG_103(
+    data_home: Path,
+) -> None:
+    """U14-R1, probe (1): `target_tokens = 600` breaks the size rule, so the default target of
+    350 applies; the overlap of 55 the overlap rule accepted against 600 is above 10 % of 350,
+    so it is ignored too. Each key gives one `CFG_KEY_IGNORED`, reason `invalid_value`."""
+    registry = default_registry()
+    write_config(
+        data_home,
+        "[ingest.chunk]\ntarget_tokens = 600\noverlap_tokens = 55\n"
+        "[data.jobs]\nretention_days = 7\n",
+    )
+    svc = ConfigService(data_home / "config.toml", registry, NoticeLog())
+    snap = svc.snapshot()
+    assert [(snap.get(k), snap.source(k)) for k in (TARGET, OVERLAP)] == [
+        (350, "default"),
+        (0, "default"),
+    ]
+    assert snap.get("data.jobs.retention_days") == 7
+    assert _ignored_rows(snap.user_layer) == [
+        (OVERLAP, "user", "invalid_value"),
+        (TARGET, "user", "invalid_value"),
+    ]
+    notices = svc.pending_notices()
+    named = sorted(n.key_extra or "" for n in notices if n.code == "CFG_KEY_IGNORED")
+    assert named == [f"{OVERLAP}|user", f"{TARGET}|user"]
+    assert all("invalid_value" in n.message for n in notices)
+    assert _rules_hold(snap) == []
+    _chunk_settings(snap)
+    # An overlap the file sets alone is checked against the default target below it.
+    loaded = parse_user_bytes(b"[ingest.chunk]\noverlap_tokens = 36\n", registry)
+    assert OVERLAP not in loaded.values
+    assert _ignored_rows(loaded) == [(OVERLAP, "user", "invalid_value")]
+    loaded = parse_user_bytes(b"[ingest.chunk]\noverlap_tokens = 35\n", registry)
+    assert loaded.values == {OVERLAP: 35} and loaded.ignored == ()
+
+
+def test_size_rule_drop_rechecks_the_overlap_rule_in_the_corpus_layer__ING_204__CFG_103() -> None:
+    """U14-R1, probes (1) and (2) in the corpus layer. (2): the user layer sets target 20 and
+    minimum 10 (valid); the corpus layer sets target 1000 and overlap 100 (10 %, valid). The size
+    rule drops the corpus target, so the effective target is the user's 20, and the overlap of
+    100 must be dropped too: every document would otherwise fail `ChunkSettings`."""
+    registry = default_registry()
+    empty = ConfigSnapshot(registry, parse_user_bytes(b"", registry))
+    # The defaults keep every rule.
+    assert _rules_hold(empty) == []
+    _chunk_settings(empty)
+    # Probe (1) in a corpus layer over an empty user file.
+    layered = empty.with_corpus(_corpus([(TARGET, "600"), (OVERLAP, "55")]))  # type: ignore[arg-type]
+    assert [(layered.get(k), layered.source(k)) for k in (TARGET, OVERLAP)] == [
+        (350, "default"),
+        (0, "default"),
+    ]
+    assert _ignored_rows(layered.corpus_layer) == [
+        (OVERLAP, "corpus", "invalid_value"),
+        (TARGET, "corpus", "invalid_value"),
+    ]
+    assert _rules_hold(layered) == []
+    # Probe (2).
+    user = ConfigSnapshot(
+        registry,
+        parse_user_bytes(b"[ingest.chunk]\ntarget_tokens = 20\nmin_tokens = 10\n", registry),
+    )
+    assert user.user_layer.ignored == () and _rules_hold(user) == []
+    layered = user.with_corpus(_corpus([(TARGET, "1000"), (OVERLAP, "100")]))  # type: ignore[arg-type]
+    got = [(layered.get(k), layered.source(k)) for k in (TARGET, MAXIMUM, MINIMUM, OVERLAP)]
+    assert got == [(20, "user"), (512, "default"), (10, "user"), (0, "default")]
+    assert _ignored_rows(layered.corpus_layer) == [
+        (OVERLAP, "corpus", "invalid_value"),
+        (TARGET, "corpus", "invalid_value"),
+    ]
+    notices = corpus_notices(layered.corpus_layer, corpus_id="alpha")  # type: ignore[arg-type]
+    assert sorted(n.key_extra or "" for n in notices) == [f"{OVERLAP}|corpus", f"{TARGET}|corpus"]
+    assert _rules_hold(layered) == []
+    _chunk_settings(layered)
+    # An overlap the corpus layer sets alone is checked against the target a lower layer gives.
+    user = ConfigSnapshot(
+        registry, parse_user_bytes(b"[ingest.chunk]\ntarget_tokens = 400\n", registry)
+    )
+    ok = user.with_corpus(_corpus([(OVERLAP, "40")]))  # type: ignore[arg-type]
+    assert (ok.get(OVERLAP), ok.source(OVERLAP), ok.corpus_layer.ignored) == (40, "corpus", ())  # type: ignore[union-attr]
+    bad = user.with_corpus(_corpus([(OVERLAP, "41")]))  # type: ignore[arg-type]
+    assert (bad.get(OVERLAP), bad.source(OVERLAP)) == (0, "default")
+    assert _ignored_rows(bad.corpus_layer) == [(OVERLAP, "corpus", "invalid_value")]
+
+
+_GRID: dict[str, tuple[str | None, ...]] = {
+    TARGET: (None, "20", "400", "600"),
+    OVERLAP: (None, "40", "100"),
+    MAXIMUM: (None, "300"),
+    MINIMUM: (None, "10", "380"),
+}
+
+
+def _layerings() -> list[tuple[tuple[str, str], ...]]:
+    import itertools
+
+    keys = list(_GRID)
+    out = []
+    for combo in itertools.product(*(_GRID[k] for k in keys)):
+        out.append(tuple((k, v) for k, v in zip(keys, combo, strict=True) if v is not None))
+    return out
+
+
+def test_every_cross_key_rule_holds_on_each_small_layering__ING_204__CFG_103() -> None:
+    """The invariant of U14-R1 over a grid of the four chunk keys in the user and corpus layers:
+    after loading, every rule holds at once, the effective values build `ChunkSettings`, and a
+    key is ignored at most once per layer, each as `invalid_value`."""
+    registry = default_registry()
+    layerings = _layerings()
+    users = []
+    for rows in layerings:
+        toml = "[ingest.chunk]\n" + "".join(f"{k.rsplit('.', 1)[1]} = {v}\n" for k, v in rows)
+        loaded = parse_user_bytes(toml.encode("utf-8"), registry)
+        keys = [i.key for i in loaded.ignored]
+        assert len(keys) == len(set(keys)) and {i.reason for i in loaded.ignored} <= {
+            "invalid_value"
+        }, rows
+        snap = ConfigSnapshot(registry, loaded)
+        assert _rules_hold(snap) == [], rows
+        users.append(snap)
+    # Each user file that keeps some of its values, under every corpus layering.
+    for user in (u for u in users if u.user_layer.values):
+        for rows in layerings[::3]:
+            layered = user.with_corpus(_corpus(list(rows)))  # type: ignore[arg-type]
+            keys = [i.key for i in layered.corpus_layer.ignored]  # type: ignore[union-attr]
+            assert len(keys) == len(set(keys)), rows
+            assert _rules_hold(layered) == [], (dict(user.user_layer.values), rows)
+            _chunk_settings(layered)
+
+
+def test_user_write_refused_when_a_dropped_key_breaks_another_rule__ING_204__CFG_103(
+    data_home: Path,
+) -> None:
+    """The write path (CFG-251 step 5) checks the file the write would produce as a load does:
+    with `target_tokens = 600` in the file (ignored, so the target is the default 350), an
+    overlap of 55 would be ignored at the next load, so its write is refused and the file is
+    unchanged; an overlap within 10 % of 350 is written."""
+    registry = default_registry()
+    path = write_config(data_home, "[ingest.chunk]\ntarget_tokens = 600\n")
+    before = path.read_bytes()
+    svc = ConfigService(path, registry, NoticeLog())
+    with pytest.raises(RagError) as exc:
+        svc.write_user(OVERLAP, 55, actor="t")
+    assert exc.value.code == "CFG_VALUE_INVALID"
+    assert OVERLAP in str((exc.value.detail or {})["expected"])
+    assert path.read_bytes() == before
+    svc.write_user(OVERLAP, 35, actor="t")
+    snap = svc.snapshot()
+    assert (snap.get(OVERLAP), snap.get(TARGET)) == (35, 350)
+    assert _rules_hold(snap) == []
+
+
 def _refused(key: str, value: object, layer: str = "user") -> RagError:
     with pytest.raises(RagError) as exc:
         default_registry().validate(key, value, layer)  # type: ignore[arg-type]

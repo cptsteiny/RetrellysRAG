@@ -464,3 +464,169 @@ the serial pass.
 Nothing in the round is left. Not changed, as the review raised it as no finding: the character
 cut's binary search in `_char_split` starts at the whole remaining span, so one very long word
 costs about n log n counts of long prefixes with a tokenizer whose cost grows with the text.
+
+## FB-U14b
+
+Second and last fix round on review unit U14 (`docs/plans/reviews/m1-p2-u14-drafts.md`,
+"Re-review of FB-U14" and its audit): U14-R1 and U14-R2. Spec inputs: spec 03 ING-204, spec 12
+CFG-103, CFG-110, CFG-251 step 5. macOS, Python 3.13 unless stated.
+
+### The invariant of U14-R1 and its cases
+
+Invariant: after loading, the effective values keep every cross-key rule at once (and every
+owner's validator that reads other keys). Each key a load ignores is listed once per layer, as
+`invalid_value`. The cases it must hold for, with the test that checks each:
+
+| Case | What must hold | Test |
+|---|---|---|
+| Probe (1), user file | `target_tokens = 600`, `overlap_tokens = 55`: the size rule drops the target (default 350), so the overlap breaks its rule and is dropped too; effective (350, 0); one `CFG_KEY_IGNORED` per key, reason `invalid_value` | `test_size_rule_drop_rechecks_the_overlap_rule_in_the_user_file__ING_204__CFG_103` |
+| Probe (1), corpus layer over an empty user file | the same two corpus keys ignored, effective (350, 0) | `test_size_rule_drop_rechecks_the_overlap_rule_in_the_corpus_layer__ING_204__CFG_103` |
+| Probe (2) | user target 20, minimum 10; corpus target 1000, overlap 100: the corpus target and overlap are ignored, effective target 20 (user), overlap 0 (default); `ChunkSettings` builds; one notice per corpus key | same |
+| Overlap against a target a lower layer supplies | user file overlap 36 alone ignored against the default 350, 35 kept; corpus overlap 41 over a user target of 400 ignored, 40 kept | both tests above |
+| Each rule alone | the size rule and the overlap rule each alone (existing) | `test_chunk_size_bounds_and_cross_key_rule__ING_204`, `test_overlap_rule_at_load_ignores_both_keys__CFG_103`, `test_overlap_tokens_at_most_ten_percent_of_target__CFG_103` |
+| The defaults | every rule holds and `ChunkSettings` builds on an empty user file | `test_size_rule_drop_rechecks_the_overlap_rule_in_the_corpus_layer__ING_204__CFG_103` |
+| A rule drops a layer whose values another rule had accepted | the size rule (checked second) drops a target the overlap rule (checked first) accepted, in the user file and in the corpus layer; an owner's validator drop that changes the value an earlier validator in the same pass accepted | the probe tests; `test_a_validator_drop_rechecks_the_validators_checked_before_it__CFG_103` |
+| Every combination of a small grid | the four chunk keys over (absent, a few values) in the user file (72 files), and every user file that keeps values under 24 corpus layerings: every rule holds, `ChunkSettings` builds, no key ignored twice in a layer | `test_every_cross_key_rule_holds_on_each_small_layering__ING_204__CFG_103` |
+| Write path, user file (CFG-251 step 5) | with `target_tokens = 600` in the file (ignored), a write of overlap 55 is refused with `CFG_VALUE_INVALID`, file unchanged; 35 is written | `test_user_write_refused_when_a_dropped_key_breaks_another_rule__ING_204__CFG_103` |
+| Write path, corpus layer | with a stored target of 600, `set overlap = 55` is refused, rows and epoch unchanged; 35 is written | `test_corpus_write_refused_when_a_dropped_row_breaks_another_rule__ING_204__CFG_103` |
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `src/retrellysrag/config/userfile.py` | `parse_user_bytes`: the validator pass and the cross-key rule pass repeat until a pass drops nothing; docstring states it |
+| `src/retrellysrag/config/resolver.py` | `ConfigSnapshot.with_corpus`: the same loop; docstring states it |
+| `tests/config/test_keys_ingest.py` | Four tests and the helpers `_rules_hold`, `_chunk_settings`, `_ignored_rows`, `_layerings` |
+| `tests/config/test_corpus_layer.py` | Two tests and the test-only registry `REG_CHAIN` (keys `t14.a`, `t14.b`, `t14.c`) |
+| `tests/ingest/test_drafts.py` | `_placement_work` also counts reads of the index's own lists and maps (`_CountingList`, `_CountingDict`, `_counting_index`), gives the blocks byte ranges and places a piece inside each block too |
+
+No other `src/retrellysrag/config/` file changed. The write paths load through the two loaders:
+the user write's `_check_result` (`config/service.py`) parses the file the write would produce
+with `parse_user_bytes`, and the corpus write (`storage/settings.py`, `_check_layer_after`)
+loads the rows it would leave through `with_corpus`. So the loop closes the user write's gap
+with no change there. The corpus write had no gap: `check_corpus_write` runs every rule of the
+written key against the effective values before the write (`cross_key=True`), and those values
+already lack the stored row the size rule drops. The corpus write test pins that, and the
+planted faults below show that each of the two guards alone refuses the write.
+
+### Fixes
+
+| Finding | Fix | Tests (all pass) |
+|---|---|---|
+| U14-R1 | In both loaders, `while dropped:` around the validator pass and the rule pass. `dropped` is set by any drop in either pass. It ends because each pass that repeats drops at least one key of a finite layer. A dropped key leaves `values`, so it is never dropped or listed again (once per key and layer). A rule whose keys in the layer are all `corpus_meta` facts drops nothing and does not repeat the pass | the six tests in the table above |
+| U14-R2 | After the index is built, every list and dict attribute of the `PlacementIndex` (found through `vars`, not by name) is replaced by a counting subclass. A list counts one read per `__getitem__` item (`bisect` reads a list subclass through it, 9 reads for a 1,000-item search) and the whole length per `__iter__`, `__reversed__`, `__contains__`, `index` and `count`. A dict counts the whole length per walk. These counts are added to the text and block counts. The blocks carry byte ranges (`byte_start = char_start`), and each block is placed whole and as an inner piece, so `byte_at` finds both edges (asserted) | `test_placement_work_grows_linearly__ING_200`: 154,556 reads for 400 blocks and 721,572 for 1,600 (4.67 times; the bound stays under 6 times). The counts are exact, not timings, so the bound cannot flake |
+
+### Red run (before any `src/` change)
+
+The new config tests were run in the shared tree on the unchanged loaders
+(`uv run pytest -n 0 -p no:randomly -q --tb=line tests/config/test_keys_ingest.py -k "rechecks
+or small_layering or dropped_key"`): 4 failed.
+
+| Test | Failure |
+|---|---|
+| `test_size_rule_drop_rechecks_the_overlap_rule_in_the_user_file__ING_204__CFG_103` | `assert [(350, 'defau... (55, 'user')] == [(350, 'defau...0, 'default')]` |
+| `test_size_rule_drop_rechecks_the_overlap_rule_in_the_corpus_layer__ING_204__CFG_103` | `assert [(350, 'defau...55, 'corpus')] == [(350, 'defau...0, 'default')]` |
+| `test_every_cross_key_rule_holds_on_each_small_layering__ING_204__CFG_103` | the rule list not empty for the user file `target_tokens = 400`, `overlap_tokens = 40`, `max_tokens = 300` (the overlap rule broken) |
+| `test_user_write_refused_when_a_dropped_key_breaks_another_rule__ING_204__CFG_103` | `Failed: DID NOT RAISE RagError` |
+
+In a scratch worktree at HEAD with only the two test files copied in, those four also failed
+there, along with `test_a_validator_drop_rechecks_the_validators_checked_before_it__CFG_103`
+(`assert {'t14.a': 20, 't14.c': 5} == {'t14.c': 5}`). The result was 5 failed and 53 passed.
+`test_corpus_write_refused_when_a_dropped_row_breaks_another_rule__ING_204__CFG_103` passed on
+HEAD, as the write-path check above explains. Its power is recorded by M6 below.
+
+After the red run, two expectations in the two probe tests were reordered (`sorted` puts
+`overlap_tokens` before `target_tokens`). Both tests had failed earlier, on the effective
+values, before they reached those lines.
+
+The U14-R2 test change is to a test of code that is already linear, so its red run is the
+planted faults P1 to P3: HEAD's version of the test passes each one, and the new version fails
+each one.
+
+### Planted faults
+
+Every row ran in one scratch worktree (`git worktree add --detach <dir> HEAD`, a unique name
+under the session scratchpad). The fixed `userfile.py` and `resolver.py` and the three changed
+test files were copied in, and so was HEAD's `tests/ingest/test_drafts.py` as
+`test_drafts_head.py`. A helper refused to edit unless `<dir>/.git` existed and the file was
+under `<dir>`. Each fault was one edit to `src/`, restored from a saved copy after the run. The
+command for each row was `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python
+-m pytest -p no:randomly -p no:cacheprovider -n 0 -q --rootdir=<dir> -c <dir>/pyproject.toml
+<tests>`. The baseline of the fixed code in the worktree was 77 passed. The worktree was then
+removed (`git worktree remove --force`).
+
+| Row | Fault | Tests run | Result |
+|---|---|---|---|
+| M1 | `userfile.py`: the rule pass's `dropped = True` removed (one pass of rules, as before) | `test_keys_ingest.py`, `test_corpus_layer.py` | 3 FAILED: the user-file probe test, the grid test, the user write test |
+| M2 | `resolver.py`: the rule pass's `dropped = True` removed | same | 2 FAILED: the corpus-layer probe test, the grid test |
+| M3 | `userfile.py`: the validator pass's `dropped = True` removed | same | 1 FAILED: `test_a_validator_drop_rechecks_the_validators_checked_before_it__CFG_103` |
+| M4 | `resolver.py`: the validator pass's `dropped = True` removed | same | 1 FAILED: the same test |
+| M5 | `check_corpus_write`: `reg.validate(..., cross_key=False)` (the direct rule check off) | `test_corpus_layer.py` | 1 FAILED: `test_corpus_write_checked_on_effective_values__CFG_103__CFG_120`. The new corpus write test passes: the loop in `with_corpus` refuses the write through `_check_layer_after` |
+| M6 | M5 and M2 together (two lines: both guards off) | same | 2 FAILED: the one above and `test_corpus_write_refused_when_a_dropped_row_breaks_another_rule__ING_204__CFG_103` |
+| P1 | `holder` scans every block: `[k for k in range(len(self._starts)) if self._starts[k] <= start and self._ends[k] > end - 1]` | `test_placement_work_grows_linearly__ING_200`, new and HEAD's | new FAILED `(616650, 8313954)`; HEAD's passed |
+| P2 | `line_of` as `1 + sum(1 for n in self._newlines if n <= offset - 1)` | same | new FAILED `(1415808, 21113768)`; HEAD's passed |
+| P3 | `byte_at` filters `range(len(self._starts))` for both edges (two lines, one fault as the review names it) | same | new FAILED `(1078744, 15906336)`; HEAD's passed |
+| D13 | per-call `line_count(index.text)` in `placement_for` | same | new FAILED `(6784956, 109803172)`; HEAD's FAILED |
+| D15 | `covered` scans every block: `[k for k in range(len(self._starts)) if self._starts[k] < end and self._ends[k] > start]` | same | new FAILED `(616650, 8313954)`; HEAD's passed. FB-U14's D15 scanned the blocks' fields, which HEAD's test counts; this form scans the index's lists |
+
+### Guards and branches added
+
+| Guard or branch | Named failure | Test | Mutant it fails on |
+|---|---|---|---|
+| user loader repeats after a rule drop | U14-R1: a size-rule drop leaves an overlap the rule now breaks | the user-file probe test, the grid test, the user write test | M1 |
+| corpus loader repeats after a rule drop | U14-R1 in the corpus layer (probe 2: every document fails `ChunkSettings`) | the corpus-layer probe test, the grid test | M2 |
+| user loader repeats after a validator drop | a validator drop that changes a value an earlier validator accepted | `test_a_validator_drop_rechecks_the_validators_checked_before_it__CFG_103` | M3 |
+| corpus loader repeats after a validator drop | same, corpus layer | same | M4 |
+| counting the index's own reads (test) | U14-R2: quadratic scans of the index's lists unseen | `test_placement_work_grows_linearly__ING_200` | P1, P2, P3, D13, D15 |
+
+Today no registry validator reads another key, so M3 and M4 are caught only by the test-only
+registry `REG_CHAIN`. In that registry, `t14.a`'s check reads `t14.b` and `t14.c`, and `t14.b`'s
+check reads `t14.c`.
+
+### Other callers of the changed code
+
+| Caller | Path | Test |
+|---|---|---|
+| `ConfigService._reload` (`load_user_file`) | every user-file load | the user-file probe test, the grid test |
+| `ConfigService._apply_locked` and `_check_result` (`parse_user_bytes`) | user write, CFG-251 step 5 | `test_user_write_refused_when_a_dropped_key_breaks_another_rule__ING_204__CFG_103` and the existing write tests of the config suite |
+| `config/process.py` (`load_user_file` of the default file) | reads `parse_ok` and the `data.home` value, which no cross-key rule holds | config suite (unchanged behaviour) |
+| `ConfigSnapshot.with_corpus` from `engine/jobkinds.py` | a corpus job's snapshot | the corpus-layer probe test, the grid test |
+| `CorpusSettings._layered` (`storage/settings.py`) | corpus `set` and `unset` checks | `test_corpus_write_refused_when_a_dropped_row_breaks_another_rule__ING_204__CFG_103` and the unset tests of `test_corpus_layer.py` |
+
+This fix moves no failure to another case that I found. A layer that the single pass applied in
+part now loses more keys, and only keys whose values broke a rule against the effective values.
+An `unset` that the old loader allowed can now be refused, when the removal would leave a key
+that the loop then ignores. That is CFG-103's rule, and the existing unset tests pass.
+
+### Commands run
+
+| Command | Result |
+|---|---|
+| `uv run ruff check` on the five files | All checks passed |
+| `uv run ruff format --check` on the five files | 5 files already formatted (after `ruff format` reflowed one test signature) |
+| `uv run pytest --suite config --suite pipeline -q` | 1132 passed |
+| `uv run --isolated --python 3.12 pytest tests/config tests/ingest/test_drafts.py -q` | 254 passed |
+| `uv run pytest -n 0 --durations=6` on the three changed test files | 77 passed; slowest the grid test at 0.50 s and the work test at 0.13 s, so no marker is needed |
+| `uv run pytest tests/docs/test_publishable.py` | 167 passed |
+
+Other agents were working in the same tree, so the whole tree and the serial pass were not run.
+
+### Deviations and assumptions
+
+1. **Validators are inside the loop too.** The brief names the cross-key rules. The loaders
+   also run owners' validators against the layer's view, and CFG-103 counts those validators
+   as owners' rules over other keys. So the loop repeats on a validator drop as well, and the
+   invariant covers both.
+2. **No change to the corpus write path.** See "Files changed": the direct check of
+   `check_corpus_write` already closes it, and the loop adds a second guard (M5, M6).
+3. **Order of the notices.** Within one layer, a key ignored in a later pass is listed after
+   the keys of the earlier pass. The probe of (1) lists `target_tokens`, then `overlap_tokens`.
+   The tests compare sorted lists.
+
+### CH rows proposed
+
+None: no plan, spec or kickoff text changed.
+
+### Not completed
+
+Nothing in the round is left.

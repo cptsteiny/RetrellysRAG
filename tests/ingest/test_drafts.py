@@ -704,27 +704,104 @@ class _CountingBlock(Block):
         return object.__getattribute__(self, name)
 
 
-_COUNTS = {"block_reads": 0}
+_COUNTS = {"block_reads": 0, "index_reads": 0}
+
+
+class _CountingList(list):  # type: ignore[type-arg]
+    """One of the index's own lists: counts each item its readers touch (U14-R2). `bisect`
+    reads a list subclass through `__getitem__`, so a binary search counts its steps."""
+
+    def _add(self, n: int) -> None:
+        _COUNTS["index_reads"] += n
+
+    def __getitem__(self, i):  # type: ignore[no-untyped-def]
+        self._add(len(range(*i.indices(len(self)))) if isinstance(i, slice) else 1)
+        return super().__getitem__(i)
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().__iter__()
+
+    def __reversed__(self):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().__reversed__()
+
+    def __contains__(self, item: object) -> bool:
+        self._add(len(self))
+        return super().__contains__(item)
+
+    def index(self, *args):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().index(*args)
+
+    def count(self, item: object) -> int:
+        self._add(len(self))
+        return super().count(item)
+
+
+class _CountingDict(dict):  # type: ignore[type-arg]
+    """One of the index's own maps: a lookup is one read, a walk over it reads every entry."""
+
+    def _walk(self) -> None:
+        _COUNTS["index_reads"] += len(self)
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        self._walk()
+        return super().__iter__()
+
+    def keys(self):  # type: ignore[no-untyped-def]
+        self._walk()
+        return super().keys()
+
+    def values(self):  # type: ignore[no-untyped-def]
+        self._walk()
+        return super().values()
+
+    def items(self):  # type: ignore[no-untyped-def]
+        self._walk()
+        return super().items()
+
+
+def _counting_index(index: PlacementIndex) -> PlacementIndex:
+    """Every list and map the index holds swapped for a counting one, whatever its name, so a
+    placement that scans any of them is counted (U14-R2)."""
+    for name, value in list(vars(index).items()):
+        if isinstance(value, dict):
+            setattr(index, name, _CountingDict(value))
+        elif isinstance(value, list):
+            setattr(index, name, _CountingList(value))
+    return index
 
 
 def _placement_work(n: int, monkeypatch: pytest.MonkeyPatch) -> int:
-    """Text characters scanned and block fields read to place every block of an `n`-block
-    version, after its index is built."""
+    """Text characters scanned, block fields read and items of the index's own lists and maps
+    read to place every block of an `n`-block version, and a piece inside each block, after
+    its index is built. The blocks carry byte ranges, so each edge's byte is looked up."""
     blocks = tuple(Block("paragraph", f"Para {i} words here") for i in range(n))
     assembled = assemble(ParseResult(blocks=blocks))
-    counting = tuple(
-        _CountingBlock(**{f.name: getattr(b, f.name) for f in fields(Block)})
+    placed = tuple(
+        dataclasses.replace(b, byte_start=b.char_start, byte_end=b.char_end)
         for b in assembled.blocks
     )
-    spans = [(b.char_start, b.char_end) for b in assembled.blocks]
+    counting = tuple(
+        _CountingBlock(**{f.name: getattr(b, f.name) for f in fields(Block)}) for b in placed
+    )
+    spans = [(b.char_start, b.char_end) for b in placed]
+    spans += [(s + 2, e - 2) for s, e in spans]  # type: ignore[operator]
     assembled = dataclasses.replace(assembled, text=_CountingText(assembled.text), blocks=counting)
     monkeypatch.setattr(_CountingText, "reads", 0)
     monkeypatch.setitem(_COUNTS, "block_reads", 0)
-    index = PlacementIndex(assembled)
-    built = _CountingText.reads + _COUNTS["block_reads"]
+    monkeypatch.setitem(_COUNTS, "index_reads", 0)
+    index = _counting_index(PlacementIndex(assembled))
+
+    def total() -> int:
+        return _CountingText.reads + _COUNTS["block_reads"] + _COUNTS["index_reads"]
+
+    built = total()
     for start, end in spans:
-        placement_for(index, start, end)
-    return _CountingText.reads + _COUNTS["block_reads"] - built
+        p = placement_for(index, start, end)  # type: ignore[arg-type]
+        assert p.byte_start == start and p.byte_end == end  # each edge's byte was found
+    return total() - built
 
 
 def test_placement_work_grows_linearly__ING_200(monkeypatch: pytest.MonkeyPatch) -> None:

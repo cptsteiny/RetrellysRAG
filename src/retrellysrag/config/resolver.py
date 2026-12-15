@@ -83,7 +83,8 @@ class ConfigSnapshot:
         is unchanged. A snapshot that already has a corpus layer has it replaced. Owners' rules
         over other keys (CFG-103) are checked here, on the corpus layer over this snapshot's
         effective values: a key whose validator fails, and every key of a rule that the
-        effective values break, is ignored as ``invalid_value`` and the layer below applies.
+        effective values break, is ignored as ``invalid_value`` and the layer below applies; the
+        checks repeat until a pass ignores nothing, so every rule holds at once (U14-R1).
         Facts of ``corpus_meta`` are never dropped (CFG-037). ``log=False`` (a write's check,
         not a load) logs no ignored key.
         """
@@ -101,22 +102,31 @@ class ConfigSnapshot:
         def trial() -> _SafeView:
             return _SafeView(base._attach(LoadedLayer(values, tuple(ignored), layer.unknown, True)))
 
+        # A drop changes the effective value of a key that other rules may share
+        # (`target_tokens` is in two), so the pass repeats until one drops nothing and every
+        # rule holds at once (U14-R1). Each pass that repeats drops at least one key, so it
+        # ends; a dropped key is listed once.
         view = trial()
-        for key in list(values):
-            spec = self._registry.lookup(key)
-            if spec is None or spec.validator is None or is_fact_key(key):
-                continue
-            try:
-                self._registry.validate(key, values[key], "corpus", view=view, cross_key=False)
-            except RagError:
-                drop(key)
-                view = trial()
-        for rule in self._registry.rules():
-            present = [k for k in rule.keys if k in values and not is_fact_key(k)]
-            if present and not rule.holds(view):
-                for key in present:
+        dropped = True
+        while dropped:
+            dropped = False
+            for key in list(values):
+                spec = self._registry.lookup(key)
+                if spec is None or spec.validator is None or is_fact_key(key):
+                    continue
+                try:
+                    self._registry.validate(key, values[key], "corpus", view=view, cross_key=False)
+                except RagError:
                     drop(key)
-                view = trial()
+                    view = trial()
+                    dropped = True
+            for rule in self._registry.rules():
+                present = [k for k in rule.keys if k in values and not is_fact_key(k)]
+                if present and not rule.holds(view):
+                    for key in present:
+                        drop(key)
+                    view = trial()
+                    dropped = True
         if not added:
             return base._attach(layer)
         if log:
