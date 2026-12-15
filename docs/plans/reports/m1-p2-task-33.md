@@ -190,3 +190,153 @@ None: no plan, spec or kickoff text was changed.
 
 Nothing in the task. The STO-348 cost clause (at most 10 % of a bulk keyword write) is P7's, as
 the carry-forward row states.
+
+## FB-U13
+
+Fix batch for review `docs/plans/reviews/m1-p2-u13-secrets-test.md`, with the coordinator's
+decisions. Other agents worked in the same tree, so only this batch's suites ran (below). The
+work was cut by a usage limit after the red run and resumed from the files on disk.
+
+### Items handed over
+
+| Item | How it is met | Test |
+|---|---|---|
+| U13-F1 (must-fix) | The scan runs with every rule in force and the text is masked with all its findings; `--rules` only filters which findings are shown (`_shown` replaces `_select`, which disabled the unnamed rules) | `test_rules_option_masks_the_line_with_every_rule__PLG_269` (AWS key id and `ghp_` token on one line, `--rules secret.aws_key_id`, human and `--json`: no 6-character window of either) |
+| U13-F2 | A planted fault for each way a row can be masked with less than every finding | `test_line_with_two_secrets_is_masked_whole__PLG_269` (two secrets on one line, and a private-key block whose body line holds an `api_key=` finding beside key text only the block's finding covers; human and `--json`) |
+| U13-F3 | No change (coordinator: an allow-listed value is one the user declared safe, SEC-063) | none |
+| U13-F4 | `_read` decodes with `ingest.decode.decode` (ING-104), then turns `\r\n` and `\r` into `\n` as ingestion's text parser does (ING-111); `retrellysrag.ingest.decode` joins `ALLOWED_MODULES`, imported inside `_read` so the CLI's other commands do not load `charset-normalizer` | `test_file_decoded_as_ingestion_decodes__PLG_269` (UTF-32 LE and BE with their marks, asserting `decode` reads the same text; a file whose lines end in a lone `\r`) |
+| U13-F5 | Not this batch's (phase map, the coordinator's) | none |
+| U13-F6 | `command_names(commands)` in `tests/cli/test_placement.py`: every leading run of words of `PRODUCTION_COMMANDS` and `LOCAL_COMMANDS`; the placement test reads it | `test_command_names_cover_tool_and_local_commands__PLG_912` (a `CommandSpec` `search` and a `LocalCommand` `privacy set` give `search`, `privacy`, `privacy set`; parts b and c then pass the check; the production tables give `secrets` and `secrets test`) |
+| U13-F7 | Each line with shown findings is printed once: human `<rule>[ (<n>)], ...  line <n>  <masked line>`; JSON `lines: [{"line", "rules": [{"rule", "count"}], "text"}]`; `secrets found: N` counts findings. Line numbers are counted in one pass over the text | `test_line_with_many_findings_printed_once__PLG_269` (300 AWS key ids on one line: one row, `secret.aws_key_id (300)`, human and JSON output each under twice the line's length) |
+| U13-F8 (a) | An `ING_SCAN_FAILED` raised in this command carries the command's own hint: "Check the patterns of `ingest.secrets.rules.extra` and `ingest.secrets.allowlist` in `config.toml`; if the failure stays, report it with the cause shown". The catalogue entry in `ingest/codes.py` is unchanged (still right for ingestion) | `test_scan_failure_is_scan_failed_error_naming_its_type__PLG_269` (one `hint:` line, not naming `secrets test` or a store; the JSON `hint` is the same) |
+| U13-F8 (b) | The STO-348 scan allows the call only inside a top-level class `_WriteWatch`; a class of that name nested in a class or a function is refused; the docstring says so | `test_forms_the_scan_refuses__STO_348` (nested in `Other` and in a function: both refused) |
+| Spec question 3 | A file whose extension (ING-117, any case, read from `ingest.formats.FORMATS`) names a format ingestion converts (DAT-124: every format but `text`, `markdown`, `csv`, `json`, `yaml`, `xml` and `code:*`) prints, after SEC-066's sentence, "scanned as raw bytes: ingestion parses this format and scans the extracted text, so its findings and line numbers can differ"; JSON has `scanned_as` (`raw_bytes` or `file_text`) and, for raw bytes, `scanned_as_note` with that sentence. `retrellysrag.ingest.formats` joins `ALLOWED_MODULES` (that module only, imported inside `_converted`). Content is not sniffed: `formats.py` has no sniff function and `ingest/sniff.py` does not exist yet | `test_converted_format_says_it_was_scanned_as_raw_bytes__PLG_269` (`.pdf`, `.PDF`, `.docx`, `.html`, `.epub`, `.ipynb` marked; `.txt`, `.md`, `.py`, `.csv`, `.yaml`, `.json` and no extension not marked) |
+
+### Files changed
+
+`src/retrellysrag/cli/secrets.py`, `tests/cli/test_secrets_test.py`,
+`tests/cli/test_placement.py`, `tests/storage/test_authorizer_scan.py`. `ingest/codes.py` is
+unchanged.
+
+Existing tests rewritten for the new output shape (one row per line, JSON `lines`):
+`test_prints_rule_line_and_masked_text_only__PLG_269`,
+`test_allowlist_and_disabled_rules_from_configuration__PLG_269`,
+`test_allowlist_path_glob_matches_the_path_as_typed__PLG_269`,
+`test_unreadable_configuration_holds_the_allowlist_empty_with_a_notice__PLG_269`,
+`test_production_command_line_has_secrets_test__PLG_269`; each now also asserts
+`secrets found: 3` where it counted rows before.
+
+### Red run
+
+Tests written first, run on the code before the fix
+(`uv run pytest -n 0 -p no:randomly -q tests/cli/test_secrets_test.py tests/cli/test_placement.py tests/storage/test_authorizer_scan.py`):
+
+```
+FAILED tests/cli/test_secrets_test.py::test_prints_rule_line_and_masked_text_only__PLG_269
+FAILED tests/cli/test_secrets_test.py::test_allowlist_and_disabled_rules_from_configuration__PLG_269
+FAILED tests/cli/test_secrets_test.py::test_allowlist_path_glob_matches_the_path_as_typed__PLG_269
+FAILED tests/cli/test_secrets_test.py::test_unreadable_configuration_holds_the_allowlist_empty_with_a_notice__PLG_269
+FAILED tests/cli/test_secrets_test.py::test_scan_failure_is_scan_failed_error_naming_its_type__PLG_269
+FAILED tests/cli/test_secrets_test.py::test_production_command_line_has_secrets_test__PLG_269
+FAILED tests/cli/test_secrets_test.py::test_rules_option_masks_the_line_with_every_rule__PLG_269
+FAILED tests/cli/test_secrets_test.py::test_file_decoded_as_ingestion_decodes__PLG_269
+FAILED tests/cli/test_secrets_test.py::test_line_with_many_findings_printed_once__PLG_269
+FAILED tests/cli/test_secrets_test.py::test_converted_format_says_it_was_scanned_as_raw_bytes__PLG_269
+FAILED tests/storage/test_authorizer_scan.py::test_forms_the_scan_refuses__STO_348
+11 failed, 15 passed in 1.56s
+```
+
+The failures were on behaviour: F1 printed `... and ghp_<token in clear> here`; the UTF-32 files
+printed no finding (`assert [] == [...]`); the 300-key line printed 300 rows; no raw-bytes line;
+the hint held `retrellys secrets test`; the nested `_WriteWatch` gave `[(4, True), (8, True)]`.
+`test_line_with_two_secrets_is_masked_whole__PLG_269` passed before the fix, as it should (the
+default path masked whole lines); its power is shown by P2a and P2b below. The F6 test calls a
+helper new in the test file; with the helper's body set to the old expression
+(`{c.name for c in commands}`) both placement tests fail with
+`AttributeError: 'CommandSpec' object has no attribute 'name'` (P8-helper).
+
+### Planted faults
+
+Each a one-line change in a scratch worktree of `HEAD` with this batch's four files copied in
+(the unmutated copy: 26 passed), run with `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir>
+.venv/bin/python -m pytest -p no:randomly -n 0 -q <test file>`; the worktree was removed after.
+
+| # | Guard | Planted fault | Tests that fail |
+|---|---|---|---|
+| P1 | F1: mask with every finding, not the shown ones | `masked = mask(text, [f for f in findings if shown is None or f.rule_id in shown])` | `test_rules_option_masks_the_line_with_every_rule__PLG_269` |
+| P2a | F2: a row is masked with every finding of the file | row text masked with the findings that start on its line | `test_line_with_two_secrets_is_masked_whole__PLG_269` |
+| P2b | F2 | row text masked with the findings of its first rule only | that test and `test_rules_option_masks_the_line_with_every_rule__PLG_269` |
+| P3a | F4: ING-104's decoding | `_read` back to `raw.decode("utf-8-sig", errors="replace")` | `test_file_decoded_as_ingestion_decodes__PLG_269`, `test_utf16_file_with_byte_order_mark_is_read__PLG_269` |
+| P3b | F4: a lone `\r` ends a line | `.replace("\r", "\n")` removed | `test_file_decoded_as_ingestion_decodes__PLG_269` |
+| P4a | F7: human form, a line once | the print loop repeats each row once per finding | 6 tests, `test_line_with_many_findings_printed_once__PLG_269` among them |
+| P4b | F7: JSON, a line once | `lines` repeats each row once per finding | `test_prints_rule_line_and_masked_text_only__PLG_269`, `test_line_with_many_findings_printed_once__PLG_269` |
+| P5 | F8a: the command's own hint | `error.hint = _SCAN_FAILED_HINT` removed | `test_scan_failure_is_scan_failed_error_naming_its_type__PLG_269` |
+| P6a | Q3: converted formats marked | `_converted` returns `False` | `test_converted_format_says_it_was_scanned_as_raw_bytes__PLG_269` |
+| P6b | Q3: extension in any case | `.lower()` removed | same |
+| P6c | Q3: code formats are file text | the `code:` exclusion removed | same |
+| P6d | Q3: the human line | the note's `out.write` removed | same |
+| P7 | One-pass line numbers | `position = finding.start` removed | 8 tests |
+| P8-local | F6: local commands read | `LOCAL_COMMANDS` emptied in `cli/commands.py` | `test_command_names_cover_tool_and_local_commands__PLG_912` |
+| P8-helper | F6 (the test helper, the review's defect) | `command_names` returns `{c.name for c in commands}` | both placement tests (`AttributeError`) |
+| P8-lastword | F6: leading runs of words | `command_names` returns whole command lines only | `test_command_names_cover_tool_and_local_commands__PLG_912` |
+| P9 | F8b: top-level class only (test-side scan) | `owner = node.name` for every class | `test_forms_the_scan_refuses__STO_348` |
+
+The earlier faults re-run against the rewritten tests: F1 (`no secrets found`) 2 failed; F2
+(`masked = text.split`) 10 failed; F5 (`load_rules()`) 3 failed; F6 (the `--rules` filter off) 2
+failed; F7 (subset check dropped) 2 failed; F11, F12, F13 each failed
+`test_scan_failure_is_scan_failed_error_naming_its_type__PLG_269`; F16 (`path=None`) 1 failed;
+F17 (notice loop off) 1 failed; F20 (`main`'s `local_commands` default `()`) 17 failed.
+
+### Error classes
+
+Unchanged but for F8a: any `Exception` from `scan` is `ING_SCAN_FAILED` (exit 1, not
+retryable) with this command's hint and `cause: <type>`; `OSError` reading the file is
+`PLG_USAGE`; a `--rules` name not in force is `PLG_USAGE`; a configuration `RagError` prints
+as itself; Ctrl-C propagates. `decode` raises nothing for any bytes (replacement); its call is
+outside the scan boundary, as `_read` was.
+
+### Commands run (Python 3.13 unless stated)
+
+| Command | Result |
+|---|---|
+| `uv run pytest tests/cli tests/security tests/storage/test_authorizer_scan.py tests/ingest/test_codes.py -q` | 339 passed |
+| `uv run --isolated --python 3.12 pytest tests/cli -q` | 87 passed |
+| `uv run ruff check` (whole tree) | all passed |
+| `uv run ruff format --check` (whole tree) | 335 files already formatted |
+| `uv run pytest tests/docs/test_publishable.py -n 0` | 167 passed (run after this section was written) |
+
+The full parallel run and `--serial` were not run: other agents work in the tree, and the
+coordinator runs them once per wave.
+
+### Deviations and assumptions
+
+| # | What | Spec text it reads |
+|---|---|---|
+| 1 | Output shape changed: one row per line (rules with counts) instead of one per finding; JSON `findings` became `lines`; `secrets found: N` still counts findings | PLG-269 "prints for each finding the rule, the line and the masked text": each finding's rule and line are still printed, its line once |
+| 2 | Line ends normalized (`\r\n`, `\r` to `\n`) after decoding, beyond the brief's "decode": ingestion's text parser does it before the scan, so without it a lone-`\r` file's line numbers and keyword lines differ from ingestion's. The earlier `removesuffix("\r")` is gone | ING-111 "the decoded file text with `\r\n` and `\r` turned into `\n`" |
+| 3 | The raw-bytes notice is a line of the result (human: standard output after SEC-066's sentence, also under `--quiet`; JSON: `scanned_as`, `scanned_as_note`), not a catalogued `notice <CODE>`: a notice code needs a spec row | PLG-311 (notices are catalogue codes) |
+| 4 | "Converted" is DAT-124's list, by extension only; a converted file under a file-text extension or none, and an unknown extension, are not marked | DAT-124; ING-021 (content wins) needs sniffing, which `formats.py` does not offer |
+| 5 | The hint of `ING_SCAN_FAILED` is replaced on the error object in this command only; the code, message and `retryable` are the catalogue's | MST-100 (four fields); the brief |
+| 6 | `ingest.decode` and `ingest.formats` are imported inside the functions that use them, so other commands do not load `charset-normalizer` (about 18 ms of start-up measured) | none; start-up cost only |
+
+### PLG-269 sentences for the spec (the coordinator's edit)
+
+Proposed text to add to PLG-269 (spec 11):
+
+- "`--rules <name>` shows the findings of the named rules only; the scan runs with every rule
+  in force and every line shown is masked with all its findings. A name that is no rule in
+  force is a usage error."
+- "The file is decoded as ingestion decodes it (ING-104), with `\r\n` and `\r` turned into
+  `\n` (ING-111). Each line holding a finding is printed once with the rules found on it."
+- "A file whose extension names a format ingestion converts (DAT-124) is scanned as its raw
+  bytes, and the output says so: ingestion scans the extracted text, so findings and line
+  numbers can differ."
+
+### CH rows proposed
+
+None: no plan, spec or kickoff text was changed by this batch. The coordinator's PLG-269 edit
+needs its own row.
+
+### Not completed
+
+U13-F3 (no change, by decision) and U13-F5 (phase map, the coordinator's). Nothing else.

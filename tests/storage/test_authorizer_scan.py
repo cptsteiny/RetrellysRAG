@@ -39,9 +39,10 @@ def authorizer_uses(tree: ast.Module, rel: tuple[str, ...]) -> list[tuple[int, b
     A use is an attribute or a name `set_authorizer` (a call, or a reference kept to call
     later: `f = conn.set_authorizer`), or the exact string `"set_authorizer"` (a `getattr` or
     `operator.methodcaller` with a literal name). A use is allowed only when it is the call
-    `<x>.set_authorizer(self._authorize)` inside a class `_WriteWatch` of `storage/corpus.py`;
-    the install and the re-install of the watch are the two such calls (STO-348). ``rel`` is the
-    file's path relative to the package, as parts.
+    `<x>.set_authorizer(self._authorize)` inside a top-level class `_WriteWatch` of
+    `storage/corpus.py` (a class of that name nested in a class or a function is not the
+    watch); the install and the re-install of the watch are the two such calls (STO-348).
+    ``rel`` is the file's path relative to the package, as parts.
 
     Known limits (a heuristic, `.claude/rules/testing.md`, "Guard scans are heuristics"), each
     with a test below: a name built at run time (`getattr(conn, "set_" + "authorizer")`) is not
@@ -53,7 +54,8 @@ def authorizer_uses(tree: ast.Module, rel: tuple[str, ...]) -> list[tuple[int, b
 
     def visit(node: ast.AST, parent: ast.AST | None, owner: str | None) -> None:
         if isinstance(node, ast.ClassDef):
-            owner = node.name
+            # Only a class of the module itself can be the watch; a nested one is not.
+            owner = node.name if isinstance(parent, ast.Module) else None
         if (isinstance(node, ast.Attribute) and node.attr == NAME) or (
             isinstance(node, ast.Name) and node.id == NAME
         ):
@@ -132,6 +134,19 @@ def test_forms_the_scan_refuses__STO_348() -> None:
     assert _uses(inside, allowed_file) == [(3, True), (5, False), (7, False)]
     # The same class in another file is not the watch.
     assert _uses(inside) == [(3, False), (5, False), (7, False)]
+    # A class named `_WriteWatch` nested in another class or in a function is not the watch:
+    # only a top-level class of the allowed file is (U13-F8).
+    nested = (
+        "class Other:\n"
+        "    class _WriteWatch:\n"
+        "        def __init__(self, c):\n"
+        "            c.set_authorizer(self._authorize)\n"
+        "def build(c):\n"
+        "    class _WriteWatch:\n"
+        "        def __init__(self, c):\n"
+        "            c.set_authorizer(self._authorize)\n"
+    )
+    assert _uses(nested, allowed_file) == [(4, False), (8, False)]
     # A reference kept to call later, a literal name for getattr or methodcaller, an import.
     assert _uses("f = conn.set_authorizer\nf(None)\n") == [(1, False)]
     assert _uses("getattr(conn, 'set_authorizer')(None)\n") == [(1, False)]

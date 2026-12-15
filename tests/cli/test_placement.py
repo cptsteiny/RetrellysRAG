@@ -5,21 +5,28 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
-from retrellysrag.cli.commands import PRODUCTION_COMMANDS
+from retrellysrag.cli.commands import LOCAL_COMMANDS, PRODUCTION_COMMANDS, CommandSpec, LocalCommand
 from retrellysrag.config.process import default_data_home
 from tests.support import repo_parse
 from tests.support.cli_entry import run_main
 
 REPO = Path(__file__).resolve().parents[2]
 CLI_SRC = REPO / "src" / "retrellysrag" / "cli"
-# The M0 skeleton, the log redaction every entry point installs (SEC-082), and the secret scan
-# `secrets test` runs in the CLI process (PLG-269): those modules only.
+# The M0 skeleton, the log redaction every entry point installs (SEC-082), and what
+# `secrets test` runs in the CLI process (PLG-269): the secret scan, ingestion's decoder
+# (ING-104) and the format table, read for a format's extensions (ING-117). Those modules only.
 ALLOWED_PACKAGES = {"cli", "config", "engine", "mcp", "model", "storage"}
-ALLOWED_MODULES = {"retrellysrag.security.redact", "retrellysrag.security.secrets"}
+ALLOWED_MODULES = {
+    "retrellysrag.security.redact",
+    "retrellysrag.security.secrets",
+    "retrellysrag.ingest.decode",
+    "retrellysrag.ingest.formats",
+}
 
 
 # The command a part of PLG-905 or PLG-906 waits for (spec 11 PLG-905, PLG-906, PLG-912): part B
@@ -52,6 +59,12 @@ def placement_problems(test_names: list[str], commands: set[str]) -> list[str]:
     return problems
 
 
+def command_names(commands: Sequence[CommandSpec | LocalCommand]) -> set[str]:
+    """Every leading run of words of each command, tool commands and commands with no tool
+    alike: `privacy set` gives `privacy` and `privacy set`."""
+    return {" ".join(c.words[:i]) for c in commands for i in range(1, len(c.words) + 1)}
+
+
 def _conformance_test_names() -> list[str]:
     names: list[str] = []
     for path in repo_parse.python_files(REPO / "tests", pattern="test_*.py"):
@@ -66,7 +79,7 @@ def _conformance_test_names() -> list[str]:
 def test_conformance_parts_placed_by_milestone__PLG_912() -> None:
     names = _conformance_test_names()
     assert any("PLG_906" in n and "part_a" in n for n in names)  # the scan finds part A
-    commands = {command.name for command in PRODUCTION_COMMANDS}
+    commands = command_names((*PRODUCTION_COMMANDS, *LOCAL_COMMANDS))
     assert placement_problems(names, commands) == []
     # The check fails when a part runs before its command exists, and passes once it does.
     planted = [
@@ -84,6 +97,24 @@ def test_conformance_parts_placed_by_milestone__PLG_912() -> None:
         "test_w_part_b__PLG_906 checks part b but `search` is not a command"
     ]
     assert placement_problems(planted, {"approve", "privacy", "search"}) == []
+
+
+def test_command_names_cover_tool_and_local_commands__PLG_912() -> None:
+    """The set the placement check reads holds tool commands and commands with no tool, and
+    the first words of a longer command, so `privacy set` makes `privacy` a command (U13-F6)."""
+
+    def no_arguments(parser: object) -> None:
+        return None
+
+    def no_run(*args: object) -> int:
+        return 0
+
+    local = LocalCommand(("privacy", "set"), "title", no_arguments, no_run)
+    names = command_names((CommandSpec("search", ("search",)), local))
+    assert names == {"search", "privacy", "privacy set"}
+    assert placement_problems(["test_y_part_c__PLG_905", "test_w_part_b__PLG_906"], names) == []
+    # The production tables are read whole: `secrets test` (a command with no tool) is there.
+    assert {"secrets", "secrets test"} <= command_names((*PRODUCTION_COMMANDS, *LOCAL_COMMANDS))
 
 
 def test_cli_skeleton_needs_nothing_from_a_later_milestone__PLG_912() -> None:
