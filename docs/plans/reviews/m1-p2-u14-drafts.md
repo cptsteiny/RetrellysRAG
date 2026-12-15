@@ -1,0 +1,204 @@
+# M1 P2 U14 review: chunk drafts, packing helpers and the sentence splitter
+
+| | |
+|---|---|
+| Unit | U14 of `docs/plans/2026-12-10-m1-p2-ingestion.md`: Task 35 (commit 52ae5b5); the four files are unchanged at the time of writing |
+| Report | `docs/plans/reports/m1-p2-task-35.md` |
+| Requirements | ING-200, ING-201, ING-202, ING-203, ING-207, ING-172, ING-243, ING-095, ING-242, DAT-010, DAT-104, MST-062, D-106, D-112; spec 03 section 11 steps 5, 6, 7 and 10; spec 01 section 2.3; plan choice 8 |
+| Result | 0 blocker, 2 must-fix (major), 6 should-fix (major or minor), 3 minor; the report's three spec questions are answered in the last section |
+
+Probes ran on macOS with Python 3.13: eleven probe tests under `tests/_review_u14/` (deleted
+afterwards), a 3,000-case fuzz of `split_oversize` and `pack`, and one scratch worktree at HEAD
+for twelve planted faults (removed afterwards). The planted-fault harness was checked with the
+report's D1 first (caught), so the survivors below are real. No project file was changed.
+
+## U14-F1: the splitter's stop pattern backtracks quadratically, so a long run of stops stalls the ingest job
+
+| Field | Content |
+|---|---|
+| ID | U14-F1 |
+| Severity | major (must-fix) |
+| Status | confirmed |
+| Requirement | ING-200 (chunking runs for every document and is deterministic), spec 03 section 11 step 6; TIR-150 reuses this splitter on every indexed chunk; spec 15's stance that document content cannot stall the system |
+| Where | `src/retrellysrag/ingest/sentences.py:58` (`_END = ([.!?]+)[closers]*(\s+)`) |
+| Scenario | A text with a long run of `.`, `!` or `?` not followed by whitespace (dot leaders without spaces, a corrupted or crafted document). `finditer` starts a match at every position of the run, `[.!?]+` takes the rest of the run, `\s+` fails, and the engine backtracks over every shorter length: O(n²) per run. Chunking runs in the parent process, outside the parse child's time limit, so a 40,000-character run (10,000 `chars4` tokens, an oversize atom) holds the job for seconds and 1 MB holds it for hours |
+| Evidence | Probe: `split_sentences("." * n + "x")` took 0.14 s for 5,000, 2.31 s for 20,000 and 8.58 s for 40,000 characters (four times the input, about 3.7 to 16 times the time). The same pattern with a lookbehind, `(?<![.!?])([.!?]+)...`, took 0.001 s on 40,000 and gave the same spans on a mixed sample text |
+| Suggested fix | Start a stop run only at its first character (`(?<![.!?])` before the group), so each run is tried once. Exit test: `test_long_stop_run_is_linear__ING_200` splits `"." * 200_000 + "x"` and the same with `!` and `?` well under 1 s (counting no wall clock below 1 s: compare against a 10x longer input with a generous ratio, or mark it `serial`); it fails on the current pattern |
+
+## U14-F2: an atom of exactly the hard maximum, a run of two packs, and the boundary of every size rule are untested
+
+| Field | Content |
+|---|---|
+| ID | U14-F2 |
+| Severity | major (must-fix; D-112) |
+| Status | confirmed |
+| Requirement | ING-202 and spec 03 section 11 step 5 ("while the total stays at or below the target"), step 6 ("an atom above the hard maximum"), step 7 ("below the minimum", "within the hard maximum"); D-112 |
+| Where | `src/retrellysrag/ingest/drafts.py:378`, `:392`, `:399`, `:402`; `tests/ingest/test_drafts.py::test_packing_fills_to_target_never_past_maximum__ING_202` |
+| Scenario | Each of these one-line faults changes chunk boundaries, and so chunk ids, on ordinary documents, and every test still passes: (a) `joined <= target` to `< target`: a pack that would land exactly on the target is closed one unit early; (b) `n > maximum` to `>=`: an atom of exactly the maximum is split into pieces; (c) `len(packs) >= 2` to `> 2`: a run of exactly two packs never merges its small tail (the common case of one full paragraph group and a short last paragraph); (d) the tail `< minimum` to `<=`; (e) the merge `<= maximum` to `<` |
+| Evidence | Scratch worktree at HEAD, `pytest -p no:randomly -n 0 -q -x tests/ingest/test_drafts.py tests/ingest/test_sentences.py` per fault: all five SURVIVED (30 passed). A probe shows the correct behaviour of (c): units of 9 and 2 words with minimum 4 give one pack `(0, 1, 11)`. The packing test's sums never hit a bound exactly (4 + 5 = 9 against a target of 10; no unit of 16; merged totals of 11 and 17) |
+| Suggested fix | Add exact-boundary cases to the packing test: units summing to exactly the target join; a splittable unit of exactly the maximum stays whole; a two-pack run `[9, 2]` merges; a tail of exactly the minimum stays; a merge landing exactly on the maximum happens. Exit test: the five faults above, run in a scratch worktree, each fail it; record them in the report's table |
+
+## U14-F3: the document's detected language changes chunk boundaries in sections that were not edited
+
+| Field | Content |
+|---|---|
+| ID | U14-F3 |
+| Severity | major (should-fix; brings a spec conflict to the coordinator) |
+| Status | confirmed (helper behaviour); the cross-section effect follows from ING-172 by exact reasoning |
+| Requirement | ING-201 ("Boundaries depend only on a section's content, not its position in the document. Editing one section changes chunk identifiers in that section only"), ING-172 ("Language is detected ... on the first 5,000 characters ... The language selects the sentence splitter rules"), MST-062, D-106 |
+| Where | `src/retrellysrag/ingest/drafts.py:295` (`split_sentences(..., language=language)`), `src/retrellysrag/ingest/sentences.py:64-68` (`_abbreviations` adds the `de` or `fr` list) |
+| Scenario | A German document whose first section is short (under 200 characters, so ING-172 gives `null`). An oversize paragraph in section 5 holds `Nr. Fünf`: with no language it splits after `Nr.`. The author adds text to section 1; detection now returns `de`; the `de` list keeps `Nr.` inside the sentence, section 5's pieces change, and so do their chunk ids, though section 5 was not touched. The same happens when an edit in the first 5,000 characters flips `de` to `en` or crosses the 0.5 probability line |
+| Evidence | Probe: `split_oversize("Siehe Nr. Fünf dort und hier. Das ist gut und wahr.", ...)` with target 4 and maximum 6 gave `['Siehe Nr.', 'Fünf dort und hier.', 'Das ist gut und wahr.']` for `en` and `['Siehe Nr. Fünf dort und hier.', 'Das ist gut und wahr.']` for `de`. A planted fault that passes `language=None` in `_fragments` SURVIVED every test, so nothing checks that the language reaches the splitter either |
+| Suggested fix | The two requirements conflict, so the coordinator decides: (1) one language-independent abbreviation list (the union, so `de` and `fr` entries apply everywhere), dropping `language` from the chunker's splitter, with ING-172's "selects the splitter rules" reworded to TIR-150's use only; or (2) keep ING-172 and add to ING-201 that a change of detected language may move oversize boundaries anywhere. Option 1 is recommended: identity stability is the stronger rule (MST-062). Exit test for option 1: `test_oversize_split_independent_of_language__ING_201`, the probe above giving equal pieces for `None`, `en` and `de`; for option 2, a test that the language reaches `split_oversize` (the `language=None` fault fails it) |
+
+## U14-F4: `placement_for` loses the symbol and byte range of a code chunk inside nested blocks, and gives no byte range for a piece
+
+| Field | Content |
+|---|---|
+| ID | U14-F4 |
+| Severity | major (should-fix; hand-off to Task 22) |
+| Status | confirmed |
+| Requirement | ING-242 ("Each code chunk records ... line range, byte range, `symbol_path`"), DAT-103, spec 03 section 12 step 7; plan Task 22 ("the child returns one block per syntax-tree unit with its nesting") |
+| Where | `src/retrellysrag/ingest/drafts.py:430-441` (`_covered` takes every overlapping block), `:478-482` (`whole` compares the first and last covered block), `:492` (`symbol_path=_one(...)`) |
+| Scenario | Task 22's blocks nest: a class block `A` covers its method block `A.f` (the supplied-text path of `assemble` accepts overlapping blocks). A chunk that is exactly the method covers both blocks; `_one({"A", "A.f"})` is `None`, `covered[0]` is the class, so `whole` is false and the byte range is `None`. The method's chunk is stored with no symbol path and no byte range. A piece of a split statement (step 6) or an ING-243 fallback pack over a one-block file also gets no byte range, which ING-242 requires for every code chunk; the extracted text has `\r\n` folded and the BOM gone, so the byte range cannot be derived from `assembled.text` afterwards |
+| Evidence | Probe: a supplied text `class A:\n    def f(self):\n        pass\n` with blocks `A` (whole) and `A.f` (nested); `placement_for` over the method span printed `None None None` for `symbol_path`, `byte_start`, `byte_end` |
+| Suggested fix | Take the innermost block holding the span for `symbol_path`, its `native` and its byte range (the shortest covering block), and state in the docstring that a code chunker sets the byte range of a partial span itself (Task 22 maps characters to bytes in the original encoding). Exit test: the probe as a test asserting `("A.f", start, end)`; it fails on the current `_one` |
+
+## U14-F5: `placement_for` is quadratic in the document's size
+
+| Field | Content |
+|---|---|
+| ID | U14-F5 |
+| Severity | major (should-fix) |
+| Status | confirmed |
+| Requirement | ING-200 (chunking runs for every document), spec 03 section 19 (ingestion throughput set by the parser rates, not by chunking); CPU-only baseline (CLAUDE.md rule 6) |
+| Where | `src/retrellysrag/ingest/drafts.py:424-427` (`_line_of` calls `line_count(text)`, a full scan, on every call), `:468` (a third scan), `:430-441` (`_covered` walks every block per chunk), `:419` (`_newlines` cached for two texts only) |
+| Scenario | Each placement scans the whole text three times and every block once, so a version of n blocks and about n chunks costs O(n x text). A 2 MB extracted text (a long book) spends 15 s in placements on a fast laptop, a 10 MB text minutes, all in the parent process. The `lru_cache` also keeps the last two documents' texts and their newline tuples in memory for the life of the server |
+| Evidence | Probe: placements for every block of 2,000 paragraph blocks took 0.95 s, of 8,000 blocks 14.8 s (four times the input, 15.5 times the time) |
+| Suggested fix | Build a per-version index once (newline offsets, `line_count`, block starts sorted for `bisect`) and pass it, or attach it to `Assembled`; drop the module-level cache. Exit test: placements for 8,000 blocks against 2,000 blocks grow by less than 6 times (ratio, no wall-clock bound), and a planted fault restoring the per-call `line_count` fails it |
+
+## U14-F6: chunk settings the configuration accepts make every document fail
+
+| Field | Content |
+|---|---|
+| ID | U14-F6 |
+| Severity | major (should-fix; a spec rule for the coordinator) |
+| Status | confirmed (exact reasoning) |
+| Requirement | CFG-102, CFG-103 (cross-key rules are the owner's: spec 03), choice 15 (a `ValueError` is a per-document failure) |
+| Where | `src/retrellysrag/ingest/drafts.py:96-109` (`ChunkSettings.__post_init__`); `src/retrellysrag/config/keys_ingest.py:278-281` (`target_tokens`, `max_tokens`, `min_tokens` are counts with minimum 0 and no cross-key rule but overlap's), `:248` (`wide_columns` minimum 0) |
+| Scenario | A user sets `ingest.chunk.target_tokens = 600` for a long-context embedder and leaves `max_tokens` at 512. The registry accepts it; `ChunkSettings` raises `ValueError("the chunk maximum must be at least the target")` for every document, so every document of every run dead-letters as an internal fault and nothing names the setting. The same holds for `min_tokens` above the target, `target_tokens = 0` (overlap 0 passes the 10 % rule) and `wide_columns = 0` |
+| Evidence | Read: the four keys are `_count(...)` (minimum 0) and only `OVERLAP_RULE` relates keys; the guards in `ChunkSettings` refuse each case (the report's D18 to D22 show the guards fire) |
+| Suggested fix | Add spec 03 cross-key rules (target at least 1, `min_tokens <= target_tokens <= max_tokens`, `wide_columns` at least 1) registered as `CrossKeyRule`s under CFG-103, with a `CH` row; keep `ChunkSettings`'s guards as a bug check. Exit test: a corpus-layer write of target 600 with maximum 512 is refused with `CFG_VALUE_INVALID`, and at load the pair falls back to the layer below (CFG-103) |
+
+## U14-F7: `pysbd` is accepted and silently served by the built-in splitter, so `chunker_version` would name a splitter that did not run
+
+| Field | Content |
+|---|---|
+| ID | U14-F7 |
+| Severity | minor (should-fix before Task 24) |
+| Status | confirmed |
+| Requirement | ING-207 ("the hex hashing the effective chunk settings ... Any algorithm change in this section raises the number"), ING-045, spec 03 section 11 step 6 ("`pysbd` when that extra is installed and chosen"), spec 16 (the `[sentences]` extra is M7), ING-132 (a missing extra adds a notice) |
+| Where | `src/retrellysrag/ingest/drafts.py:78`, `:292-295` |
+| Scenario | A corpus sets `sentence_splitter = pysbd` in M1. Task 24 hashes `ChunkSettings.splitter = "pysbd"` into `chunker_version`, but the built-in rules cut the chunks. When M7 ships the extra, boundaries change with no change of `chunker_version` or the processing fingerprint, so ING-045 never flags the old versions `stale_processing`, and a corpus holds two splitters' chunks under one version. (The report's question 2 has the direction reversed: hashing the setting means the version does not change when the extra arrives) |
+| Evidence | `_fragments` ignores `settings.splitter`; `ChunkSettings(splitter="pysbd")` is accepted (the report's own test builds one) |
+| Suggested fix | `ChunkSettings` holds the effective splitter: whoever builds it (Task 24 or 27) resolves `pysbd` to `builtin` while the extra is absent and adds ING-132's missing-extra notice. Exit test in Task 24: `chunker_version` for `pysbd` without the extra equals the one for `builtin`, and the outcome carries the notice |
+
+## U14-F8: placement keeps only the first block's `native`, so per-block flags (`hidden_text_dropped`, `low_ocr_confidence`) are lost, and `native_of` drops a tuple of flags
+
+| Field | Content |
+|---|---|
+| ID | U14-F8 |
+| Severity | minor (should-fix before Tasks 17, 19 and 27) |
+| Status | confirmed (helper behaviour); how parsers will mark drop places is not designed yet |
+| Requirement | ING-095 ("A chunk is affected when its span holds the place where content was dropped; affected chunks carry `native.flags = ["hidden_text_dropped"]`"), ING-152, ING-202 |
+| Where | `src/retrellysrag/ingest/drafts.py:495` (`native=dict(covered[0].native)`), `:539` (`kept = list(earlier) if isinstance(earlier, list) else []`) |
+| Scenario | The block model has no field for a drop place, so a parser can only put `flags` in a block's `native`. A chunk over blocks 1 to 3 whose block 2 dropped a hidden run carries no flag, because only block 1's `native` is kept. Separately, a block `native` whose `flags` is a tuple (the in-process `InlineParseRunner` keeps Python types) loses those flags as soon as a draft flag such as `oversize` is merged |
+| Evidence | Probes: two paragraph blocks, the second with `native={"flags": ["hidden_text_dropped"]}`; `placement_for` over both gave `native == {}`. `native_of` on a placement with `{"flags": ("low_ocr_confidence",)}` and draft flag `oversize` gave `{'flags': ['oversize']}` |
+| Suggested fix | Union the `flags` of every covered block into the placement (`native` otherwise from the first block), accept any sequence in `native_of`, and record in the plan where Tasks 17 and 19 put the drop place. Exit test: the two probes as tests, expecting `hidden_text_dropped` and both flags |
+
+## U14-F9: the splitter's own rules swallow common sentence ends
+
+| Field | Content |
+|---|---|
+| ID | U14-F9 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | spec 03 section 11 step 6 ("the built-in rule-based splitter with an abbreviation list"); the rules beyond the list are the task's (report deviation 11) |
+| Where | `src/retrellysrag/ingest/sentences.py:60` (`_DOTTED` matches digits through `\w`), `:85` (any single letter is an initial) |
+| Scenario | `The value is 3.5. Then we stop.`, `See section 4.2.1. Then go.`, `Take vitamin C. Then rest.` and `So do I. Then we left.` are each one sentence: `3.5` and `4.2.1` match the dotted-abbreviation pattern and `C` and `I` count as initials. An oversize atom with these falls through to fewer, longer fragments, and more often to the word split, which overlap never repeats |
+| Evidence | Probe output: each of the four texts returned a single span |
+| Suggested fix | Restrict `_DOTTED` to letters (`[^\W\d_]`) and exempt `I` (and a single capital followed by a capitalised common word is a judgement call: leave it). Exit test: the first three texts split in two; the planted fault restoring `\w` fails it |
+
+## U14-F10: the overlap's whole-sentence rule and the merged pack's `split` flag are untested beyond one shape
+
+| Field | Content |
+|---|---|
+| ID | U14-F10 |
+| Severity | minor (D-112) |
+| Status | confirmed |
+| Requirement | spec 03 section 11 step 6 ("whole sentences ... repeat"), ING-200 |
+| Where | `src/retrellysrag/ingest/drafts.py:321` (`if not candidate[0].sentence`), `:410` (`split=before.split or tail.split`), `:487` (`page_end=max(...)`) |
+| Scenario | Faults that SURVIVED: `candidate[0]` to `candidate[-1]` (a word group followed by a sentence may then repeat as overlap); the merged pack's `split` forced to `False` (a caller rebuilding a pack's span from its units would then use the unit's start, not the piece's); `page_end` from the last covered block instead of the maximum |
+| Evidence | Scratch worktree, same command as U14-F2: all three SURVIVED (30 passed) |
+| Suggested fix | Add an overlap case where a piece ends with a word-split group then a whole sentence, a tail merge after a split piece asserting `split`, and blocks whose page ranges are not in order. Exit test: the three faults fail |
+
+## U14-F11: two schema mismatches the hand-off must settle (line of an empty text, region page size)
+
+| Field | Content |
+|---|---|
+| ID | U14-F11 |
+| Severity | minor (decide before Task 27) |
+| Status | confirmed |
+| Requirement | DAT-104 (the empty text has `line_count` 0), ING-150 (a figure chunk of empty text), spec 01 section 2.3 (`line_start`, `line_end` integer; region `page_width`, `page_height` number), plan Task 27's `test_line_count_cases_through_ingestion__DAT_104` (`""`, a figure-only document) |
+| Where | `src/retrellysrag/ingest/drafts.py:118-121` (`PlacementDraft.line_start: int | None`); `src/retrellysrag/storage/migrations/corpus/0001_base.sql:208-209` (`line_start`, `line_end` `NOT NULL`), `:241-242` (`page_width`, `page_height` `NOT NULL`); `src/retrellysrag/ingest/blocks.py:69-70` (`Region.page_width` optional) |
+| Scenario | A figure-only document's chunk has `line_start = None`, which the `chunk_placements` insert refuses; the draft test builds `ChunkPlacement` with line 1 only, so it never sees this. A region with no page size (a parser that omits it) cannot be written to `chunk_regions` |
+| Evidence | Read; the report raises the first as its question 3 |
+| Suggested fix | Answer in spec 01 (a `CH` row): recommended, a chunk of an empty text stores line 1 to 1 (spec 01's lines are 1-based, and the empty text's only position is line 1), set in `placement_for`; a region with no page size is dropped from the chunk with a count, or the block model makes the size required. Exit test: Task 27's `""` case commits the figure chunk and reads back the chosen lines |
+
+## Answers to the report's spec questions and the deviation
+
+1. **Step 7, "a final chunk".** The per-run reading merges more than the spec's text: in a
+   section `[P1, P2 small] [table] [P3]`, `pack` merges P2 into P1, while the spec's final chunk
+   of the section is P3. Neither reading breaks ING-201 (the decision is local to the run), and
+   the per-run reading avoids small chunks before every special unit, so it is the better rule;
+   but it is a spec change, not a reading. Recommended: word step 7 as "the last text chunk
+   before a special unit or the section's end" with a `CH` row, before Task 24 writes its
+   fixtures. Its boundaries are U14-F2's untested (c) to (e).
+2. **`pysbd` chosen but absent.** See U14-F7: the effective value is `builtin`, and the
+   report's direction is reversed.
+3. **Line of an empty text.** See U14-F11.
+4. **Emit helpers in `drafts.py`** (`occurrences`, `links`, `native_of`, `placement_for`).
+   Consistent with choice 8 ("Every chunk gets the same identity rule (MST-062, D-106)") and
+   with the plan's file ownership: Task 22's `chunk_code` returns drafts that never pass
+   through Task 24's `chunk`, so one `occurrences` is the only way the code, table and text
+   paths share D-106's count. The cost is that the D-106 test the plan maps to Task 24
+   (`test_occurrence_counts_within_heading_path__ING_201`) can only call `occurrences`
+   directly; Task 27's hand-off test should check that `build_commit`'s chunk ids use it
+   (same text under two headings gives two occurrence-0 ids through the whole hand-off).
+
+## Checked and found sound
+
+- `occurrences` keys on text and heading path only (D-106; the report's D24 fault is caught);
+  `links` matches step 10's parent rule for sections and row groups.
+- No helper reads anything outside the span it is given except U14-F3's language: `pack`,
+  `split_oversize` and `split_sentences` slice and count only their own run, so moving a
+  section leaves its boundaries unchanged.
+- `split_oversize`: a 3,000-case fuzz (random sentences, abbreviations, CJK stops, 30-character
+  words, blank lines; random target, maximum and overlap) found no piece above the maximum
+  without the `oversize` flag, no piece whose `token_count` differs from a count of its span,
+  no untrimmed edge, no uncovered non-space character, no piece that does not advance both
+  edges past the one before, and no overlap above `overlap` tokens. Overlap never repeats a
+  whole piece (`range(1, len(previous))`). The character cut's binary search starts at the
+  whole remaining span; with a counter whose cost grows with the text it is quadratic in one
+  very long word (1 MB took 4.4 s with a linear fake), which a gallop from `target` characters
+  would cure; not raised as a finding, as `chars4` is cheap and the real tokenizer's cost was
+  not measured (rule 8).
+- Offsets are Python code points throughout; every piece and draft slices back to its text
+  (`ChunkDraft`'s DAT-010 guard).
+- `ChunkDraft` and `PlacementDraft` carry every column of `chunks`, `chunk_placements` and
+  `chunk_regions` that is not an identity, order, link or sequence number, apart from
+  U14-F11's two nullability gaps.
+- The report's planted-fault table: D1 re-run and caught; the splitter's 13 faults and the
+  draft faults are consistent with the tests read. Tests are fast, unmarked correctly, and hold
+  no process-wide state (the `lru_cache` is a memo only; see U14-F5 for its retention).
+- Splitter determinism: cuts are a set sorted before use; no model, no locale.
