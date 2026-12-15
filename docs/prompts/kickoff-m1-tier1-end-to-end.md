@@ -99,7 +99,7 @@ before its notification arrives; update the state below after every sub-agent, a
 |---|---|
 | P1 Storage and records | Closed (CH-016, CH-038). Lessons in `docs/plans/m1-lessons.md` |
 | I1 Test and CI foundation | Closed (CH-041). Suite about 80 s on 8 workers in six capability suites, budgeted (RDM-224); CI runs the full matrix on every code push |
-| P2 Ingestion | Implementing: wave 3 done (U7, U9, U10 closed; U8 in its second fix round); wave 4 in flight (Tasks 16, 33, 35; 14 after U8) |
+| P2 Ingestion | Implementing: waves 3 and 4 committed; U7 to U10 and U13 closed; U11 review, U12 fix round and U14 re-review open before C2 |
 | P3 to P7 | Not started; P3's plan is written at P2's check-in C2 |
 
 ### P2 tasks
@@ -125,7 +125,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 13 Sizing tokenizer | Done (`e927446`) | U9 | Closed: FB-U9, FB-U9b, FB-U9c (`ac46ac0`, `aa1dfe4`, `2cb6d61`); clarifications CH-090, CH-091; R-F5 placed in P3 |
 | 36 Re-embed marks in `VectorIndex` | Done (`eb821ba`); `delete_space`'s last transaction in `storage/vecfile.py` deletes the space's marks | U10 | Closed: FB-U10 (`97b477d`) |
 | 14 Discovery | Done (`c0c9755`); notice `ING_GIT_FALLBACK` (CH-103); Task 26 opens `FoundFile.abs_path` as is (`plain_path()` for the origin record); Task 28 keeps the sources of `unavailable_roots` and of `Discovery.unreadable`, everything under an unreadable folder's prefix included; Task 31's start estimate needs a stat-only walk with a 2 s budget, which `discover` does not offer yet | U11 | Review in flight |
-| 16 Parser process pool | Done (`e4c653d`); test parsers reach the child by running the test file as its script (CH-096); a child that fails to start is `ING_PARSE_FAILED` with `detail["cause"] = "spawn_failed"`, which Task 29 retries; "at most 4" read as a cap on the automatic value | U12 | Review `933cfc6` (1 must-fix: a GIL-holding parse stops both child guards): FB-U16 in flight; plan choice 4 (CH-101); ING-103 "at most 4" clause to add to spec 03 |
+| 16 Parser process pool | Done (`e4c653d`); test parsers reach the child by running the test file as its script (CH-096); a child that fails to start is `ING_PARSE_FAILED` with `detail["cause"] = "spawn_failed"`, which Task 29 retries; "at most 4" read as a cap on the automatic value | U12 | Review `933cfc6` (1 must-fix: a GIL-holding parse stops both child guards): FB-U16 in flight; plan choice 4 (CH-101); ING-103's cap on the automatic value stated (CH-100) |
 | 33 `retrellys secrets test` and STO-348's scan | Done (`a081a11`); local commands (`LocalCommand`) dispatched in `cli/main.py`; `rules_in_force` public in `security/secrets.py` | U13 | Closed: FB-U13 (`a36a481`), U13-R1 and R2 fixed (`2fa0039`); F3 dropped; F5 to P6 (CH-095); PLG-269 (CH-098) |
 | 35 Chunk drafts, packing helpers and the sentence splitter | Done (`52ae5b5`, FB-U14 `66ec0a1`); one splitter rule set (CH-097); Tasks 22, 23, 24 and 27 build one `PlacementIndex` per version (source encoding for code) and call `placement_for(index, ...)`; Task 24 hashes `effective_splitter(...).name`; for Task 27: ING-132's missing-extra notice has no catalogue code yet (add one with a spec row), a chunk with no line stores line 1 to 1, and a region with no page size is settled against the regions table (U14-F11) | U14 | Review `57f7a6e`, FB-U14 `66ec0a1`: re-review next |
 | 17 PDF parser | Not started | U16 | — |
