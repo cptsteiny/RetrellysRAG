@@ -1671,8 +1671,8 @@ DAT-148. **Suites:** `pipeline`.
 
 ### Task 35: Chunk drafts, packing helpers and the sentence splitter
 
-**Requirements:** carried by ING-200, ING-202 and ING-243 (tests named with them).
-**Suites:** `pipeline`. **Wave:** 4 (choice 8).
+**Requirements:** ING-204 (its review round, CH-100); otherwise carried by ING-200, ING-202 and ING-243 (tests named with them).
+**Suites:** `pipeline`, `config`. **Wave:** 4 (choice 8).
 
 - [ ] **Tests first** (`tests/ingest/test_drafts.py`, `test_sentences.py`):
   - `test_packing_fills_to_target_never_past_maximum__ING_202`: units are packed in order to
@@ -2412,6 +2412,7 @@ this row in its report.
 | ING-201 | 24 | `ingest/test_chunker.py::test_editing_one_section_changes_only_its_chunks__ING_201` |
 | ING-202 | 24 | `ingest/test_chunker.py::test_no_chunk_over_maximum_except_indivisible__ING_202` |
 | ING-203 | 24 | `ingest/test_chunker.py::test_heading_path_not_in_text_heading_line_kept__ING_203` |
+| ING-204 | 35 | `config/test_keys_ingest.py::test_chunk_size_bounds_and_cross_key_rule__ING_204` |
 | ING-207 | 24 | `ingest/test_chunker.py::test_chunker_version_hashes_settings__ING_207` |
 | ING-208 | 27 | `ingest/test_document.py::test_chunker_version_change_marks_stale_only__ING_208` |
 | ING-240 | 22 | `ingest/test_codechunk.py::test_definitions_fitting_maximum_never_split__ING_240` |

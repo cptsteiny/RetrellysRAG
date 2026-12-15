@@ -2,7 +2,7 @@
 
 Use this prompt to start a new session cold. M1 is the first usable release: a person or
 agent adds documents and gets attributed, verified evidence back, with the safety,
-approval and recovery machinery in place (spec 16 section 4). It holds 1,018 requirement
+approval and recovery machinery in place (spec 16 section 4). It holds 1,019 requirement
 IDs, given to seven phases and the interim phase I1 (test and CI foundation, between P1 and
 P2; D-112) by the phase map `docs/plans/2026-11-29-m1-phases.md`. M0 is complete.
 
