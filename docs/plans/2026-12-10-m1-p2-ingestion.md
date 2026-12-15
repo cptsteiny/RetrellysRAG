@@ -459,7 +459,13 @@ def chunker_version(settings: ChunkSettings, tokenizer_id: str) -> str    # ING-
 def chunk(assembled: Assembled, tokens: SizingTokenizer, settings: ChunkSettings) -> ChunkPlan
 @dataclass(frozen=True)
 class ChunkPlan: drafts: tuple[ChunkDraft, ...]; tables: tuple[TablePlan, ...]   # row groups and summary
-def split_sentences(text: str, *, language: str | None) -> list[tuple[int, int]]
+def split_sentences(text: str) -> list[tuple[int, int]]     # one rule set for every language (CH-097)
+@dataclass(frozen=True)
+class SplitterChoice: name: str; missing_extra: str | None
+def effective_splitter(chosen: str, *, runnable: Collection[str] = RUNNABLE_SPLITTERS) -> SplitterChoice
+    # the splitter that runs, hashed by chunker_version; the caller adds ING-132's notice (CH-102)
+class PlacementIndex: ...                      # PlacementIndex(assembled, encoding="utf-8"), one per version
+def placement_for(index: PlacementIndex, start: int, end: int) -> PlacementDraft   # U14-F4, U14-F5
 def chunk_code(block: Block, text: str, tokens: SizingTokenizer, settings: ChunkSettings) -> list[ChunkDraft]
 
 # ingest/metadata.py (Task 25)
