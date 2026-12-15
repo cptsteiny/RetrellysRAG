@@ -1,0 +1,773 @@
+"""Discovery (M1 P2 Task 14; spec 03 ING-010, ING-012, ING-013, ING-015 to ING-017, ING-020,
+ING-022).
+
+Every tree is built in `tmp_path` by the test (`tests/support/discover_fixtures.py`). Every test
+runs on every system; where systems differ (symbolic links without the privilege on Windows,
+junctions, names that are not valid Unicode, permission bits) the test branches on what the
+system did. The tests that start `git` are marked `slow`.
+
+The parsers installed while P2 is built differ from task to task, so most tests fix the set of
+formats that have a parser (`_available_formats`); the tests of `unsupported_format` and
+`needs_ocr_extra` set it themselves.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from retrellysrag.ingest import discover as discover_module
+from retrellysrag.ingest.discover import Discovery, discover
+from retrellysrag.ingest.formats import FORMATS, IngestSettings
+from retrellysrag.ingest.roots import Root
+from retrellysrag.ingest.sniff import SkipReason
+from retrellysrag.security import gitcmd
+from tests.support import discover_fixtures as fx
+
+ALL_BUT_IMAGE = frozenset(FORMATS) - {"image"}
+REAL_AVAILABLE = discover_module._available_formats
+
+
+@pytest.fixture(autouse=True)
+def parsers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(discover_module, "_available_formats", lambda: ALL_BUT_IMAGE)
+
+
+def folder(name: str, path: Path, **kw: object) -> Root:
+    return Root(kind="folder", name=name, path=path, **kw)  # type: ignore[arg-type]
+
+
+def file_root(name: str, path: Path) -> Root:
+    return Root(kind="file", name=name, path=path)
+
+
+def run(
+    tmp_path: Path,
+    roots: list[Root],
+    *,
+    values: dict[str, object] | None = None,
+    never_walk: tuple[Path, ...] = (),
+    rule: str = "exact",
+) -> Discovery:
+    rules = {r.name: rule for r in roots if r.kind == "folder"}
+    return discover(
+        roots,
+        rules,  # type: ignore[arg-type]
+        IngestSettings(values=values or {}),
+        hooks_dir=tmp_path / "hooks",
+        never_walk=never_walk,
+    )
+
+
+def rels(found: Discovery, root: str | None = None) -> set[str]:
+    return {f.rel_path for f in found.files if root is None or f.root == root}
+
+
+@pytest.fixture
+def listed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The base names of every directory the walk lists (a spy on `os.scandir`)."""
+    seen: list[str] = []
+    real = os.scandir
+
+    def spy(path: object = ".") -> object:
+        seen.append(os.path.basename(os.fspath(path).rstrip("\\/")))  # type: ignore[arg-type]
+        return real(path)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "scandir", spy)
+    return seen
+
+
+def no_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "")
+
+
+# --- ING-010 ---------------------------------------------------------------------------------
+
+
+def test_include_exclude_and_excluded_dirs_not_descended__ING_010(
+    tmp_path: Path, listed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    for rel in ("a.md", "b.txt", "c.tmp", "skipdir/x.md", "keep/z.md", "keep/z.log"):
+        fx.write(root / rel, "words\n")
+    fx.write(root / "node_modules/y.md", "words\n")
+    found = run(
+        tmp_path,
+        [folder("r", root, include=("*.md", "*.tmp"), exclude=("skipdir/", "*.tmp"))],
+    )
+    # include chose the .md and .tmp files; exclude, applied after it, removed the .tmp file.
+    assert rels(found) == {"a.md", "keep/z.md"}
+    assert {f.canonical_uri for f in found.files} == {"folder:r:a.md", "folder:r:keep/z.md"}
+    # Excluded directories, by the root's pattern and by the default excludes, are not listed.
+    assert "skipdir" not in listed
+    assert "node_modules" not in listed
+    assert "keep" in listed
+    # An excluded file is not a skipped file.
+    assert found.skipped == () and found.skipped_total == 0
+
+    listed.clear()
+    flat = run(tmp_path, [folder("r", root, recursive=False)])
+    assert rels(flat) == {"a.md", "b.txt", "c.tmp"}  # the default excludes do not name *.tmp
+    assert listed.count("keep") == 0 and listed.count("skipdir") == 0
+
+
+def test_found_file_fields__ING_010(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    path = fx.write(root / "Sub" / "Note.TXT", "hello\n")
+    found = run(tmp_path, [folder("r", root)], rule="fold")
+    (only,) = found.files
+    info = os.stat(path)
+    assert only.root == "r"
+    assert only.rel_path == "Sub/Note.TXT"
+    assert only.canonical_uri == "folder:r:sub/note.txt"
+    assert only.size == info.st_size and only.mtime_ns == info.st_mtime_ns
+    assert only.format_id == "text"
+    assert Path(only.abs_path).read_text(encoding="utf-8") == "hello\n"
+
+
+def test_long_paths_on_windows__ING_010(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    segments = ["d" * 40 + str(i) for i in range(8)]
+    deep = root.joinpath(*segments)
+    target = deep / ("f" * 40 + ".txt")
+    assert len(str(target)) > 260
+    if sys.platform == "win32":
+        os.makedirs("\\\\?\\" + str(deep))
+        with open("\\\\?\\" + str(target), "w", encoding="utf-8") as out:
+            out.write("deep\n")
+    else:
+        fx.write(target, "deep\n")
+    found = run(tmp_path, [folder("r", root)])
+    (only,) = found.files
+    assert only.rel_path == "/".join([*segments, target.name])
+    with open(only.abs_path, encoding="utf-8") as stream:  # the path discovery gives opens
+        assert stream.read() == "deep\n"
+
+
+# --- ING-013 ---------------------------------------------------------------------------------
+
+
+def test_unavailable_root_and_missing_file_root_change_nothing__ING_013(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    good = tmp_path / "good"
+    fx.write(good / "a.txt", "a\n")
+    gone_file = tmp_path / "gone.txt"
+    a_file = fx.write(tmp_path / "plain.txt", "x\n")
+    roots = [
+        folder("missing", tmp_path / "nowhere"),
+        file_root("gone", gone_file),
+        folder("notdir", a_file),
+        folder("good", good),
+        file_root("dirfile", good),  # a file root that names a folder
+    ]
+    found = run(tmp_path, roots)
+    assert found.unavailable_roots == ("missing", "gone", "notdir", "dirfile")
+    assert rels(found) == {"a.txt"}
+    assert found.skipped == () and found.unreadable == ()
+
+    # A folder root with no case rule (it could not be probed, ING-019) is unavailable too.
+    unprobed = discover(
+        [folder("good", good)],
+        {},
+        IngestSettings(),
+        hooks_dir=tmp_path / "hooks",
+        never_walk=(),
+    )
+    assert unprobed.unavailable_roots == ("good",) and unprobed.files == ()
+
+    # A root that cannot be listed (permission denied) is unavailable, not empty.
+    locked = tmp_path / "locked"
+    fx.write(locked / "b.txt", "b\n")
+    if sys.platform == "win32":
+        real = os.scandir
+
+        def refuse(path: object = ".") -> object:
+            if os.fspath(path).rstrip("\\/").endswith("locked"):  # type: ignore[arg-type]
+                raise PermissionError(13, "Access is denied", os.fspath(path))  # type: ignore[arg-type]
+            return real(path)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "scandir", refuse)
+    elif os.geteuid() == 0:
+        pytest.skip("root reads a folder whatever its mode")
+    else:
+        locked.chmod(0)
+    try:
+        denied = run(tmp_path, [folder("locked", locked), folder("good", good)])
+    finally:
+        locked.chmod(stat.S_IRWXU)
+    assert denied.unavailable_roots == ("locked",)
+    assert rels(denied) == {"a.txt"}
+
+
+def test_links_and_junctions_not_followed_unless_asked__ING_013(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    outside = tmp_path / "outside"
+    fx.write(outside / "o.txt", "o\n")
+    root = tmp_path / "root"
+    fx.write(root / "a.txt", "a\n")
+    made = [fx.make_dir_link(root / "linked", outside)]
+    expected_follow = {"a.txt", "linked/o.txt"}
+    if sys.platform == "win32":
+        made.append(fx.make_junction(root / "junction", outside))
+        expected_follow.add("junction/o.txt")
+    if fx.can_symlink(tmp_path):
+        (root / "filelink.txt").symlink_to(outside / "o.txt")
+        expected_follow.add("filelink.txt")
+    links = len(expected_follow) - 1
+
+    plain = run(tmp_path, [folder("r", root)])
+    assert rels(plain) == {"a.txt"}
+    assert plain.links_skipped == links
+    assert plain.skipped_total == 0  # a link is counted as a link, not a skipped file
+
+    followed = run(tmp_path, [folder("r", root, follow_symlinks=True)])
+    # One root reaches o.txt by several paths: it is one source, at the first in sorted order
+    # of the raw relative paths (ING-012).
+    assert rels(followed) <= expected_follow
+    assert len(followed.files) == 2
+    # Two links to one folder: the second reaches a folder already walked and is cut there.
+    assert followed.links_skipped == (1 if sys.platform == "win32" else 0)
+    assert sorted(rels(followed))[0] == "a.txt"
+    first_path = sorted(expected_follow - {"a.txt"})[0]
+    assert first_path in rels(followed)
+
+
+def test_link_loop_cut_and_counted__ING_013(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "a" / "f.txt", "f\n")
+    fx.make_dir_link(root / "a" / "up", root)  # a link to an ancestor
+    found = run(tmp_path, [folder("r", root, follow_symlinks=True)])
+    assert rels(found) == {"a/f.txt"}  # walked once
+    assert found.links_skipped == 1  # the loop is cut and counted
+
+    plain = run(tmp_path, [folder("r", root)])
+    assert rels(plain) == {"a/f.txt"} and plain.links_skipped == 1
+
+    if fx.can_symlink(tmp_path):
+        # A link to itself: following it is a loop the system reports (ELOOP), never a crash,
+        # on Python 3.12 as on 3.13.
+        (root / "self").symlink_to(root / "self")
+        looped = run(tmp_path, [folder("r", root, follow_symlinks=True)])
+        assert rels(looped) == {"a/f.txt"}
+        assert looped.links_skipped == 2
+        # A root that is itself such a link cannot be resolved: unavailable.
+        (tmp_path / "selfroot").symlink_to(tmp_path / "selfroot")
+        assert run(tmp_path, [folder("s", tmp_path / "selfroot")]).unavailable_roots == ("s",)
+
+
+def test_unreadable_subfolder_and_file_keep_their_sources__ING_013(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "ok.txt", "ok\n")
+    fx.write(root / "shut" / "inner.txt", "x\n")
+    secret = fx.write(root / "locked.txt", "locked\n")
+    if sys.platform == "win32":
+        import msvcrt
+
+        real = os.scandir
+
+        def refuse(path: object = ".") -> object:
+            if os.fspath(path).rstrip("\\/").endswith("shut"):  # type: ignore[arg-type]
+                raise PermissionError(13, "Access is denied", os.fspath(path))  # type: ignore[arg-type]
+            return real(path)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "scandir", refuse)
+        holder = open(secret, "r+b")  # noqa: SIM115  # held while discovery runs
+        msvcrt.locking(holder.fileno(), msvcrt.LK_NBLCK, 1 << 20)
+        try:
+            found = run(tmp_path, [folder("r", root)])
+        finally:
+            holder.seek(0)
+            msvcrt.locking(holder.fileno(), msvcrt.LK_UNLCK, 1 << 20)
+            holder.close()
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("root reads every file whatever its mode")
+        (root / "shut").chmod(0)
+        secret.chmod(0)
+        try:
+            found = run(tmp_path, [folder("r", root)])
+        finally:
+            (root / "shut").chmod(stat.S_IRWXU)
+            secret.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    assert rels(found) == {"ok.txt"}
+    assert found.unavailable_roots == ()
+    gone = {(u.rel_path, u.canonical_uri, u.is_dir) for u in found.unreadable}
+    assert gone == {("shut", "folder:r:shut", True), ("locked.txt", "folder:r:locked.txt", False)}
+    assert found.skipped_total == 0
+
+
+def _undecodable_names(root: Path) -> bool:
+    """Make a file and a folder whose names are not valid Unicode, where the file system
+    allows it (Linux bytes; Windows unpaired surrogates). False where it refuses (macOS)."""
+    try:
+        if sys.platform == "win32":
+            (root / "bad\ud800.txt").write_text("x", encoding="utf-8")
+            (root / "baddir\ud800").mkdir()
+            (root / "baddir\ud800" / "in.txt").write_text("x", encoding="utf-8")
+        else:
+            with open(os.path.join(os.fsencode(root), b"bad\xe9.txt"), "wb") as out:
+                out.write(b"x")
+            os.mkdir(os.path.join(os.fsencode(root), b"baddir\xe9"))
+            with open(os.path.join(os.fsencode(root), b"baddir\xe9", b"in.txt"), "wb") as out:
+                out.write(b"x")
+    except (OSError, UnicodeError):
+        return False
+    return True
+
+
+def test_undecodable_names_skipped_and_counted__ING_013(
+    tmp_path: Path, listed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "good.txt", "g\n")
+    if not _undecodable_names(root):  # this file system refuses them: listed entries stand in
+        fx.add_entries(monkeypatch, root, [("bad\udce9.txt", False), ("baddir\udce9", True)])
+    found = run(tmp_path, [folder("r", root)])
+    assert rels(found) == {"good.txt"}
+    undecodable = [s for s in found.skipped if s.reason == SkipReason.UNDECODABLE_NAME]
+    assert len(undecodable) == 2 and found.skipped_total == 2  # in.txt is not counted
+    warnings = [w for w in found.warnings if w.code == "ING_NAME_UNDECODABLE"]
+    assert len(warnings) == 2
+    for warning in warnings:
+        warning.message.encode("utf-8")  # it encodes
+        assert "\\ud" in warning.message  # each lone surrogate escaped
+    assert not any(name.startswith("baddir") for name in listed)  # not descended
+
+
+def test_case_collision_keeps_first_and_warns__ING_013(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "Note.txt", "a\n")
+    try:
+        with open(root / "note.txt", "x", encoding="utf-8") as out:
+            out.write("b\n")
+    except FileExistsError:  # a case-folding volume: the listing names the second spelling
+        fx.add_entries(monkeypatch, root, [("note.txt", False)])
+    found = run(tmp_path, [folder("r", root)], rule="fold")
+    assert rels(found) == {"Note.txt"}  # the first in sorted order of the raw names
+    collisions = [w for w in found.warnings if w.code == "ING_CASE_COLLISION"]
+    assert len(collisions) == 1
+    assert "kept Note.txt, skipped note.txt" in collisions[0].message
+    assert found.skipped_total == 0
+
+
+def test_overlapping_roots_give_one_file_owned_by_first__ING_012(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "sub" / "a.txt", "a\n")
+    roots = [
+        folder("outer", root, tags=("x",)),
+        folder("inner", root / "sub", tags=("y", "x")),
+    ]
+    found = run(tmp_path, roots)
+    (only,) = found.files
+    assert (only.root, only.rel_path, only.canonical_uri) == (
+        "outer",
+        "sub/a.txt",
+        "folder:outer:sub/a.txt",
+    )
+    assert only.tags == ("x", "y")
+    swapped = run(tmp_path, list(reversed(roots)))
+    (only,) = swapped.files
+    assert (only.root, only.canonical_uri, only.tags) == ("inner", "folder:inner:a.txt", ("y", "x"))
+
+
+# --- ING-015 ---------------------------------------------------------------------------------
+
+
+def _git(*args: str, cwd: Path, env: dict[str, str]) -> None:
+    git = gitcmd.find_git()
+    assert git is not None
+    subprocess.run([git, *args], cwd=cwd, env=env, check=True, capture_output=True, timeout=60)
+
+
+@pytest.fixture
+def git_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
+    """A home directory in `tmp_path` whose global configuration names a global excludes file
+    that ignores `*.glob`; the environment points git at it (HOME, USERPROFILE,
+    XDG_CONFIG_HOME)."""
+    if not gitcmd.git_available():
+        pytest.skip("git is not on PATH")
+    home = tmp_path / "home"
+    home.mkdir()
+    fx.write(home / "global_ignore", "*.glob\n")
+    excludes = (home / "global_ignore").as_posix()
+    fx.write(home / ".gitconfig", f'[core]\n\texcludesFile = "{excludes}"\n')
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    env = dict(os.environ)
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"})
+    yield env
+
+
+def _work_tree(tmp_path: Path, env: dict[str, str]) -> Path:
+    """`top/` a git work tree; the root is `top/docs`."""
+    top = tmp_path / "top"
+    top.mkdir()
+    _git("init", "-q", ".", cwd=top, env=env)
+    fx.write(top / ".gitignore", "*.log\nbuild/\n")
+    fx.write(top / ".git" / "info" / "exclude", "*.secret\n")
+    fx.write(top / "outside.md", "o\n")
+    docs = top / "docs"
+    for rel in (
+        "a.md",
+        "b.log",
+        "c.secret",
+        "d.glob",
+        "build/e.md",
+        "f.tmp",
+        "sub/x.md",
+        "sub/y.txt",
+    ):
+        fx.write(docs / rel, "w\n")
+    fx.write(docs / ".gitignore", "*.tmp\n")
+    fx.write(docs / "sub" / ".retrellysignore", "*.md\n")  # ING-016 in a work tree
+    nested = docs / "nested"
+    nested.mkdir()
+    _git("init", "-q", ".", cwd=nested, env=env)
+    fx.write(nested / "n.md", "n\n")
+    fx.write(nested / ".gitignore", "*.txt\n")
+    fx.write(nested / "skip.txt", "s\n")
+    _git("add", "docs/a.md", cwd=top, env=env)  # one tracked file, the rest untracked
+    return docs
+
+
+@pytest.mark.slow
+def test_folder_in_work_tree_honours_gitignore__ING_015(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = _work_tree(tmp_path, git_home)
+    calls: list[tuple[list[str], Path]] = []
+    real_run_git = discover_module.run_git
+
+    def spy(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        calls.append((list(args), Path(cwd)))
+        return real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+
+    monkeypatch.setattr(discover_module, "run_git", spy)
+    common = {".gitignore", "a.md", "sub/y.txt", "sub/.retrellysignore", "nested/.gitignore"}
+    common |= {"nested/n.md"}
+
+    with_git = run(tmp_path, [folder("docs", docs)])
+    # git applied the .gitignore files, .git/info/exclude and the global excludes; the root
+    # limited the listing; .retrellysignore and the default excludes applied on top.
+    assert rels(with_git) == common
+    assert calls[0][0] == [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        ".",
+    ]
+    assert calls[0][1] == Path(os.path.realpath(docs))
+    assert not [w for w in with_git.warnings if w.code == discover_module.GIT_FALLBACK_CODE]
+
+    # Without git the in-house matcher reads the .gitignore files from the work-tree top down
+    # and .git/info/exclude, not the global excludes, and a notice says so.
+    no_git(monkeypatch)
+    calls.clear()
+    without = run(tmp_path, [folder("docs", docs)])
+    assert rels(without) == common | {"d.glob"}
+    assert calls == []
+    notices = [w for w in without.warnings if w.code == discover_module.GIT_FALLBACK_CODE]
+    assert len(notices) == 1 and "docs" in notices[0].message
+
+    # A folder outside a work tree reads no .gitignore.
+    loose = tmp_path / "loose"
+    fx.write(loose / ".gitignore", "*.log\n")
+    fx.write(loose / "kept.log", "k\n")
+    outside = run(tmp_path, [folder("loose", loose)])
+    assert rels(outside) == {".gitignore", "kept.log"}
+    assert outside.warnings == ()
+
+
+@pytest.mark.slow
+def test_git_failure_falls_back_with_a_notice__ING_015(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = _work_tree(tmp_path, git_home)
+    expected = {".gitignore", "a.md", "sub/y.txt", "sub/.retrellysignore", "nested/.gitignore"}
+    expected |= {"nested/n.md", "d.glob"}
+
+    # A real timeout: the call is killed and the folder is read by the in-house matcher.
+    monkeypatch.setattr(discover_module, "GIT_TIMEOUT_S", 0.0)
+    timed_out = run(tmp_path, [folder("docs", docs)])
+    assert rels(timed_out) == expected
+    assert [w.code for w in timed_out.warnings] == [discover_module.GIT_FALLBACK_CODE]
+    monkeypatch.setattr(discover_module, "GIT_TIMEOUT_S", 60.0)
+
+    # git exits non-zero: a work tree whose .git holds no repository.
+    broken = tmp_path / "broken"
+    fx.write(broken / ".git" / "info" / "exclude", "*.secret\n")
+    fx.write(broken / "a.md", "a\n")
+    fx.write(broken / "b.secret", "b\n")
+    failed = run(tmp_path, [folder("broken", broken)])
+    assert rels(failed) == {"a.md"}
+    assert [w.code for w in failed.warnings] == [discover_module.GIT_FALLBACK_CODE]
+
+    # A hooks directory that holds anything is a broken security invariant: it propagates.
+    fx.write(tmp_path / "hooks" / "pre-commit", "#!/bin/sh\n")
+    with pytest.raises(ValueError, match="hooks directory"):
+        run(tmp_path, [folder("docs", docs)])
+
+
+@pytest.mark.slow
+def test_data_home_in_work_tree_not_listed__ING_017(
+    tmp_path: Path, git_home: dict[str, str]
+) -> None:
+    docs = _work_tree(tmp_path, git_home)
+    home = docs / "datahome"
+    fx.write(home / "originals" / "ab" / "stored.txt", "stored\n")
+    found = run(tmp_path, [folder("docs", docs)], never_walk=(home,))
+    assert not any(r.startswith("datahome/") for r in rels(found))
+    assert "a.md" in rels(found)
+    assert found.skipped_total == 0
+
+
+# --- ING-016 and ING-017 -----------------------------------------------------------------------
+
+
+def test_retrellysignore_applies_below_its_folder__ING_016(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    for rel in ("c.md", "sub/a.md", "sub/a.txt", "sub/deep/b.md", "other/d.md", "sub/drop/k.txt"):
+        fx.write(root / rel, "w\n")
+    fx.write(root / "sub" / ".retrellysignore", "*.md\ndrop/\n")
+    fx.write(root / ".retrellysignore", "/other/d.md\n")
+    found = run(tmp_path, [folder("r", root)])
+    assert rels(found) == {"c.md", "sub/a.txt", ".retrellysignore", "sub/.retrellysignore"}
+
+
+def test_default_excludes_and_explicit_file_override__ING_017(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    excluded = (
+        ".git/config",
+        "node_modules/x.js",
+        ".venv/lib.py",
+        "venv/lib.py",
+        "__pycache__/m.txt",
+        ".DS_Store",
+        "Thumbs.db",
+        "~$draft.txt",
+        ".env",
+        ".env.local",
+        "server.pem",
+        "server.key",
+        "cert.p12",
+        "id_rsa",
+        "id_rsa.pub",
+    )
+    for rel in (*excluded, "normal.txt", "sub/.env"):
+        fx.write(root / rel, "w\n")
+    found = run(tmp_path, [folder("r", root)])
+    assert rels(found) == {"normal.txt"}
+    # An explicit file root overrides them.
+    explicit = run(
+        tmp_path, [file_root("env", root / ".env"), file_root("pem", root / "server.pem")]
+    )
+    assert {(f.root, f.canonical_uri, f.rel_path) for f in explicit.files} == {
+        ("env", "file:env", ".env"),
+        ("pem", "file:pem", "server.pem"),
+    }
+    # The key's value is the list: emptied, nothing is excluded by default.
+    none = run(tmp_path, [folder("r", root)], values={"ingest.ignore.default_excludes": []})
+    assert ".env" in rels(none) and "node_modules/x.js" in rels(none)
+
+
+def test_data_home_and_corpus_dirs_never_walked__ING_017(
+    tmp_path: Path, listed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "a.txt", "a\n")
+    home = root / "datahome"
+    fx.write(home / "originals" / "stored.txt", "stored\n")
+    corpus = root / "elsewhere" / "corpusdir"
+    fx.write(corpus / "text.txt", "c\n")
+    fx.write(root / "elsewhere" / "b.txt", "b\n")
+    # The corpus directory is named through a link, so only file identity finds it.
+    named = tmp_path / "alias"
+    fx.make_dir_link(named, corpus)
+    found = run(tmp_path, [folder("r", root)], never_walk=(home, named, tmp_path / "absent"))
+    assert rels(found) == {"a.txt", "elsewhere/b.txt"}
+    assert "datahome" not in listed and "corpusdir" not in listed
+    assert found.skipped == () and found.skipped_total == 0 and found.warnings == ()
+
+    # Reached through a followed link, it is still never walked, and a file root inside it
+    # finds nothing (its refusal is the caller's, ING_SOURCE_INVALID).
+    fx.make_dir_link(root / "via", home)
+    fx.make_dir_link(root / "deeper", home / "originals")  # into a folder inside the data home
+    if fx.can_symlink(tmp_path):
+        (root / "one.txt").symlink_to(home / "originals" / "stored.txt")
+    listed.clear()
+    followed = run(tmp_path, [folder("r", root, follow_symlinks=True)], never_walk=(home, named))
+    assert rels(followed) == {"a.txt", "elsewhere/b.txt"}
+    assert not {"via", "deeper", "datahome", "originals"} & set(listed)
+    inside = run(tmp_path, [file_root("f", home / "originals" / "stored.txt")], never_walk=(home,))
+    assert inside.files == () and inside.unavailable_roots == () and inside.skipped_total == 0
+    # A root that is the data home, or lies inside it, lists nothing.
+    listed.clear()
+    whole = run(tmp_path, [folder("h", home / "originals")], never_walk=(home,))
+    assert whole.files == () and listed == []
+
+
+# --- ING-020 and ING-022 -----------------------------------------------------------------------
+
+
+def test_oversize_file_skipped_too_large__ING_020(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "ten.txt", b"0123456789")
+    big = fx.write(root / "eleven.txt", b"0123456789A")
+    values = {"ingest.limits.max_file_bytes": 10}
+    found = run(tmp_path, [folder("r", root)], values=values)
+    assert rels(found) == {"ten.txt"}
+    assert [(s.path, s.reason) for s in found.skipped] == [
+        ("folder:r:eleven.txt", SkipReason.TOO_LARGE)
+    ]
+    # An explicit file root never bypasses the size limit.
+    explicit = run(tmp_path, [file_root("big", big)], values=values)
+    assert explicit.files == ()
+    assert [(s.path, s.reason) for s in explicit.skipped] == [("file:big", SkipReason.TOO_LARGE)]
+    # The default is 100 MiB.
+    assert {f.rel_path for f in run(tmp_path, [folder("r", root)]).files} == {
+        "ten.txt",
+        "eleven.txt",
+    }
+
+
+def test_skip_reasons_and_list_cap__ING_022(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "song.mp3", fx.MP3)
+    fx.write(root / "note.md", "# Note\n")
+    fx.write(root / "old.doc", fx.cfb_bytes("WordDocument", size=1024))
+    fx.write(root / "locked.pdf", fx.pdf_bytes(encrypted=True))
+    fx.write(root / "bundle.zip", fx.plain_zip_bytes())
+    fx.write(root / "scan.png", fx.PNG)
+    fx.write(root / "blob.dat", b"\x00\x01\x02" * 10)
+    fx.write(root / "huge.txt", b"x" * 5001)
+    fx.write(root / "fine.txt", "fine\n")
+    monkeypatch.setattr(discover_module, "_available_formats", lambda: frozenset({"text"}))
+    found = run(tmp_path, [folder("r", root)], values={"ingest.limits.max_file_bytes": 5000})
+    assert rels(found) == {"fine.txt"}
+    got = {s.path: (s.reason, s.detail) for s in found.skipped}
+    assert got == {
+        "folder:r:song.mp3": (SkipReason.UNSUPPORTED_FORMAT, ".mp3"),
+        "folder:r:note.md": (SkipReason.UNSUPPORTED_FORMAT, ".md"),  # no markdown parser
+        "folder:r:old.doc": (SkipReason.LEGACY_OFFICE, None),
+        "folder:r:locked.pdf": (SkipReason.ENCRYPTED, None),
+        "folder:r:bundle.zip": (SkipReason.ARCHIVE, None),
+        "folder:r:scan.png": (SkipReason.NEEDS_OCR_EXTRA, None),
+        "folder:r:blob.dat": (SkipReason.BINARY, None),
+        "folder:r:huge.txt": (SkipReason.TOO_LARGE, None),
+    }
+    assert found.skipped_total == 8
+    # With a parser for images (the OCR extra) the image is found.
+    monkeypatch.setattr(discover_module, "_available_formats", lambda: frozenset({"image"}))
+    with_ocr = run(tmp_path, [folder("r", root)])
+    assert {(f.rel_path, f.format_id) for f in with_ocr.files} == {("scan.png", "image")}
+
+    # 1,001 skipped files: 1,000 are listed and all are counted.
+    many = tmp_path / "many"
+    many.mkdir()
+    for i in range(1001):
+        (many / f"f{i:04d}.txt").write_bytes(b"x")
+    capped = run(tmp_path, [folder("m", many)], values={"ingest.limits.max_file_bytes": 0})
+    assert capped.files == ()
+    assert len(capped.skipped) == 1000
+    assert capped.skipped_total == 1001
+    assert capped.skipped[0].path == "folder:m:f0000.txt"
+
+
+def test_parsers_available_from_registry_and_extras__ING_022(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(discover_module, "_available_formats", REAL_AVAILABLE)
+    available = discover_module._available_formats()
+    assert "text" in available  # Task 15's base parser is installed
+    assert available <= frozenset(FORMATS)
+
+
+def test_ignore_rule_file_that_cannot_be_read_closes_its_folder__ING_016(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "ok.txt", "ok\n")
+    rule = fx.write(root / "sub" / ".retrellysignore", "*.md\n")
+    fx.write(root / "sub" / "a.md", "a\n")
+    if sys.platform == "win32" or os.geteuid() == 0:
+        real_open = open
+
+        def refuse(file: object, *args: object, **kw: object) -> object:
+            if os.fspath(file).endswith(".retrellysignore"):  # type: ignore[arg-type]
+                raise PermissionError(13, "Permission denied", os.fspath(file))  # type: ignore[arg-type]
+            return real_open(file, *args, **kw)  # type: ignore[call-overload]
+
+        monkeypatch.setattr("builtins.open", refuse)
+        found = run(tmp_path, [folder("r", root)])
+    else:
+        rule.chmod(0)
+        try:
+            found = run(tmp_path, [folder("r", root)])
+        finally:
+            rule.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    # The folder whose rules cannot be read is not walked: its sources are kept, not removed.
+    assert rels(found) == {"ok.txt"}
+    assert [(u.rel_path, u.is_dir) for u in found.unreadable] == [("sub", True)]
+
+
+def test_vanished_root_between_resolve_and_walk_is_unavailable__ING_013(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "a.txt", "a\n")
+    real = os.scandir
+
+    def vanish(path: object = ".") -> object:
+        if isinstance(path, str) and path.rstrip("\\/").endswith("root") and root.exists():
+            shutil.rmtree(root)
+        return real(path)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "scandir", vanish)
+    found = run(tmp_path, [folder("r", root)])
+    assert found.unavailable_roots == ("r",) and found.files == ()

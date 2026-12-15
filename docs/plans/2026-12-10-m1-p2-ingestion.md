@@ -397,15 +397,18 @@ def open_sizing_tokenizer(fact: str, *, models_dir: Path) -> SizingTokenizer
 # ingest/discover.py, ingest/formats.py (Task 14)
 @dataclass(frozen=True)
 class FoundFile: root: str; rel_path: str; canonical_uri: str; abs_path: Path; size: int
-    mtime_ns: int; format_id: str
+    mtime_ns: int; format_id: str; tags: tuple[str, ...] = ()     # tags `claim` merges (ING-012)
+@dataclass(frozen=True)
+class Unreadable: root: str; rel_path: str; canonical_uri: str; is_dir: bool   # sources kept (ING-013, ING-292)
 @dataclass(frozen=True)
 class Skipped: path: str; reason: SkipReason; detail: str | None
 @dataclass(frozen=True)
 class Discovery: files: tuple[FoundFile, ...]; skipped: tuple[Skipped, ...]; skipped_total: int
     unavailable_roots: tuple[str, ...]; links_skipped: int; warnings: tuple[Notice, ...]
+    unreadable: tuple[Unreadable, ...] = ()       # uncapped, unlike `skipped` (CH-103)
 def discover(roots: Sequence[Root], case_rules: Mapping[str, CaseRule], settings: IngestSettings, *,
              hooks_dir: Path, never_walk: Collection[Path]) -> Discovery    # no transaction; never_walk: data home, corpus dirs
-def detect_format(path: str, head: bytes) -> str | SkipReason      # ingest/sniff.py; ING-021, ING-023
+def detect_format(path: str, head: bytes, *, unknown_text_as_plaintext: bool = True) -> str      # ingest/sniff.py; ING-021, ING-023
 
 # ingest/blocks.py, assemble.py, decode.py, parsers/__init__.py (Task 15)
 @dataclass(frozen=True)

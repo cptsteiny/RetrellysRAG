@@ -21,7 +21,12 @@ INGEST_SPEC = SPECS / "03-ingestion.md"
 
 # The two codes of ING-352 that are not errors: ING-019's warning and ING-041's per-root report
 # ("reported per root and is not fatal").
-INGEST_NOTICES = {"ING_CASE_COLLISION", "ING_MASS_REMOVAL_BLOCKED", "ING_NAME_UNDECODABLE"}
+INGEST_NOTICES = {
+    "ING_CASE_COLLISION",
+    "ING_GIT_FALLBACK",
+    "ING_MASS_REMOVAL_BLOCKED",
+    "ING_NAME_UNDECODABLE",
+}
 
 
 def _spec_row() -> str:
@@ -52,7 +57,7 @@ def _sample(d: ErrorDef) -> str:
 
 def test_spec_parse_is_not_vacuous__ING_352() -> None:
     codes = spec_codes()
-    assert len(codes) == 23
+    assert len(codes) == 24
     assert codes["ING_FILE_UNSTABLE"] and codes["ING_URL_FETCH_FAILED"]
     assert codes["ING_FILE_UNREADABLE"]
     assert not codes["ING_DOCUMENT_FAILED"] and not codes["ING_PARSE_FAILED"]

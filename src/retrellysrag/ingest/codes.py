@@ -4,7 +4,9 @@ CH-044 (`ING_FILE_UNREADABLE`, `ING_SCAN_FAILED`, `ING_DOCUMENT_FAILED`).
 Retryable are `ING_FILE_UNSTABLE`, `ING_FILE_UNREADABLE` and `ING_URL_FETCH_FAILED`; the spec
 says "others are not retryable". `ING_CASE_COLLISION` (ING-019, a run-report warning),
 `ING_NAME_UNDECODABLE` (a run-report warning: a file whose name is not valid Unicode is skipped,
-U8-F7) and `ING_MASS_REMOVAL_BLOCKED` (ING-041, reported per root and not fatal) are notices.
+U8-F7) `ING_MASS_REMOVAL_BLOCKED` (ING-041, reported per root and not fatal) and `ING_GIT_FALLBACK`
+(ING-015: the in-house matcher read a work-tree folder without the global excludes; CH-103) are
+notices.
 The spec gives no hint text; each hint names the next step. A hint names a parameter in plain
 words, and a tool in backticks, so the hint check of `tests/model/test_errors.py` finds only
 real tools.
@@ -183,5 +185,12 @@ CODES: tuple[ErrorDef, ...] = (
         False,
         "Rename the file to a name that is valid Unicode; the rest of the root was ingested",
         "A file name is not valid Unicode, so the file was skipped.",
+    ),
+    ErrorDef(
+        "ING_GIT_FALLBACK",
+        "notice",
+        False,
+        "Install git and put it on PATH to apply the global excludes as well",
+        "git could not list the folder, so it was read without the global git excludes.",
     ),
 )
