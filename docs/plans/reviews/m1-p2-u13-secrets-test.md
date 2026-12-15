@@ -167,3 +167,102 @@ project file was changed.
   each have a test.
 - Test cost: all 17 tests run in well under a second; the `HOME` change and `chdir` use
   `monkeypatch`.
+
+## Re-review of FB-U13
+
+Fix commit a36a481, spec commit dfeb4be (PLG-269, CH-098). Result: 0 blocker, 0 major, 2 minor
+(U13-R1, U13-R2). Every fixed finding is fixed and its test fails when its fix alone is undone.
+Five probe tests ran under `tests/_review_u13/` (deleted afterwards) and one scratch worktree at
+HEAD carried the planted faults below (removed afterwards). No project file was changed.
+
+### U13-R1: the lazy import of `ingest.decode` loads the whole `ingest` package, storage's worker and `tiers`
+
+| Field | Content |
+|---|---|
+| ID | U13-R1 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | PLG-912 (the CLI needs nothing from a later milestone); the comment on `ALLOWED_MODULES` in `tests/cli/test_placement.py` ("Those modules only"); the report's deviation 6 |
+| Where | `src/retrellysrag/cli/secrets.py:134` and `:148` with `src/retrellysrag/ingest/__init__.py` (imports `ingest.commit` and `ingest.propagate`) |
+| Scenario | `retrellys secrets test <file>` imports `retrellysrag.ingest.decode`, which first runs the package's `__init__`. A child process running the command ends with `retrellysrag.ingest.commit`, `ingest.propagate`, `storage.worker`, `storage.lease`, `storage.jobs`, `storage.maintenance` and `retrellysrag.tiers.indexing` loaded. Nothing is opened (no module of these has import-time work, checked), so no corpus, database or network is touched, and no secret path changes. But the placement test's allow-list reads as "these two modules only" while the command loads a package (`tiers`) that is in neither `ALLOWED_PACKAGES` nor `ALLOWED_MODULES`, and the AST check cannot see it. Deviation 6's reason is also mostly wrong: of the 16.5 ms the import costs, `charset_normalizer` is 2.7 ms and the `ingest` package 13.8 ms (`-X importtime`, three runs) |
+| Evidence | Probe `test_import_graph` (child Python, `sys.modules` after `main(["secrets", "test", ...])`) listed the modules above; `-X importtime` figures above |
+| Suggested fix | Make `retrellysrag/ingest/__init__.py` import its names lazily (a module `__getattr__`), or keep it and correct the `ALLOWED_MODULES` comment to say the package's `__init__` loads with them. Exit test: `test_secrets_test_loads_no_storage_worker_or_tiers__PLG_912` (marked `slow`, a child process): after running the command, `sys.modules` holds no `retrellysrag.storage.worker` and no `retrellysrag.tiers` module |
+
+### U13-R2: two clauses of the raw-bytes line have no test
+
+| Field | Content |
+|---|---|
+| ID | U13-R2 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | PLG-269 ("A file whose extension names a format ingestion converts (DAT-124) is scanned as its raw bytes, and the output says so"), DAT-124, D-112 |
+| Where | `src/retrellysrag/cli/secrets.py:81` (`_FILE_TEXT_FORMATS`) and `:260-261`; `tests/cli/test_secrets_test.py::test_converted_format_says_it_was_scanned_as_raw_bytes__PLG_269` |
+| Scenario | (a) Planted fault: `"xml"` removed from `_FILE_TEXT_FORMATS`. An `.xml` file, which DAT-124 counts as structured text, then says "scanned as raw bytes ... findings and line numbers can differ", a false statement that its line numbers differ from ingestion's. All 19 tests pass. The test's file-text list holds `.txt`, `.md`, `.py`, `.csv`, `.yaml`, `.json` and no extension, but no `.xml`, `.tsv`, `.yml`, `.log` or `.rst`. (b) Planted fault: the human raw-bytes line printed only when not `--quiet`. All 19 tests pass, though the report's deviation 3 states the line is printed under `--quiet` too |
+| Evidence | Scratch worktree at HEAD, `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -n 0 -q tests/cli/test_secrets_test.py`: `19 passed` for each fault |
+| Suggested fix | Add `.xml` (and one more extension of each multi-extension file-text format, such as `.tsv`, `.yml`, `.rst`) to the test's not-marked list, and one `--quiet` run of a `.pdf` asserting the line. Exit test: the existing test so extended fails on each of the two faults above |
+
+### Planted faults run by this re-review
+
+One scratch worktree at HEAD; each fault a one-line change, run as above.
+
+| Fault | Result |
+|---|---|
+| Baseline | 19 passed |
+| P1: rows masked with the shown findings only (`shown is None or f.rule_id in shown`) | `test_rules_option_masks_the_line_with_every_rule__PLG_269` failed |
+| Rows masked without the private-key block's finding | `test_line_with_two_secrets_is_masked_whole__PLG_269` failed |
+| P3a: `_read` back to `raw.decode("utf-8-sig", errors="replace")` | `test_utf16_file_with_byte_order_mark_is_read__PLG_269`, `test_file_decoded_as_ingestion_decodes__PLG_269` failed |
+| P3b: lone `\r` not turned into `\n` | `test_file_decoded_as_ingestion_decodes__PLG_269` failed |
+| P5: the command's own hint removed | `test_scan_failure_is_scan_failed_error_naming_its_type__PLG_269` failed |
+| P7: one-pass line counting broken (`position` not advanced) | 8 tests failed |
+| P8-lastword: `command_names` gives whole command lines only | `test_command_names_cover_tool_and_local_commands__PLG_912` failed |
+| P9: the STO-348 scan takes any class as owner | `test_forms_the_scan_refuses__STO_348` failed |
+| `"xml"` dropped from `_FILE_TEXT_FORMATS` | 19 passed (U13-R2 a) |
+| Raw-bytes line not printed under `--quiet` | 19 passed (U13-R2 b) |
+
+### Found sound
+
+- U13-F1: the scan runs with the full rule set whatever `--rules` names (`_shown` only filters
+  rows), and every shown line is cut from `mask(text, findings)` with all findings. Probes with
+  `--rules` set to `secret.aws_key_id`, `secret.vcs_token` and `secret.entropy` in turn, human and
+  `--json`, printed no 6-character window of any secret for: two secrets separated by one
+  character (`,` and `;`), two secrets with no separator after `token=`, an
+  `aws_secret_access_key=` value beside an AWS key id, a private-key block whose header line holds
+  an AWS key id, whose body lines hold an `api_key=` value and an AWS key id, and whose footer
+  line holds a `ghp_` token (the body lines print fully masked; the header and footer text
+  print), and lines split by U+2028, U+0085, `\v` and `\f` (one line for the command, the
+  separators shown as escapes, both secrets masked). `mask` keeps every `\n`, so the masked
+  text's line index matches the original's.
+- U13-F2: the clause has two tests that each fail on a fault that masks a row with less than
+  every finding.
+- U13-F4: `_read` is ingestion's text parser step for step (`decode`, then `\r\n` and `\r` to
+  `\n`, as `ingest/parsers/text.py` does); the decode call stays outside the scan boundary and
+  raises nothing for any bytes.
+- U13-F6: `command_names` reads both tables and every leading run of words; the test fails on the
+  old `.name` form and on whole lines only.
+- U13-F7: one row per line in both forms; `secrets found: N` counts shown findings; the line count
+  is one pass.
+- U13-F8 (a): the hint names configuration, not this command or a store, in human and JSON form;
+  the catalogue entry is unchanged. (b): only a top-level `_WriteWatch` is allowed; a class nested
+  in a class or a function is refused, and the docstring states the rule. A top-level class
+  under `if TYPE_CHECKING:` is refused, the safe direction.
+- PLG-269 as it now reads: decoding, line ends, one row per line with its rules, `--rules` as a
+  filter with a usage error for a name not in force, the raw-bytes line by extension (any case,
+  from `ingest.formats.FORMATS`, whose extensions are unique across formats), never "no secrets".
+  The code matches each sentence.
+- No new way to print a value, open a corpus or say "no secrets": the new output paths print only
+  masked lines, rule ids, counts and fixed sentences; the two new modules open no file, database
+  or socket (U13-R1 is about what they load, not what they do).
+- Deviations: JSON `lines` replacing `findings` has no consumer in the tree, skills or specs;
+  normalising `\r` is ING-111's rule and needed for matching line numbers; the raw-bytes line
+  outside the notice catalogue is right while no spec row names a code for it; the lazy imports
+  work as stated (see U13-R1 for their cost).
+- The three files' 26 tests pass on Python 3.13 and 3.12.
+
+## Audit of the FB-U13 re-review
+
+| Finding | Outcome |
+|---|---|
+| U13-R1 | Fixed by the coordinator: the comments on `ALLOWED_MODULES` and on the lazy import now say that importing `ingest.decode` runs `ingest/__init__.py`, which loads `storage` and `tiers` modules and opens nothing. Making the package's names load lazily is not worth its churn for one CLI command |
+| U13-R2 | Fixed by the coordinator: `.xml`, `.tsv`, `.yml` and `.rst` are checked as file text, and one `--quiet` `.pdf` run keeps the raw-bytes line. Planted faults (a) `xml` dropped from `_FILE_TEXT_FORMATS` and (b) the line dropped under `--quiet` each fail the test |
+
+U13 is closed.

@@ -19,7 +19,10 @@ REPO = Path(__file__).resolve().parents[2]
 CLI_SRC = REPO / "src" / "retrellysrag" / "cli"
 # The M0 skeleton, the log redaction every entry point installs (SEC-082), and what
 # `secrets test` runs in the CLI process (PLG-269): the secret scan, ingestion's decoder
-# (ING-104) and the format table, read for a format's extensions (ING-117). Those modules only.
+# (ING-104) and the format table, read for a format's extensions (ING-117). This scan reads the
+# CLI's own imports only: importing those two modules runs `ingest/__init__.py`, which loads
+# `ingest.commit` and with it `storage` and `tiers` modules into the process; nothing is opened
+# (U13-R1).
 ALLOWED_PACKAGES = {"cli", "config", "engine", "mcp", "model", "storage"}
 ALLOWED_MODULES = {
     "retrellysrag.security.redact",

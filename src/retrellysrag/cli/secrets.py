@@ -130,7 +130,8 @@ def _shown(rules: RuleSet, names: list[str] | None) -> frozenset[str] | None:
 def _read(path: str) -> str:
     """The text ingestion scans for a file-text format: ING-104's decoding, then ING-111's line
     ends."""
-    # Imported here: the CLI's other commands do not load the decoder or `charset-normalizer`.
+    # Imported here: the CLI's other commands do not load the `ingest` package, which its
+    # `__init__` makes the larger share of this import (U13-R1).
     from retrellysrag.ingest.decode import decode
 
     try:

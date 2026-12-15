@@ -527,7 +527,21 @@ def test_converted_format_says_it_was_scanned_as_raw_bytes__PLG_269(
         body = json.loads(_secrets([str(target), "--json"], data_home).out)
         assert body["scanned_as"] == "raw_bytes", name
         assert body["scanned_as_note"] == RAW_BYTES_NOTE
-    for name in ("notes.txt", "README.md", "main.py", "data.csv", "conf.yaml", "x.json", "noext"):
+    quiet = _secrets([str(tmp_path / "report.pdf"), "--quiet"], data_home)
+    assert RAW_BYTES_NOTE in quiet.out.splitlines()  # the line is part of the result (U13-R2)
+    for name in (
+        "notes.txt",
+        "README.md",
+        "main.py",
+        "data.csv",
+        "conf.yaml",
+        "x.json",
+        "noext",
+        "feed.xml",
+        "rows.tsv",
+        "conf.yml",
+        "doc.rst",
+    ):
         target = _write(tmp_path / name, payload)
         run = _secrets([str(target)], data_home)
         assert run.code == 0, run.err
