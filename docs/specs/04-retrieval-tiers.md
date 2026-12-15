@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-11 (CH-058) |
+| Last changed | 2026-12-14 (CH-099) |
 | Implements decisions | D-011, D-012, D-022, D-042; tier parts of D-033 (adaptive embedder, backfill); observes D-006, D-010, D-020, D-032, D-036, D-039; D-058 (a denied `embed` job is cancelled with its marks kept, TIR-063), D-092 (the consent of a `cpu-heavy` `embed` job, 5.3); D-098 |
 | Requirement prefix | `TIR` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `09-models-and-providers.md`; interfaces to 05, 06, 07, 08, 13, 14, 15 (section 15) |
@@ -370,7 +370,7 @@ Up to `tiers.t3.hop_budget` (2 `[CAL]`) hops after the first retrieval.
 | TIR-151 | Cost class `cpu-heavy`. The estimate comes from the timing run's `words_per_s` (MOD-062). On the reference CPU `en_core_web_lg` processes at least 5,000 words/s `[CAL]` (measured 10,014 words/s `[LIT]`, research 03, section 9), so a 100,000-chunk corpus of 350-token chunks builds in at most 90 minutes `[CAL]` (about 44 minutes derived from the measurement). GLiNER is unmeasured; its estimate is labelled `unmeasured` (MOD-065). |
 | TIR-152 | Lazy (default, D-022): when `graph.entities` turns `lazy`, one `graph_update` is enqueued at background priority. Afterwards ingestion enqueues nothing, and each `lazy_promotion` check (TIR-120; for this job it runs whether or not queries were logged) enqueues one `graph_update` when indexed chunks lack a current passage node and none is queued, through `request_consent` with `origin = lazy_promotion`, `mode = lazy` (TIR-007). Eager: ingestion names `graph_update` for added chunks (TIR-026) and the first build runs at normal priority. In both, retrieval uses the built part and reports `coverage.graph`. |
 | TIR-153 | A `ner` model switch (MOD-157) changes `graph_fp`, so every passage is stale: a `graph_rebuild` job (`cpu-heavy`, estimate first) rebuilds chunk batches in place; the walk keeps serving with notice `TIR_GRAPH_REBUILDING` and its share done; communities are recomputed at the end. |
-| TIR-154 | `graph_fp` is the SHA-256 of: the `ner` model fingerprint; the sentence splitter name and version; the entity rules version (an integer constant in the code, raised in any release that changes normalization, identifier or kept-type code); and the values of `tiers.t4.entity_types`, `tiers.t4.ident_min_len` and `tiers.t4.ident_max_df_share`. The table below lists every `tiers.*` key that changes what an asset holds, and what it marks stale (MST-121); a key not listed changes no stored asset. |
+| TIR-154 | `graph_fp` is the SHA-256 of: the `ner` model fingerprint; the name and version of the sentence splitter that runs (spec 03, section 11 step 6: `builtin` while a chosen `pysbd` is not installed; CH-099); the entity rules version (an integer constant in the code, raised in any release that changes normalization, identifier or kept-type code); and the values of `tiers.t4.entity_types`, `tiers.t4.ident_min_len` and `tiers.t4.ident_max_df_share`. The table below lists every `tiers.*` key that changes what an asset holds, and what it marks stale (MST-121); a key not listed changes no stored asset. |
 
 | Key | Marks stale | Then |
 |---|---|---|
