@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-14 (CH-094) |
+| Last changed | 2026-12-14 (CH-097) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-092 for the end-of-run `embed` job and the consent of a `cpu-heavy` run (ING-290); D-101 and D-103 for the processing fingerprint's bytes; D-108; D-114 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -148,7 +148,7 @@ The `options` table below, with its keys, its JSON types and its "Applies to" ce
 | `ingest.notebook.include_outputs` | boolean | `ipynb` | Notebook blocks (8.3) |
 | `ingest.dates.body_scan_chars`, `.body_max_candidates` | integer, integer | all | Date candidates (ING-160) |
 | `ingest.git.max_history_commits` | integer | versions of `git_file` sources | Date candidates (ING-085) |
-| `ingest.language.detect` | boolean | all | Language and the sentence-splitter rules (ING-172) |
+| `ingest.language.detect` | boolean | all | Language (ING-172) |
 | `ingest.scope.path_rules`, `.metadata_keys`, `.use_git_tag`; `conflicts.scope_keys` (spec 08) | list, list, boolean; list | all | Scope hints (ING-181: source (1) reads metadata keys equal to a scope key) |
 | `ingest.tags.path_rules` | list | all | Rule tags (ING-183) |
 
@@ -369,7 +369,7 @@ Every date found is stored (DAT-090); spec 08 chooses. Confidence is set here on
 | ID | Requirement |
 |---|---|
 | ING-170 | Title is the first usable of: PDF Info title, Office core title, front-matter `title`, HTML `<title>` or `og:title`, email Subject, first level-1 heading, first non-empty line of up to 120 characters `[CAL]`, file name without extension. A value that looks like a file name or tool string (such as "Microsoft Word - ...") is not usable. Author is the first of: Info author, core creator, front-matter `author`, email From; else null. |
-| ING-172 | Language is detected with `py3langid` (BSD-3) on the first 5,000 characters `[CAL]` of prose and stored as ISO 639-1 when normalized probability is at least 0.5 `[CAL]` and the text has at least 200 characters `[CAL]`; else null. Code and structured data have null language (a code file's programming language is `native.language`). The language selects the sentence splitter rules. `ingest.language.detect` switches it off. |
+| ING-172 | Language is detected with `py3langid` (BSD-3) on the first 5,000 characters `[CAL]` of prose and stored as ISO 639-1 when normalized probability is at least 0.5 `[CAL]` and the text has at least 200 characters `[CAL]`; else null. Code and structured data have null language (a code file's programming language is `native.language`). The language does not select sentence-splitter rules: one rule set serves every language, so an edit that changes a document's detected language moves no boundary in a section nobody edited (ING-201; CH-097). `ingest.language.detect` switches it off. |
 
 ### 10.3 Authority, scope, tags
 
@@ -391,8 +391,8 @@ Algorithm (input: the ordered, masked blocks of one version).
 3. **Units.** Within a section: each `table` block is a table unit, each `code` block a code unit, each `figure` block a figure unit, each `formula` block an indivisible unit; the rest are text atoms (a paragraph; a whole list when it fits the target, otherwise one list item).
 4. **Heading line.** A section's heading block joins its first text atom. If the section's first unit is a table, code, figure or formula, or the section has no text, the heading is its own chunk (block type `heading`).
 5. **Pack text.** Add atoms in order to the open chunk while the total stays at or below the target; otherwise close it and open a new one. A chunk never spans two sections and never contains a special unit. Packing restarts at each section.
-6. **Oversize atoms.** An atom above the hard maximum is split at sentence boundaries (the splitter named by `ingest.chunk.sentence_splitter`: by default the built-in rule-based splitter with an abbreviation list, or `pysbd` when that extra is installed and chosen; `。！？` for CJK), then whitespace, then characters; pieces are packed to the target. With `overlap_tokens` above 0, whole sentences up to that many tokens repeat at the start of the next piece, inside oversize splits only. Spec 04 also uses this splitter, for the sentence nodes of the entity graph (TIR-150).
-7. **Small tails.** A final chunk below the minimum merges into the previous chunk of its section if the result stays within the hard maximum.
+6. **Oversize atoms.** An atom above the hard maximum is split at sentence boundaries (the splitter named by `ingest.chunk.sentence_splitter`: by default the built-in rule-based splitter with one abbreviation list for every language, or `pysbd` when that extra is installed and chosen, run with the same rules for every document; `。！？` for CJK). While the extra is absent, a choice of `pysbd` runs the built-in splitter, `chunker_version` hashes `builtin`, and ING-132's notice is added (CH-097), then whitespace, then characters; pieces are packed to the target. With `overlap_tokens` above 0, whole sentences up to that many tokens repeat at the start of the next piece, inside oversize splits only. Spec 04 also uses this splitter, for the sentence nodes of the entity graph (TIR-150).
+7. **Small tails.** The last chunk of a run of text chunks (before a special unit or at the section's end) merges into the previous chunk of that run when it is below the minimum and the result stays within the hard maximum (CH-097).
 8. **Special units.** Tables become row-group chunks (ING-142) and a summary (ING-144); code units follow section 12; figure units become one chunk (ING-150); formula units one chunk each.
 9. **Whole units.** A code or figure unit that fits the hard maximum is one chunk, even above the target. A table is the exception: its rows pack to the target, as ING-142 says.
 10. **Emit.** Set `text` as the exact extracted-text span from the first block's start to the last block's end (DAT-010), `heading_path`, `block_type` (the unit's kind for a special unit: `table`, `code`, `figure`, `formula` or `heading`; `list` for a text chunk made only of list items; `paragraph` for any other text chunk), placement fields (offsets, lines, pages, regions, `table_id`, `figure_id`, `cell_range`, `symbol_path`, byte range, `native`), `occurrence` (earlier chunks in the source with the same text and heading path) and the index header (ING-142, ING-241). Link `prev` and `next` in document order; `parent_chunk_id` is the first chunk of the chunk's section (null on that chunk itself) and, for a row-group chunk, the table's first row-group chunk.
@@ -544,7 +544,7 @@ Keys of spec 01 (`ingest.originals.*`, `ingest.origin.*`, `ingest.history.*`, `i
 | `ingest.ocr.engine` | `rapidocr`, `tesseract` | `rapidocr` | OCR engine. |
 | `ingest.ocr.min_chars_per_page` | int | 20 `[CAL]` | Below this a page has no text layer. |
 | `ingest.ocr.min_confidence` | float | 0.5 `[CAL]` | Below this OCR lines are flagged. |
-| `ingest.tables.wide_columns` | int | 12 `[CAL]` | Columns above which rows use `name: value`. |
+| `ingest.tables.wide_columns` | int | 12 `[CAL]` | Columns above which rows use `name: value`; at least 1 (CH-097). |
 | `ingest.tables.summary_rows` | int | 3 `[CAL]` | Body rows in a table summary. |
 | `ingest.pdf.strip_running_headers` | bool | true | Drop repeated headers and footers. |
 | `ingest.pdf.heading_size_ratio` | float | 1.15 `[CAL]` | Heading font-size ratio. |
@@ -557,7 +557,7 @@ Keys of spec 01 (`ingest.originals.*`, `ingest.origin.*`, `ingest.history.*`, `i
 | `ingest.scope.use_git_tag` | bool | true | Exact tag at `HEAD` gives `version`. |
 | `ingest.tags.path_rules` | list | empty | Glob to tags rules. |
 | `ingest.chunk.tokenizer` | text | embedder's at creation | Sizing tokenizer, fixed per corpus (MST-127). |
-| `ingest.chunk.target_tokens` | int | 350 `[CAL]` (a starting value from research 04, section 4.1: 300 to 400) | Target chunk size. |
+| `ingest.chunk.target_tokens` | int | 350 `[CAL]` (a starting value from research 04, section 4.1: 300 to 400) | Target chunk size; at least 1. A cross-key rule (CFG-103) holds `min_tokens` ≤ `target_tokens` ≤ `max_tokens`; a write that breaks it is refused with `CFG_VALUE_INVALID` (CH-097). |
 | `ingest.chunk.max_tokens` | int | 512 `[CAL]` | Hard maximum. |
 | `ingest.chunk.min_tokens` | int | 60 `[CAL]` | Minimum before a tail merges. |
 | `ingest.chunk.overlap_tokens` | int | 0 `[CAL]` (a starting value from research 04, section 4.1) | Overlap inside oversize splits; at most 10 % `[CAL]` of target. |
