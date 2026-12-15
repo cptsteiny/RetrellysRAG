@@ -202,3 +202,16 @@ report's D1 first (caught), so the survivors below are real. No project file was
   draft faults are consistent with the tests read. Tests are fast, unmarked correctly, and hold
   no process-wide state (the `lru_cache` is a memo only; see U14-F5 for its retention).
 - Splitter determinism: cuts are a set sorted before use; no model, no locale.
+
+## Audit
+
+| Finding | Outcome |
+|---|---|
+| U14-F1 | Fix now, in FB-U14 (must-fix: a crafted document stalls the job in the parent) |
+| U14-F2 | Fix now, in FB-U14 (D-112) |
+| U14-F3 | Brought to the owner, who chose one rule set for every language; spec 03 ING-172 and step 6 changed (CH-097); code in FB-U14 |
+| U14-F4, F5, F8, F9, F10 | Fix now, in FB-U14 |
+| U14-F6 | Spec clarification: target and `wide_columns` at least 1, cross-key rule `min_tokens` ≤ `target_tokens` ≤ `max_tokens` under CFG-103 (CH-097); code in FB-U14 |
+| U14-F7 | Spec clarification: `pysbd` while its extra is absent runs and hashes `builtin`, with ING-132's notice (CH-097); the resolving helper in FB-U14, its use in Task 24 |
+| U14-F11 | To Task 27, noted in the kickoff: a chunk with no line stores line 1 to 1; a region with no page size is settled there against the regions table |
+| Step 7 | The per-run reading is the rule; spec 03 step 7 reworded (CH-097) |

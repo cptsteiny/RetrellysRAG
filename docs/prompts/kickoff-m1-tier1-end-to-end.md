@@ -125,9 +125,9 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 13 Sizing tokenizer | Done (`e927446`) | U9 | Closed: FB-U9, FB-U9b, FB-U9c (`ac46ac0`, `aa1dfe4`, `2cb6d61`); clarifications CH-090, CH-091; R-F5 placed in P3 |
 | 36 Re-embed marks in `VectorIndex` | Done (`eb821ba`); `delete_space`'s last transaction in `storage/vecfile.py` deletes the space's marks | U10 | Closed: FB-U10 (`97b477d`) |
 | 14 Discovery | In flight (wave 4) | U11 | — |
-| 16 Parser process pool | In flight (wave 4) | U12 | — |
-| 33 `retrellys secrets test` and STO-348's scan | Done (`a081a11`); local commands (`LocalCommand`) dispatched in `cli/main.py`; `rules_in_force` public in `security/secrets.py` | U13 | In review |
-| 35 Chunk drafts, packing helpers and the sentence splitter | In flight (wave 4) | U14 | — |
+| 16 Parser process pool | Done (`e4c653d`); test parsers reach the child by running the test file as its script (CH-096); a child that fails to start is `ING_PARSE_FAILED` with `detail["cause"] = "spawn_failed"`, which Task 29 retries; "at most 4" read as a cap on the automatic value | U12 | Review in flight |
+| 33 `retrellys secrets test` and STO-348's scan | Done (`a081a11`); local commands (`LocalCommand`) dispatched in `cli/main.py`; `rules_in_force` public in `security/secrets.py` | U13 | Review `8cdaf0a`: FB-U13 committed (`a36a481`), re-review in flight; F3 dropped; F5 to P6 (CH-095); PLG-269 (CH-098) |
+| 35 Chunk drafts, packing helpers and the sentence splitter | Done (`52ae5b5`); one splitter rule set for every language, the effective splitter resolved before `chunker_version` (CH-097); for Task 27 (U14-F11): a chunk with no line stores line 1 to 1, and a region with no page size is settled against the regions table | U14 | Review `57f7a6e`: FB-U14 in flight (F3 owner, CH-097) |
 | 17 PDF parser | Not started | U16 | — |
 | 18 Word, PowerPoint and Excel | Not started | U16 | — |
 | 25 Metadata | Not started | U15 | — |
@@ -231,7 +231,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** U7 to U10 closed; Task 33 committed (`a081a11`) with FB-U13 in flight; Tasks 14 and 16 in flight; the U14 review in flight; CH-093 and CH-094 need a short spec review; next: audit those reports, the reviews U11 and U12, then check-in C2 (push, CI) and P3's plan in its own session; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** U7 to U10 closed, U8 closed; Task 16 committed (`e4c653d`), U12 review in flight; FB-U13 committed (`a36a481`, PLG-269 CH-098), its re-review in flight; FB-U14 in flight (CH-097); Task 14 in flight; CH-093, CH-094, CH-097 and CH-098 need a short spec review; next: audit those reports, the review U11, then check-in C2 (push, CI) and P3's plan in its own session; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
