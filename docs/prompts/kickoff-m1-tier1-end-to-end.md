@@ -125,7 +125,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 13 Sizing tokenizer | Done (`e927446`) | U9 | Closed: FB-U9, FB-U9b, FB-U9c (`ac46ac0`, `aa1dfe4`, `2cb6d61`); clarifications CH-090, CH-091; R-F5 placed in P3 |
 | 36 Re-embed marks in `VectorIndex` | Done (`eb821ba`); `delete_space`'s last transaction in `storage/vecfile.py` deletes the space's marks | U10 | Closed: FB-U10 (`97b477d`) |
 | 14 Discovery | In flight (wave 4) | U11 | — |
-| 16 Parser process pool | Done (`e4c653d`); test parsers reach the child by running the test file as its script (CH-096); a child that fails to start is `ING_PARSE_FAILED` with `detail["cause"] = "spawn_failed"`, which Task 29 retries; "at most 4" read as a cap on the automatic value | U12 | Review in flight |
+| 16 Parser process pool | Done (`e4c653d`); test parsers reach the child by running the test file as its script (CH-096); a child that fails to start is `ING_PARSE_FAILED` with `detail["cause"] = "spawn_failed"`, which Task 29 retries; "at most 4" read as a cap on the automatic value | U12 | Review `933cfc6` (1 must-fix: a GIL-holding parse stops both child guards): FB-U16 in flight; plan choice 4 (CH-101); ING-103 "at most 4" clause to add to spec 03 |
 | 33 `retrellys secrets test` and STO-348's scan | Done (`a081a11`); local commands (`LocalCommand`) dispatched in `cli/main.py`; `rules_in_force` public in `security/secrets.py` | U13 | Closed: FB-U13 (`a36a481`), U13-R1 and R2 fixed (`2fa0039`); F3 dropped; F5 to P6 (CH-095); PLG-269 (CH-098) |
 | 35 Chunk drafts, packing helpers and the sentence splitter | Done (`52ae5b5`); one splitter rule set for every language, the effective splitter resolved before `chunker_version` (CH-097); for Task 27 (U14-F11): a chunk with no line stores line 1 to 1, and a region with no page size is settled against the regions table | U14 | Review `57f7a6e`: FB-U14 in flight (F3 owner, CH-097) |
 | 17 PDF parser | Not started | U16 | — |
@@ -231,7 +231,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** U7 to U10 closed, U8 closed; Task 16 committed (`e4c653d`), U12 review in flight; U13 closed (`2fa0039`); FB-U14 in flight (CH-097); Task 14 in flight; the spec review of CH-093, CH-094, CH-097 and CH-098 in flight; next: audit those reports, the review U11, then check-in C2 (push, CI) and P3's plan in its own session; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** U7 to U10, U8 and U13 closed; FB-U14 (CH-097) and FB-U16 (CH-101) in flight; Task 14 in flight; the spec-03 fixes of the spec review `p2-ch093-098.md` in flight (CH-100: the new ING ID goes to FB-U14's cross-key tests; then ING-103's "at most 4" clause); next: audit those reports, re-review FB-U14 and FB-U16, the review U11, then check-in C2 (push, CI) and P3's plan in its own session; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
