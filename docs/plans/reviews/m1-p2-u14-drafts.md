@@ -215,3 +215,71 @@ report's D1 first (caught), so the survivors below are real. No project file was
 | U14-F7 | Spec clarification: `pysbd` while its extra is absent runs and hashes `builtin`, with ING-132's notice (CH-097); the resolving helper in FB-U14, its use in Task 24 |
 | U14-F11 | To Task 27, noted in the kickoff: a chunk with no line stores line 1 to 1; a region with no page size is settled there against the regions table |
 | Step 7 | The per-run reading is the rule; spec 03 step 7 reworded (CH-097) |
+
+## Re-review of FB-U14
+
+| | |
+|---|---|
+| Fix under review | commit 66ec0a1 (FB-U14); the plan's interface block for `drafts.py` (CH-102); spec 03 ING-172, ING-204, section 11 steps 6 and 7 (CH-097, CH-100) |
+| Result | 0 blocker, 2 major, 0 minor. U14-F1 to U14-F5 and U14-F7 to U14-F10 are fixed; U14-F6 is fixed for each layer alone but not across the two rules that now share `target_tokens` (U14-R1); U14-F5's code is linear, but its test misses quadratic forms that read the index's own lists (U14-R2) |
+
+Method: macOS, Python 3.13. Probe tests under `tests/_review_u14r/` (deleted afterwards), a
+timing sweep of the splitter over 17 input shapes at 20,000 and 80,000 characters, and planted
+faults in a scratch worktree at HEAD (removed afterwards). A process note for the coordinator:
+the scratch worktree vanished between two calls, so one batch of six planted faults (H3, H7,
+D5, D11, S1, S3 below) was applied to the shared tree's `ingest/drafts.py` and
+`ingest/sentences.py` for about a minute before it was seen and reverted by the exact inverse
+edits; both files were then checked identical to 66ec0a1 (`git diff 66ec0a1 -- <both files>`
+empty) and the three suites passed (79 passed). A test run by another agent in that minute
+against those two files may have seen the faults.
+
+### U14-R1: a layer dropped by the size rule is never checked again against the overlap rule, so the F6 failure (every document fails) still happens
+
+| Field | Content |
+|---|---|
+| ID | U14-R1 |
+| Severity | major |
+| Status | confirmed |
+| Requirement | ING-204 ("if the values still break the rule, the same is done with the next layer down"), CFG-103 (the overlap rule, at most 10 % of `target_tokens`), U14-F6, choice 15 |
+| Where | `src/retrellysrag/config/userfile.py:146-151` and `src/retrellysrag/config/resolver.py:114-119` (each walks `registry.rules()` once, in registration order: `OVERLAP_RULE` before `CHUNK_SIZE_RULE`); `src/retrellysrag/config/keys_ingest.py:298` (the target key now carries both rules) |
+| Scenario | The two loops check each rule once. When `CHUNK_SIZE_RULE` drops a layer's `target_tokens`, the effective target falls to the layer below, and `OVERLAP_RULE`, already passed on the old target, is not checked again. (1) A user file with `target_tokens = 600`, `overlap_tokens = 55`: the size rule drops the target (600 > 512), the overlap of 55 stays against the default target of 350 (above 10 %, no notice). (2) The user layer sets `target_tokens = 20`, `min_tokens = 10` (valid); a corpus layer sets `target_tokens = 1000`, `overlap_tokens = 100` (valid 10 %). The size rule drops the corpus target; the effective values are target 20, overlap 100; `ChunkSettings` raises `ValueError("the chunk overlap must be at least 0 and below the target")` for every document of the corpus, the exact failure U14-F6 was to close, and no notice names `overlap_tokens`. New with FB-U14: before it, one rule held the target, so no drop could move it under another rule |
+| Evidence | Probes: case (1) through `parse_user_bytes` gave `(target, overlap) = (350, 55)`, and the same two keys in a corpus layer over an empty user file gave `(350, 55)` with only `target_tokens` ignored; case (2) gave `[20, 512, 10, 100]` for target, maximum, minimum, overlap, and `ChunkSettings(...)` raised the `ValueError` above |
+| Suggested fix | In both loops, repeat the pass over `registry.rules()` until a pass drops nothing (each pass drops at least one key, so it ends), so a drop under one rule is checked against every rule; state it in CFG-103's loader docstrings. Exit test (config suite): the two cases above as tests: case (1) ignores the user `overlap_tokens` too (effective overlap 0, a `CFG_KEY_IGNORED` row for it), case (2) ignores the corpus `overlap_tokens` (effective overlap from the user layer or default) and the effective values build a `ChunkSettings`; both fail on the single pass |
+
+### U14-R2: the placement work-count test misses quadratic forms that read the index's own lists
+
+| Field | Content |
+|---|---|
+| ID | U14-R2 |
+| Severity | major (D-112) |
+| Status | confirmed |
+| Requirement | U14-F5's exit test ("a planted fault restoring the per-call `line_count` fails it"), ING-200, spec 03 section 19; D-112 |
+| Where | `tests/ingest/test_drafts.py:676-736` (`_CountingText` counts `count`, `__iter__`, `find`, `splitlines` of the text; `_CountingBlock` counts block field reads; nothing counts reads of `PlacementIndex._starts`, `_ends`, `_newlines`, `_order` or the tree) |
+| Scenario | Three one-line faults make every placement scan all blocks or all line breaks, so a version's placements are O(n²) again, and the test passes on each: P1 `holder` as `[k for k in range(len(self._starts)) if self._starts[k] <= start and self._ends[k] > end - 1]`; P2 `line_of` as `1 + sum(1 for n in self._newlines if n <= offset - 1)`; P3 `byte_at` filtering `range(len(self._starts))` the same way for both edges. The fixed code's linearity rests on these three lookups, and the report's D13 and D15 only cover the two forms the old code had |
+| Evidence | Scratch worktree at HEAD, `pytest -p no:randomly -n 0 -q tests/ingest/test_drafts.py -k "work_grows or placement ..."`: P1 5 passed, P2 5 passed, P3 6 passed. P1 timed over every block's placement: 0.095 s for 2,000 blocks, 1.30 s for 8,000, 20.1 s for 32,000 (the fixed code: 0.017, 0.078, 0.353 s) |
+| Suggested fix | Count the index's work, not only the text's and the blocks': after building the index, the test swaps `_starts`, `_ends`, `_newlines`, `_order` and `_tree` for list subclasses that count `__getitem__`, `__iter__` and `__len__`-driven loops (or spies on `bisect`), and adds those counts to the total. Exit test: P1, P2 and P3 each fail `test_placement_work_grows_linearly__ING_200`, and D13 and D15 still do; record the five in the report |
+
+### Checked and found sound
+
+| Item | What was checked |
+|---|---|
+| U14-F1, linearity | The lookbehind starts each stop run once. Every pattern of `sentences.py` and `drafts.py` was timed at 20,000 and 80,000 characters on 17 shapes: runs of spaces, of capitals (`AAA...A. B`), of `A. ` initials, of `1.` digits with dots, `a.` dotted words ending in a digit, a stop then 80,000 closers, mixed `.)"!]?` runs, `\n ` and `\n \t` runs (the blank-line pattern), CJK stops and closers, `... ` runs, `x. y ` (lower-case continuation), `C. The ` (the opener lookup), a 80,000-character word after `C. `, and 80,000 openers before `a. B`. Every ratio for four times the input was 3.1 to 4.1. `_word_before` and `_NEXT_WORD` read disjoint words per match, and `_DOTTED.fullmatch` backtracks one step per repeat |
+| U14-F1, planted fault | S1 (lookbehind removed) fails the four stop-run shapes of `test_long_stop_runs_split_in_linear_time__ING_200` (4 failed, 34 s). The other four shapes guard patterns that were already linear; they cost nothing |
+| 2.0 s bounds | Not under 1 s, so no `serial` marker is owed; the linear code runs each shape in milliseconds (no `slow` marker owed); the quadratic form took about 8.4 s per shape here, so a runner four times faster still fails it. Within `.claude/rules/testing.md` |
+| U14-F2, F10 | H3 (`len(packs) > 2`) fails `test_packing_bounds_are_inclusive__ING_202`; H7 (merged `split=False`) and the bound tests fail as the report says |
+| U14-F3 | No `language` on `split_sentences`, `split_oversize` or `pack`; one list; the probe gives the same pieces whatever the document's language. No caller in `src/` or `tests/` passes `language` to them; the plan's interface block matches (CH-102) |
+| U14-F4 | D5 (outermost holder) fails `test_code_placement_in_nested_blocks__ING_242[True]`; the holder and byte mapping read sound for nested blocks |
+| U14-F5, code | `PlacementIndex` is built once, the max-end tree reports only overlapping blocks, no module cache is left; placements grow 4.5 times for four times the blocks |
+| U14-F7 | `effective_splitter` and the runnable check in `ChunkSettings`; the kickoff carries the hand-off to Task 24 and the missing notice code to Task 27 |
+| U14-F8 | D11 (flags from the base block only) fails `test_flags_are_the_union_of_covered_blocks__ING_095__ING_202` |
+| U14-F9 against ING-201 | The opener rule reads only the word after the stop, inside the text passed to `split_sentences`, which `_fragments` cuts to the unit's own span; a boundary therefore depends only on the unit's content, the same kind of dependence as the existing lower-case rule. No new cross-section instability. S3 (no opener rule) fails `test_numbers_and_letters_end_sentences__ING_200` |
+| ING-204, each layer alone | The minimums of 1, the write path for each of the three keys, a corpus write checked on effective values, and the load fallback through the user and corpus layers, as the spec's test list says; `OVERLAP_RULE` alone is unchanged. The defect is only in the interplay of the two rules (U14-R1) |
+| Changed signatures | `split_sentences` is called only by `_fragments`; `split_oversize`, `pack`, `placement_for`, `PlacementIndex` and `effective_splitter` have no caller outside their tests yet, and the kickoff tells Tasks 22, 23, 24 and 27 to build one index per version |
+
+## Audit of the FB-U14 re-review
+
+| Finding | Outcome |
+|---|---|
+| U14-R1 | Fix now, in FB-U14b (the second round on U14): the loader repeats its pass over the cross-key rules until a pass drops nothing, as CFG-103's "the layer below supplies them" implies when two rules share a key |
+| U14-R2 | Fix now, in FB-U14b: the work-count test also counts reads of the index's own lists, and fails the three quadratic faults |
+| The accident | The scratch worktree vanished mid-run, so six planted faults reached the shared tree for about a minute; the coordinator checked both files equal `66ec0a1` afterwards. Later briefs check that the worktree exists before each planted edit |
