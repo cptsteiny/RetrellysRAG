@@ -407,7 +407,9 @@ class Discovery: files: tuple[FoundFile, ...]; skipped: tuple[Skipped, ...]; ski
     unavailable_roots: tuple[str, ...]; links_skipped: int; warnings: tuple[Notice, ...]
     unreadable: tuple[Unreadable, ...] = ()       # uncapped, unlike `skipped` (CH-103)
 def discover(roots: Sequence[Root], case_rules: Mapping[str, CaseRule], settings: IngestSettings, *,
-             hooks_dir: Path, never_walk: Collection[Path]) -> Discovery    # no transaction; never_walk: data home, corpus dirs
+             hooks_dir: Path, never_walk: Collection[Path],
+             known: Mapping[str, KnownFile] = {}) -> Discovery
+    # KnownFile(size, mtime_ns, format_id) by canonical URI: an unchanged file is not opened (ING-031; CH-104)    # no transaction; never_walk: data home, corpus dirs
 def detect_format(path: str, head: bytes, *, unknown_text_as_plaintext: bool = True) -> str      # ingest/sniff.py; ING-021, ING-023
 
 # ingest/blocks.py, assemble.py, decode.py, parsers/__init__.py (Task 15)
