@@ -7,11 +7,14 @@ by hand, and with the `chars4` counter where characters matter. No tokenizer fil
 from __future__ import annotations
 
 import dataclasses
+import re
+from array import array
 from dataclasses import fields
 from pathlib import Path
 
 import pytest
 
+import retrellysrag.ingest.drafts as drafts_module
 from retrellysrag.ingest.assemble import assemble
 from retrellysrag.ingest.blocks import Block, ParseResult, Region
 from retrellysrag.ingest.drafts import (
@@ -672,26 +675,90 @@ def test_code_piece_bytes_need_a_consistent_block__ING_242() -> None:
     assert (p.byte_start, p.byte_end) == (0, 5)
 
 
+def _counted_scan(name: str):  # type: ignore[no-untyped-def]
+    method = getattr(str, name)
+
+    def scan(self: str, *args: object, **kwargs: object) -> object:
+        _CountingText.reads += len(self)
+        return method(self, *args, **kwargs)
+
+    scan.__name__ = name
+    return scan
+
+
+# Every method and operator of `str` that can read the text (U14-S1): each call counts the whole
+# text's length, an upper bound for a bounded call such as `count("\n", 0, offset)`.
+_TEXT_SCANS = (
+    *(name for name in dir(str) if not name.startswith("_") and name != "maketrans"),
+    *("__contains__", "__iter__", "__str__", "__repr__", "__format__", "__add__", "__mul__"),
+    *("__rmul__", "__mod__", "__rmod__", "__eq__", "__ne__", "__lt__", "__le__", "__gt__"),
+    "__ge__",
+)
+
+
 class _CountingText(str):
-    """A text that counts the characters its whole-text scans read."""
+    """A text that counts the characters a placement reads of it (U14-F5, U14-S1).
+
+    A slice of a `str` subclass is a plain `str`, whose scans are free, so `__getitem__` counts
+    the slice's length where it is cut: every scan of a prefix starts there. Every other method
+    and operator that can read the text counts its whole length (`_TEXT_SCANS`). `re` is counted
+    apart (`_CountingRe`, `_CountingPattern`), since it reads the buffer and calls no method.
+
+    What it cannot see: a method called unbound on `str` (`str.count(text, "\n")`), a C
+    function other than `re` that takes the buffer directly (`codecs`, `unicodedata`), and a
+    pattern that `drafts` reaches through another module's name."""
 
     reads = 0
+    __hash__ = str.__hash__
 
-    def count(self, *args: object) -> int:  # type: ignore[override]
-        _CountingText.reads += len(self)
-        return super().count(*args)  # type: ignore[arg-type]
+    def __getitem__(self, i):  # type: ignore[no-untyped-def]
+        size = len(range(*i.indices(len(self)))) if isinstance(i, slice) else 1
+        _CountingText.reads += size
+        return str.__getitem__(self, i)
 
-    def __iter__(self):  # type: ignore[no-untyped-def]
-        _CountingText.reads += len(self)
-        return super().__iter__()
 
-    def find(self, *args: object) -> int:  # type: ignore[override]
-        _CountingText.reads += len(self)
-        return super().find(*args)  # type: ignore[arg-type]
+for _name in _TEXT_SCANS:
+    setattr(_CountingText, _name, _counted_scan(_name))
 
-    def splitlines(self, *args: object) -> list[str]:  # type: ignore[override]
-        _CountingText.reads += len(self)
-        return super().splitlines(*args)  # type: ignore[arg-type]
+
+def _count_texts(args: tuple[object, ...], kwargs: dict[str, object]) -> None:
+    _CountingText.reads += sum(len(a) for a in (*args, *kwargs.values()) if isinstance(a, str))
+
+
+class _CountingPattern:
+    """A compiled pattern whose every call counts the length of each text it is given."""
+
+    def __init__(self, pattern: re.Pattern[str]) -> None:
+        self._pattern = pattern
+
+    def __getattr__(self, name: str) -> object:
+        attr = getattr(self._pattern, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args: object, **kwargs: object) -> object:
+            _count_texts(args, kwargs)
+            return attr(*args, **kwargs)
+
+        return call
+
+
+class _CountingRe:
+    """The `re` module as `drafts` names it: each function counts the length of each text it is
+    given, and `compile` gives a `_CountingPattern`."""
+
+    def __getattr__(self, name: str) -> object:
+        attr = getattr(re, name)
+        if name == "compile":
+            return lambda *args, **kwargs: _CountingPattern(re.compile(*args, **kwargs))
+        if not callable(attr) or isinstance(attr, type):
+            return attr
+
+        def call(*args: object, **kwargs: object) -> object:
+            _count_texts(args, kwargs)
+            return attr(*args, **kwargs)
+
+        return call
 
 
 @dataclasses.dataclass(frozen=True)
@@ -762,21 +829,63 @@ class _CountingDict(dict):  # type: ignore[type-arg]
         return super().items()
 
 
+class _CountingArray(array):  # type: ignore[type-arg]
+    """One of the index's own arrays (the bytes before each character): counts as
+    `_CountingList` does, and the whole length for a copy out of it."""
+
+    def _add(self, n: int) -> None:
+        _COUNTS["index_reads"] += n
+
+    def __getitem__(self, i):  # type: ignore[no-untyped-def]
+        self._add(len(range(*i.indices(len(self)))) if isinstance(i, slice) else 1)
+        return super().__getitem__(i)
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().__iter__()
+
+    def __contains__(self, item: object) -> bool:
+        self._add(len(self))
+        return super().__contains__(item)
+
+    def index(self, *args):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().index(*args)
+
+    def count(self, item: object) -> int:
+        self._add(len(self))
+        return super().count(item)
+
+    def tolist(self):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().tolist()
+
+    def tobytes(self) -> bytes:
+        self._add(len(self))
+        return super().tobytes()
+
+
 def _counting_index(index: PlacementIndex) -> PlacementIndex:
-    """Every list and map the index holds swapped for a counting one, whatever its name, so a
-    placement that scans any of them is counted (U14-R2)."""
+    """Every list, map and array the index holds swapped for a counting one, whatever its name,
+    so a placement that scans any of them is counted (U14-R2). The bytes before each character
+    are built first, so their array is counted too (U14-S1)."""
+    index._byte_counts()
     for name, value in list(vars(index).items()):
         if isinstance(value, dict):
             setattr(index, name, _CountingDict(value))
         elif isinstance(value, list):
             setattr(index, name, _CountingList(value))
+        elif isinstance(value, array):
+            setattr(index, name, _CountingArray(value.typecode, value))
     return index
 
 
 def _placement_work(n: int, monkeypatch: pytest.MonkeyPatch) -> int:
-    """Text characters scanned, block fields read and items of the index's own lists and maps
-    read to place every block of an `n`-block version, and a piece inside each block, after
-    its index is built. The blocks carry byte ranges, so each edge's byte is looked up."""
+    """Text characters read (by `str` methods, slices and `re`), block fields read and items of
+    the index's own lists, maps and arrays read to place every block of an `n`-block version,
+    and a piece inside each block, after its index is built. The blocks carry byte ranges, so
+    each edge's byte is looked up. `drafts`'s `re` and its compiled patterns count the text
+    they are given while the placements run, and are restored after."""
     blocks = tuple(Block("paragraph", f"Para {i} words here") for i in range(n))
     assembled = assemble(ParseResult(blocks=blocks))
     placed = tuple(
@@ -797,11 +906,19 @@ def _placement_work(n: int, monkeypatch: pytest.MonkeyPatch) -> int:
     def total() -> int:
         return _CountingText.reads + _COUNTS["block_reads"] + _COUNTS["index_reads"]
 
+    patterns = {k: v for k, v in vars(drafts_module).items() if isinstance(v, re.Pattern)}
     built = total()
-    for start, end in spans:
-        p = placement_for(index, start, end)  # type: ignore[arg-type]
-        assert p.byte_start == start and p.byte_end == end  # each edge's byte was found
-    return total() - built
+    with monkeypatch.context() as patch:
+        patch.setattr(drafts_module, "re", _CountingRe())
+        for name, pattern in patterns.items():
+            patch.setattr(drafts_module, name, _CountingPattern(pattern))
+        for start, end in spans:
+            p = placement_for(index, start, end)  # type: ignore[arg-type]
+            assert p.byte_start == start and p.byte_end == end  # each edge's byte was found
+        work = total() - built
+    assert drafts_module.re is re  # the module's names are restored
+    assert all(getattr(drafts_module, k) is v for k, v in patterns.items())
+    return work
 
 
 def test_placement_work_grows_linearly__ING_200(monkeypatch: pytest.MonkeyPatch) -> None:

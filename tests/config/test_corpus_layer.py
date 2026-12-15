@@ -856,6 +856,101 @@ def test_a_validator_drop_rechecks_the_validators_checked_before_it__CFG_103() -
     ]
 
 
+# --- U14-S2: one view per pass, so the order of rules and keys changes nothing ---------------
+
+
+def _sum_check(other: str):  # type: ignore[no-untyped-def]
+    def check(value: object, view: EffectiveView) -> str | None:
+        seen = view.get(other)
+        if isinstance(seen, int) and isinstance(value, int) and value + seen > 10:
+            return "t15.x plus t15.y at most 10"
+        return None
+
+    return check
+
+
+REG_PAIR_CHECKS = KeyRegistry(
+    [
+        *default_registry().keys(),
+        _spec("t15.x", "int", 0, validator=_sum_check("t15.y")),
+        _spec("t15.y", "int", 0, validator=_sum_check("t15.x")),
+    ]
+)
+
+
+def test_validators_of_one_pass_read_one_view__CFG_103() -> None:
+    """U14-S2 for owners' validators: `x = 6` and `y = 6` each pass their check against the
+    other's default 0, and each breaks it against the other's 6, the values the load read. Both
+    are checked on that one view, so both are ignored, whichever key comes first in the layer.
+    On a view that changed as keys were dropped, the first key checked would be ignored and the
+    second kept, against the first's default."""
+    results = []
+    for raw in (b"[t15]\nx = 6\ny = 6\n", b"[t15]\ny = 6\nx = 6\n"):
+        loaded = parse_user_bytes(raw, REG_PAIR_CHECKS)
+        results.append((dict(loaded.values), loaded.ignored))
+    assert results[0] == results[1]
+    assert results[0] == (
+        {},
+        (
+            IgnoredKey("t15.x", "user", "invalid_value"),
+            IgnoredKey("t15.y", "user", "invalid_value"),
+        ),
+    )
+    base = ConfigSnapshot(REG_PAIR_CHECKS, parse_user_bytes(b"", REG_PAIR_CHECKS))
+    results = []
+    for rows in ([("t15.x", "6"), ("t15.y", "6")], [("t15.y", "6"), ("t15.x", "6")]):
+        layer = corpus_layer(rows, corpus_id="alpha", meta=META, registry=REG_PAIR_CHECKS)
+        layered = base.with_corpus(layer)
+        results.append(
+            ([layered.get(k) for k in ("t15.x", "t15.y")], layered.corpus_layer.ignored)  # type: ignore[union-attr]
+        )
+    assert results[0] == results[1]
+    assert results[0] == (
+        [0, 0],
+        (
+            IgnoredKey("t15.x", "corpus", "invalid_value"),
+            IgnoredKey("t15.y", "corpus", "invalid_value"),
+        ),
+    )
+    # A pair that keeps the check is kept whole.
+    assert parse_user_bytes(b"[t15]\nx = 4\ny = 6\n", REG_PAIR_CHECKS).values == {
+        "t15.x": 4,
+        "t15.y": 6,
+    }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_corpus_write_refused_whatever_the_rules_order__ING_204__CFG_103(
+    env,  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+    reverse: bool,
+) -> None:
+    """U14-S2 on the corpus write path (CFG-251 step 5): with stored rows `target_tokens = 600`
+    and `overlap_tokens = 100`, the layer breaks both rules (600 is above the maximum of 512;
+    100 is above 10 % of 600), so every load ignores the layer's three chunk keys. A write of
+    `min_tokens = 20` would be ignored by the next load, so it is refused and writes nothing,
+    whichever rule is registered first. When the overlap rule was checked first on a view its
+    own drop had changed, the size rule held on the default target and the write was kept."""
+    store, _, _ = env
+    target, overlap, minimum = (
+        "ingest.chunk.target_tokens",
+        "ingest.chunk.overlap_tokens",
+        "ingest.chunk.min_tokens",
+    )
+    if reverse:
+        forward = KeyRegistry.rules
+        monkeypatch.setattr(KeyRegistry, "rules", lambda self: list(reversed(forward(self))))
+    _plant(store, target, "600")
+    _plant(store, overlap, "100")
+    before, epoch = _rows(store), store.epoch().epoch
+    with pytest.raises(RagError) as err:
+        _set_kw(store, minimum, "20")
+    assert err.value.code == "CFG_VALUE_INVALID"
+    assert _rows(store) == before and store.epoch().epoch == epoch
+    layered = _effective(store, user_snapshot())
+    assert {i.key for i in layered.corpus_layer.ignored} == {target, overlap}  # type: ignore[union-attr]
+
+
 # --- CFG-116, CFG-118, D-105: a held key of a type with no order (R3-F3) --------------------
 
 _POLICY = _spec(

@@ -19,7 +19,7 @@ from retrellysrag.config.corpus_layer import check_corpus_write, corpus_layer, c
 from retrellysrag.config.keys import canonical_key
 from retrellysrag.config.keys_ingest import INGEST_SPECS
 from retrellysrag.config.keys_m1 import M1_SPECS
-from retrellysrag.config.registry import Derived, KeySpec, default_registry
+from retrellysrag.config.registry import Derived, KeyRegistry, KeySpec, default_registry
 from retrellysrag.config.resolver import ConfigSnapshot
 from retrellysrag.config.service import ConfigService
 from retrellysrag.config.userfile import parse_user_bytes
@@ -795,6 +795,113 @@ def test_user_write_refused_when_a_dropped_key_breaks_another_rule__ING_204__CFG
     snap = svc.snapshot()
     assert (snap.get(OVERLAP), snap.get(TARGET)) == (35, 350)
     assert _rules_hold(snap) == []
+
+
+# --- U14-S2: the values a load keeps do not depend on the rules' order --------------------------
+
+
+def _reverse_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every registry lists its cross-key rules in reverse order while the test runs."""
+    forward = KeyRegistry.rules
+    monkeypatch.setattr(KeyRegistry, "rules", lambda self: list(reversed(forward(self))))
+
+
+def test_rules_broken_on_one_view_drop_their_keys_together__ING_204__CFG_103(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """U14-S2, case (a): a layer with target 100, overlap 20 and minimum 200 breaks both rules on
+    the values the load read (20 is above 10 % of 100; 200 is above 100). Each pass checks every
+    rule on the same view, so the keys of both rules are ignored together and the defaults
+    apply, whichever rule is registered first; each key gives one `CFG_KEY_IGNORED`. With an
+    overlap of 5 only the size rule breaks, and the overlap applies against the default
+    target."""
+    registry = default_registry()
+    both = "[ingest.chunk]\ntarget_tokens = 100\noverlap_tokens = 20\nmin_tokens = 200\n"
+    size_only = "[ingest.chunk]\ntarget_tokens = 100\noverlap_tokens = 5\nmin_tokens = 200\n"
+    defaults = [(60, "default"), (350, "default"), (512, "default"), (0, "default")]
+    order = (MINIMUM, TARGET, MAXIMUM, OVERLAP)
+    forward_keys = [r.keys for r in registry.rules()]
+    for reverse in (False, True):
+        with monkeypatch.context() as patch:
+            if reverse:
+                _reverse_rules(patch)
+                assert [r.keys for r in registry.rules()] == forward_keys[::-1]
+            # The user file, through the service's load and its notices.
+            write_config(data_home, both)
+            svc = ConfigService(data_home / "config.toml", registry, NoticeLog())
+            snap = svc.snapshot()
+            assert [(snap.get(k), snap.source(k)) for k in order] == defaults, reverse
+            assert _ignored_rows(snap.user_layer) == [
+                (MINIMUM, "user", "invalid_value"),
+                (OVERLAP, "user", "invalid_value"),
+                (TARGET, "user", "invalid_value"),
+            ], reverse
+            named = sorted(n.key_extra or "" for n in svc.pending_notices())
+            assert named == [f"{MINIMUM}|user", f"{OVERLAP}|user", f"{TARGET}|user"], reverse
+            loaded = parse_user_bytes(size_only.encode("utf-8"), registry)
+            assert loaded.values == {OVERLAP: 5}, reverse
+            assert _ignored_rows(loaded) == [
+                (MINIMUM, "user", "invalid_value"),
+                (TARGET, "user", "invalid_value"),
+            ], reverse
+            # The same rows in a corpus layer over an empty user file.
+            empty = ConfigSnapshot(registry, parse_user_bytes(b"", registry))
+            rows = [(TARGET, "100"), (OVERLAP, "20"), (MINIMUM, "200")]
+            layered = empty.with_corpus(_corpus(rows))  # type: ignore[arg-type]
+            assert [(layered.get(k), layered.source(k)) for k in order] == defaults, reverse
+            notices = corpus_notices(layered.corpus_layer, corpus_id="alpha")  # type: ignore[arg-type]
+            assert sorted(n.key_extra or "" for n in notices) == [
+                f"{MINIMUM}|corpus",
+                f"{OVERLAP}|corpus",
+                f"{TARGET}|corpus",
+            ], reverse
+            rows = [(TARGET, "100"), (OVERLAP, "5"), (MINIMUM, "200")]
+            layered = empty.with_corpus(_corpus(rows))  # type: ignore[arg-type]
+            assert (layered.get(OVERLAP), layered.source(OVERLAP)) == (5, "corpus"), reverse
+            assert _ignored_rows(layered.corpus_layer) == [
+                (MINIMUM, "corpus", "invalid_value"),
+                (TARGET, "corpus", "invalid_value"),
+            ], reverse
+    assert [r.keys for r in registry.rules()] == forward_keys  # the order is restored
+
+
+def _grid_results() -> list[object]:
+    """What every load of the FB-U14b grid keeps and ignores: each user file's values and
+    ignored keys, and for each that keeps a value, each corpus layering's."""
+    registry = default_registry()
+    layerings = _layerings()
+    out: list[object] = []
+    users = []
+    for rows in layerings:
+        toml = "[ingest.chunk]\n" + "".join(f"{k.rsplit('.', 1)[1]} = {v}\n" for k, v in rows)
+        loaded = parse_user_bytes(toml.encode("utf-8"), registry)
+        out.append((rows, sorted(loaded.values.items()), loaded.ignored))
+        users.append(ConfigSnapshot(registry, loaded))
+    for user in (u for u in users if u.user_layer.values):
+        for rows in layerings[::3]:
+            layer = user.with_corpus(_corpus(list(rows))).corpus_layer  # type: ignore[arg-type]
+            out.append((rows, sorted(layer.values.items()), layer.ignored))  # type: ignore[union-attr]
+    return out
+
+
+def test_load_results_do_not_depend_on_the_rules_order__ING_204__CFG_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """U14-S2, case (c): with every registry's cross-key rules listed in reverse order, each load
+    of the FB-U14b grid keeps the same values and ignores the same keys, in the same order, in
+    the user file and in the corpus layer."""
+    registry = default_registry()
+    forward_keys = [r.keys for r in registry.rules()]
+    assert len(forward_keys) >= 2  # the overlap rule and the size rule share `target_tokens`
+    forward = _grid_results()
+    with monkeypatch.context() as patch:
+        _reverse_rules(patch)
+        assert [r.keys for r in registry.rules()] == forward_keys[::-1]
+        reverse = _grid_results()
+    assert [r.keys for r in registry.rules()] == forward_keys  # the order is restored
+    differ = [(one, other) for one, other in zip(forward, reverse, strict=False) if one != other]
+    assert differ[:1] == []
+    assert len(forward) == len(reverse) > 72
 
 
 def _refused(key: str, value: object, layer: str = "user") -> RagError:

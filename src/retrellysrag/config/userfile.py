@@ -108,7 +108,9 @@ def parse_user_bytes(
     ``wrong_layer_keys`` names keys that this file may not hold although the registry allows
     the user layer, such as ``data.home`` in a redirected data home (CFG-053). Owners'
     validators and cross-key rules are checked on the file's values over the defaults until
-    every rule holds at once (CFG-103, U14-R1).
+    every rule holds at once (CFG-103, U14-R1); each pass checks every rule on one view and
+    drops the keys of every broken rule together, so the order the rules are registered in
+    changes nothing (U14-S2).
     """
     if raw.startswith(BOM):
         raw = raw[len(BOM) :]
@@ -135,30 +137,32 @@ def parse_user_bytes(
     # Owners' validators and cross-key rules (CFG-103) are checked on the file's own valid values
     # over the defaults. A rule over several keys that the effective values break: this layer
     # is the highest that sets any of them, so each of its keys that the layer sets is ignored
-    # and the layer below supplies it (CFG-103, CFG-110; STO-199). A drop changes the effective
-    # value of a key that other rules may share (`target_tokens` is in two), so the pass is
-    # repeated until one drops nothing and every rule holds at once (U14-R1). Each pass that
-    # repeats drops at least one key, so it ends; a dropped key is listed once.
-    dropped = True
-    while dropped:
-        dropped = False
-        view = _View(registry, values)
-        for key in list(values):
+    # and the layer below supplies it (CFG-103, CFG-110; STO-199). Every check of a pass reads
+    # one view, the values the pass started with, and the keys of every broken check are
+    # dropped together in key order, so the result does not depend on the order of the rules
+    # or of the file's keys (U14-S2). A drop changes the effective value of a key that other
+    # rules may share (`target_tokens` is in two), so the pass is repeated until one drops
+    # nothing and every rule holds at once (U14-R1). Each pass that repeats drops at least one
+    # key, so it ends; a dropped key is listed once.
+    while True:
+        view = _View(registry, dict(values))
+        broken: set[str] = set()
+        for key in values:
             spec = registry.lookup(key)
             if spec is not None and spec.validator is not None:
                 try:
                     registry.validate(key, values[key], "user", view=view, cross_key=False)
                 except RagError:
-                    del values[key]
-                    ignored.append(IgnoredKey(key, "user", "invalid_value"))
-                    dropped = True
+                    broken.add(key)
         for rule in registry.rules():
             present = [k for k in rule.keys if k in values]
-            if present and not rule.holds(_View(registry, values)):
-                for key in present:
-                    del values[key]
-                    ignored.append(IgnoredKey(key, "user", "invalid_value"))
-                dropped = True
+            if present and not rule.holds(view):
+                broken.update(present)
+        if not broken:
+            break
+        for key in sorted(broken):
+            del values[key]
+            ignored.append(IgnoredKey(key, "user", "invalid_value"))
     return LoadedLayer(values, tuple(ignored), unknown, True)
 
 

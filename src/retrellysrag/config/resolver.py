@@ -84,7 +84,9 @@ class ConfigSnapshot:
         over other keys (CFG-103) are checked here, on the corpus layer over this snapshot's
         effective values: a key whose validator fails, and every key of a rule that the
         effective values break, is ignored as ``invalid_value`` and the layer below applies; the
-        checks repeat until a pass ignores nothing, so every rule holds at once (U14-R1).
+        checks repeat until a pass ignores nothing, so every rule holds at once (U14-R1). Each
+        pass checks every rule on one view and ignores the keys of every broken rule together,
+        so the order the rules are registered in changes nothing (U14-S2).
         Facts of ``corpus_meta`` are never dropped (CFG-037). ``log=False`` (a write's check,
         not a load) logs no ignored key.
         """
@@ -100,33 +102,34 @@ class ConfigSnapshot:
             added.append(item)
 
         def trial() -> _SafeView:
-            return _SafeView(base._attach(LoadedLayer(values, tuple(ignored), layer.unknown, True)))
+            frozen = LoadedLayer(dict(values), tuple(ignored), layer.unknown, True)
+            return _SafeView(base._attach(frozen))
 
-        # A drop changes the effective value of a key that other rules may share
-        # (`target_tokens` is in two), so the pass repeats until one drops nothing and every
-        # rule holds at once (U14-R1). Each pass that repeats drops at least one key, so it
-        # ends; a dropped key is listed once.
-        view = trial()
-        dropped = True
-        while dropped:
-            dropped = False
-            for key in list(values):
+        # Every check of a pass reads one view, the values the pass started with, and the keys
+        # of every broken check are dropped together in key order, so the result does not
+        # depend on the order of the rules or of the rows (U14-S2). A drop changes the effective
+        # value of a key that other rules may share (`target_tokens` is in two), so the pass
+        # repeats until one drops nothing and every rule holds at once (U14-R1). Each pass that
+        # repeats drops at least one key, so it ends; a dropped key is listed once.
+        while True:
+            view = trial()
+            broken: set[str] = set()
+            for key in values:
                 spec = self._registry.lookup(key)
                 if spec is None or spec.validator is None or is_fact_key(key):
                     continue
                 try:
                     self._registry.validate(key, values[key], "corpus", view=view, cross_key=False)
                 except RagError:
-                    drop(key)
-                    view = trial()
-                    dropped = True
+                    broken.add(key)
             for rule in self._registry.rules():
                 present = [k for k in rule.keys if k in values and not is_fact_key(k)]
                 if present and not rule.holds(view):
-                    for key in present:
-                        drop(key)
-                    view = trial()
-                    dropped = True
+                    broken.update(present)
+            if not broken:
+                break
+            for key in sorted(broken):
+                drop(key)
         if not added:
             return base._attach(layer)
         if log:

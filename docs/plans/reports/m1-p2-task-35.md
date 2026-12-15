@@ -630,3 +630,280 @@ None: no plan, spec or kickoff text changed.
 ### Not completed
 
 Nothing in the round is left.
+
+## FB-U14c
+
+Last fix round on review unit U14 (`docs/plans/reviews/m1-p2-u14-drafts.md`, "Re-review of
+FB-U14b" and its audit), worked against the audit's two written invariants: U14-S1 and U14-S2.
+Spec inputs: spec 03 ING-204, spec 12 CFG-103, CFG-110, CFG-251 step 5. macOS, Python 3.13
+unless stated.
+
+### The invariants and their cases
+
+**Invariant 1 (U14-S1).** The work-count test of `placement_for` fails every super-linear form
+of the index's helpers. Each case is a planted fault that must fail the test. The count is in
+exact operations, never time.
+
+| Case | Fault |
+|---|---|
+| P1 to P3 | `holder`, `line_of`, `byte_at` scan every block or every line break (U14-R2) |
+| P4 | `line_of` as `text[:offset].count("\n")` |
+| P5 | `_byte_of` as `len(text[:offset].encode(...))` |
+| P6 | `line_of` through `re.findall` on a slice |
+| P7 | any other method of `str` the module calls on the text (`find`, `rfind`, `index`, `count`, `encode`, `in`, `splitlines`, `split`), applied to a prefix |
+| D13, D15 | the report's earlier faults |
+
+**Invariant 2 (U14-S2).** The values a load keeps do not depend on the order the rules are
+registered in. Each pass checks every rule against the same view, and drops together the keys
+of every rule broken in it.
+
+| Case | What holds |
+|---|---|
+| (a) | The reviewer's user file (target 100, overlap 20, minimum 200): both rules are broken, so the keys of both are dropped |
+| (b) | The FB-U14b cases still hold |
+| (c) | Registering the rules in reverse order gives the same result for each case of the FB-U14b grid |
+
+### Result of each case
+
+| Case | Test | Evidence |
+|---|---|---|
+| P1 | `test_placement_work_grows_linearly__ING_200` | planted fault P1: FAILED `(611562, 8292666)` |
+| P2 | same | P2: FAILED `(1410720, 21092480)` |
+| P3 | same | P3: FAILED `(1073656, 15885048)` |
+| P4 | same | P4: FAILED `(6695720, 108171880)`; HEAD's test passed it |
+| P5 | same | P5: FAILED `(3429968, 54471984)`; HEAD's test passed it |
+| P6 | same | P6, P6-whole, P6-module: each FAILED; HEAD's test passed each |
+| P7 | same | 17 faults, the eight methods on a prefix and nine whole or bounded forms (with `rindex`): each FAILED; HEAD's test passed 14 of the 17 |
+| D13, D15 | same | D13 FAILED `(13410268, 218863484)`; D15 FAILED `(611562, 8292666)` |
+| Fixed code | same | `(149468, 700284)`, 4.69 times for four times the blocks, under the 6 times bound |
+| (a) | `test_rules_broken_on_one_view_drop_their_keys_together__ING_204__CFG_103` | red at HEAD: `assert [(200, 'user')...] == [(60, 'default')...]`, so the minimum of 200 was kept |
+| (b) | the FB-U14b tests in `tests/config/test_keys_ingest.py` and `tests/config/test_corpus_layer.py`, unchanged | pass on the fixed code (63 passed in the two files); M1p and M2p below show they still guard the repeat |
+| (c) | `test_load_results_do_not_depend_on_the_rules_order__ING_204__CFG_103` | red at HEAD: the forward and reverse results differ, for example the user file `overlap_tokens = 40`, `min_tokens = 380` |
+| (c), validators | `test_validators_of_one_pass_read_one_view__CFG_103` | red at HEAD: `({'t15.y': 6}, ...) == ({'t15.x': 6}, ...)`; the key kept depends on the layer's key order |
+| (c), corpus write | `test_corpus_write_refused_whatever_the_rules_order__ING_204__CFG_103[False]` and `[True]` | red at HEAD on `[False]`: `Failed: DID NOT RAISE RagError` |
+
+### What `drafts.py` applies to the text
+
+Listed for P7 from `src/retrellysrag/ingest/drafts.py` at HEAD.
+
+| Where | Operation on the text |
+|---|---|
+| `PlacementIndex.__init__` (built once) | `enumerate(text)`; `line_count(text)`, which is `not text`, `text.count("\n")` and `text.endswith("\n")` |
+| `PlacementIndex._byte_counts` (built once, on first need) | `for ch in self.text`, then `ch.encode(self.encoding)` for each character |
+| `placement_for`, `line_of`, `covered`, `holder`, `byte_at`, `_byte_of` | none: they read the index's lists, its array and the blocks |
+| the chunking helpers (`_trimmed`, `_char_split`, `_word_split`, `_fragments`, `_overlap`, `_piece`, `split_oversize`, `pack`) | `text[i].isspace()`, slices `text[a:b]`, `_WORD.finditer(text, start, end)` (the module's one compiled pattern, `\S+`), `split_sentences(text[a:b])`. They do not take a `PlacementIndex` |
+
+### How the test counts the text (U14-S1)
+
+A slice of a `str` subclass is a plain `str`, and its scans call no method of the subclass. So
+the test counts each slice where it is cut. A scan of a prefix always starts with a slice, or it
+is a bounded call on the whole text (`count("\n", 0, offset)`). `re` reads the buffer and calls
+no method, so it is counted where the module reaches it. No change to `drafts.py` was needed.
+
+| Counter | What it counts | The fault only it sees (HEAD's test passed each) |
+|---|---|---|
+| `_CountingText.__getitem__` | a slice counts its own length, an index 1 | P4, P5, and the prefix forms of P7 |
+| `_CountingText`'s scans (`_TEXT_SCANS`) | every public method of `str` except `maketrans`, and `in`, iteration, `str()`, `repr()`, `format`, `+`, `*`, `%` and the comparisons. Each counts the whole text's length, an upper bound for a bounded call | P7-rfind-bounded, P7-index-whole, P7-rindex-whole, P7-encode-whole, P7-in-whole, P7-split-whole |
+| `_CountingRe`, in place of the module's name `re` | each function counts the length of each text passed to it; `compile` gives a `_CountingPattern` | P6-whole (`re.compile("\n").findall(self.text, 0, offset)`) |
+| `_CountingPattern`, in place of each compiled pattern among the module's names (`_WORD`) | each call counts the length of each text passed to it | P6-module (`_WORD.findall(self.text, 0, offset)`) |
+| `_CountingArray`, in place of the index's array of bytes before each character | as `_CountingList`; a copy out of it (`tolist`, `tobytes`) counts its length | A1 (`counts.tolist()[offset]`) |
+
+The test builds the byte array (`index._byte_counts()`) before it swaps the index's containers,
+so the array is counted. The swap of `re` and the patterns is made in a `monkeypatch.context()`,
+and the test asserts that both names are restored afterwards. The docstring of `_CountingText`
+names what the test cannot see: a method called unbound on `str` (`str.count(text, "\n")`), a C
+function other than `re` that reads the buffer (`codecs`, `unicodedata`), and a pattern that
+`drafts` reaches through another module's name.
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `src/retrellysrag/config/userfile.py` | `parse_user_bytes`: each pass checks every validator and every rule on one view (a copy of the values the pass started with). It collects the keys of every broken check, then drops them together in key order. It repeats until a pass finds nothing broken. The docstring states this |
+| `src/retrellysrag/config/resolver.py` | `ConfigSnapshot.with_corpus`: the same loop; `trial()` builds its view from a copy of the values. The docstring states this |
+| `tests/config/test_keys_ingest.py` | Two tests and the helpers `_reverse_rules` and `_grid_results`; `KeyRegistry` imported |
+| `tests/config/test_corpus_layer.py` | Two tests (one with two parameters) and the test-only registry `REG_PAIR_CHECKS` (keys `t15.x`, `t15.y`) |
+| `tests/ingest/test_drafts.py` | `_CountingText` rewritten (slices and every scan), `_CountingRe`, `_CountingPattern` and `_CountingArray` added; `_counting_index` and `_placement_work` count through them |
+
+No other `src/retrellysrag/config/` file changed, and `src/retrellysrag/ingest/drafts.py` did
+not change.
+
+### Corpus write path
+
+| Step | Order dependence | Action |
+|---|---|---|
+| `check_corpus_write` (`config/corpus_layer.py`) | It checks the written key's validator, then the key's own `spec.rules` (not `registry.rules()`), on the effective values with the write applied, and raises on the first broken one. Whether it refuses does not depend on order. Only `detail.expected` names the first broken rule, in the key's own spec order, which is fixed | none |
+| `_check_layer_after` (`storage/settings.py`) | It compares the keys that `with_corpus` ignores before and after the write. That set depended on the rules' order: stored rows `target_tokens = 600` and `overlap_tokens = 100` with a write of `min_tokens = 20` were accepted with the registered order and refused with the reverse | Fixed through `with_corpus` in `resolver.py`. The write is now refused in both orders, because the layer breaks both rules on one view, so the written minimum would be ignored at load (ING-204) |
+
+The user write path (`ConfigService._check_result`) parses the would-be file with
+`parse_user_bytes`, so it inherits the fix with no change.
+
+### Red run (before any `src/` change)
+
+The four new config test functions were first run in the shared tree on the unchanged loaders:
+4 failed, 1 passed (`[True]` of the corpus write test). The validator test was then rewritten
+before any `src/` change: its first form (`x` at most 10 alone) was dropped by the per-key
+check against the defaults, so it could not show the order. All four were then run in a scratch
+worktree at HEAD, with only the two config test files copied in (`PYTHONDONTWRITEBYTECODE=1
+PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0
+-q --tb=line --rootdir=<dir> -c <dir>/pyproject.toml tests/config/test_keys_ingest.py
+tests/config/test_corpus_layer.py`): 4 failed, 59 passed.
+
+| Test | Failure at HEAD |
+|---|---|
+| `test_rules_broken_on_one_view_drop_their_keys_together__ING_204__CFG_103` | `assert [(200, 'user'...0, 'default')] == [(60, 'defaul...0, 'default')]` |
+| `test_load_results_do_not_depend_on_the_rules_order__ING_204__CFG_103` | `assert [(((('ingest....id_value'))))] == []`: the first difference is the user file `overlap_tokens = 40`, `min_tokens = 380`, whose ignored keys are listed in another order |
+| `test_validators_of_one_pass_read_one_view__CFG_103` | `assert ({'t15.y': 6}...) == ({'t15.x': 6}...)` |
+| `test_corpus_write_refused_whatever_the_rules_order__ING_204__CFG_103[False]` | `Failed: DID NOT RAISE RagError` |
+
+The U14-S1 change is to a test of code that is already linear, so its red run is the planted
+faults: HEAD's version of the test passes P4, P5, P6 and 14 of the 17 P7 faults, and the new
+version fails each of them.
+
+### Planted faults
+
+Every row ran in one scratch worktree (`git worktree add --detach <dir> HEAD`, a unique name
+under the session scratchpad). HEAD's `tests/ingest/test_drafts.py` was copied in as
+`test_drafts_head.py`, then the new test files were copied in. For the config rows, the fixed
+`userfile.py` and `resolver.py` were copied in too. A helper script in the scratchpad refused
+each edit unless `<dir>/.git` existed and the file resolved under `<dir>`. Each anchor had to
+occur exactly once. The helper saved the file, applied the fault, ran pytest, restored the
+file and checked the restore. The command was the one in "Red run" above, with the test files
+of the row. The worktree was removed afterwards (`git worktree remove --force`). No file in the
+shared tree was edited to plant a fault.
+
+Drafts rows: tests `tests/ingest/test_drafts.py` (all 19) and HEAD's work test. The baseline
+was 20 passed. "New" is the new `test_placement_work_grows_linearly__ING_200`, with its
+`(small, large)` counts. Every other test of the file passed under every fault except
+P7-index-whole in its first form (below).
+
+| Row | Fault (one line of `drafts.py` unless stated) | New | HEAD's |
+|---|---|---|---|
+| P1 | `holder`: `found = [k for k in range(len(self._starts)) if self._starts[k] <= start and self._ends[k] > end - 1]` | FAILED `(611562, 8292666)` | FAILED |
+| P2 | `line_of`: `return min(1 + sum(1 for n in self._newlines if n <= offset - 1), self._lines)` | FAILED `(1410720, 21092480)` | FAILED |
+| P3 | `byte_at`, both edges (two lines): filter `range(len(self._starts))` | FAILED `(1073656, 15885048)` | FAILED |
+| P4 | `line_of`: `return min(1 + self.text[:offset].count("\n"), self._lines)` | FAILED `(6695720, 108171880)` | passed |
+| P5 | `_byte_of`: `return bs + len(self.text[:offset].encode(self.encoding)) - counts[cs] + step * before` | FAILED `(3429968, 54471984)` | passed |
+| P6 | `line_of`: `return min(1 + len(re.findall("\n", self.text[:offset])), self._lines)` | FAILED `(13259120, 215724880)` | passed |
+| P6-whole | `line_of`: `return min(1 + len(re.compile("\n").findall(self.text, 0, offset)), self._lines)` | FAILED `(13394720, 218788480)` | passed |
+| P6-module | `line_of`: `... + 0 * len(_WORD.findall(self.text, 0, offset))` | FAILED `(13410268, 218863484)` | passed |
+| P7-find-prefix | `line_of`: `... + self.text[:offset].find("\x00") + 1` | FAILED `(6711268, 108246884)` | passed |
+| P7-rfind-prefix | `... + self.text[:offset].rfind("\x00") + 1` | FAILED `(6711268, 108246884)` | passed |
+| P7-index-prefix | `... + (self.text[:offset] + "\x00").index("\x00") - offset` | FAILED `(6711268, 108246884)` | passed |
+| P7-count-prefix | `... + self.text[:offset].count("\x00")` | FAILED `(6711268, 108246884)` | passed |
+| P7-encode-prefix | `... + 0 * len(self.text[:offset].encode(self.encoding))` | FAILED `(6711268, 108246884)` | passed |
+| P7-in-prefix | `... + ("\x00" in self.text[:offset])` | FAILED `(6711268, 108246884)` | passed |
+| P7-splitlines-prefix | `return min(len((self.text[:offset] + "x").splitlines()), self._lines)` | FAILED `(6695720, 108171880)` | passed |
+| P7-split-prefix | `return min(len(self.text[:offset].split("\n")), self._lines)` | FAILED `(6695720, 108171880)` | passed |
+| P7-find-bounded | `... + self.text.find("\x00", 0, offset) + 1` | FAILED `(13410268, 218863484)` | FAILED |
+| P7-rfind-bounded | `... + self.text.rfind("\x00", 0, offset) + 1` | FAILED `(13410268, 218863484)` | passed |
+| P7-index-whole | `... + 0 * self.text.index("", 0, offset)` | FAILED `(13410268, 218863484)` | passed |
+| P7-rindex-whole | `... + 0 * self.text.rindex("", 0, offset)` | FAILED `(13410268, 218863484)` | passed |
+| P7-count-bounded | `return min(1 + self.text.count("\n", 0, offset), self._lines)` | FAILED `(13394720, 218788480)` | FAILED |
+| P7-encode-whole | `... + 0 * len(self.text.encode(self.encoding))` | FAILED `(13410268, 218863484)` | passed |
+| P7-in-whole | `... + ("\x00" in self.text)` | FAILED `(13410268, 218863484)` | passed |
+| P7-splitlines-whole | `... + 0 * len(self.text.splitlines())` | FAILED `(13410268, 218863484)` | FAILED |
+| P7-split-whole | `... + 0 * len(self.text.split("\x00"))` | FAILED `(13410268, 218863484)` | passed |
+| A1 | `_byte_of`: `return bs + counts.tolist()[offset] - counts[cs] + step * before` | FAILED `(6779868, 109781884)` | passed |
+| D13 | `placement_for`: `if line_count(index.text) == 0:` | FAILED `(13410268, 218863484)` | FAILED |
+| D15 | `covered`: `found = [k for k in range(len(self._starts)) if self._starts[k] < end and self._ends[k] > start]` | FAILED `(611562, 8292666)` | FAILED |
+
+`...` stands for the unchanged `return min(1 + bisect_right(self._newlines, offset - 1),
+self._lines)`. P7-index-whole was first run as `0 * self.text.index("P")`. It failed the work
+test with the same counts, but it also raised `ValueError` in seven other tests whose texts have
+no "P". So the row above uses the form that keeps every placement. The P7 split of the eight
+methods into prefix forms and whole or bounded forms covers both ways a scan can reach the text.
+
+Config rows: tests `tests/config/test_keys_ingest.py` and `tests/config/test_corpus_layer.py`.
+The baseline of the fixed code was 63 passed.
+
+| Row | Fault | Result |
+|---|---|---|
+| N1 | `userfile.py`: `broken.update(present); break` (only the first broken rule of a pass is dropped) | 2 FAILED: (a), (c) |
+| N2 | `resolver.py`: the same | 3 FAILED: (a), (c), the corpus write test `[False]` |
+| N3 | `userfile.py`: `broken.add(key); break` (only the first broken validator of a pass) | 1 FAILED: `test_validators_of_one_pass_read_one_view__CFG_103` (`{'t15.y': 6}` against `{'t15.x': 6}`) |
+| N4 | `resolver.py`: the same | 1 FAILED: the same test (`[0, 6]` against `[6, 0]`) |
+| N5 | `userfile.py`: `for key in broken:` (set order instead of key order) | depends on the hash seed: with `PYTHONHASHSEED` 0 to 7, FAILED on 6 of 8 seeds (the validator test or (c)), passed on seeds 2 and 4 |
+| N6 | `resolver.py`: the same | FAILED on 5 of 8 seeds, passed on seeds 2, 4 and 5 |
+| M1p | `userfile.py`: `while True:` as `for _pass in range(1):` (one pass) | 4 FAILED: the FB-U14b user-file probe, grid, user write and `REG_CHAIN` tests |
+| M2p | `resolver.py`: the same | 3 FAILED: the FB-U14b corpus-layer probe, grid and `REG_CHAIN` tests |
+
+### Guards and branches added
+
+| Guard or branch | Named failure | Test | Mutant it fails on |
+|---|---|---|---|
+| user loader: every rule of a pass is checked on one view, and the broken rules' keys are dropped together | U14-S2: the kept set depended on the rules' order | (a), (c) | N1 |
+| corpus loader: the same | U14-S2 in the corpus layer and on the corpus write path | (a), (c), corpus write `[False]` | N2 |
+| user loader: every validator of a pass is checked on one view | the kept key depended on the layer's key order | `test_validators_of_one_pass_read_one_view__CFG_103` | N3 |
+| corpus loader: the same | same, corpus layer | same | N4 |
+| keys of a pass dropped in key order | the order of the ignored keys and their notices depended on the order of the rules | (c), the validator test (exact tuples) | N5, N6 (seed-dependent, see above) |
+| the repeat until a pass drops nothing (kept from FB-U14b) | U14-R1 | the FB-U14b tests | M1p, M2p |
+| test: slices, scans, `re`, module patterns and the byte array are counted | U14-S1 | `test_placement_work_grows_linearly__ING_200` | P4 to P7, A1 (each passes HEAD's test) |
+
+The view's copy of the values (`dict(values)`) is not load-bearing. No drop happens until every
+check of the pass has run, so the copy only keeps the view fixed if a check is ever added after
+the drops. It has no mutant.
+
+### Other callers of the changed code
+
+| Caller | Path | Test |
+|---|---|---|
+| `ConfigService._reload` (`load_user_file`) | every user-file load | (a) through `ConfigService`, (c), the FB-U14b tests |
+| `ConfigService._apply_locked` and `_check_result` (`parse_user_bytes`) | user write, CFG-251 step 5 | `test_user_write_refused_when_a_dropped_key_breaks_another_rule__ING_204__CFG_103` and the config suite's write tests |
+| `config/process.py` (`load_user_file`) | reads `parse_ok` and `data.home`, which no rule holds | config suite |
+| `ConfigSnapshot.with_corpus` from `engine/jobkinds.py` | a corpus job's snapshot | (a) and (c) in the corpus layer |
+| `CorpusSettings._layered` and `_check_layer_after` (`storage/settings.py`) | corpus `set` and `unset` | `test_corpus_write_refused_whatever_the_rules_order__ING_204__CFG_103`, the FB-U14b corpus write test, the unset tests of `test_corpus_layer.py` |
+
+Does the fix move the failure to another case? A layer that breaks two rules on the values the
+load read now loses the keys of both, even when dropping one rule's keys would have let the
+other hold. That is ING-204's "when the effective values break it, the values of all three keys
+from the highest layer that sets any of them are ignored", read on the values the load read.
+So a few files keep fewer keys than before (case (a) keeps no minimum). A corpus write or unset
+that the old order accepted can now be refused, as in the corpus write test. Every existing
+test of the four suites passes.
+
+### Commands run
+
+| Command | Result |
+|---|---|
+| `uv run ruff check` on the five files | All checks passed |
+| `uv run ruff format --check` on the five files | 5 files already formatted (after `ruff format` reflowed one test tuple) |
+| `uv run pytest --suite config --suite pipeline --suite storage-core --suite interfaces` | 2258 passed |
+| `uv run --isolated --python 3.12 pytest tests/config tests/ingest/test_drafts.py` | 259 passed |
+| `uv run pytest -n 0 --durations=5` on the three changed test files | 82 passed. The slowest are the grid test at 0.49 s, the order test at 0.44 s and the work test at 0.13 s, so no marker is needed |
+| `uv run pytest tests/docs/test_publishable.py` | 167 passed |
+
+Other agents were working in the same tree (`ingest/sniff.py`, `tests/ingest/test_discover.py`
+and others were modified), so the whole tree and the serial pass were not run.
+
+### Deviations and assumptions
+
+1. **Validators read one view too.** The audit names the cross-key rules. FB-U14b already keeps
+   owners' validators in the loop, since CFG-103 counts them as owners' rules over other keys.
+   A validator drop made mid-pass changed the view the later validators read, so the kept key
+   depended on the layer's key order (the validator test, red at HEAD). Each pass now checks
+   the validators on the same view as the rules, and drops a validator's own key only, as
+   before.
+2. **The order of the notices.** Within one pass, the dropped keys are listed in key order.
+   A key dropped in a later pass is listed after the keys of the earlier passes. So the ignored
+   list, and the notice order, are the same whatever the rules' order. Test (c) compares the
+   exact tuples.
+3. **How (c) reverses the order.** It monkeypatches `KeyRegistry.rules` at class level to
+   return the list reversed, so both loaders and the corpus write path see the reverse order.
+   The test asserts that the order was reversed, and that it is restored afterwards.
+4. **The count's convention.** A whole-text method counts the text's length even when it is
+   bounded or ends early (`index("", 0, offset)`). The count is an upper bound, and no fixed
+   placement code calls one. The fixed code's count fell from 154,556 to 149,468 for 400 blocks:
+   the lazy byte array is now built before counting starts, and it is linear either way. A
+   fault that rebuilds it on every call is still counted, through the text's iteration.
+5. **The test calls `index._byte_counts()`**, a private method, to build the array before the
+   swap. The test already swaps the index's private containers (`vars(index)`).
+
+### CH rows proposed
+
+None: no plan, spec or kickoff text changed.
+
+### Not completed
+
+Nothing in the round is left. N5 and N6 depend on the hash seed, because the mutant's own
+order does. No deterministic one-line mutant of the key-order drop was found.
