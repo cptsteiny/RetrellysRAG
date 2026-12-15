@@ -108,3 +108,20 @@ PROCESS_GONE_S = 8
 # Windows). It is below PARSE_WATCHDOG_TEST_S, so the watchdog alone cannot meet it: each of
 # those two guards is shown on its own.
 PARSE_PARENT_GONE_S = 6
+# The child's lag of its POSIX alarm behind the watchdog thread (`parse_child.ALARM_LAG_S`,
+# [CAL]), written here as a literal like the grace: the thread watchdog ends the child's whole
+# process group at the bound, and the kernel's alarm ends a child whose parse holds the GIL this
+# long after it (U12-F1, U12-F2).
+PARSE_ALARM_LAG_S = 2
+PARSE_ALARM_TEST_S = PARSE_WATCHDOG_TEST_S + PARSE_ALARM_LAG_S  # the alarm's bound: 14 s
+# `parse_pool.START_TIMEOUT_S` in the start-handshake tests (U12-F7): short, so a silent child
+# costs little; a test child that is not silent writes its first frame long before it.
+PARSE_START_TEST_S = 2
+# The pool computes its wait (`deadline - now`) one line before a spy on the reader's `join`
+# reads the clock; this bounds that gap. It is a quarter of the shortest mutant the timeout test
+# must fail (twice `PARSE_TIMEOUT_TEST_S`, which adds 2 s) (U12-F5).
+PARSE_DEADLINE_SLACK_S = 0.5
+# Answers are decoded one at a time (U12-F4): a decoder that has seen the second answer arrive
+# waits this long for it to start decoding too. A thread that has reached `_decode_answer` starts
+# its decode within microseconds when nothing holds it back.
+PARSE_DECODE_OVERLAP_S = 1

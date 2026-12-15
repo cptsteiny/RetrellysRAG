@@ -11,12 +11,18 @@ parent never passes the argument.
 Each fake answers a format id that exists only in tests (`test:<name>`). The options a fake reads
 are `ParseOptions.settings` keys under `test.`. A fake that must report its process writes a
 marker file under `test.marker_dir`, named `<name>-<pid>.json`.
+
+`test:regex` and `test:gil` hold the GIL inside one C call that never ends in a test's life (a
+backtracking regular expression, a builtin sum), so no Python thread of the child runs meanwhile
+(U12-F1). `test:escape` leaves a process outside the child's tree and process group that holds
+the answer pipe open (U12-F3).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -126,6 +132,88 @@ def _sleep(data: bytes, options: ParseOptions) -> ParseResult:
     _marker(options, "sleep", {"pid": os.getpid(), "ppid": os.getppid(), "tree": tree})
     time.sleep(SLEEP_S)
     return _result()
+
+
+def _regex(data: bytes, options: ParseOptions) -> ParseResult:
+    """Catastrophic backtracking: `re` keeps the GIL for the whole match (about 2**60 steps)."""
+    _marker(options, "regex", {"pid": os.getpid()})
+    pattern = re.compile(r"(a+)+$")
+    pattern.match("a" * 60 + "b")
+    return _result()
+
+
+def _gil(data: bytes, options: ParseOptions) -> ParseResult:
+    """A builtin loop over 10**14 integers: one C call that keeps the GIL for days."""
+    _marker(options, "gil", {"pid": os.getpid()})
+    sum(range(10**14))
+    return _result()
+
+
+_ESCAPEE = (
+    "import os, pathlib, sys, time\n"
+    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+    f"time.sleep({SLEEP_S})\n"
+)
+# Starts the escapee with every inheritable descriptor (the answer pipe among them), in a session
+# of its own on POSIX unless argv[3] is "group", writes its pid and the escapee's to argv[1], and
+# exits, so the escapee is left with no parent in the child's tree.
+_INTERMEDIATE = (
+    "import json, os, pathlib, subprocess, sys, time\n"
+    "ready = pathlib.Path(sys.argv[1] + '.up')\n"
+    "proc = subprocess.Popen([sys.executable, '-I', '-S', '-c', sys.argv[2], str(ready)],\n"
+    "    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,\n"
+    "    close_fds=False, start_new_session=os.name == 'posix' and sys.argv[3] != 'group')\n"
+    "deadline = time.monotonic() + 60\n"
+    "while not ready.exists() and time.monotonic() < deadline:\n"
+    "    time.sleep(0.05)\n"
+    "real = int(ready.read_text())\n"
+    "pathlib.Path(sys.argv[1]).write_text(json.dumps(sorted({proc.pid, real})))\n"
+)
+
+
+def _escape(data: bytes, options: ParseOptions) -> ParseResult:
+    """Leave a process that holds the answer pipe's write end but is neither in this child's
+    tree nor in its process group (a daemonizing helper, or a compromised child on purpose),
+    write the marker `escape-<pid>.json` with its pids, then hang. With `test.same_group` the
+    process stays in the child's process group (on POSIX), out of its tree only."""
+    channel = parse_child._channel
+    assert channel is not None
+    os.set_inheritable(channel.fileno(), True)
+    folder = Path(str(options.get("test.marker_dir")))
+    pids_file = folder / f"escapee-{os.getpid()}.pids"
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            _INTERMEDIATE,
+            str(pids_file),
+            _ESCAPEE,
+            "group" if options.get("test.same_group") else "session",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=False,
+        timeout=120,
+    )
+    os.set_inheritable(channel.fileno(), False)
+    _marker(options, "escape", {"pid": os.getpid(), "escapee": json.loads(pids_file.read_text())})
+    time.sleep(SLEEP_S)
+    return _result()
+
+
+def _overflow(data: bytes, options: ParseOptions) -> ParseResult:
+    """A well-formed answer whose float field holds an integer past the float range: decoding
+    it raises `OverflowError`, not `ValueError` (U12-F6)."""
+    from retrellysrag.ingest.blocks import to_json
+
+    answer = {"ok": True, "result": to_json(_result())}
+    answer["result"]["blocks"][0]["ocr_confidence"] = "BIG"  # type: ignore[index]
+    body = json.dumps(answer).replace('"BIG"', "1" + "0" * 400)
+    _forge(body.encode())
+    return _result(stale=True)
 
 
 def _exit(data: bytes, options: ParseOptions) -> ParseResult:
@@ -245,6 +333,10 @@ FAKES = {
     "test:big": _Fake(_big),
     "test:alloc": _Fake(_alloc),
     "test:rendezvous": _Fake(_rendezvous),
+    "test:regex": _Fake(_regex),
+    "test:gil": _Fake(_gil),
+    "test:escape": _Fake(_escape),
+    "test:overflow": _Fake(_overflow),
 }
 
 

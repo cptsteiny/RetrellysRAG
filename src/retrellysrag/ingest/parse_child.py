@@ -13,7 +13,7 @@ frame: an 8-byte big-endian length, then that many bytes of UTF-8 JSON.
    "exception": <type name>}` when the parse raises: the error's code for a `RagError`, else
    `ING_PARSE_FAILED`. No exception text crosses: it may hold document text.
 
-It never outlives its parent:
+It never outlives its parent by more than its watchdog's bound:
 
 - Its stdin ends (the parent closed it or died), even inside a parse: a reader thread sees it
   and exits at once, `EXIT_STDIN_CLOSED`.
@@ -21,11 +21,23 @@ It never outlives its parent:
   watchdog thread exits, `EXIT_WATCHDOG` (the parent's own timeout kills it first when the
   parent is alive and running).
 - A request frame over `REQUEST_LIMIT_BYTES`, or a frame cut short: exits, `EXIT_PROTOCOL`.
-- A parser raises what no parse catches (`SystemExit`, `KeyboardInterrupt`): exits,
-  `EXIT_ABORTED`.
+- A parser raises what no parse catches (`SystemExit`, `KeyboardInterrupt`), or a thread of the
+  loop cannot start: exits, `EXIT_ABORTED`.
+- A parse that holds the GIL in one C call (a backtracking regular expression, a builtin loop)
+  stops both threads above. On POSIX each request also arms a real-time alarm (`setitimer`),
+  `ALARM_LAG_S` after the watchdog's bound, with `SIGALRM` at its default action, so the kernel
+  ends the child then, GIL or not (U12-F1). On Windows the pool's timeout and its job object
+  end such a child.
 
-Its threads are not daemon threads (MST-020): every way out of the loop ends the process with
-`os._exit`, so no thread is left to keep it alive.
+On POSIX the pool starts the child as the leader of a new session and process group, and every
+way the child ends itself (`_leave`) first kills that group, itself included, so a parser's own
+processes do not outlive it; the child's status is then `SIGKILL`, not its exit code (U12-F2).
+The alarm lags the watchdog so that, while the GIL is free, the watchdog's group kill comes
+first; the alarm ends the child alone. A process that leaves the group (a new session) is out of
+the child's reach. A child that does not lead its group (started by hand) ends only itself.
+
+Its threads are not daemon threads (MST-020): every way out of the loop, a failure to set the
+loop up included, ends the process with `os._exit`, so no thread is left to keep it alive.
 
 On Linux it sets its own address-space limit (`RLIMIT_AS`, soft and hard) to `--memory-limit`
 before it reports ready, so a parser cannot raise it again; on Windows the pool's job object
@@ -44,6 +56,7 @@ import dataclasses
 import json
 import os
 import queue
+import signal
 import struct
 import sys
 import threading
@@ -58,6 +71,7 @@ from retrellysrag.ingest.parsers import Parser, choose_parser
 from retrellysrag.model.errors import RagError
 
 __all__ = [
+    "ALARM_LAG_S",
     "EXIT_ABORTED",
     "EXIT_PROTOCOL",
     "EXIT_STDIN_CLOSED",
@@ -77,10 +91,14 @@ FRAME_HEADER = struct.Struct(">Q")
 REQUEST_LIMIT_BYTES = 1024 * 1024  # a request is a format id, a path and the parse options
 # [CAL] plan choice 4: the child ends parse_timeout_s plus this into a request
 WATCHDOG_GRACE_S = 10.0
+# [CAL] the POSIX alarm comes this long after the watchdog's bound: while the GIL is free the
+# watchdog thread, which kills the whole group, wins (U12-F1, U12-F2)
+ALARM_LAG_S = 2.0
 EXIT_STDIN_CLOSED = 0
 EXIT_WATCHDOG = 75
 EXIT_PROTOCOL = 76
 EXIT_ABORTED = 77  # the loop ended by an exception no parse catches (`SystemExit`, an interrupt)
+_POSIX = os.name == "posix"
 
 _channel: BinaryIO | None = None
 
@@ -170,7 +188,27 @@ def _answer(body: bytes, extra_parsers: Mapping[str, Parser]) -> bytes:
         return _encode({"ok": False, "code": "ING_PARSE_FAILED", "exception": type(exc).__name__})
 
 
-# --- the watchdog and the stdin reader ----------------------------------------------------------
+# --- ending: the group, the alarm, the watchdog and the stdin reader -----------------------------
+
+
+def _leave(code: int) -> NoReturn:
+    """End this process with `code`. On POSIX, when it leads its process group (the pool starts
+    it so), the whole group is killed first, this process with it (module docstring)."""
+    if _POSIX and os.getpgrp() == os.getpid():
+        try:
+            os.killpg(os.getpid(), signal.SIGKILL)
+            # The kill of this process lands at its next system call (macOS delivers it late),
+            # not after an exit with `code`: the status says the group was killed.
+            time.sleep(1.0)
+        except OSError:
+            pass  # nothing left to kill but this process
+    os._exit(code)
+
+
+def _arm_alarm(seconds: float) -> None:
+    """POSIX: the kernel ends this process `seconds` from now unless disarmed (0 disarms)."""
+    if _POSIX:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
 
 
 class _Watchdog:
@@ -198,7 +236,7 @@ class _Watchdog:
                     continue
                 left = self._deadline - time.monotonic()
                 if left <= 0:
-                    os._exit(EXIT_WATCHDOG)
+                    _leave(EXIT_WATCHDOG)
                 self._cond.wait(left)
 
 
@@ -208,9 +246,9 @@ def _read_requests(stream: BinaryIO, requests: queue.Queue[bytes]) -> NoReturn:
         try:
             body = read_frame(stream, REQUEST_LIMIT_BYTES)
         except (ValueError, EOFError, OSError):
-            os._exit(EXIT_PROTOCOL)
+            _leave(EXIT_PROTOCOL)
         if body is None:
-            os._exit(EXIT_STDIN_CLOSED)
+            _leave(EXIT_STDIN_CLOSED)
         requests.put(body)
 
 
@@ -246,26 +284,34 @@ def serve(argv: list[str], *, extra_parsers: Mapping[str, Parser]) -> NoReturn:
     parser.add_argument("--timeout-s", type=float, required=True)
     parser.add_argument("--memory-limit", type=int, required=True)
     args = parser.parse_args(argv)
-    _limit_memory(args.memory_limit)
-    proto_in, proto_out = _private_streams()
-    _channel = proto_out
-    watchdog = _Watchdog()
-    threading.Thread(target=watchdog.run, name="parse-watchdog").start()
-    requests: queue.Queue[bytes] = queue.Queue()
-    threading.Thread(target=_read_requests, args=(proto_in, requests), name="parse-stdin").start()
-    try:
+    bound = args.timeout_s + WATCHDOG_GRACE_S
+    try:  # from here every way out ends the process (U12-F9)
+        if _POSIX:
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)  # the kernel ends the process
+        _limit_memory(args.memory_limit)
+        proto_in, proto_out = _private_streams()
+        _channel = proto_out
+        watchdog = _Watchdog()
+        threading.Thread(target=watchdog.run, name="parse-watchdog").start()
+        requests: queue.Queue[bytes] = queue.Queue()
+        reader = threading.Thread(
+            target=_read_requests, args=(proto_in, requests), name="parse-stdin"
+        )
+        reader.start()
         write_frame(proto_out, _encode({"ready": True, "pid": os.getpid()}))
         while True:
             body = requests.get()
-            watchdog.arm(args.timeout_s + WATCHDOG_GRACE_S)
+            watchdog.arm(bound)
+            _arm_alarm(bound + ALARM_LAG_S)
             answer = _answer(body, extra_parsers)
             try:
                 write_frame(proto_out, answer)
             except OSError:  # the parent is gone
-                os._exit(EXIT_STDIN_CLOSED)
+                _leave(EXIT_STDIN_CLOSED)
+            _arm_alarm(0)
             watchdog.disarm()
     finally:
-        os._exit(EXIT_ABORTED)
+        _leave(EXIT_ABORTED)
 
 
 def main() -> NoReturn:

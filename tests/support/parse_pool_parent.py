@@ -3,8 +3,8 @@
 `python -m tests.support.parse_pool_parent <work dir> <marker dir>`: starts a one-worker pool with
 the test parsers (`tests/support/parse_fakes.py`), parses one plain file so the child is up,
 prints one JSON line (`pid`: this interpreter, `children`: the pool's child pids), then parses
-`test:sleep`, which hangs and writes its marker. The test kills this process and watches the
-parse child.
+`test:sleep` with `test.grandchild`, which starts a process of its own, hangs and writes its
+marker (the parse child's whole tree). The test kills this process and watches that tree.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ def main(work_dir: Path, marker_dir: Path) -> None:
     plain.write_text("warm up\n", encoding="utf-8")
     pool.parse("text", plain, ParseOptions())
     print(json.dumps({"pid": os.getpid(), "children": pool._child_pids()}), flush=True)
-    options = ParseOptions(settings={"test.marker_dir": str(marker_dir)})
+    options = ParseOptions(settings={"test.marker_dir": str(marker_dir), "test.grandchild": True})
     pool.parse("test:sleep", plain, options)  # hangs until this process is killed
     print("returned", flush=True)
 

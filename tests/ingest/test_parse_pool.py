@@ -5,16 +5,23 @@ The test parsers live in `tests/support/parse_fakes.py`; a pool given that file 
 the production loop (`parse_child.serve`). Every test that starts a child is `slow`. Children are
 stopped tree and all: a pool's in the `make_pool` fixture's teardown, the processes a fake starts
 in a `finally`, a child Python with `procs.stop`.
+
+On POSIX a parse child leads its own process group and every way it ends itself kills that group,
+itself included, so its status is then `-SIGKILL` (`_ended_by_itself`); only the kernel's alarm
+(`-SIGALRM`) ends the child alone.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
 import time
+import tracemalloc
+import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -27,7 +34,6 @@ from retrellysrag.ingest.formats import ParseOptions
 from retrellysrag.ingest.parse_pool import (
     InlineParseRunner,
     ParsePool,
-    answer_limit,
     resolve_workers,
 )
 from retrellysrag.ingest.parsers.text import TextParser
@@ -35,8 +41,12 @@ from retrellysrag.model.errors import RagError
 from retrellysrag.security.subproc import kill_tree, scrubbed_env
 from tests.support import parse_fakes, procs
 from tests.support.timing import (
+    PARSE_ALARM_TEST_S,
+    PARSE_DEADLINE_SLACK_S,
+    PARSE_DECODE_OVERLAP_S,
     PARSE_GENEROUS_TIMEOUT_S,
     PARSE_PARENT_GONE_S,
+    PARSE_START_TEST_S,
     PARSE_TIMEOUT_TEST_S,
     PARSE_WATCHDOG_TEST_S,
     PROCESS_GONE_S,
@@ -50,6 +60,10 @@ PLAIN_TEXT = "first paragraph\n\nsecond paragraph\n"
 # Names the system itself puts in every process it starts, whatever environment it is given:
 # macOS's CoreFoundation sets `__CF_USER_TEXT_ENCODING`.
 PLATFORM_ADDED = frozenset({"__CF_USER_TEXT_ENCODING"})
+SRC = (
+    Path(parse_child.__file__).resolve().parents[2]
+)  # the tree under test (a scratch worktree's too)
+HANG_S = 3600  # a test child's hang: far beyond any test
 
 
 # --- helpers ------------------------------------------------------------------------------------
@@ -125,6 +139,31 @@ def _markers(tmp_path: Path, **settings: object) -> ParseOptions:
     return ParseOptions(settings={"test.marker_dir": str(folder), **settings})
 
 
+def _ended_by_itself(code: int) -> int:
+    """The status of a parse child that ended itself with `code`: on POSIX, as its group's
+    leader, it kills the group, itself included."""
+    return code if WINDOWS else -signal.SIGKILL
+
+
+def _in_thread(call: Callable[[], object]) -> tuple[threading.Thread, dict[str, object]]:
+    """Run `call` in a thread; the dict gets `value`, `error` (a `RagError`) or `other`, and
+    `end` (the monotonic time it returned)."""
+    outcome: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = call()
+        except RagError as error:
+            outcome["error"] = error
+        except BaseException as error:  # noqa: BLE001 - reported by the test
+            outcome["other"] = error
+        outcome["end"] = time.monotonic()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
 # --- SEC-090: the scrubbed environment ----------------------------------------------------------
 
 
@@ -157,12 +196,45 @@ def test_child_gets_scrubbed_environment__ING_103__SEC_090(
 # --- ING-103: timeout, crash, malformed answers -------------------------------------------------
 
 
+def _spy_answer_waits(monkeypatch: pytest.MonkeyPatch) -> tuple[list[float], list[float]]:
+    """Spies for the timeout's bound: the times the pool sends a request, and for each answer
+    reader's first `join`, the time it would give up (`now + timeout`; infinite for no timeout).
+    The deadline is measured from the request (ING-103's per-file limit), so this is the wait the
+    pool grants, whatever the runner's load does to the waking up."""
+    sent: list[float] = []
+    gives_up: list[float] = []
+    write = parse_child.write_frame
+
+    def spy_write(stream: object, body: bytes) -> None:
+        sent.append(time.monotonic())
+        write(stream, body)  # type: ignore[arg-type]
+
+    class Thread(threading.Thread):
+        joined = False
+
+        def join(self, timeout: float | None = None) -> None:
+            if self.name == "parse-answer" and not self.joined:
+                self.joined = True
+                gives_up.append(time.monotonic() + (float("inf") if timeout is None else timeout))
+            super().join(timeout)
+
+    spied = types.SimpleNamespace(**{n: getattr(threading, n) for n in dir(threading)})
+    spied.Thread = Thread
+    monkeypatch.setattr(parse_pool, "threading", spied)
+    monkeypatch.setattr(parse_pool.parse_child, "write_frame", spy_write)
+    return sent, gives_up
+
+
 @pytest.mark.slow
 def test_timeout_fails_document_and_kills_tree__ING_103(
-    make_pool: Callable[..., ParsePool], plain: Path, tmp_path: Path
+    make_pool: Callable[..., ParsePool],
+    plain: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pool = make_pool(timeout_s=PARSE_TIMEOUT_TEST_S)
     options = _markers(tmp_path, **{"test.grandchild": True})
+    sent, gives_up = _spy_answer_waits(monkeypatch)
     tree: list[int] = []
     try:
         start = time.monotonic()
@@ -170,6 +242,9 @@ def test_timeout_fails_document_and_kills_tree__ING_103(
         elapsed = time.monotonic() - start
         assert (error.code, error.detail.get("cause")) == ("ING_PARSE_TIMEOUT", "timeout")
         assert elapsed >= PARSE_TIMEOUT_TEST_S - WINDOWS_TICK_S
+        # The pool waits `timeout_s` from the request, not more (U12-F5): twice the limit fails.
+        assert len(sent) == 1 and len(gives_up) == 1
+        assert gives_up[0] <= sent[0] + PARSE_TIMEOUT_TEST_S + PARSE_DEADLINE_SLACK_S
         found = list((tmp_path / "markers").glob("sleep-*.json"))
         assert found, "the fake had not started its process before the timeout (a slow runner)"
         tree = json.loads(found[0].read_text(encoding="utf-8"))["tree"]
@@ -190,6 +265,7 @@ CRASHES = [
     ("test:deep", "malformed_answer"),  # nesting past the decoder's recursion limit
     ("test:bad_name", "malformed_answer"),  # an exception "name" that is free text
     ("test:system_exit", "child_exited"),  # what no parse catches ends the child at once
+    ("test:overflow", "malformed_answer"),  # a float field past the float range (U12-F6)
 ]
 
 
@@ -233,14 +309,17 @@ def test_answer_size_bound__ING_103(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert answer_limit(0) == 64 * MIB
-    assert answer_limit(16 * MIB) == 64 * MIB
-    assert answer_limit(20 * MIB) == 80 * MIB
+    """An answer is at most 64 MiB, whatever the input's size (plan choice 4, CH-101): a larger
+    one is refused at its header, before any body is read or decoded, and one within the bound is
+    held once while it is read."""
     decoded: list[int] = []
+    read_peaks: list[int] = []  # the memory traced when decoding starts: the read's peak
     real = parse_pool._decode_answer
 
     def spy(body: bytes) -> object:
         decoded.append(len(body))
+        if tracemalloc.is_tracing():
+            read_peaks.append(tracemalloc.get_traced_memory()[1])
         return real(body)
 
     monkeypatch.setattr(parse_pool, "_decode_answer", spy)
@@ -257,18 +336,78 @@ def test_answer_size_bound__ING_103(
     error = _parse_error(pool, "test:claim", plain, ParseOptions(settings=claim))
     assert (error.code, error.detail.get("cause")) == ("ING_PARSE_FAILED", "answer_too_large")
     assert decoded == []
-    # Four times the input: a 20 MiB input allows an 80 MiB answer, not one byte more.
+    # The bound does not grow with the input (U12-F4): a 20 MiB input still allows 64 MiB.
     large = tmp_path / "large.txt"
     large.write_bytes(b"a" * (20 * MIB))
-    claim = {"test.claim_bytes": 80 * MIB + 1}
     error = _parse_error(pool, "test:claim", large, ParseOptions(settings=claim))
     assert (error.code, error.detail.get("cause")) == ("ING_PARSE_FAILED", "answer_too_large")
     assert decoded == []
-    within = {"test.claim_bytes": 64 * MIB + 1, "test.claim_body": True}
-    error = _parse_error(pool, "test:claim", large, ParseOptions(settings=within))
+    # Exactly 64 MiB is read and decoded, and the parent holds the body once while it reads it.
+    within = {"test.claim_bytes": 64 * MIB, "test.claim_body": True}
+    tracemalloc.start()
+    try:
+        error = _parse_error(pool, "test:claim", plain, ParseOptions(settings=within))
+    finally:
+        tracemalloc.stop()
     assert (error.code, error.detail.get("cause")) == ("ING_PARSE_FAILED", "malformed_answer")
-    assert decoded == [64 * MIB + 1]  # read and decoded: within the bound
+    assert decoded == [64 * MIB] and len(read_peaks) == 1
+    peak = read_peaks[0]
+    assert peak < 64 * MIB * 5 // 4, f"{peak / MIB:.0f} MiB held to read a 64 MiB answer"
+    assert parse_pool.ANSWER_LIMIT_BYTES == 64 * MIB
     _assert_plain(pool.parse("text", plain, ParseOptions()))
+
+
+@pytest.mark.slow
+def test_answers_are_decoded_one_at_a_time__ING_103(
+    make_pool: Callable[..., ParsePool],
+    plain: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decoding takes about 25 times an answer's size, so the pool decodes one answer at a time
+    (plan choice 4, CH-101; U12-F4): two answers that arrive together are never decoded at once.
+    The first decode waits, inside the decoder, until the second answer has reached
+    `_decode_answer`, then gives it `PARSE_DECODE_OVERLAP_S` to start decoding too."""
+    arrived: list[int] = []
+    inside = [0]
+    most = [0]
+    guard = threading.Lock()
+    real_decode = parse_pool._decode_answer
+    real_loads = json.loads
+
+    def spy_decode(body: bytes) -> object:
+        with guard:
+            arrived.append(threading.get_ident())
+        return real_decode(body)
+
+    def spy_loads(body: object, *args: object, **kwargs: object) -> object:
+        if not (isinstance(body, bytes | bytearray) and b'"ok"' in body[:16]):
+            return real_loads(body, *args, **kwargs)  # type: ignore[arg-type]
+        with guard:
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+        try:
+            procs.wait_for(lambda: len(arrived) >= 2, timeout=60, what="the second answer")
+            deadline = time.monotonic() + PARSE_DECODE_OVERLAP_S
+            while inside[0] < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            return real_loads(body, *args, **kwargs)  # type: ignore[arg-type]
+        finally:
+            with guard:
+                inside[0] -= 1
+
+    spied_json = types.SimpleNamespace(**{n: getattr(json, n) for n in dir(json)})
+    spied_json.loads = spy_loads
+    monkeypatch.setattr(parse_pool, "_decode_answer", spy_decode)
+    monkeypatch.setattr(parse_pool, "json", spied_json)
+    pool = make_pool(workers=2)
+    runs = [_in_thread(lambda: pool.parse("text", plain, ParseOptions())) for _ in range(2)]
+    for thread, _ in runs:
+        thread.join(PARSE_GENEROUS_TIMEOUT_S)
+    for thread, outcome in runs:
+        assert not thread.is_alive()
+        _assert_plain(outcome["value"])  # type: ignore[arg-type]
+    assert len(arrived) == 2 and len(set(arrived)) == 2
+    assert most[0] == 1, "two answers were decoded at once"
 
 
 @pytest.mark.slow
@@ -319,6 +458,61 @@ def test_spawn_failure_is_reported_apart__ING_103(
     broken.write_text("import sys\nsys.exit(5)\n", encoding="utf-8")
     error = _parse_error(make_pool(_test_parser_files=[broken]), "text", plain, ParseOptions())
     assert (error.code, error.detail.get("cause")) == ("ING_PARSE_FAILED", "spawn_failed")
+
+
+def _start_script(tmp_path: Path, name: str, body: str) -> tuple[Path, Path]:
+    """A child script that writes its pid to `<name>.pid`, runs `body`, then hangs."""
+    pid_file = tmp_path / f"{name}.pid"
+    script = tmp_path / f"{name}.py"
+    script.write_text(
+        "import os, pathlib, struct, sys, time\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        f"{body}"
+        f"time.sleep({HANG_S})\n",
+        encoding="utf-8",
+    )
+    return script, pid_file
+
+
+@pytest.mark.slow
+def test_silent_or_wrong_start_is_spawn_failed__ING_103(
+    make_pool: Callable[..., ParsePool],
+    plain: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that stays alive and silent past `START_TIMEOUT_S`, or whose first frame is not
+    `{"ready": true}`, failed to start: `spawn_failed` (the retry class), and it is killed
+    (U12-F7)."""
+    monkeypatch.setattr(parse_pool, "START_TIMEOUT_S", PARSE_START_TEST_S)
+    silent, silent_pid = _start_script(tmp_path, "silent", "")
+    frame = "body = b'{\"ready\": false}'\n"
+    frame += "sys.stdout.buffer.write(struct.pack('>Q', len(body)) + body)\n"
+    frame += "sys.stdout.buffer.flush()\n"
+    wrong, wrong_pid = _start_script(tmp_path, "wrong", frame)
+    for script, pid_file, bound in (
+        (silent, silent_pid, PARSE_START_TEST_S + PROCESS_GONE_S),
+        (wrong, wrong_pid, PROCESS_GONE_S),  # refused at once, not at the start limit
+    ):
+        # A short parse timeout: a pool that took the wrong frame as ready would time out.
+        pool = make_pool(_test_parser_files=[script], timeout_s=PARSE_TIMEOUT_TEST_S)
+        pid: list[int] = []
+        try:
+            start = time.monotonic()
+            thread, outcome = _in_thread(lambda p=pool: p.parse("text", plain, ParseOptions()))  # type: ignore[misc]
+            thread.join(bound)
+            assert not thread.is_alive(), f"{script.name}: the start did not end"
+            error = outcome.get("error")
+            assert isinstance(error, RagError), (script.name, outcome)
+            assert (error.code, error.detail.get("cause")) == ("ING_PARSE_FAILED", "spawn_failed")
+            if script is silent:
+                assert float(outcome["end"]) - start >= PARSE_START_TEST_S - WINDOWS_TICK_S  # type: ignore[arg-type]
+            pid = [int(pid_file.read_text(encoding="utf-8"))]
+            _wait_gone(pid, timeout=PROCESS_GONE_S, what=f"the {script.stem} child")
+            assert pool._child_pids() == []
+        finally:
+            pool.close()
+            _kill_left(pid)
 
 
 @pytest.mark.slow
@@ -452,11 +646,15 @@ def test_child_is_isolated_from_working_directory__ING_103__SEC_090(
     monkeypatch.setenv("PYTHONPATH", str(planted))
     work = tmp_path / "work"
 
-    # A child started as production starts it parses with neither planted module.
-    _assert_plain(
-        make_pool(work_dir=work, _test_parser_files=()).parse("text", plain, ParseOptions())
-    )
+    # A child started as production starts it parses with neither planted module, and runs
+    # under `-I` (U12-F8: the planted modules alone would not show a missing flag, since the
+    # scrubbed environment and the private directory keep them out too).
+    production = make_pool(work_dir=work, _test_parser_files=())
+    _assert_plain(production.parse("text", plain, ParseOptions()))
     assert not marker.exists()
+    (pid,) = production._child_pids()
+    command = psutil.Process(pid).cmdline()  # on Windows, the venv launcher's
+    assert command[1:4] == ["-I", "-m", "retrellysrag.ingest.parse_child"], command
 
     probe = make_pool(work_dir=work).parse("test:probe", plain, ParseOptions()).properties
     assert probe["isolated"] == 1  # `-I`: no working directory or PYTHON* variable on the path
@@ -475,7 +673,9 @@ def test_child_is_isolated_from_working_directory__ING_103__SEC_090(
 
 
 def _direct_child(tmp_path: Path) -> subprocess.Popen[bytes]:
-    """A parse child with this test as its parent: started as the pool starts one, ready."""
+    """A parse child with this test as its parent: started as the pool starts one (on POSIX the
+    leader of a new session and process group), ready. A failed handshake stops it before the
+    error leaves (U12-F10)."""
     argv = parse_pool._child_command(
         timeout_s=PARSE_TIMEOUT_TEST_S, memory_limit_bytes=0, test_files=[FAKES_FILE]
     )
@@ -488,57 +688,85 @@ def _direct_child(tmp_path: Path) -> subprocess.Popen[bytes]:
         stderr=subprocess.DEVNULL,
         env=scrubbed_env(),
         cwd=cwd,
+        start_new_session=not WINDOWS,
     )
-    assert proc.stdout is not None
-    ready = parse_child.read_frame(proc.stdout, parse_child.REQUEST_LIMIT_BYTES)
-    assert ready is not None and json.loads(ready)["ready"] is True
+    try:
+        assert proc.stdout is not None
+        ready = parse_child.read_frame(proc.stdout, parse_child.REQUEST_LIMIT_BYTES)
+        assert ready is not None and json.loads(ready)["ready"] is True
+    except BaseException:
+        procs.stop(proc)  # type: ignore[arg-type]
+        raise
     return proc
 
 
-def _send_sleep(proc: subprocess.Popen[bytes], plain: Path, tmp_path: Path) -> float:
-    """Send a hanging request; return the time it was sent, once the fake has begun."""
+def _send(
+    proc: subprocess.Popen[bytes], format_id: str, plain: Path, options: ParseOptions
+) -> float:
+    """Send one request; return the time it was sent."""
     assert proc.stdin is not None
-    options = _markers(tmp_path)
     sent = time.monotonic()
-    parse_child.write_frame(proc.stdin, parse_pool._encode_request("test:sleep", plain, options))
-    _marker(tmp_path / "markers", "sleep")
+    parse_child.write_frame(proc.stdin, parse_pool._encode_request(format_id, plain, options))
     return sent
+
+
+def _send_sleep(
+    proc: subprocess.Popen[bytes], plain: Path, tmp_path: Path
+) -> tuple[float, list[int]]:
+    """Send a hanging request whose fake starts a process of its own; return the time it was
+    sent and, once the fake has begun, the pids of the child's whole tree."""
+    sent = _send(proc, "test:sleep", plain, _markers(tmp_path, **{"test.grandchild": True}))
+    tree = _marker(tmp_path / "markers", "sleep")["tree"]
+    assert isinstance(tree, list) and len(tree) >= 2  # the child and the process it started
+    return sent, tree
 
 
 @pytest.mark.slow
 def test_child_watchdog_ends_a_hung_request__ING_103(plain: Path, tmp_path: Path) -> None:
     """With its parent alive and silent (stdin open, no kill), the child ends itself
-    `parse_timeout_s` plus 10 s into the request (plan choice 4)."""
+    `parse_timeout_s` plus 10 s into the request (plan choice 4), and with it every process of
+    its group (U12-F2): on POSIX the watchdog thread kills the group, before the alarm."""
     proc = _direct_child(tmp_path)
+    tree: list[int] = []
     try:
-        sent = _send_sleep(proc, plain, tmp_path)
+        sent, tree = _send_sleep(proc, plain, tmp_path)
         code = proc.wait(timeout=PARSE_WATCHDOG_TEST_S + PROCESS_GONE_S)
         elapsed = time.monotonic() - sent
-        assert code == parse_child.EXIT_WATCHDOG
+        assert code == _ended_by_itself(parse_child.EXIT_WATCHDOG)
         assert elapsed >= PARSE_WATCHDOG_TEST_S - WINDOWS_TICK_S
+        if not WINDOWS:  # on Windows the job object holds the tree (the parent-dies test)
+            _wait_gone(tree, timeout=PROCESS_GONE_S, what="the watchdog child's group")
     finally:
         procs.stop(proc)  # type: ignore[arg-type]
+        _kill_left(tree)
 
 
 @pytest.mark.slow
 def test_child_exits_when_its_stdin_closes__ING_103(plain: Path, tmp_path: Path) -> None:
     """Even inside a hung parse, the end of stdin ends the child at once, long before its
-    watchdog."""
+    watchdog, and on POSIX every process of its group with it (U12-F2)."""
     proc = _direct_child(tmp_path)
+    tree: list[int] = []
     try:
-        _send_sleep(proc, plain, tmp_path)
+        _, tree = _send_sleep(proc, plain, tmp_path)
         assert proc.stdin is not None
         proc.stdin.close()
-        assert proc.wait(timeout=PARSE_PARENT_GONE_S) == parse_child.EXIT_STDIN_CLOSED
+        code = proc.wait(timeout=PARSE_PARENT_GONE_S)
+        assert code == _ended_by_itself(parse_child.EXIT_STDIN_CLOSED)
+        if not WINDOWS:
+            _wait_gone(tree, timeout=PROCESS_GONE_S, what="the child's group after stdin's end")
     finally:
         procs.stop(proc)  # type: ignore[arg-type]
+        _kill_left(tree)
 
 
 @pytest.mark.slow
 def test_child_exits_when_parent_dies__ING_103(tmp_path: Path) -> None:
-    """A child Python running a pool is killed while its parse child hangs; the parse child is
-    gone within `PARSE_PARENT_GONE_S` (below the watchdog's bound). On Windows the parse child
-    is suspended first, so only the pool's kill-on-close job object can end it."""
+    """A child Python running a pool is killed while its parse child hangs in a parse that has
+    started a process of its own; the parse child's whole tree is gone within
+    `PARSE_PARENT_GONE_S` (below the watchdog's bound): on POSIX the child kills its process
+    group when its stdin ends (U12-F2). On Windows the parse child is suspended first, so only
+    the pool's kill-on-close job object can end the tree."""
     work = tmp_path / "work"
     markers = tmp_path / "markers"
     work.mkdir()
@@ -548,7 +776,9 @@ def test_child_exits_when_parent_dies__ING_103(tmp_path: Path) -> None:
     try:
         info = json.loads(procs.read_line(parent))
         marker = _marker(markers, "sleep")
-        parse_tree = sorted({*info["children"], int(str(marker["pid"]))})
+        tree = marker["tree"]
+        assert isinstance(tree, list) and len(tree) >= 2  # the child and its grandchild
+        parse_tree = sorted({*info["children"], *tree})
         if WINDOWS:
             procs.suspend_tree(info["children"][0])
         for pid in {parent.pid, info["pid"]}:  # the parent's own processes, not its children
@@ -556,10 +786,175 @@ def test_child_exits_when_parent_dies__ING_103(tmp_path: Path) -> None:
                 psutil.Process(pid).kill()
             except psutil.NoSuchProcess:
                 pass
-        _wait_gone(parse_tree, timeout=PARSE_PARENT_GONE_S, what="the orphaned parse child")
+        _wait_gone(parse_tree, timeout=PARSE_PARENT_GONE_S, what="the orphaned parse tree")
     finally:
         procs.stop(parent)
         _kill_left(parse_tree)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("format_id", "close_stdin"), [("test:regex", False), ("test:gil", True)])
+def test_parse_holding_the_gil_ends_at_the_bound__ING_103(
+    make_pool: Callable[..., ParsePool],
+    plain: Path,
+    tmp_path: Path,
+    format_id: str,
+    close_stdin: bool,
+) -> None:
+    """A parse that holds the GIL in one C call stops every Python thread of its child, the
+    watchdog and the stdin reader too (U12-F1). On POSIX the kernel's alarm, armed per request
+    at its default action, still ends the child at the bound: with its parent alive and silent
+    (`test:regex`) or gone (`test:gil`, stdin closed). On Windows the pool's timeout kills it
+    (and the job object, when the parent dies)."""
+    name = format_id.removeprefix("test:")
+    if WINDOWS:
+        pool = make_pool(timeout_s=PARSE_TIMEOUT_TEST_S)
+        pid: list[int] = []
+        try:
+            error = _parse_error(pool, format_id, plain, _markers(tmp_path))
+            assert (error.code, error.detail.get("cause")) == ("ING_PARSE_TIMEOUT", "timeout")
+            pid = [int(str(_marker(tmp_path / "markers", name)["pid"]))]
+            _wait_gone(pid, timeout=PROCESS_GONE_S, what="the child that held the GIL")
+        finally:
+            _kill_left(pid)
+        return
+    proc = _direct_child(tmp_path)
+    try:
+        sent = _send(proc, format_id, plain, _markers(tmp_path))
+        _marker(tmp_path / "markers", name)  # the parse has begun
+        if close_stdin:
+            assert proc.stdin is not None
+            proc.stdin.close()  # the parent is gone; the stdin reader cannot run
+        code = proc.wait(timeout=PARSE_WATCHDOG_TEST_S + PROCESS_GONE_S)
+        elapsed = time.monotonic() - sent
+        assert code == -signal.SIGALRM  # the kernel's alarm, not a thread
+        assert elapsed >= PARSE_ALARM_TEST_S - WINDOWS_TICK_S
+    finally:
+        procs.stop(proc)  # type: ignore[arg-type]
+
+
+def _escapees(tmp_path: Path) -> list[int]:
+    found: list[int] = []
+    for path in (tmp_path / "markers").glob("escape-*.json"):
+        found.extend(json.loads(path.read_text(encoding="utf-8"))["escapee"])
+    return found
+
+
+@pytest.mark.slow
+def test_escaped_pipe_holder_cannot_hang_the_pool__ING_103(
+    make_pool: Callable[..., ParsePool],
+    plain: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process outside the child's tree and process group that holds the answer pipe open
+    (U12-F3) neither stretches a timeout nor holds the pool: the parse ends `ING_PARSE_TIMEOUT`
+    within the limit plus `PROCESS_GONE_S`, the pool answers while the child is being killed (no
+    kill under the pool lock), and `close` returns while a busy child's escapee still runs (on
+    POSIX; on Windows the job object ends it)."""
+    pool = make_pool(timeout_s=PARSE_TIMEOUT_TEST_S)
+    options = _markers(tmp_path)
+    answered_in_kill: list[bool] = []
+    real_kill_tree = parse_pool.kill_tree
+
+    def kill_tree_asking(pid: int, **kwargs: object) -> None:
+        if not answered_in_kill:  # the first kill: ask the pool something meanwhile
+            asked, _ = _in_thread(pool._child_pids)
+            asked.join(PROCESS_GONE_S)
+            answered_in_kill.append(not asked.is_alive())
+        real_kill_tree(pid, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(parse_pool, "kill_tree", kill_tree_asking)
+    try:
+        start = time.monotonic()
+        thread, outcome = _in_thread(lambda: pool.parse("test:escape", plain, options))
+        procs.wait_for(lambda: bool(_escapees(tmp_path)), timeout=60, what="the escapee")
+        thread.join(max(0.0, start + PARSE_TIMEOUT_TEST_S + PROCESS_GONE_S - time.monotonic()))
+        assert not thread.is_alive(), "the timed-out parse waited for the escapee"
+        error = outcome.get("error")
+        assert isinstance(error, RagError), outcome
+        assert (error.code, error.detail.get("cause")) == ("ING_PARSE_TIMEOUT", "timeout")
+        assert answered_in_kill == [True], "the pool lock was held through a kill"
+        assert pool._child_pids() == []
+
+        # `close` while a child with an escapee is busy (a generous timeout: only close ends it).
+        second = make_pool(timeout_s=PARSE_GENEROUS_TIMEOUT_S)
+        for path in (tmp_path / "markers").glob("escape-*.json"):
+            path.unlink()
+        busy, busy_outcome = _in_thread(lambda: second.parse("test:escape", plain, options))
+        procs.wait_for(lambda: bool(_escapees(tmp_path)), timeout=60, what="the second escapee")
+        closing, _ = _in_thread(second.close)
+        closing.join(PROCESS_GONE_S)
+        assert not closing.is_alive(), "close waited for the escapee"
+        busy.join(PROCESS_GONE_S)
+        assert not busy.is_alive()
+        error = busy_outcome.get("error")
+        assert isinstance(error, RagError) and error.code == "ING_PARSE_FAILED", busy_outcome
+        if not WINDOWS:
+            assert not any(_gone(pid) for pid in _escapees(tmp_path))  # close did not wait for it
+    finally:
+        _kill_left(_escapees(tmp_path))
+        for path in (tmp_path / "markers").glob("escapee-*.pids"):
+            _kill_left(json.loads(path.read_text(encoding="utf-8")))
+
+
+@pytest.mark.slow
+def test_kill_reaches_the_group_beyond_the_tree__ING_103(
+    make_pool: Callable[..., ParsePool], plain: Path, tmp_path: Path
+) -> None:
+    """A process of the child's group whose parent has died is no longer in the child's tree;
+    the pool's kill reaches it through the group (POSIX; U12-F2, U12-F3). On Windows such a
+    process stays in the pool's job object, which `close` ends."""
+    pool = make_pool(timeout_s=PARSE_TIMEOUT_TEST_S)
+    options = _markers(tmp_path, **{"test.same_group": True})
+    try:
+        thread, outcome = _in_thread(lambda: pool.parse("test:escape", plain, options))
+        thread.join(PARSE_GENEROUS_TIMEOUT_S)
+        assert not thread.is_alive()
+        error = outcome.get("error")
+        assert isinstance(error, RagError) and error.code == "ING_PARSE_TIMEOUT", outcome
+        escapees = _escapees(tmp_path)
+        assert escapees
+        if WINDOWS:
+            pool.close()
+        _wait_gone(escapees, timeout=PROCESS_GONE_S, what="the group member outside the tree")
+    finally:
+        _kill_left(_escapees(tmp_path))
+        for path in (tmp_path / "markers").glob("escapee-*.pids"):
+            _kill_left(json.loads(path.read_text(encoding="utf-8")))
+
+
+@pytest.mark.slow
+def test_child_thread_start_failure_ends_the_child__ING_103(tmp_path: Path) -> None:
+    """A child whose stdin reader cannot start (a thread limit, the Linux address-space limit)
+    after its watchdog thread has started still ends at once, `EXIT_ABORTED` (U12-F9): no thread
+    is left to keep it alive. Started without a session of its own, it ends only itself."""
+    script = tmp_path / "no_thread.py"
+    script.write_text(
+        "import sys, threading\n"
+        f"sys.path.insert(0, {str(SRC)!r})\n"
+        "from retrellysrag.ingest import parse_child\n"
+        "real = threading.Thread.start\n"
+        "def start(self):\n"
+        "    if self.name == 'parse-stdin':\n"
+        '        raise RuntimeError("can\'t start new thread")\n'
+        "    real(self)\n"
+        "threading.Thread.start = start\n"
+        "parse_child.serve(['--timeout-s', '2', '--memory-limit', '0'], extra_parsers={})\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-I", str(script)],
+        stdin=subprocess.PIPE,  # left open: only the loop's own exit may end the child
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=scrubbed_env(),
+        cwd=tmp_path,
+    )
+    try:
+        assert proc.wait(timeout=PROCESS_GONE_S) == parse_child.EXIT_ABORTED
+    finally:
+        procs.stop(proc)  # type: ignore[arg-type]
 
 
 # --- the inline runner --------------------------------------------------------------------------
