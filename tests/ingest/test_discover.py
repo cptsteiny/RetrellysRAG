@@ -27,7 +27,7 @@ from retrellysrag.ingest import discover as discover_module
 from retrellysrag.ingest.discover import Discovery, discover
 from retrellysrag.ingest.formats import FORMATS, IngestSettings
 from retrellysrag.ingest.roots import Root
-from retrellysrag.ingest.sniff import SkipReason
+from retrellysrag.ingest.sniff import SNIFF_VERSION, SkipReason
 from retrellysrag.security import gitcmd
 from tests.support import discover_fixtures as fx
 
@@ -430,11 +430,19 @@ def git_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[s
     yield env
 
 
+def _agree_on_case(top: Path, env: dict[str, str]) -> None:
+    """Set the repository's `core.ignorecase` to the case rule `run` passes (`exact`): `git
+    init` sets it true on a case-folding volume, and a repository whose setting differs from
+    the root's case rule is read in-house (U11-R1)."""
+    _git("config", "core.ignorecase", "false", cwd=top, env=env)
+
+
 def _work_tree(tmp_path: Path, env: dict[str, str]) -> Path:
     """`top/` a git work tree; the root is `top/docs`."""
     top = tmp_path / "top"
     top.mkdir()
     _git("init", "-q", ".", cwd=top, env=env)
+    _agree_on_case(top, env)
     fx.write(top / ".gitignore", "*.log\nbuild/\n")
     fx.write(top / ".git" / "info" / "exclude", "*.secret\n")
     fx.write(top / "outside.md", "o\n")
@@ -455,6 +463,7 @@ def _work_tree(tmp_path: Path, env: dict[str, str]) -> Path:
     nested = docs / "nested"
     nested.mkdir()
     _git("init", "-q", ".", cwd=nested, env=env)
+    _agree_on_case(nested, env)
     fx.write(nested / "n.md", "n\n")
     fx.write(nested / ".gitignore", "*.txt\n")
     fx.write(nested / "skip.txt", "s\n")
@@ -479,11 +488,14 @@ def test_folder_in_work_tree_honours_gitignore__ING_015(
     common = {".gitignore", "a.md", "sub/y.txt", "sub/.retrellysignore", "nested/.gitignore"}
     common |= {"nested/n.md"}
 
+    def listings() -> list[tuple[list[str], Path]]:
+        return [call for call in calls if call[0][0] == "ls-files"]
+
     with_git = run(tmp_path, [folder("docs", docs)])
     # git applied the .gitignore files, .git/info/exclude and the global excludes; the root
     # limited the listing; .retrellysignore and the default excludes applied on top.
     assert rels(with_git) == common
-    assert calls[0][0] == [
+    assert listings()[0][0] == [
         "ls-files",
         "--cached",
         "--others",
@@ -492,16 +504,19 @@ def test_folder_in_work_tree_honours_gitignore__ING_015(
         "--",
         ".",
     ]
-    assert calls[0][1] == Path(os.path.realpath(docs))
+    assert listings()[0][1] == Path(os.path.realpath(docs))
     # The nested repository is listed by its own call, so the global excludes apply in it.
-    assert calls[1][1] == Path(os.path.realpath(docs / "nested")) and len(calls) == 2
+    assert listings()[1][1] == Path(os.path.realpath(docs / "nested")) and len(listings()) == 2
+    # Each listing is preceded by a read of that repository's `core.ignorecase` (U11-R1).
+    config = ["config", "--get", "--type=bool", "core.ignorecase"]
+    assert [c for c in calls if c[0][0] == "config"] == [(config, c[1]) for c in listings()]
     assert not [w for w in with_git.warnings if w.code == discover_module.GIT_FALLBACK_CODE]
 
     # `recursive = false`: the root's own files only, as git lists them (U11-F8, P15).
     calls.clear()
     flat = run(tmp_path, [folder("docs", docs, recursive=False)])
     assert rels(flat) == {".gitignore", "a.md"}
-    assert len(calls) == 1
+    assert len(listings()) == 1
 
     # Without git the in-house matcher reads the .gitignore files from the work-tree top down
     # and .git/info/exclude, not the global excludes, and a notice says so.
@@ -826,6 +841,7 @@ def test_vanished_root_between_resolve_and_walk_is_unavailable__ING_013(
 def _git_repo(top: Path, env: dict[str, str]) -> Path:
     top.mkdir(parents=True, exist_ok=True)
     _git("init", "-q", ".", cwd=top, env=env)
+    _agree_on_case(top, env)
     return top
 
 
@@ -873,6 +889,8 @@ def test_unreadable_untracked_folder_in_work_tree_kept__ING_013(
 
             def hiding(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
                 got = real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+                if args[0] != "ls-files":
+                    return got  # the `core.ignorecase` read
                 listed = [p for p in got.stdout.split(b"\0") if p]
                 kept = [p for p in listed if not p.startswith(hidden)]
                 warning = b"warning: could not open directory: Permission denied\n"
@@ -899,15 +917,19 @@ def test_unreadable_untracked_folder_in_work_tree_kept__ING_013(
         ("sub", "folder:top:sub", True),
     ]
     assert found.unavailable_roots == ()
-    assert not [w for w in found.warnings if w.code == discover_module.GIT_FALLBACK_CODE]
+    # git warned, so the root was walked in-house, with the fallback notice (U11-R1).
+    assert [w.code for w in found.warnings] == [discover_module.GIT_FALLBACK_CODE]
+    assert found.warnings[0].message.startswith("Root top ")
     # Only the nested repository's folder shut: the root's listing has no warning, and the
-    # nested repository's own call checks its folders.
+    # nested repository's own call warns, so that folder alone is walked in-house.
     inner = found_with(("sub2",))
     assert rels(inner) == {"a.md", "nested/n.md", "sub/x.md"}
     assert [(u.rel_path, u.is_dir) for u in inner.unreadable] == [("nested/sub2", True)]
+    assert [w.code for w in inner.warnings] == [discover_module.GIT_FALLBACK_CODE]
+    assert inner.warnings[0].message.startswith("Folder nested of root top ")
     if sys.platform != "win32":
         # Followed, a link is a second path into the shut folder: it is unreadable there too,
-        # and each path is listed once, though the check and the listing both meet it.
+        # and each path is listed once.
         fx.make_dir_link(top / "alias", top / "sub")
         both = found_with(("sub", "sub2"), follow=True)
         assert sorted((u.rel_path, u.is_dir) for u in both.unreadable) == [
@@ -1186,7 +1208,7 @@ def test_two_paths_into_one_folder_first_in_sorted_order__ING_012(
     fx.make_dir_link(root / "a" / "up", root)
     looped = run(tmp_path, [folder("r", root, follow_symlinks=True)])
     assert rels(looped) == {"a-b/f.txt"}
-    assert looped.links_skipped == 2  # `a/up` and `a-b/up`, each a way back to the root
+    assert looped.links_skipped == 1  # `up`, one entry reached by `a/up` and `a-b/up` (U11-R6)
     # One folder is walked by at most `MAX_PATHS_PER_FOLDER` paths; the rest are cut and
     # counted, so a farm of links cannot multiply the walk.
     (root / "a" / "up").unlink() if fx.can_symlink(tmp_path) else os.rmdir(root / "a" / "up")
@@ -1217,7 +1239,7 @@ def test_known_unchanged_files_not_opened__ING_031(
     first = run(tmp_path, [folder("r", root)])
     assert len(first.files) == 5
     known = {
-        f.canonical_uri: discover_module.KnownFile(f.size, f.mtime_ns, f.format_id)
+        f.canonical_uri: discover_module.KnownFile(f.size, f.mtime_ns, f.format_id, SNIFF_VERSION)
         for f in first.files
     }
 
@@ -1265,7 +1287,7 @@ def test_known_unchanged_files_not_opened__ING_031(
     fx.write(root / "f.cfg", "key = value\n")
     base = run(tmp_path, [folder("r", root)])
     known = {
-        f.canonical_uri: discover_module.KnownFile(f.size, f.mtime_ns, f.format_id)
+        f.canonical_uri: discover_module.KnownFile(f.size, f.mtime_ns, f.format_id, SNIFF_VERSION)
         for f in base.files
     }
     sniffed.clear()
@@ -1320,6 +1342,8 @@ def test_paths_git_lists_under_a_link_follow_the_link_rules__ING_013(
 
     def through_links(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
         got = real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+        if args[0] != "ls-files":
+            return got  # the `core.ignorecase` read
         names = [p for p in got.stdout.split(b"\0") if p and p not in (b"linked", b"via")]
         names = [p for p in names if p != b"deep/back"]
         return gitcmd.GitResult(got.returncode, b"\0".join(names) + b"\0" + extra, got.stderr)
@@ -1331,3 +1355,329 @@ def test_paths_git_lists_under_a_link_follow_the_link_rules__ING_013(
     followed = run(tmp_path, [folder("top", top, follow_symlinks=True)], never_walk=(home,))
     assert rels(followed) == {"a.md", "deep/d.md", "linked/o.txt", "linked/p.txt"}
     assert followed.links_skipped == 1  # the loop `deep/back`
+
+
+# --- FB-U11b: one set of filters, whichever way the tree was listed -------------------------------
+#
+# The invariant (U11-F3, U11-R1, U11-R2): under git or the fallback, every regular file under a
+# root that the rules do not exclude ends a `discover` call in `files`, in `skipped`, or under an
+# entry of `unreadable`; one set of filters decides what is excluded.
+
+
+def _shut_or_skip() -> None:
+    if not fx.can_shut():
+        pytest.skip("root reads a folder whatever its mode")
+
+
+def _fallbacks(found: Discovery) -> list[str]:
+    return [w.message for w in found.warnings if w.code == discover_module.GIT_FALLBACK_CODE]
+
+
+@pytest.mark.slow
+def test_folder_git_could_not_open_is_read_in_house__ING_013(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Case (a): git cannot open `sub/` while it lists (a share that drops for a moment, a mode
+    # changed back), warns and lists nothing under it; when discovery looks, `sub/` can be
+    # read. git's warning makes discovery walk the tree in-house, with the fallback notice, so
+    # `sub/x.md` is found, not lost from both lists.
+    _shut_or_skip()
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    fx.write(top / "sub" / "x.md", "x\n")
+    real_run_git = discover_module.run_git
+
+    def flaky(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        if args[0] != "ls-files":
+            return real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+        with fx.shut(top / "sub"):  # shut for git's listing only
+            return real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+
+    monkeypatch.setattr(discover_module, "run_git", flaky)
+    found = run(tmp_path, [folder("top", top)])
+    assert rels(found) == {"a.md", "sub/x.md"}
+    assert found.unreadable == ()
+    (message,) = _fallbacks(found)
+    assert message.startswith("Root top ") and "warning" in message
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("rule", "ignorecase"),
+    [
+        ("fold", "false"),
+        ("exact", "true"),
+        ("fold", "true"),
+        ("exact", "false"),
+        ("fold", None),
+        ("exact", None),
+    ],
+)
+def test_git_case_setting_against_the_root_case_rule__ING_015(
+    tmp_path: Path,
+    git_home: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    rule: str,
+    ignorecase: str | None,
+) -> None:
+    # Case (b): the root's case rule decides how `.gitignore` patterns match (ING-018), with git
+    # or without. git matches them by its `core.ignorecase`; where that differs from the root's
+    # rule, the repository is read in-house, with the fallback notice, so `build/` excludes
+    # `Build/` under a `fold` root and not under an `exact` one, whichever way it was listed.
+    # Unset (None) is false, git's default.
+    top = _git_repo(tmp_path / "top", git_home)
+    if ignorecase is None:
+        _git("config", "--unset", "core.ignorecase", cwd=top, env=git_home)
+    else:
+        _git("config", "core.ignorecase", ignorecase, cwd=top, env=git_home)
+    fx.write(top / ".gitignore", "build/\n")
+    fx.write(top / "a.md", "a\n")
+    fx.write(top / "Build" / "b.md", "b\n")
+    with_git = run(tmp_path, [folder("top", top)], rule=rule)
+    no_git(monkeypatch)
+    without = run(tmp_path, [folder("top", top)], rule=rule)
+    expected = {".gitignore", "a.md"} | (set() if rule == "fold" else {"Build/b.md"})
+    assert rels(with_git) == rels(without) == expected
+    agree = (rule == "fold") == (ignorecase == "true")
+    if agree:
+        assert _fallbacks(with_git) == []
+    else:
+        (message,) = _fallbacks(with_git)
+        assert f"core.ignorecase ({ignorecase or 'false'})" in message and rule in message
+
+
+def _nfc(text: str) -> str:
+    import unicodedata
+
+    return unicodedata.normalize("NFC", text)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["sub", "café"], ids=["plain", "decomposed"])
+def test_unreadable_gitignore_in_untracked_folder_closes_it__ING_015(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    # Cases (c) and (d), U11-R2 and U11-R3: git cannot read `<name>/.gitignore` (`*.secret`),
+    # warns and applies none of its rules. The folder is unreadable and nothing under it is
+    # found (not `k.secret`, which its rules exclude), in the root's repository and in a nested
+    # one, with git and without. A decomposed (NFD) folder name, which git on macOS prints
+    # composed, is closed too.
+    _shut_or_skip()
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    nested = _git_repo(top / "nested", git_home)
+    fx.write(nested / "n.md", "n\n")
+    rule_files = []
+    for base in (top, nested):
+        rule_files.append(fx.write(base / name / ".gitignore", "*.secret\n"))
+        fx.write(base / name / "k.secret", "k\n")
+        fx.write(base / name / "x.md", "x\n")
+    composed = _nfc(name)
+    for git_on in (True, False):
+        if not git_on:
+            no_git(monkeypatch)
+        with fx.shut(*rule_files):
+            found = run(tmp_path, [folder("top", top)])
+        assert rels(found) == {"a.md", "nested/n.md"}, git_on
+        assert (
+            sorted((_nfc(u.rel_path), u.canonical_uri, u.is_dir) for u in found.unreadable)
+            == [
+                (f"nested/{composed}", f"folder:top:nested/{composed}", True),
+                (composed, f"folder:top:{composed}", True),
+            ][:: 1 if composed == "sub" else -1]
+        ), git_on
+        assert len(_fallbacks(found)) == 1, git_on
+
+
+@pytest.mark.slow
+def test_folder_denied_to_git_is_unreadable__ING_013(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-R7 and case (e): a real denial (a deny entry in the folder's ACL on Windows, its mode
+    # on POSIX) and the real `git`. git warns for the folder of the root's repository, and for
+    # the folder of a committed nested repository (a submodule's gitlink) in that
+    # repository's own call; each warning reaches `unreadable`, with that listing's notice.
+    _shut_or_skip()
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    fx.write(top / "sub" / "x.md", "x\n")
+    nested = _git_repo(top / "nested", git_home)
+    fx.write(nested / "n.md", "n\n")
+    _git("add", "n.md", cwd=nested, env=git_home)
+    _commit(nested, git_home)
+    _git("add", "nested", "a.md", cwd=top, env=git_home)
+    fx.write(nested / "sub2" / "y.md", "y\n")  # untracked in the nested repository
+    warned: list[str] = []
+    real_run_git = discover_module.run_git
+
+    def spy(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        got = real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+        if args[0] == "ls-files" and got.stderr.strip():
+            warned.append(Path(cwd).name)
+        return got
+
+    monkeypatch.setattr(discover_module, "run_git", spy)
+    with fx.shut(top / "sub"):
+        outer = run(tmp_path, [folder("top", top)])
+    assert warned == ["top"]  # git itself warned for the denied folder
+    assert rels(outer) == {"a.md", "nested/n.md", "nested/sub2/y.md"}
+    assert [(u.rel_path, u.is_dir) for u in outer.unreadable] == [("sub", True)]
+    assert [m.split(" lies ")[0] for m in _fallbacks(outer)] == ["Root top"]
+
+    warned.clear()
+    with fx.shut(nested / "sub2"):
+        inner = run(tmp_path, [folder("top", top)])
+    assert warned == ["nested"]
+    assert rels(inner) == {"a.md", "nested/n.md", "sub/x.md"}
+    assert [(u.rel_path, u.is_dir) for u in inner.unreadable] == [("nested/sub2", True)]
+    assert [m.split(" lies ")[0] for m in _fallbacks(inner)] == ["Folder nested of root top"]
+
+
+@pytest.mark.slow
+def test_folder_shut_after_git_listing_keeps_its_files__ING_013(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Case (f): `sub/` is shut after git listed it. On POSIX nothing in it can be reached, so it
+    # is unreadable as a folder; on Windows a folder whose listing is denied still opens its
+    # files by name, so they are found. Either way no file is lost.
+    import contextlib
+
+    _shut_or_skip()
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    fx.write(top / "sub" / "x.md", "x\n")
+    real_run_git = discover_module.run_git
+    later = contextlib.ExitStack()
+
+    def then_shut(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        got = real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+        if args[0] == "ls-files":
+            later.enter_context(fx.shut(top / "sub"))
+        return got
+
+    monkeypatch.setattr(discover_module, "run_git", then_shut)
+    try:
+        found = run(tmp_path, [folder("top", top)])
+    finally:
+        later.close()
+    assert _fallbacks(found) == []
+    if sys.platform == "win32":
+        assert rels(found) == {"a.md", "sub/x.md"} and found.unreadable == ()
+    else:
+        assert rels(found) == {"a.md"}
+        assert [(u.rel_path, u.is_dir) for u in found.unreadable] == [("sub", True)]
+
+
+def test_git_pointer_files_read_at_most_4_kib__ING_015(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-R5 (U11-F13): a `.git` file, and a git directory's `commondir`, of many KiB with no
+    # newline are read at most `_POINTER_BYTES` at a time and once. (Their padding is spaces,
+    # which the first line's `strip` removes, so the paths they name stay valid.)
+    import builtins
+
+    no_git(monkeypatch)
+    pad = b" " * (4 * discover_module._POINTER_BYTES)
+    one = tmp_path / "one"
+    fx.write(one / "a.md", "a\n")
+    fx.write(one / ".git", b"gitdir: gd" + pad)
+    two = tmp_path / "two"
+    fx.write(two / "b.md", "b\n")
+    fx.write(two / ".git", "gitdir: gd\n")
+    fx.write(two / "gd" / "commondir", b"." + pad)
+    read: dict[str, list[int]] = {}
+    real_open = builtins.open
+
+    class Counting:
+        def __init__(self, inner: object, name: str) -> None:
+            self.inner = inner
+            self.name = name
+
+        def __enter__(self) -> Counting:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.inner.close()  # type: ignore[attr-defined]
+
+        def read(self, size: int = -1) -> bytes:
+            data: bytes = self.inner.read(size)  # type: ignore[attr-defined]
+            read.setdefault(self.name, []).append(len(data))
+            return data
+
+    def spy_open(file: object, *args: object, **kw: object) -> object:
+        stream = real_open(file, *args, **kw)  # type: ignore[call-overload]
+        name = os.path.basename(os.fspath(file)) if isinstance(file, str | os.PathLike) else ""
+        return Counting(stream, name) if name in (".git", "commondir") else stream
+
+    monkeypatch.setattr(builtins, "open", spy_open)
+    found = run(tmp_path, [folder("one", one), folder("two", two, exclude=("gd/",))])
+    assert rels(found) == {"a.md", "b.md"}
+    assert set(read) == {".git", "commondir"}
+    assert sum(read["commondir"]) <= discover_module._POINTER_BYTES
+    assert max(read[".git"]) <= discover_module._POINTER_BYTES
+    assert len(read[".git"]) == 2  # one read of each root's `.git`
+
+
+def test_second_path_into_a_folder_gives_no_warning_or_count__ING_012(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-R6: `a-b` is a followed link to `a`, so each entry of `a` is reached by two paths. An
+    # undecodable name, a case collision and a loop in `a` are each one entry: one warning, at
+    # the first of its paths in sorted order (`a-b/...`), and one count (ING-012).
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "a" / "Note.txt", "n\n")
+    fx.make_dir_link(root / "a-b", root / "a")
+    fx.make_dir_link(root / "a" / "up", root)  # a loop
+    entries = [("bad\udce9.txt", False)]
+    try:
+        with open(root / "a" / "note.txt", "x", encoding="utf-8") as out:
+            out.write("m\n")
+    except FileExistsError:  # a case-folding volume: the listing names the second spelling
+        entries.append(("note.txt", False))
+    fx.add_entries(monkeypatch, root / "a", entries)
+    found = run(tmp_path, [folder("r", root, follow_symlinks=True)], rule="fold")
+    assert rels(found) == {"a-b/Note.txt"}
+    undecodable = [w.message for w in found.warnings if w.code == "ING_NAME_UNDECODABLE"]
+    assert len(undecodable) == 1 and "path a-b/bad\\udce9.txt" in undecodable[0]
+    assert [s.path for s in found.skipped] == ["folder:r:a-b/bad\\udce9.txt"]
+    assert found.skipped_total == 1
+    collisions = [w.message for w in found.warnings if w.code == "ING_CASE_COLLISION"]
+    assert len(collisions) == 1 and "kept a-b/Note.txt, skipped a-b/note.txt" in collisions[0]
+    assert found.links_skipped == 1  # `up`
+
+
+def test_known_file_of_another_detection_version_sniffed_again__ING_031(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-R4: a stored format is reused only when it was detected by today's rules
+    # (`SNIFF_VERSION`); one stored by another version is sniffed again, unchanged or not.
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "a.txt", "a\n")
+    fx.write(root / "c.pdf", fx.pdf_bytes())
+    first = run(tmp_path, [folder("r", root)])
+    sniffed: list[str] = []
+    real_detect = discover_module.detect_format
+
+    def spy_detect(path: str, head: bytes, **kw: bool) -> str:
+        sniffed.append(os.path.basename(path))
+        return real_detect(path, head, **kw)
+
+    monkeypatch.setattr(discover_module, "detect_format", spy_detect)
+
+    def known(version: int) -> dict[str, object]:
+        # stored as `markdown`, which today's rules would not give either file
+        return {
+            f.canonical_uri: discover_module.KnownFile(f.size, f.mtime_ns, "markdown", version)
+            for f in first.files
+        }
+
+    current = run(tmp_path, [folder("r", root)], known=known(SNIFF_VERSION))
+    assert sniffed == []
+    assert {f.format_id for f in current.files} == {"markdown"}
+    for other in (SNIFF_VERSION - 1, SNIFF_VERSION + 1):
+        sniffed.clear()
+        again = run(tmp_path, [folder("r", root)], known=known(other))
+        assert sorted(sniffed) == ["a.txt", "c.pdf"]
+        assert {f.rel_path: f.format_id for f in again.files} == {"a.txt": "text", "c.pdf": "pdf"}

@@ -466,3 +466,240 @@ dependency. Deviation 7 needs a plan edit by the coordinator.
 
 - U11-F5 for revision 6 PDFs (deviation 2).
 - The Windows legs (above) run first in CI; U11-F15 stays open until CI answers.
+
+## FB-U11b
+
+Second fix round for review unit U11 (`docs/plans/reviews/m1-p2-u11-discovery.md`, "Re-review of
+FB-U11" and "Audit of the FB-U11 re-review": U11-R1 to U11-R7). Not committed; nothing pushed.
+Python 3.13 on macOS (APFS, case-insensitive) unless stated.
+
+### The invariant and its cases
+
+**Under git or the fallback, every regular file under a root that the rules do not exclude ends a
+`discover` call in `files`, in `skipped`, or under an entry of `unreadable`. One set of filters
+decides what is excluded, whichever way the tree was listed.**
+
+How it now holds: git's listing is used only when it agrees with the in-house walk on everything
+but the global excludes. When git warns (writes anything to its standard error), or when its
+`core.ignorecase` differs from the root's case rule, the repository (the root's, or a nested
+one) is walked in-house with the `ING_GIT_FALLBACK` notice, which gives the reason. The in-house
+walk lists the tree as it is when it looks: a folder it cannot list, or whose rule file it
+cannot read, is `unreadable` and nothing under it is taken. The folder check of FB-U11
+(`check_folders`, `blocked`, `dirs_only`) is gone, so no comparison between git's paths and the
+walk's remains.
+
+| Case | What holds | Test | Fault it fails on |
+|---|---|---|---|
+| (a) a folder git could not open, readable when discovery looks | git warned, so the tree is walked in-house: `sub/x.md` is found, with the notice | `test_folder_git_could_not_open_is_read_in_house__ING_013` (`slow`; a spy shuts `sub/` for git's `ls-files` call only) | W1 |
+| (b) `core.ignorecase` against the root's case rule, both ways, and unset | equal results with git and without; a notice naming the setting when they differ | `test_git_case_setting_against_the_root_case_rule__ING_015[fold-false, exact-true, fold-true, exact-false, fold-None, exact-None]` (`slow`) | W2, W3, W4 |
+| (c) an unreadable `.gitignore` in an untracked folder, root and nested repository (the old `blocked` guard) | the folder is unreadable, nothing under it found (not `k.secret`), with git and without | `test_unreadable_gitignore_in_untracked_folder_closes_it__ING_015[plain]` (`slow`) | W1, C1 |
+| (d) the same with a decomposed (NFD) folder name | as (c); the identifier is NFC | `...closes_it__ING_015[decomposed]` | W1, C1; red on the code before the fix on macOS |
+| (e) a nested repository and a submodule with a shut folder | each nested call's warning walks that repository in-house; its folder is unreadable | `test_folder_denied_to_git_is_unreadable__ING_013` (committed gitlink); `test_unreadable_untracked_folder_in_work_tree_kept__ING_013` (untracked nested repository) | W1 |
+| (f) a folder shut after git's listing | POSIX: `enter` cannot read its `.retrellysignore`, so the folder is unreadable. Windows: a folder whose listing is denied still opens its files by name, so they are found | `test_folder_shut_after_git_listing_keeps_its_files__ING_013` (`slow`) | E1 |
+| (g) an unreadable `.retrellysignore` | the folder is unreadable (under git, in the walk); at the root, the root is unavailable | `test_unreadable_rule_files_under_git_listing__ING_016`, `test_ignore_rule_file_that_cannot_be_read_closes_its_folder__ING_016` (unchanged) | E1 (P9) |
+| (h) U11-F3's earlier tests | still pass; the notice is now expected | `test_unreadable_untracked_folder_in_work_tree_kept__ING_013` (changed: below) | W1 |
+
+### Findings
+
+| Finding | Fix | Test |
+|---|---|---|
+| U11-R1 | `_git_listing` reads `core.ignorecase` (`git config --get --type=bool core.ignorecase`, exit 1 read as unset, which is false) before each `ls-files`. It returns a reason, and the caller walks in-house with the notice, when the setting differs from the root's case rule, and when `ls-files` writes to its standard error. `check_folders`, `blocked` and `dirs_only` are removed | cases (a), (b), (e), (h) |
+| U11-R2 | The guard is now the in-house walk's own rule read (`folder_rules` raises `_RulesUnreadable` for `.gitignore`, `walk_listing` records the folder), reached because git's warning triggers the fallback | case (c), both repositories, with git and without |
+| U11-R3 | No path comparison between git and the walk remains. The walk's `unreadable` carries the raw (NFD) `rel_path` and the NFC identifier | case (d) |
+| U11-R4 | `sniff.SNIFF_VERSION = 1` (raise with each rule change). `KnownFile` gains `sniff_version: int` (required). `_classify` reuses a stored format only when its version equals `SNIFF_VERSION`; otherwise the file is read and sniffed | `test_known_file_of_another_detection_version_sniffed_again__ING_031` (versions one below and one above) |
+| U11-R5 | Test only | `test_git_pointer_files_read_at_most_4_kib__ING_015`: a `.git` file and a `commondir` of 4 × `_POINTER_BYTES` with no newline; a spy on `open` counts the bytes read |
+| U11-R6 | Links counted, and names that are not valid Unicode, are kept by entry (the identity of the folder that holds it and its raw name). Each entry is counted once and warned once, at the first of its paths in sorted order (the smallest relative path, as ING-012 orders them). Candidates carry their entry, and `discover` gives one `ING_CASE_COLLISION` per skipped entry: collisions come sorted, so the first met is the first path | `test_second_path_into_a_folder_gives_no_warning_or_count__ING_012` (with `add_entries`, on every system); `test_two_paths_into_one_folder_first_in_sorted_order__ING_012` (changed: the loop `up` reached by two paths is now counted once) |
+| U11-R7 | A real denial with the real `git` | `test_folder_denied_to_git_is_unreadable__ING_013` (`slow`): `fx.shut` denies with `icacls <dir> /deny *S-1-1-0:(RD)` on Windows (removed with `/remove:d` in `finally`) and mode 0 on POSIX. A spy records which `ls-files` calls wrote to stderr; the test asserts git warned (`["top"]`, then `["nested"]`), then that the folder is in `unreadable`, then the notice. A failure says which half failed. Runs on every system; only CI shows Windows |
+
+### The case question (U11-R1)
+
+git matches `.gitignore` patterns by its `core.ignorecase`; the in-house matcher by the root's
+case rule (ING-018). **The root's rule governs.** Reasons:
+
+- ING-018 states the root's rule as the rule of pattern matching, and ING-019 makes it the rule
+  of identity. One root has one rule.
+- Without git, `core.ignorecase` cannot be read reliably (include files, conditional includes,
+  the global and system files). So only the root's rule can decide the same way with and
+  without git.
+- SEC-093's argument list is fixed in `security/gitcmd.py`, so `-c core.ignorecase=<rule>` cannot
+  be passed (and forcing it would also change how git compares untracked names with the index).
+
+So where the two differ, discovery does not use git's listing. In the usual case they agree:
+`git init` sets `core.ignorecase` from the file system, and ING-019 probes the same file system.
+They differ for a repository whose setting was changed by hand, one made by a tool that does
+not set it, or one copied between file systems. Each such sync falls back with a notice that
+names the setting, so the user can fix it.
+
+### Error classes at the boundary
+
+| Outcome | Class |
+|---|---|
+| `git config --get` exits 0 (`true`/`false`) or 1 (unset, read as false) | Normal |
+| `git config --get` exits with another status | Fallback with a notice (`git exited with status <n>`) |
+| `core.ignorecase` differs from the root's case rule | Fallback with a notice naming both |
+| `ls-files` exits 0 with output on stderr | Fallback with a notice (`git wrote a warning while listing it`) |
+| `TimeoutExpired`, `OSError` at start, non-zero exit (either call) | Fallback, as before |
+| The hooks directory's `ValueError` | Propagates, as before (`test_git_failure_falls_back_with_a_notice__ING_015`) |
+
+### Files
+
+| File | Change |
+|---|---|
+| `src/retrellysrag/ingest/discover.py` | `_git_listing` (config read, fallback on stderr and on a case mismatch); `git_tree` simplified; `check_folders`, `blocked` and `dirs_only` removed; links and undecodable names kept by entry (`note_link`, `note_undecodable`, `undecodable_records`); `_Candidate.entry`; one collision warning per entry; `KnownFile.sniff_version` and its check; module docstring |
+| `src/retrellysrag/ingest/sniff.py` | `SNIFF_VERSION` |
+| `tests/ingest/test_discover.py` | 8 new test functions (14 items); 6 changed (below); `_agree_on_case`. 40 functions, 47 items |
+| `tests/support/discover_fixtures.py` | `can_shut`, `shut` (mode on POSIX, `icacls` deny entry on Windows) |
+| `tests/ingest/test_formats.py` | unchanged |
+
+Changed tests, and the clause each change touches:
+
+- `_git_repo` and `_work_tree` call `_agree_on_case` (`core.ignorecase false`, the rule `run`
+  passes). This affects every test that starts git. On macOS and Windows `git init` sets it to
+  true, and those repositories would now fall back.
+- `test_folder_in_work_tree_honours_gitignore__ING_015`: counts `ls-files` calls only, and
+  asserts that one `config` read precedes each listing.
+- `test_unreadable_untracked_folder_in_work_tree_kept__ING_013`: expects the fallback notice
+  (`Root top ...`, then `Folder nested of root top ...`). Its Windows spy now passes the config
+  read through.
+- `test_paths_git_lists_under_a_link_follow_the_link_rules__ING_013`: its spy passes the config
+  read through. It worked before only because the config output `false` with git's listing
+  added is not `true`.
+- `test_two_paths_into_one_folder_first_in_sorted_order__ING_012`: `links_skipped == 1` (was 2).
+- `test_known_unchanged_files_not_opened__ING_031`: builds `KnownFile` with `SNIFF_VERSION`.
+
+### Red run (before the fix)
+
+The new and changed tests were copied into the tree with `sniff.py` holding only the new
+constant; `discover.py` as at HEAD. In a scratch worktree at HEAD
+(`... -m pytest -p no:randomly -p no:cacheprovider -n 0 -q --timeout=60 tests/ingest/test_discover.py`):
+13 failed, 34 passed. The failures:
+
+| Test | Assertion |
+|---|---|
+| `test_folder_git_could_not_open_is_read_in_house__ING_013` | `assert {'a.md'} == {'a.md', 'sub/x.md'}` |
+| `test_git_case_setting...[fold-false]`, `[fold-None]` | extra `'Build/b.md'` with git |
+| `test_git_case_setting...[exact-true]` | missing `'Build/b.md'` with git |
+| `test_unreadable_gitignore...[decomposed]` | extra `'café/k.secret'`, `'café/x.md'`, `'nested/café/k.secret'`, `'nested/café/x.md'` (U11-R3 on macOS) |
+| `test_unreadable_gitignore...[plain]` | `assert 0 == 1` (no fallback notice); its `unreadable` assertion passed, as the re-review found, so its guard is shown by faults W1 and C1 |
+| `test_folder_denied_to_git_is_unreadable__ING_013` | `assert [] == ['Root top']` (no notice) |
+| `test_unreadable_untracked_folder_in_work_tree_kept__ING_013` | `assert [] == ['ING_GIT_FALLBACK']` |
+| `test_folder_in_work_tree_honours_gitignore__ING_015` | `assert [] == [(['config', ...` (no config read) |
+| `test_second_path_into_a_folder_gives_no_warning_or_count__ING_012` | `assert (2 == 1)`: warnings for `a/bad\udce9.txt` and `a-b/bad\udce9.txt` |
+| `test_two_paths_into_one_folder_first_in_sorted_order__ING_012` | `assert 2 == 1` (`links_skipped`) |
+| `test_known_file_of_another_detection_version_sniffed_again__ING_031`, `test_known_unchanged_files_not_opened__ING_031` | `TypeError: KnownFile.__init__() takes 4 positional arguments but 5 were given` (API only; the behaviour is shown by fault R4) |
+
+Two new tests passed on the code before the fix: `test_git_pointer_files_read_at_most_4_kib__ING_015`
+and `test_folder_shut_after_git_listing_keeps_its_files__ING_013`. Each is proved below by a
+planted fault (R5, E1).
+
+### Planted faults
+
+Scratch worktree at HEAD under the session scratchpad (`git worktree add --detach <dir> HEAD`),
+with the four changed files copied in. `<dir>/.git` and the edited file's path under `<dir>` were
+checked before every edit. One fault at a time, the file restored after each; the worktree was
+removed afterwards. Command:
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q --timeout=60 <tests>`.
+Baseline there: 64 passed. All 33 faults fail (exit 1); the final pass used the final test file.
+
+| ID | Fault (one line, or one block's condition) | Tests run | Result |
+|---|---|---|---|
+| W1 | `if result.stderr.strip():` → `if False:` | (a), (c) both, R7 test, F3 test | 5 failed |
+| W2 | case-mismatch check → `if False:` | (b) | 3 failed (fold-false, exact-true, fold-None) |
+| W3 | config exit 1 (unset) taken as an error | (b) | 2 failed (fold-None, exact-None) |
+| W4 | any set `core.ignorecase` read as true | (b) | 2 failed (fold-false, exact-false) |
+| C1 | an unreadable `.gitignore` read as none in the walk | (c) | 2 failed |
+| E1 | `enter` does not read `.retrellysignore` (P9) | (f), unreadable-rule-files test | 2 failed |
+| R6a | an undecodable entry warned at its first walked path, not the first in sorted order | R6 test | 1 failed |
+| R6b | undecodable names kept per path | R6 test | 1 failed |
+| R6c | links counted per path | R6 test, two-paths test | 2 failed |
+| R6d | collisions warned per path | R6 test | 1 failed |
+| R6e | candidates carry no entry | R6 test | 1 failed |
+| R4 | detection version not compared | R4 test | 1 failed |
+| R5 | `stream.read(_POINTER_BYTES)` → `stream.read()` | R5 test | 1 failed |
+| F9a, F9b, F9c, F9d | `known` ignored; size not compared; `text` rule off; size limit skipped for a known file | known test (changed) | 1 failed each |
+| F12a, F12b, L1 | second path cut; path cap off; loop check off | two-paths test (changed) | 1 failed each |
+| F7, P15 | nested repository not listed by its own call; recursion filter in `listed` off | gitignore test (changed) | 1 failed each |
+| F6 | `is_dir` from git's trailing `/` | gitlink test | 1 failed |
+| F11 | listed folders not checked before reading | excluded-folder test | 1 failed |
+| G1, P4 | `.git` entry not skipped in a work tree; `commondir`'s `info/exclude` not read | linked work tree test | 1 failed each |
+| P1, P3, P21 | link taken under git's listing; followed link into the data home not cut; root missing from the chain | links-in-work-tree test | 1 failed each |
+| G2, G3 | link folder in git's listing not checked; loop above it not cut | paths-under-a-link test (changed spy) | 1 failed each |
+| P10 | only `FileNotFoundError` falls back at start | git-failure test | 1 failed |
+| N1 | a `never_walk` folder entered under git | data-home test, excluded-folder test | 2 failed |
+
+The faults for the old guards were run again because `_agree_on_case` changes the repository
+of every git test. The Windows-only branch of the F3 test (the `hiding` spy) cannot be run here.
+
+### Guards and branches added, with their tests
+
+| Guard or branch | Named failure | Test | Fault |
+|---|---|---|---|
+| fallback when `ls-files` writes to stderr (root and nested) | U11-R1 (a), U11-R2, U11-R3, U11-F3 | (a), (c), (d), R7 test, F3 test | W1 |
+| fallback when `core.ignorecase` differs from the root's rule | U11-R1 (b) | (b) | W2, W4 |
+| config exit 1 read as unset (false), other non-zero falls back | `git config` semantics | (b) `None` items; git-failure test (`nested_fails` gives 128) | W3 |
+| links and undecodable names by entry; first path in sorted order | U11-R6 | R6 test, two-paths test | R6a, R6b, R6c |
+| one collision warning per skipped entry | U11-R6 | R6 test | R6d, R6e |
+| stored format reused only at `SNIFF_VERSION` | U11-R4 | R4 test | R4 |
+
+### Commands and results
+
+| Command | Result |
+|---|---|
+| `uv run ruff check` on the five files | All checks passed |
+| `uv run ruff format --check` on the five files | 5 files already formatted |
+| `uv run pytest --suite pipeline -q` (3.13) | 944 passed, exit 0 |
+| `uv run --isolated --python 3.12 pytest tests/ingest/test_discover.py tests/ingest/test_formats.py -q` | 64 passed, exit 0 |
+| `uv run pytest tests/tools tests/docs/test_publishable.py -q` | 670 passed, exit 0, also after this section was written |
+| `--durations` (`-n 0`) | longest call 0.14 s; every test that starts git is `slow`; the three new tests without git take under 0.01 s |
+
+Other agents were working in the tree, so the full `uv run pytest` and `--serial` runs were not
+made.
+
+### Deviations and assumptions
+
+1. **The fallback is the whole repository.** The dispatch reads "A folder git warns about is
+   walked in-house, with the fallback notice." git's warning does not say which folder in a
+   language-independent way, so the repository whose call warned (the root's, or a nested
+   one's) is walked in-house. Cost: a folder that stays unreadable, or a warning git gives at
+   every call, means every sync of that repository runs without the global excludes. Each such
+   sync gives a notice with the reason (ING-015, CH-103: "`git` could not list a folder in a work
+   tree").
+2. **One more `git` process per repository per sync**, the `core.ignorecase` read, which SEC-093
+   already allows (`config --get`): about 8 ms per call on this machine (20 calls timed).
+3. **Unreadable entries under a second path** are still reported at each path (deviation 4 of
+   FB-U11). U11-R6 asks for no warnings or counts. `unreadable` is neither: it keeps the sources
+   under each prefix, which is the safe side, since a source may sit under either path. If the
+   coordinator reads ING-012's "not counted" as covering `unreadable` too, this needs a
+   decision.
+4. **Hard links.** U11-R6 is fixed for a second path into a folder. A file entry reached through
+   two different folder entries (hard links in two folders) whose name collides, or is not valid
+   Unicode, still warns at each. ING-012 names hard links too. This was not asked, and it is not
+   changed here.
+5. **`KnownFile.sniff_version` is required**, with no default, so a caller cannot reuse formats
+   of an unknown version by mistake. `FoundFile` does not carry the version: every format it
+   holds was detected at `SNIFF_VERSION`, so Task 28 stores `sniff.SNIFF_VERSION` with it.
+6. **Windows** (only CI shows): the R7 test, (a), (c), (d) and (f) deny with `icacls`. If Git for
+   Windows reports an ACL-denied folder as missing and does not warn (`core.fscache`), the R7 test
+   fails at `assert warned == ["top"]`, and (a) fails too. The re-review's remedy is then
+   `core.fscache=false` in SEC-093's overrides, a spec change. On Windows, (f) expects the files
+   found: a folder whose listing is denied still opens its files by name. This is reasoning, not a
+   run.
+7. **An observation, not fixed:** a `.git` file or `commondir` that names a path too long for the
+   system (`ENAMETOOLONG`) makes `_read_rules` raise `_RulesUnreadable` for `info/exclude`, so the
+   root is `unavailable` at every sync while the git directory is broken. Its sources are kept.
+   The R5 test pads with spaces to avoid this.
+
+### Plan edit for the coordinator (`docs/plans/2026-12-10-m1-p2-ingestion.md`, discovery interface)
+
+- `class KnownFile: size: int; mtime_ns: int; format_id: str; sniff_version: int   # CH-104, U11-R4`
+- The `known` comment:
+  `# KnownFile(size, mtime_ns, format_id, sniff_version) by canonical URI: an unchanged file whose format was detected at sniff.SNIFF_VERSION is not opened; another version is sniffed again (ING-031; CH-104; U11-R4)`
+- Task 28: store `sniff.SNIFF_VERSION` with each source's format and pass it back in `KnownFile`.
+
+Proposed `docs/changes.md` row (for that edit):
+`| CH-NNN | <date> | docs/plans/2026-12-10-m1-p2-ingestion.md | KnownFile carries the detection version (sniff.SNIFF_VERSION); Task 28 stores it with the format | U11-R4, docs/plans/reviews/m1-p2-u11-discovery.md |`
+
+### Not completed
+
+- The Windows legs of the tests that deny with `icacls` run first in CI (deviation 6).
+- Deviations 3 and 4 need the coordinator's reading.

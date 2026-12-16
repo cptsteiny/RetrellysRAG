@@ -11,6 +11,10 @@ Entries a file system will not hold: `add_entries` makes a folder's listing also
 `FakeEntry`s, so a test of names that are not valid Unicode, or of two letter cases of one name,
 runs on a volume that refuses them (macOS) as on one that keeps them (Linux).
 
+Denial: `shut` denies this account, and the `git` it starts, a folder's listing or a file's
+data, by mode on POSIX and by a real deny entry in the ACL on Windows (`icacls`), so git meets
+the denial as the walk does (U11-R7).
+
 Links: `make_dir_link` makes a symbolic link to a directory where this account may make one
 and a junction otherwise (Windows without the symlink privilege); `make_junction` makes a
 junction on Windows (`_winapi.CreateJunction`, which needs no privilege and starts no
@@ -22,10 +26,13 @@ from __future__ import annotations
 import gzip
 import io
 import os
+import stat
 import struct
+import subprocess
 import sys
 import zipfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -235,6 +242,43 @@ def make_junction(link: Path, target: Path) -> str:
 
     _winapi.CreateJunction(str(target), str(link))
     return "junction"
+
+
+def can_shut() -> bool:
+    """Whether `shut` can deny anything to this account: not as root on POSIX, which reads a
+    folder or file whatever its mode."""
+    return sys.platform == "win32" or os.geteuid() != 0
+
+
+def _icacls(*args: str) -> None:
+    system = os.environ.get("SystemRoot", "C:\\Windows")  # the tests may clear `PATH`
+    tool = os.path.join(system, "System32", "icacls.exe")
+    subprocess.run([tool, *args], check=True, capture_output=True, timeout=60)
+
+
+@contextmanager
+def shut(*paths: Path) -> Iterator[None]:
+    """Deny this account, and every process it starts (`git`), the listing of each folder and
+    the data of each file in `paths`, restored on exit. POSIX: mode 0, then owner read and
+    write (and search, for a folder). Windows: a deny entry for Everyone on reading data or
+    listing (`icacls <path> /deny *S-1-1-0:(RD)`), removed on exit; the folder's attributes and
+    the files inside it stay reachable by name, as Windows' bypass of traverse checking allows.
+    Check `can_shut` first."""
+    done: list[Path] = []
+    try:
+        for path in paths:
+            if sys.platform == "win32":
+                _icacls(str(path), "/deny", "*S-1-1-0:(RD)")
+            else:
+                path.chmod(0)
+            done.append(path)
+        yield
+    finally:
+        for path in reversed(done):
+            if sys.platform == "win32":
+                _icacls(str(path), "/remove:d", "*S-1-1-0")
+            else:
+                path.chmod(stat.S_IRWXU if path.is_dir() else stat.S_IRUSR | stat.S_IWUSR)
 
 
 def can_symlink(scratch: Path) -> bool:

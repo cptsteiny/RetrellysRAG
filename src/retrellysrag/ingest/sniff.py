@@ -75,6 +75,7 @@ from retrellysrag.ingest.formats import FORMATS
 
 __all__ = [
     "LEGACY_OFFICE_EXTENSIONS",
+    "SNIFF_VERSION",
     "TEXT_SNIFF_BYTES",
     "SkipReason",
     "detect_format",
@@ -83,6 +84,9 @@ __all__ = [
     "is_text",
 ]
 
+# The version of the detection rules below. Raise it with every change that can give a file
+# another outcome: a format stored under another version is detected again (ING-031, U11-R4).
+SNIFF_VERSION = 1
 TEXT_SNIFF_BYTES = 8 * 1024  # ING-023 [CAL]: the head that decides text or binary
 _PDF_MARK_WITHIN = 1024  # a PDF's header may follow up to 1 KiB of other bytes
 _PDF_TAIL_BYTES = 64 * 1024  # [CAL] where the last trailer's /Encrypt is looked for
