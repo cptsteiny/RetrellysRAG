@@ -399,7 +399,9 @@ def open_sizing_tokenizer(fact: str, *, models_dir: Path) -> SizingTokenizer
 class FoundFile: root: str; rel_path: str; canonical_uri: str; abs_path: Path; size: int
     mtime_ns: int; format_id: str; tags: tuple[str, ...] = ()     # tags `claim` merges (ING-012)
 @dataclass(frozen=True)
-class Unreadable: root: str; rel_path: str; canonical_uri: str; is_dir: bool   # sources kept (ING-013, ING-292)
+class Unreadable: root: str; rel_path: str; canonical_uri: str; is_dir: bool; error: str   # sources kept (ING-013, ING-292)
+@dataclass(frozen=True)
+class KnownFile: size: int; mtime_ns: int; format_id: str   # CH-104
 @dataclass(frozen=True)
 class Skipped: path: str; reason: SkipReason; detail: str | None
 @dataclass(frozen=True)
