@@ -416,3 +416,18 @@ U12-F1 to U12-F10 are closed.
 | U12-R4 | Fixed by the coordinator: Task 16's test line names the flat 64 MiB bound (CH-101) |
 | U12-R5 | Fix now, in FB-U16b: the two tests take a timeout that leaves a loaded Windows runner room, and still fail their faults; CI at C2 checks the Windows legs |
 | Docstring | FB-U16b names the one bounded kill under the lock (the Windows job-assignment failure) in the module docstring |
+
+## Audit of FB-U16b
+
+FB-U16b (`9100ab3`) fixes U12-R1, R2, R3, R5 and the docstring item against the invariant, with cases C1 to C14 written first (`docs/plans/reports/m1-p2-task-16.md`, FB-U16b). The pipes of a killed child are closed once, by whichever of `_kill`, `_release` and the reader is last done with it (`_settle`). `parse` and `_ready_child` retire the child on any `BaseException`. The group is killed before the reap.
+
+| Point the report raises | Decision |
+|---|---|
+| A three-party close instead of the suggested join plus `reader_left` | Accepted: it keeps the invariant without a wait that can block, and faults FA and FB prove both halves |
+| The tree-and-group kill stays in `parse_pool.py`, not a split of `security/subproc.py` | Accepted: it is a local use of `kill_tree`, and MST-020's scan already sees the pool's launches |
+| No `os.waitid` (missing on macOS 3.12); a `psutil` handle taken at spawn instead | Accepted |
+| Four guards have no failing test, among them `_settle`'s `not child.closed` | Accepted: each has its reason in the report. `not child.closed` is defence in depth, since each party settles a child at most once |
+| The timeout test still starts one grandchild inside its 2 s timeout | Kept for now: Windows CI at C2 shows whether it holds. If it flakes there, set it up outside the timeout, as R5 did for the escape tests |
+| A second interrupt during the cleanup itself can still escape | Accepted: a second Ctrl-C during the cleanup asks to stop at once. The process ends, and with it the pool's children (the group and, on Windows, the job) |
+
+Next: a short re-review of FB-U16b against C1 to C14. A new must-fix there goes to the owner.
