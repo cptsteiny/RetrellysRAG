@@ -1493,7 +1493,7 @@ ING-023, ING-116, ING-117. **Suites:** `pipeline`.
   - `test_child_memory_limit__ING_103`: on Linux and Windows a parser that allocates past the
     limit gives `ING_PARSE_FAILED` and the pool goes on; on macOS the test asserts the stated
     gap (no limit) and the document still fails or succeeds without harming the pool.
-  - `test_answer_size_bound__ING_103`: an answer over `max(64 MiB, 4 × input)` is refused
+  - `test_answer_size_bound__ING_103`: an answer over 64 MiB `[CAL]` is refused (CH-101)
     before it is decoded.
 - [ ] Implement `ingest/parse_pool.py`, `ingest/parse_child.py` (watchdog, stdin end,
   memory limit), `InlineParseRunner`; Windows `CREATE_NO_WINDOW` and a kill-on-close job object

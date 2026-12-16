@@ -248,3 +248,171 @@ Counts: 1 must-fix, 6 should-fix, 3 minor.
 | U12-F4 | Fix now, in FB-U16: the answer is capped at a flat 64 MiB `[CAL]` (a larger one is `ING_PARSE_FAILED`, cause `answer_too_large`) and answers are decoded one at a time, so the parent's peak stays near one decoded answer; plan choice 4 changed (CH-101) |
 | U12-F5 to U12-F10 | Fix now, in FB-U16 |
 | "At most 4" | The reading stands (the cap is on the automatic value); spec 03 ING-103 gets a clarifying clause once the spec edit in flight is committed |
+
+## Re-review of FB-U16
+
+Unit: fix round FB-U16, commit 36dbe6d (`ingest/parse_pool.py`, `ingest/parse_child.py`,
+`tests/ingest/test_parse_pool.py`, `tests/support/parse_fakes.py`,
+`tests/support/parse_pool_parent.py`, the parse-pool region of `tests/support/timing.py`), against
+the Audit above and plan choice 4 as changed by CH-101 and CH-105. Report: the FB-U16 section of
+`docs/plans/reports/m1-p2-task-16.md`. The reviewed files are unchanged at the time of writing.
+
+Method: read the diff, the report's FB-U16 section with its eight deviations, choice 4 and Task 16
+of the plan, ING-103, `security/subproc.py` (`kill_tree`), and both modules and the tests in full.
+All probes and planted faults ran in one uniquely named scratch worktree at HEAD (removed
+afterwards), with `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<wt>/src:<wt> <repo>/.venv/bin/python -m
+pytest -p no:randomly -p no:cacheprovider -q --timeout 120 <tests>`. Probe tests lived only under
+`tests/_review_u12rr/` of that worktree. A planted fault in `ANSWER_LIMIT_BYTES` failed the size
+test there, so the worktree's code was the code under test. The baseline gave `23 passed in
+28.67s` (`-n 4`). No `parse_child` or fake process was left afterwards. macOS only; Python 3.13,
+plus one 3.12 run (below).
+
+Counts: 0 blocker, 1 major (U12-R1), 4 minor (U12-R2 to U12-R5; U12-R5 unverified).
+
+### The first round's findings, checked
+
+Each fix is in place. Each test was rerun here against its planted fault, one change at a time.
+Every fault below failed its test.
+
+| Finding | Fixed | Planted fault and result (this review) |
+|---|---|---|
+| U12-F1 | Yes: per-request `setitimer` with `SIGALRM` at `SIG_DFL`, `ALARM_LAG_S` after the watchdog's bound | `_arm_alarm` body under `if False:`: both GIL cases fail (`TimeoutExpired`). `SIGALRM` given a Python handler: both fail |
+| U12-F2 | Yes: new session per child; `_leave` kills the group; the pool signals the group | `_leave`'s leader check `if False:`: the parent-dies, watchdog and stdin tests fail. `start_new_session=False`: the parent-dies and group tests fail. Final group `SIGKILL` replaced by `pass`: the group test fails. `_leave`'s `time.sleep(1.0)` replaced by `pass`: the watchdog and stdin tests fail |
+| U12-F3 | Yes: polled raw reads, a stop flag, kills outside the pool lock | `poll(-1)`; `_kill` without `child.stop.set()`; `_retire` killing inside the lock: the escapee test fails on each |
+| U12-F4 | Yes: flat 64 MiB, one buffer, one decode at a time | `with _DECODE_LOCK:` replaced by `if True:`: the decode test fails. `READ_CHUNK_BYTES` set to 64 MiB: the size test fails |
+| U12-F5 | Yes (test only) | Deadline `* 2`: fails (`assert ... <= ... + 2 + 0.5`). Early-timeout mutants (`* 0.75`, `* 0.5`, `- 0.9`) also fail, on the lower bound |
+| U12-F6 | Yes | `except Exception` narrowed to `except RecursionError`: the crash test fails (`OverflowError`) |
+| U12-F7 | Yes (tests only) | `reader.join()` with no limit; any dict accepted as ready: the start test fails on each |
+| U12-F8 | Yes (test only) | `-I` only in the test form: the isolation test fails |
+| U12-F9 | Yes | `try:` moved below `reader.start()` (the implementer's two-line form): the thread-start test fails (`TimeoutExpired`, 8 s) |
+| U12-F10 | Yes: `_direct_child` stops the child on a failed handshake | By reading; the report's P10 run covers it |
+
+### U12-R1 (major): the two guards of deviation 7 have no failing test, and a cheap test exists for each
+
+| Field | Content |
+|---|---|
+| ID | U12-R1 |
+| Severity | major |
+| Status | confirmed (planted faults and probes) |
+| Requirement | ING-103 (U12-F3's fix); D-112; `.claude/rules/testing.md` ("every guard or branch the code adds for a named race or failure has a test that fails when that guard alone is removed") |
+| Where | `src/retrellysrag/ingest/parse_pool.py:702` (`close_now = not child.busy` in `_kill`), `parse_pool.py:676` (`_release` keeps the pipes when the reader did not leave); report, "Guards without a failing test" |
+| Scenario | The design depends on one rule: a child's pipes are closed once, by whoever finishes last, never while a reader polls them. A closed descriptor can be reused by the next `open` in the process, for example a SQLite file opened by the lease thread. A reader that still polls that number would then read the wrong file. The report says no test can produce the race. A white-box test can check the rule directly instead of waiting for the race. |
+| Evidence | Fault A, `_kill`'s `close_now = not child.busy` replaced by `close_now = True`: the whole file passes (`23 passed in 28.51s`). Fault B, `_release`'s `if not reader_left:` replaced by `if False:`: the whole file passes (`23 passed in 28.55s`). Two probes, each about 1.5 to 2.5 s, pass on HEAD. Each wraps `_read_answer` (which descriptors have a reader inside) and `_close_pipes` (records each close, a second close, and a close under a live reader). The first probe runs a timeout of `test:sleep` and `close()` during a busy parse; it fails under fault A. The second runs a timeout of `test:escape` (an escapee holds the pipe, so the reader sees no hang-up), with `KILL_WAIT_S` lowered to 0.5 s and the reader's stop flag wrapped so the reader notices it only when the test lets go; it fails under fault B. A first form of the second probe used `test:sleep` and passed under fault B: the killed child's hang-up let the reader leave on its own, so an escapee is needed. |
+| Suggested fix | Add both probes as `slow` tests in `tests/ingest/test_parse_pool.py`, with their checks: each child's pipes closed exactly once, never while a reader of that descriptor is inside `_read_answer`, and left open while a reader has not left. Exit test: faults A and B each fail one of them. |
+
+### U12-R2 (minor): an exception other than `_RequestFailed` in `parse` leaves the child in its slot with a live reader; the next document times out
+
+| Field | Content |
+|---|---|
+| ID | U12-R2 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | ING-103 ("a crash, timeout ... fails that document"); the module docstring ("no reader ever holds a closed descriptor") |
+| Where | `src/retrellysrag/ingest/parse_pool.py:471-479` (`reader_left = True` by default; only `_RequestFailed` is handled); `parse_pool.py:649` (`_await_ready`'s `reader.start()`, outside any handler) |
+| Scenario | A `KeyboardInterrupt` or `SystemExit` (a signal handler in the caller's thread) arrives while `parse` waits in `reader.join`. The `finally` calls `_release(child, reader_left=True)`: the child becomes idle in its slot, not killed, still parsing the interrupted document, with its reader thread still in the pipe. If the caller goes on, the next document on that slot goes to a child still busy with the old parse. It waits the full `parse_timeout_s` (300 s in production) and fails `ING_PARSE_TIMEOUT`, though it was not at fault. Two readers then share one pipe: when the old answer arrives late, either reader may take it, so one document's result could be decoded as another's. If the caller instead closes the pool, `_kill` sees `busy` false and closes the pipes at once, while the stale reader may still be polling them. A `RuntimeError` from `reader.start()` in `_await_ready` (a thread limit) is similar: the child stays in its slot marked busy, and its unread ready frame is taken as the next request's answer (`malformed_answer`). No caller exists yet (Task 27). |
+| Evidence | Probe: `parse_pool.threading.Thread.join` raises `KeyboardInterrupt` once for the `parse-answer` thread during `test:sleep` (pool timeout 2 s). Afterwards `_child_pids()` still lists the child, one `parse-answer` thread is alive, and the next `parse("text", ...)` ends `ING_PARSE_TIMEOUT` (cause `timeout`) after 2.02 s. The two-reader mix-up and the close under the stale reader follow by reading; they were not run. |
+| Suggested fix | In `parse`, and around `_await_ready` in `_ready_child`, handle `BaseException` apart from `_RequestFailed`: set `child.stop`, `_retire` the child, join the reader with `KILL_WAIT_S`, call `_release` with the true `reader_left`, then re-raise. Exit test: the probe asserts the child is gone from its slot, no `parse-answer` thread is left, and the next `text` parse succeeds; it fails on HEAD. |
+
+### U12-R3 (minor): the group `SIGKILL` is sent after `kill_tree` has reaped the child; deviation 6's safeguard does not hold
+
+| Field | Content |
+|---|---|
+| ID | U12-R3 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | ING-103; plan choice 4 (CH-101, the group kill); report deviation 6 ("The group signals are sent only while `Popen` has not reaped the child") |
+| Where | `src/retrellysrag/ingest/parse_pool.py:691-699`; `src/retrellysrag/security/subproc.py:94` (`psutil.wait_procs` reaps a child of ours, as its docstring says) |
+| Scenario | `group` is computed from `child.proc.returncode`, which only `Popen` sets. `kill_tree` reaps the child through `psutil`, so `returncode` stays `None` and the final `os.killpg(pid, SIGKILL)` runs after the pid is free. If no member of the group is left, the number is free as a pid and as a group id. A process given that pid in the same moment, and made a group leader, would be killed. One candidate is a parse child that another slot is starting with `start_new_session=True`, in another thread. This needs the pid counter to wrap in that window, so the risk is low. But the report states a safeguard that the code does not provide. Conversely, a child that `_ready_child` finds dead has been reaped by `poll()`, so `group` is false and no group kill is sent. Processes a parser left in that group (their group id is still reserved while they live) are not killed. |
+| Evidence | Probe: `_signal_group` wrapped to call `os.waitpid(pid, WNOHANG)` first, on a timeout of `test:sleep`. Recorded: `SIGSTOP` with `unreaped (0, 0)`, then `SIGKILL` with `already reaped` (`ChildProcessError`). |
+| Suggested fix | Send the group kill while the child is still unreaped (a zombie still holds its pid and its group id): `SIGSTOP` the group, suspend and collect the tree, `SIGKILL` the group, kill the collected tree, then wait. That means splitting `kill_tree` into a collect step and a kill-and-wait step, or giving it a hook before its wait. Then correct deviation 6's text. Exit test: the probe above asserts the group `SIGKILL` is sent while `waitpid(pid, WNOHANG)` still reports the child unreaped; it fails on HEAD. |
+
+### U12-R4 (minor): Task 16 of the plan still states the old answer bound
+
+| Field | Content |
+|---|---|
+| ID | U12-R4 |
+| Severity | minor |
+| Status | confirmed (reading) |
+| Requirement | Plan choice 4 as changed by CH-101 (a flat 64 MiB); `docs/README.md` conventions (living documents say what is true now) |
+| Where | `docs/plans/2026-12-10-m1-p2-ingestion.md:1496` |
+| Scenario | Task 16's test list says `test_answer_size_bound__ING_103` refuses "an answer over `max(64 MiB, 4 × input)`". Choice 4, the code and the test now use a flat 64 MiB. A later task or reviewer reading Task 16 would expect a bound that grows with the input. |
+| Evidence | `grep` finds the old form only in that line. |
+| Suggested fix | Edit the bullet in place to "an answer over 64 MiB `[CAL]`, whatever the input's size (CH-101)" and add a CH row. Exit test: none beyond review. |
+
+### U12-R5 (minor, unverified): two tests need the escape fake's two nested process starts to finish inside the 2 s parse timeout
+
+| Field | Content |
+|---|---|
+| ID | U12-R5 |
+| Severity | minor |
+| Status | unverified (measured on macOS only) |
+| Requirement | `.claude/rules/testing.md` (nothing that flakes on a loaded runner; a failure seen only in CI) |
+| Where | `tests/ingest/test_parse_pool.py:855-871` and `:908-917`; `tests/support/parse_fakes.py:174-204` |
+| Scenario | `test_escaped_pipe_holder_cannot_hang_the_pool__ING_103` (first part) and `test_kill_reaches_the_group_beyond_the_tree__ING_103` use `timeout_s = PARSE_TIMEOUT_TEST_S` (2 s), counted from the request. Within that time the fake must start an intermediate Python, which starts the escapee Python. Each start on Windows is a venv launcher plus an interpreter. The fake then waits for a ready file and writes its marker. If that takes over 2 s, the pool kills the child first and no marker is written. The first test then fails after 60 s waiting for the escapee; the second fails `assert escapees`. |
+| Evidence | Probe: request-to-marker time of `test:escape` on this Mac, three runs: 0.17, 0.16 and 0.16 s. All the timing-sensitive tests also passed here with 36 CPU-bound processes on 18 cores. Windows times were not measured; four interpreter starts on a loaded hosted Windows runner may come near 2 s. |
+| Suggested fix | Do the escape setup under a generous timeout and use the short one only for the hang. For example, a first `test:escape_setup` request with `pool._timeout_s` set to `PARSE_GENEROUS_TIMEOUT_S`, then the hanging request at `PARSE_TIMEOUT_TEST_S`; or a fake that sets up at its first request and hangs at its second. What settles it: the call durations of these two tests in a Windows CI run. |
+
+### Asked for, and found sound
+
+- **Non-blocking readers.** On POSIX, `os.read` runs only after `poll` reports the descriptor
+  ready, so it never blocks on a pipe with one reader. A hang-up or `POLLNVAL` is read as the
+  pipe's end, and the stop flag is checked before every poll. On Windows, `PeekNamedPipe`'s
+  argument types match the API, `msvcrt.get_osfhandle` gives the handle, and `os.read` asks for no
+  more than is waiting. A failed peek (writers gone) or `EBADF` is the pipe's end.
+  `select.poll`, `signal.SIGSTOP`, `os.killpg`, `os.getpgrp` and `signal.setitimer` are reached
+  only on POSIX branches. The annotation `select.poll | None` is not evaluated (postponed
+  annotations), so the module imports on Windows.
+- **Kills outside the pool lock.** `_retire` and `close` detach children under the lock and kill
+  them outside it; each child is killed by exactly one caller. The one exception is the Windows
+  job-assignment failure in `_spawn`. It kills a suspended process under the lock, but the waits
+  are bounded and the path is rare; the module docstring's "no kill ... under it" should note it.
+- **Pipes closed once.** The `busy`/`killed` handshake under `child.guard` gives exactly one close
+  in every ordering of `_kill` and `_release`. A child whose reader is left behind is never in a
+  slot. Proven by the U12-R1 probes, apart from the interrupt case of U12-R2.
+- **No hang without bound.** Every join and wait is bounded (`START_TIMEOUT_S`, the deadline,
+  `KILL_WAIT_S`, `kill_tree`'s 5 s). The request write (deviation 7) is a few hundred bytes to a
+  child whose stdin reader runs between requests. It could block only with a request larger than
+  the pipe's buffer, which the pool does not build.
+- **The alarm's margin.** The alarm is armed after the watchdog and 2 s later. While the GIL is
+  free, the watchdog wakes within milliseconds. Under 2x CPU oversubscription the watchdog,
+  stdin, GIL, escapee, group, timeout, start and decode tests passed (`9 passed`). With
+  `ALARM_LAG_S = 0` the watchdog test still passed, so the 2 s value is a `[CAL]` margin no test
+  pins. Its sign and the GIL bound are pinned (P1b; the GIL test's lower bound). Plan choice 4
+  matches the code (CH-105).
+- **The orphaned group.** Killing the group's leader does not send the group `SIGHUP` and
+  `SIGCONT` (the leader's parent is in another session). Checked on macOS: a `SIGSTOP`ped member
+  stays stopped after its leader is killed. The kernel condition on Linux is the same.
+- **`_leave`'s group kill and 1 s sleep.** The kill is sent only when the child leads its group.
+  On Linux the group exit is fixed as `SIGKILL` before `os._exit`. On macOS the sleep lets the
+  late delivery land (P2d fails without it). The sleep costs at most 1 s, only on a path where
+  the child ends itself.
+- **Deep nesting in a non-main thread.** The 200,000-deep answer decoded in a thread at the
+  default stack size gives `RecursionError`, mapped to `malformed_answer`, on Python 3.13.18 and
+  3.12.16 (macOS). No crash.
+- **Windows branches, by reading.** The job layout and the suspended start are unchanged from the
+  first review. If the venv launcher puts itself in a job of its own that allows silent
+  breakaway, the documented nested-job rule says the interpreter breaks away only up to the
+  pool's job, which does not allow breakaway, so it stays in the pool's job. This is not
+  verified on Windows; CI's memory-limit and parent-dies tests on Windows would show a failure. The escape fake's Windows form passes the pipe by handle inheritance (`close_fds=False`)
+  and keeps the escapee in the pool's job. The status helper (`_ended_by_itself`) expects the
+  plain exit codes on Windows. The `cmdline()` check reads the launcher's arguments, which carry
+  `-I -m retrellysrag.ingest.parse_child`. Nothing found that CI would trip on first, apart from
+  U12-R5.
+- **Test hygiene.** Every test that starts a process is `slow`, and stops it in a `finally` or
+  the `make_pool` teardown. The new timings are named in `tests/support/timing.py` with reasons.
+  The timeout's upper bound is measured from the request write (spy) and is computed rather
+  than waited, so load does not move it. The parent-dies bound is measured from the kill. No
+  test was deleted. Every test the report names exists, and each has a planted-fault record.
+
+## Audit of the FB-U16 re-review
+
+U12-F1 to U12-F10 are closed.
+
+| Finding | Outcome |
+|---|---|
+| U12-R1 | Fix now, in FB-U16b (the second round on U12): the reviewer's two probes become tests, each failing its guard's fault |
+| U12-R2 | Fix now, in FB-U16b: an exception that is not an `Exception` while `parse` waits, and a thread-start failure in `_await_ready`, retire the child and leave its slot clean; the next document is unaffected |
+| U12-R3 | Fix now, in FB-U16b: the group kill is sent before the wait that reaps the child |
+| U12-R4 | Fixed by the coordinator: Task 16's test line names the flat 64 MiB bound (CH-101) |
+| U12-R5 | Fix now, in FB-U16b: the two tests take a timeout that leaves a loaded Windows runner room, and still fail their faults; CI at C2 checks the Windows legs |
+| Docstring | FB-U16b names the one bounded kill under the lock (the Windows job-assignment failure) in the module docstring |
