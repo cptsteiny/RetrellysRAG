@@ -255,3 +255,162 @@ Counts: 4 must-fix, 7 should-fix, 3 minor, 1 unverified.
 | U11-F9 | Coordinator's call: `discover` takes `known`, a map by canonical URI of the stored (size, `mtime_ns`, `format_id`), and sniffs only a new file or one whose size or `mtime_ns` differs; with `known` it also serves Task 31's stat-only walk. Plan interface changed (CH-104); Task 28 passes the map |
 | U11-F14 | Fix now, in FB-U11: member names read without holding the whole central directory as `ZipInfo` objects, or with a bound on the entries read, so the parent's memory stays a small multiple of the directory |
 | U11-F15 | To CI at C2: a Windows test of a junction under git; the kickoff keeps it open until CI answers |
+
+## Re-review of FB-U11
+
+Scope: commit fc21c8d (`src/retrellysrag/ingest/discover.py`, `src/retrellysrag/ingest/sniff.py`,
+`tests/ingest/test_discover.py`, `tests/ingest/test_formats.py`,
+`tests/support/discover_fixtures.py`), the FB-U11 section of `docs/plans/reports/m1-p2-task-14.md`,
+and the discovery interface block of the plan (CH-103, CH-104, CH-106). U11-F5's revision 6 case
+went to Task 17 and is not reported here.
+
+Method: probes under `tests/_review_u11r/` (removed afterwards), run with
+`.venv/bin/python -m pytest -p no:randomly -n 0 -q -s tests/_review_u11r`, git 2.54 on macOS,
+Python 3.13. Planted faults ran one at a time in a scratch worktree at HEAD (removed afterwards),
+`<dir>/.git` and the edited file's path checked before each edit, with
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q --timeout=60 <test>`.
+Baseline there: 50 passed.
+
+Counts: 0 must-fix, 3 should-fix, 3 minor, 1 unverified.
+
+### Planted faults re-run
+
+| Fault | Test | Result |
+|---|---|---|
+| F3 (`if warned` off), F3b (nested check off), F3c (no de-duplication) | `test_unreadable_untracked_folder_in_work_tree_kept__ING_013` | 1 failed each |
+| F9a (`known` ignored), F9c (text rule off), F9d (size limit skipped for a known file) | `test_known_unchanged_files_not_opened__ING_031` | 1 failed each |
+| `mtime_ns` not compared; text rule without the extension check; installed parsers not applied to a known format (new) | same | 1 failed each |
+| F11, F12a, F12b, F6, F7, G1, G2, G3, P1, P3, P9, P14 | their named tests | 1 failed each |
+| loop check (`key in self.chain`) off (new) | whole `test_discover.py` | 3 failed |
+| F4, F14 | their named tests | 1 failed each |
+| `blocked` not checked in `enter` (new) | both files, 50 tests | **50 passed** (U11-R2) |
+| `_read_pointer` reads the whole file, not 4 KiB (new) | `test_discover.py` | **33 passed** (U11-R5) |
+
+### U11-R1 (should-fix): the folder check runs after git, with other filters, so an unreadable folder git saw can still drop out of both lists
+
+| Field | Content |
+|---|---|
+| ID | U11-R1 |
+| Severity | should-fix |
+| Status | confirmed (two probes) |
+| Requirement | ING-013 ("Its sources are neither changed nor removed"), ING-292; U11-F3 |
+| Where | `src/retrellysrag/ingest/discover.py:658-663` (`git_tree`), `discover.py:666-695` (`check_folders`) |
+| Scenario | The fix decides which folders git could not open by walking them again after git has returned, with the in-house rules. Two gaps follow. (a) **Time.** A folder git could not open (a network share that drops for a moment, an `EIO`, a permission changed back and forth) can be readable when the check walks it: the check finds nothing, git listed nothing under it, and its files are in neither `files` nor `unreadable`, so Task 28 removes their sources. The next sync adds them again, with every parse and embedding paid twice. (b) **Filters.** The check skips folders by the in-house `.gitignore` matcher with the root's case rule, while git used its own (`core.ignorecase`). Where they differ, a folder git walked and could not open is never checked. Example: a `fold` root whose repository has `core.ignorecase=false` and `.gitignore` `build/`. git lists `Build/b.md` and warns for `Build/locked/`. The check treats `Build/` as ignored and does not walk it, so `Build/locked/z.md` is lost, and stays lost at every sync while the folder stays shut. |
+| Evidence | Probe (a): a spy on `run_git` sets `sub/` to mode 0 for git's call only. Result: `files ['a.md']`, `unreadable []` (`sub/x.md` missing from both). Probe (b): the tree above, `case_rules {"top": "fold"}`. Result: `files ['.gitignore', 'Build/b.md', 'a.md']`, `unreadable []`. Both pass a fix that falls back (below). |
+| Suggested fix | Make the warned case safe without depending on the check matching git. After git warns, either walk that folder (root or nested repository) with the in-house matcher, giving the fallback notice; or, keeping git's listing, fall back when the check finds fewer unreadable folders and rule files than git's standard error has lines. Also run the check with the filters `listed` applies (the default excludes, `exclude`, `.retrellysignore`, `never_walk`), not with the in-house `.gitignore` rules. Exit test: both probes' trees give `sub` (and `Build/locked`) in `unreadable`, or their files in `files`. Each fails on today's code and with the new guard removed. |
+
+### U11-R2 (should-fix): the `blocked` guard has no test; it is what keeps files a `.gitignore` excludes out when that `.gitignore` cannot be read
+
+| Field | Content |
+|---|---|
+| ID | U11-R2 |
+| Severity | should-fix |
+| Status | confirmed (planted fault and probe) |
+| Requirement | D-112; ING-015, ING-016; U11-F3 |
+| Where | `src/retrellysrag/ingest/discover.py:783` (`rel_dir in self.blocked`); the report's guard table names the F3 test for it |
+| Scenario | git cannot read `sub/.gitignore` (`*.secret`). It warns (`unable to access`), applies no rule from it, and lists `sub/k.secret` and `sub/x.md`. The check records `sub` as unreadable and adds it to `blocked`. Only `blocked` stops `listed` from taking `sub/k.secret`, a file the user's `.gitignore` excludes. With the check removed from `enter`, all 50 tests pass. The report credits the F3 test with this guard, but that test shuts whole folders, and git lists nothing under those. |
+| Evidence | Planted fault: `if rel_dir in self.blocked or self.excluded(...)` changed to `if self.excluded(...)`. Both files: 50 passed, exit 0. Probe `test_unreadable_gitignore_in_untracked_folder[False, True]` (root and nested repository, `sub/.gitignore` at mode 0): passes on HEAD, both items fail under the fault, with `k.secret` found. |
+| Suggested fix | Add the probe's case as a test: an unreadable `.gitignore` in an untracked folder of the root and of a nested repository. Expect `sub` in `unreadable` and nothing under it in `files`. Emulate it on Windows by refusing `open` for that path. Exit test: it fails with the `blocked` check removed. |
+
+### U11-R3 (minor): on macOS `blocked` compares the walk's raw name with git's precomposed one, so a folder with a decomposed name is not closed
+
+| Field | Content |
+|---|---|
+| ID | U11-R3 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | ING-015, ING-013; U11-F3 |
+| Where | `src/retrellysrag/ingest/discover.py:692-695` (the check stores `gone.rel_path` from `os.scandir` names), `discover.py:783` (compared with git's paths) |
+| Scenario | git on macOS has `core.precomposeunicode` true by default and prints names in NFC. A folder created with a decomposed (NFD) name, as older macOS file systems and many archives write them, is listed by the walk in NFD. When its `.gitignore` cannot be read, the check blocks `cafe\u0301` while `listed` asks about `café`. The folder is reported unreadable, and its files, including those its `.gitignore` excludes, are also found. |
+| Evidence | Probe `test_nfd_folder_unreadable_gitignore`: names on disk `b'cafe\xcc\x81'`, `precomposeunicode` true. Result: `files ['a.md', 'café/k.secret', 'café/x.md']`, `unreadable [('café', True), ('café/.gitignore', False)]`. Without git the folder is closed and nothing under it is found. |
+| Suggested fix | Key `blocked` (and the de-duplication of `unreadable`) by the NFC form of the relative path, which is what ING-018 matches against. Exit test: the probe's tree on macOS gives no `k.secret`, and fails with the raw key. |
+
+### U11-R4 (minor): a stored `format_id` outlives any change to the detection rules
+
+| Field | Content |
+|---|---|
+| ID | U11-R4 |
+| Severity | minor |
+| Status | confirmed (exact reasoning) |
+| Requirement | ING-021, ING-031, ING-045; CH-104 |
+| Where | `src/retrellysrag/ingest/discover.py:1080-1083`; `KnownFile` (`discover.py:169-176`) |
+| Scenario | `known` reuses the stored format of every file whose size and `mtime_ns` have not changed, and the stored format is checked only against the size limit, the installed parsers and the text rule. A release that changes `sniff` changes nothing for files already stored. This fix round made three such changes: `%PDF-` inside text (U11-F4), compound-file names (U11-F10) and owner-only PDFs (U11-F5). After such a release, a file detected wrongly before keeps the wrong parser at every sync until it is edited. `reprocess` (ING-045) does not help, because the format comes from discovery. ING-031 asks only that an unchanged file costs one `stat`, which a versioned map still allows. |
+| Evidence | `_classify` returns `held.format_id` whenever `(size, mtime_ns)` match. `KnownFile` carries no detection version, and the interface block gives Task 28 none to compare. |
+| Suggested fix | Give the detection rules a version (`sniff.DETECT_VERSION`, raised with each rule change). Either `KnownFile` carries it or Task 28 stores it, and a stored format from another version is not reused. Exit test: a `KnownFile` with another version is sniffed again (spy on `detect_format`), and one with the current version is not opened. |
+
+### U11-R5 (minor): the 4 KiB bound on `.git` and `commondir` reads has no test
+
+| Field | Content |
+|---|---|
+| ID | U11-R5 |
+| Severity | minor |
+| Status | confirmed (planted fault) |
+| Requirement | D-112; U11-F13 ("read at most a few KiB") |
+| Where | `src/retrellysrag/ingest/discover.py:341` |
+| Scenario | A `.git` file of gigabytes with no newline (U11-F13's second case) is again read whole if `stream.read(_POINTER_BYTES)` becomes `stream.read()`, and no test notices. |
+| Evidence | Planted fault `data = stream.read()`: `test_discover.py`, 33 passed, exit 0. The named-pipes test covers only the regular-file check. |
+| Suggested fix | Add a test: a `.git` file of `_POINTER_BYTES` × 4 bytes with no newline (or a spy on the read size) in a folder of a root without git. Expect discovery to read at most `_POINTER_BYTES` of it. Exit test: it fails with the bound removed. |
+
+### U11-R6 (minor): a second path into a folder repeats that folder's warnings and skip counts, which ING-012 says the other paths do not give
+
+| Field | Content |
+|---|---|
+| ID | U11-R6 |
+| Severity | minor |
+| Status | confirmed (exact reasoning; not reproducible on APFS, which refuses undecodable names and holds one letter case) |
+| Requirement | ING-012 ("The other paths are not counted and give no warning"), ING-013, ING-019; U11-F12 |
+| Where | `src/retrellysrag/ingest/discover.py:537-546` (a second path is walked in full), `discover.py:489-500` (`note_undecodable`), `discover.py:1001-1009` (collisions per candidate path) |
+| Scenario | With `follow_symlinks`, folder `a/` holds a file whose name is not valid Unicode (Linux), or both `Note.txt` and `note.txt` under a `fold` root. A link `a-b` points to `a/`. The walk lists both paths, so `skipped_total` counts the undecodable file twice and two `ING_NAME_UNDECODABLE` warnings are given (or two `ING_CASE_COLLISION` warnings). It is one entry reached by two paths. Report deviation 4 states this; neither the Audit nor a CH entry accepted it. |
+| Evidence | `walk` walks every path up to `MAX_PATHS_PER_FOLDER`. `visit` calls `note_undecodable` for each path. `assign_uris` takes the candidates of both prefixes, and `claim`'s de-duplication covers only files that got an identifier. |
+| Suggested fix | Give the warnings and skips of a folder walked again only at its first walked path (record, per folder key, whether it has been reported). Or amend ING-012 to say a second path repeats them. Exit test (Linux leg, or with `add_entries` fake entries on every system): the `a-b` tree gives one warning and a count of 1. |
+
+### U11-R7 (unverified): on Windows the U11-F3 test replaces git's behaviour, so CI cannot show whether Git for Windows warns for a folder it cannot open
+
+| Field | Content |
+|---|---|
+| ID | U11-R7 |
+| Severity | should-fix if confirmed |
+| Status | unverified |
+| Requirement | ING-013; U11-F3; D-112 |
+| Where | `tests/ingest/test_discover.py:870-886` (the `hiding` spy writes git's warning itself) |
+| Scenario | The whole U11-F3 fix depends on git writing to its standard error. On Windows the test removes the shut folder's paths from git's real output and writes the warning in git's place. Git for Windows lists folders through its own `opendir` and its file-system cache (`core.fscache`, on by default). If that path reports an ACL-denied folder as missing (`ENOENT`, which `dir.c` does not warn for), the loss U11-F3 fixed comes back on Windows. The Windows leg would still pass. |
+| Evidence | Code reading only. The FB-U11 report lists this test among those "only CI shows", but on Windows the test does not run git's own behaviour for the shut folder. |
+| Suggested fix | Add a Windows-only item that denies listing with a real ACL (`icacls <dir> /deny *S-1-1-0:(RD)`, restored in `finally`), runs the real `git`, and expects `sub` in `unreadable`. If it fails, take U11-R1's fallback for every warning, or set `core.fscache=false` in SEC-093's overrides (a spec change). Exit test: the item passes on both Windows legs. |
+
+### Checked and found sound
+
+- **U11-F1, U11-F2.** The spy fires once, and `walk-rmtree` runs Windows' `os.walk`-based `rmtree` on every system. F28 fails both items. `add_entries` compares `normcase(plain_path(realpath))` on both sides. Read against `ntpath.realpath` (3.12, 3.13), it is equal for the prefixed and plain forms.
+- **U11-F3, as asked.** Nested repositories and submodules: an untracked folder shut inside a committed submodule is `unreadable` (probe). A folder shut after git's listing is caught by `enter`'s rule read (probe, `sub/deep`). A localised git still writes its warning, and the check reads no message text. A folder git's untracked cache skips still draws the warning (probe with `core.untrackedCache`). A folder that is readable but not searchable (mode `r--`) is `unreadable` (probe). An unreadable `.retrellysignore` closes its folder under git and in the check (P9 fails its test), and at the root makes the root unavailable. An unreadable `.gitignore` in an untracked folder is closed for the root and for a nested repository (probe), but untested (U11-R2) and not for decomposed names (U11-R3).
+- **`known` (U11-F9).** An unchanged file is neither opened nor sniffed (the test spies on `open`, `io.open` and `detect_format`). The size limit is applied first. The installed parsers and the text rule apply to the stored format. Faults on `mtime_ns`, the extension check and availability each fail the test. A file replaced with the same size and `mtime_ns` keeps its stored format and is not read. ING-031 ("a hash only when size or mtime differs") and ING-030 accept this, so it is not a defect.
+- **U11-F12.** Loops are cut by the chain of folders on the current path, under the walk and in `enter`. Each folder is walked at most `MAX_PATHS_PER_FOLDER` times, so a link farm costs at most eight times the reachable tree, not 2^n. Removing the loop check fails 3 tests, and F12a and F12b fail theirs.
+- **U11-F14.** The end record, the comment search and the ZIP64 record are read with bounded sizes; `record_at` is clamped. The directory is read only when it is at most 4 MiB and no larger than the bytes before it. The record walk is bounded by the directory's length. No path reads more than 4 MiB plus 64 KiB, and the names set stays a small multiple of the directory. A legitimate Office or EPUB file with a central directory over 4 MiB (about 50,000 members) becomes `archive`; that is the `[CAL]` bound's stated cost.
+- **U11-F4, F6, F7, F10, F11, F13, F15 (in part).** Each named fault fails its test (table above). `is_dir` comes from `lstat`. A nested repository gets its own call and its own fallback notice. Folders are checked before anything in them is read. A link or junction in git's listing is counted once and closes its paths.
+- **Windows paths.** `_fs` and `plain_path` are used in the right places: git's `cwd` is plain, a cwd too long for `CreateProcess` raises `OSError` and falls back, and `realpath` keeps a given `\\?\` prefix that `_key` strips. `inside_never`'s walk up from a `\\?\C:\` path ends at the drive. `os.lstat` does not follow junctions (`st_reparse_tag`), so `_info_is_link` sees them, and `Path.unlink` removes a directory symlink on Windows. The open-refusal emulations compare `normcase(plain_path(...))` with the test's own paths, which pytest resolves.
+- **Test hygiene.** Every test that starts git (`git_home`, `_git`) is marked `slow`. The other discover tests clear `PATH`. The longest call is 0.10 s. Environment, `os.scandir`, `open`, `shutil._use_fd_functions` and module constants are changed only through `monkeypatch`. Modes are restored in `finally`. Nothing is written outside `tmp_path`. The `GIT_TIMEOUT_S = 0.0` timeout is deterministic. The named-pipe test's 10 s limit is reached only on failure. Its POSIX skip is under `tests/ingest`, where a skip is allowed.
+
+## Audit of the FB-U11 re-review
+
+U11-F1, F2, F4 and F6 to F14 are closed; U11-F3 is not (U11-R1). The second round, FB-U11b, works against this invariant.
+
+**Invariant (U11-F3, U11-R1, U11-R2): under git or the fallback, every regular file under a root that the rules do not exclude ends a `discover` call in `files`, in `skipped`, or under an entry of `unreadable`. One set of filters decides what is excluded, whichever way the tree was listed.** Cases:
+
+| Case | What holds |
+|---|---|
+| (a) | A folder git could not open that is readable by the time it is checked |
+| (b) | A `fold` root with `core.ignorecase=false`, and the reverse |
+| (c) | An unreadable `.gitignore` in an untracked folder, at the root and in a nested repository (the `blocked` guard) |
+| (d) | A folder with a decomposed (NFD) name on macOS (U11-R3) |
+| (e) | A nested repository and a submodule with a shut folder |
+| (f) | A folder shut after git's listing |
+| (g) | An unreadable `.retrellysignore` |
+| (h) | Every case of U11-F3's earlier tests |
+
+| Finding | Outcome |
+|---|---|
+| U11-R1, R2, R3 | Fix now, in FB-U11b, against the invariant |
+| U11-R4 | Fix now, in FB-U11b: `KnownFile` carries the detection version, and a stored format from another version is sniffed again; Task 28 stores the version with the format |
+| U11-R5 | Fix now, in FB-U11b: a test of the 4 KiB bound |
+| U11-R6 | Fix now, in FB-U11b: a second path into a folder gives no warnings or counts (ING-012) |
+| U11-R7 | Fix now, in FB-U11b: a Windows test with a real `icacls` deny, run by CI at C2 |
+
+If FB-U11b's re-review finds a new must-fix, it goes to the owner.
