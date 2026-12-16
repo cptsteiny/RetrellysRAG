@@ -401,7 +401,7 @@ class FoundFile: root: str; rel_path: str; canonical_uri: str; abs_path: Path; s
 @dataclass(frozen=True)
 class Unreadable: root: str; rel_path: str; canonical_uri: str; is_dir: bool; error: str   # sources kept (ING-013, ING-292)
 @dataclass(frozen=True)
-class KnownFile: size: int; mtime_ns: int; format_id: str   # CH-104
+class KnownFile: size: int; mtime_ns: int; format_id: str; sniff_version: int   # CH-104, CH-107
 @dataclass(frozen=True)
 class Skipped: path: str; reason: SkipReason; detail: str | None
 @dataclass(frozen=True)
@@ -411,7 +411,8 @@ class Discovery: files: tuple[FoundFile, ...]; skipped: tuple[Skipped, ...]; ski
 def discover(roots: Sequence[Root], case_rules: Mapping[str, CaseRule], settings: IngestSettings, *,
              hooks_dir: Path, never_walk: Collection[Path],
              known: Mapping[str, KnownFile] = {}) -> Discovery
-    # KnownFile(size, mtime_ns, format_id) by canonical URI: an unchanged file is not opened (ING-031; CH-104)
+    # KnownFile(size, mtime_ns, format_id, sniff_version) by canonical URI: an unchanged file whose
+    # format was detected under today's sniff.SNIFF_VERSION is not opened (ING-031; CH-104, CH-107)
     # no transaction; never_walk: data home, corpus dirs
 def detect_format(path: str, head: bytes, *, unknown_text_as_plaintext: bool = True) -> str      # ingest/sniff.py; ING-021, ING-023
 

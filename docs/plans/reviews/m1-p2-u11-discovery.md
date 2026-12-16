@@ -414,3 +414,19 @@ U11-F1, F2, F4 and F6 to F14 are closed; U11-F3 is not (U11-R1). The second roun
 | U11-R7 | Fix now, in FB-U11b: a Windows test with a real `icacls` deny, run by CI at C2 |
 
 If FB-U11b's re-review finds a new must-fix, it goes to the owner.
+
+## Audit of FB-U11b
+
+FB-U11b (`45a23f1`) fixes against the invariant above. git's listing is kept only when it cannot hide a folder; a listing with any stderr, or a repository whose `core.ignorecase` differs from the root's case rule, is walked in-house with `ING_GIT_FALLBACK`. That removes the folder comparison, and with it U11-R1, R2 and R3. R4 to R7 are fixed as asked; the plan's interface carries `sniff_version` (CH-107).
+
+| Point the report raises | Decision |
+|---|---|
+| The root's case rule governs, not `core.ignorecase` | Accepted: ING-018 and ING-019 make the root's rule the one for matching and identity, and SEC-093's fixed arguments rule out `-c core.ignorecase=…` |
+| An unreadable entry reached by a second path is reported at each path | Accepted: ING-012's "not counted" is about the skip and link counts. Reporting it at each path keeps the sources under both prefixes, which is the safe side of ING-031 |
+| Hard links in two different folders warn at each path | Accepted as is: each is a different entry |
+| One more git process per repository listing (about 8 ms) | Accepted |
+| A repository whose git always warns, or with `core.ignorecase` unset under a `fold` root, falls back at every sync | Accepted: the fallback keeps every file, gives a notice each time, and loses only the global excludes. `git init` sets the key on a case-insensitive file system, so this is rare |
+| The Windows `icacls` tests run only in CI | Open until Windows CI answers, with U11-F15. If Git for Windows does not warn, the remedy (`core.fscache=false` in SEC-093) is a spec change and goes to the owner |
+| A `.git` file or `commondir` naming an over-long path makes the root unavailable | Accepted: the root's sources are kept (ING-034), and the notice names the root |
+
+Next: a short re-review of FB-U11b against cases (a) to (h). A new must-fix there goes to the owner.
