@@ -26,20 +26,35 @@ excludes (the default excludes keep secret files out whatever a `.gitignore` say
 on `PATH` the files are listed by `git ls-files --cached --others --exclude-standard -z -- .`
 run in the resolved root (`security.gitcmd.run_git`: SEC-093's arguments and environment), which
 applies the `.gitignore` files, `.git/info/exclude` and the user's global excludes, limited to
-the root. A nested repository git lists as a folder (`sub/`) is walked as below, as its own work
-tree. When `git` is absent, exits non-zero or times out (`GIT_TIMEOUT_S`), the folder is walked
-by the in-house matcher (`ingest.ignore`), which reads the `.gitignore` files from the work-tree
-top down and `.git/info/exclude` but not the global excludes, and a notice (`GIT_FALLBACK_CODE`)
-says so. A folder outside a work tree reads no `.gitignore`. Known differences of the in-house
-walk: a tracked file that a `.gitignore` names is not listed (git lists it), and git's
-`safe.directory` and file-system-boundary rules are not applied.
+the root. Each listed path's folders are checked from the root down before anything in them is
+read: a folder the default excludes, the root's `exclude` or a `.retrellysignore` excludes, one
+of `never_walk`, a link or junction not followed, and a folder whose `.retrellysignore` cannot be
+read close everything under them (ING-010, ING-017; U11-F11). git itself still enumerates such
+folders: SEC-093's argument list has no way to prune them (literal pathspecs only), so a data
+home or `node_modules` that the repository does not ignore costs git's listing time at each
+sync. A nested repository (an untracked one git lists as `sub/`, or a submodule it lists as
+`sub`) is listed by its own `git ls-files` call in its folder, so the global excludes apply
+there too (U11-F6, U11-F7). When git writes anything to its standard error (it warns, in the
+user's language, for a folder it cannot open, and still exits 0), the folders of the listed tree
+are walked with the in-house rules, reading no file, and each that cannot be listed or whose
+rules cannot be read is `unreadable` and closed (U11-F3). When `git` is absent, cannot start,
+exits non-zero or times out (`GIT_TIMEOUT_S`), the folder (the root, or the nested repository)
+is walked by the in-house matcher (`ingest.ignore`), which reads the `.gitignore` files from the
+work-tree top down and `.git/info/exclude` (with a linked work tree's common one) but not the
+global excludes, and a notice (`GIT_FALLBACK_CODE`) says so. A folder outside a work tree reads
+no `.gitignore`. Known differences of the in-house walk: a tracked file that a `.gitignore`
+names is not listed (git lists it), and git's `safe.directory` and file-system-boundary rules
+are not applied. In a work tree it skips each `.git` entry, as git does.
 
 **Links** (ING-013). Symbolic links and Windows junctions are not followed unless the root's
 `follow_symlinks` is true; each one met is counted in `links_skipped`. With `follow_symlinks` a
-directory already walked (by `st_dev`, `st_ino`) is not walked again: a link to an ancestor is
-cut there, and so is a second link to one folder; each cut is counted in `links_skipped`, as is
-a followed link that leads nowhere (broken, or a loop the system reports). Links are never
-resolved with `Path.resolve`, which raises `RuntimeError` for a loop on Python 3.12.
+link back to a folder on the current path (a loop) is cut there and counted; a second path into
+a folder already walked (two links to one folder) is walked too and not counted, so `claim`
+names each file at the first of its paths in sorted order of the raw relative paths (ING-012,
+U11-F12). One folder is walked at most `MAX_PATHS_PER_FOLDER` times; a path beyond that is cut
+and counted. A followed link that leads nowhere (broken, or a loop the system reports) is
+counted. Links are never resolved with `Path.resolve`, which raises `RuntimeError` for a loop on
+Python 3.12.
 
 **Names** that are not valid Unicode are skipped (`undecodable_name`) with a warning
 `ING_NAME_UNDECODABLE`, a folder not descended into (ING-013). Two raw names with one
@@ -48,24 +63,30 @@ reached by several roots, or by one root through several paths, is one file owne
 declared root (`roots.claim`, ING-012), its tags merged.
 
 **Format and size.** A file over `ingest.limits.max_file_bytes` is skipped `too_large` and not
-read (ING-020); otherwise its first `TEXT_SNIFF_BYTES` are read and `sniff.detect_format`
-decides (ING-021 to ING-023). A format with no installed parser (the registry, or an extra's
-entry point) is skipped `unsupported_format` with the file's extension, or `needs_ocr_extra` for
-an image (ING-022). At most `SKIP_LIST_MAX` skipped files are listed; `skipped_total` counts all.
+read (ING-020). A file in `known` (by canonical URI) whose size and `mtime_ns` equal the stored
+ones is not opened: its stored `format_id` is used (ING-031; CH-104). Otherwise its first
+`TEXT_SNIFF_BYTES` are read and `sniff.detect_format` decides (ING-021 to ING-023). A format with
+no installed parser (the registry, or an extra's entry point) is skipped `unsupported_format`
+with the file's extension, or `needs_ocr_extra` for an image (ING-022); a stored `text` format
+found by content alone is `binary` when `ingest.unknown_text_as_plaintext` is false. At most
+`SKIP_LIST_MAX` skipped files are listed; `skipped_total` counts all.
 
 **Long paths.** On Windows the walk uses the extended-length form (`\\\\?\\`), so a path over
 260 characters is found; `FoundFile.abs_path` keeps that form only for a path too long to open
 without it (`plain_path` gives the form for display).
 
 **Error classes.** Root: any `OSError` while resolving, reading or listing it makes the root
-unavailable. A subfolder that cannot be listed, or whose `.gitignore` or `.retrellysignore`
-cannot be read, and a file whose `stat` or head read fails with an `OSError` other than "gone"
-(`FileNotFoundError`, `NotADirectoryError`), are listed in `unreadable` (`ING_FILE_UNREADABLE`
-for the caller, retryable): the sources under them are kept, never removed. A file or folder
-gone since its listing is simply not found. `git`: `FileNotFoundError` and other `OSError` at
-start, a non-zero exit and `subprocess.TimeoutExpired` fall back with a notice; the
-`ValueError` of a hooks directory that holds anything propagates (SEC-093's invariant is
-broken). Any other exception propagates.
+unavailable. A subfolder that cannot be listed (by the walk, or by git, which then warns), or
+whose `.gitignore` or `.retrellysignore` cannot be read, and a file whose `stat` (in the walk or
+in `claim`) or head read fails with an `OSError` other than "gone" (`FileNotFoundError`,
+`NotADirectoryError`), are listed in `unreadable` (`ING_FILE_UNREADABLE` for the caller,
+retryable): the sources under them are kept, never removed. A file or folder gone since its
+listing is simply not found. `git`: `FileNotFoundError` and other `OSError` at start, a non-zero
+exit and `subprocess.TimeoutExpired` fall back with a notice; output on its standard error
+starts the folder check above; the `ValueError` of a hooks directory that holds anything
+propagates (SEC-093's invariant is broken). Named pipes and other files that are not regular
+are never opened: as candidates, rule files, `.git` files or a git directory's `commondir`
+(U11-F13). Any other exception propagates.
 """
 
 from __future__ import annotations
@@ -78,6 +99,7 @@ import sys
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
 from retrellysrag.ingest import parsers
 from retrellysrag.ingest.formats import IngestSettings
@@ -95,6 +117,7 @@ from retrellysrag.ingest.sniff import (
     SkipReason,
     detect_format,
     extension_of,
+    format_by_extension,
 )
 from retrellysrag.model.errors import MAX_MESSAGE_CHARS, lookup
 from retrellysrag.model.notices import Notice
@@ -103,9 +126,11 @@ from retrellysrag.security.gitcmd import git_available, run_git
 __all__ = [
     "GIT_FALLBACK_CODE",
     "GIT_TIMEOUT_S",
+    "MAX_PATHS_PER_FOLDER",
     "SKIP_LIST_MAX",
     "Discovery",
     "FoundFile",
+    "KnownFile",
     "Skipped",
     "SkipReason",
     "Unreadable",
@@ -118,7 +143,8 @@ GIT_TIMEOUT_S = 60.0  # [CAL] one `git ls-files` call
 MAX_FILE_BYTES_DEFAULT = 100 * 1024 * 1024  # ING-020 [CAL]
 # The notice of ING-015's fallback (ING-352, CH-103).
 GIT_FALLBACK_CODE = "ING_GIT_FALLBACK"
-_RULE_FILES = (".gitignore", ".retrellysignore")
+MAX_PATHS_PER_FOLDER = 8  # [CAL] the paths one folder is walked by (ING-012, U11-F12)
+_POINTER_BYTES = 4096  # the most read of a `.git` file or a `commondir` file
 _EXTENDED = "\\\\?\\"
 _WINDOWS_PLAIN_MAX = 247  # longer paths are opened in the extended-length form
 
@@ -138,6 +164,19 @@ class FoundFile:
     mtime_ns: int
     format_id: str
     tags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class KnownFile:
+    """What the caller holds of a file found before, by its canonical URI: its size and
+    `mtime_ns` then, and the `format_id` it was ingested with (ING-031; CH-104)."""
+
+    size: int
+    mtime_ns: int
+    format_id: str
+
+
+_NO_KNOWN: Mapping[str, KnownFile] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -219,6 +258,10 @@ def _is_link(entry: os.DirEntry[str]) -> bool:
     return entry.is_symlink() or entry.is_junction()
 
 
+def _info_is_link(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _JUNCTION
+
+
 def _encodes(text: str) -> bool:
     try:
         text.encode("utf-8")
@@ -287,6 +330,20 @@ class _GitRules:
         return _join(self.prefix, inner) if self.prefix else inner
 
 
+def _read_pointer(path: str) -> str | None:
+    """The first line of the small regular file at `path` (a `.git` file, a `commondir`), or
+    None when there is none or it is not a regular file: a named pipe is never opened, and at
+    most `_POINTER_BYTES` are read (U11-F13)."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        with open(path, "rb") as stream:
+            data = stream.read(_POINTER_BYTES)
+    except OSError:
+        return None
+    return data.decode("utf-8", "replace").splitlines()[0].strip() if data else ""
+
+
 def _git_dir(top: str) -> str | None:
     """The git directory of the work tree at `top` (`.git`, or the one a `.git` file names),
     or None when `top` holds no `.git`."""
@@ -297,12 +354,8 @@ def _git_dir(top: str) -> str | None:
         return None
     if stat.S_ISDIR(info.st_mode):
         return dot
-    try:
-        with open(dot, encoding="utf-8", errors="replace") as stream:
-            line = stream.readline().strip()
-    except OSError:
-        return None
-    if not line.startswith("gitdir:"):
+    line = _read_pointer(dot)
+    if line is None or not line.startswith("gitdir:"):
         return None
     return os.path.join(top, line.removeprefix("gitdir:").strip())
 
@@ -311,11 +364,7 @@ def _info_exclude(git_dir: str) -> list[str]:
     """The `info/exclude` files of a git directory: its own, and its common directory's for a
     linked work tree."""
     found = [os.path.join(git_dir, "info", "exclude")]
-    try:
-        with open(os.path.join(git_dir, "commondir"), encoding="utf-8") as stream:
-            common = stream.readline().strip()
-    except OSError:
-        return found
+    common = _read_pointer(os.path.join(git_dir, "commondir"))
     if common:
         found.append(os.path.join(git_dir, common, "info", "exclude"))
     return found
@@ -331,6 +380,22 @@ def _work_tree_top(real_root: str) -> str | None:
         if parent == current:
             return None
         current = parent
+
+
+def _fallback_git_rules(top: str, real_root: str, rule: CaseRule) -> _GitRules:
+    """The in-house git rules in force at the root: `.git/info/exclude` and the `.gitignore`
+    files above the root, from the work-tree top down."""
+    prefix = os.path.relpath(real_root, top).replace(os.sep, "/")
+    prefix = "" if prefix == "." else prefix
+    stack = _new_git_rules(top, rule)
+    current, parts = top, prefix.split("/") if prefix else []
+    for depth in range(len(parts)):
+        text = _read_rules(os.path.join(current, ".gitignore"))
+        if text is not None:
+            base = "/".join(parts[:depth])
+            stack = stack.push(IgnoreRules.parse(text, base=base, case_rule=rule))
+        current = os.path.join(current, parts[depth])
+    return _GitRules(stack, "", prefix)
 
 
 def _new_git_rules(top: str, case_rule: CaseRule) -> IgnoreStack:
@@ -354,21 +419,30 @@ class _Candidate:
     info: os.stat_result
 
 
+_Key = tuple[object, ...]
+
+
 @dataclass
 class _RootWalk:
-    """The state of one root's walk."""
+    """The state of one root's walk. `dirs_only` walks folders and reads no file but rule files
+    (the folder check of a git listing, U11-F3)."""
 
     root: Root
     rule: CaseRule
     defaults: IgnoreStack
     exclude: IgnoreStack
     include: IgnoreStack | None
-    never: frozenset[tuple[object, ...]]
+    never: frozenset[_Key]
+    hooks_dir: Path
+    dirs_only: bool = False
     candidates: list[_Candidate] = field(default_factory=list)
     skipped: list[Skipped] = field(default_factory=list)
     unreadable: list[Unreadable] = field(default_factory=list)
     warnings: list[Notice] = field(default_factory=list)
-    visited: set[tuple[object, ...]] = field(default_factory=set)
+    notices: list[Notice] = field(default_factory=list)
+    walked: dict[_Key, int] = field(default_factory=dict)
+    chain: list[_Key] = field(default_factory=list)
+    blocked: set[str] = field(default_factory=set)
     links: int = 0
 
     # -- filters --
@@ -425,6 +499,19 @@ class _RootWalk:
             )
         )
 
+    def note_fallback(self, rel: str, reason: str) -> None:
+        where = f"Root {self.root.name}" if not rel else f"Folder {rel} of root {self.root.name}"
+        self.notices.append(
+            Notice(
+                GIT_FALLBACK_CODE,
+                (
+                    f"{where} lies in a git working tree and {reason}: it was read with its "
+                    ".gitignore files and .git/info/exclude, without the global excludes."
+                )[:MAX_MESSAGE_CHARS],
+                key_extra=self.root.name if not rel else f"{self.root.name}:{rel}",
+            )
+        )
+
     # -- the in-house walk --
 
     def walk(
@@ -444,10 +531,23 @@ class _RootWalk:
             return
         if key in self.never:
             return
-        if key in self.visited:
-            self.links += 1  # a loop, or a second way into one folder: cut and counted
+        if key in self.chain:
+            self.links += 1  # a loop: a way back to a folder on this path, cut and counted
             return
-        self.visited.add(key)
+        paths = self.walked.get(key, 0)
+        if paths >= MAX_PATHS_PER_FOLDER:
+            self.links += 1
+            return
+        self.walked[key] = paths + 1  # a second path into one folder is walked too (ING-012)
+        self.chain.append(key)
+        try:
+            self.walk_listing(fs_dir, rel_dir, git, local, top)
+        finally:
+            self.chain.pop()
+
+    def walk_listing(
+        self, fs_dir: str, rel_dir: str, git: _GitRules | None, local: IgnoreStack, top: bool
+    ) -> None:
         try:
             with os.scandir(fs_dir) as listing:
                 entries = sorted(listing, key=lambda e: e.name)
@@ -498,6 +598,8 @@ class _RootWalk:
     def visit(
         self, entry: os.DirEntry[str], rel: str, git: _GitRules | None, local: IgnoreStack
     ) -> None:
+        if git is not None and entry.name == ".git":
+            return  # git's own entry, which git never lists
         link = _is_link(entry)
         try:
             is_dir = entry.is_dir()
@@ -517,7 +619,8 @@ class _RootWalk:
             if self.root.recursive:
                 self.walk(entry.path, rel, git, local, top=False)
             return
-        self.file(entry.path, rel, link)
+        if not self.dirs_only:
+            self.file(entry.path, rel, link)
 
     def file(self, fs_path: str, rel: str, link: bool) -> None:
         if not self.chosen(rel):
@@ -540,67 +643,117 @@ class _RootWalk:
 
     # -- the git listing --
 
-    def listed(self, fs_root: str, names: list[str], local0: IgnoreStack) -> None:
-        """Take the paths `git ls-files` listed (relative to the root), then apply the filters
-        git does not know: the default excludes, the root's patterns, `.retrellysignore`, the
-        never-walk folders and links."""
-        rules: dict[str, IgnoreStack | None] = {"": local0}
-        never_dir: dict[str, bool] = {"": False}
+    def git_tree(
+        self,
+        fs_dir: str,
+        rel_dir: str,
+        local: IgnoreStack,
+        chain: list[_Key],
+        probe_git: _GitRules | None,
+    ) -> str | None:
+        """List the work-tree folder `fs_dir` (`rel_dir` in the root; its own rules `local`) by
+        `git ls-files`, or return why git could not be used (the caller walks it in-house).
+        `chain` holds the identities of the folders from the root down to it; `probe_git` the
+        in-house git rules for the folder check (U11-F3)."""
+        listing, reason, warned = _git_listing(os.path.realpath(fs_dir), self.hooks_dir)
+        if listing is None:
+            return reason
+        if warned:
+            self.check_folders(fs_dir, rel_dir, local, chain, probe_git)
+        self.listed(fs_dir, rel_dir, listing, local, chain)
+        return None
 
-        def local_for(rel_dir: str) -> IgnoreStack | None:
-            if rel_dir in rules:
-                return rules[rel_dir]
-            parent = local_for(rel_dir.rpartition("/")[0])
-            if parent is None:
-                rules[rel_dir] = None
-                return None
-            fs_dir = os.path.join(fs_root, *rel_dir.split("/"))
-            try:
-                text = _read_rules(os.path.join(fs_dir, ".retrellysignore"))
-            except _RulesUnreadable as exc:
-                self.note_unreadable(rel_dir, True, exc.error)
-                rules[rel_dir] = None
-                return None
-            stack = parent
-            if text is not None:
-                stack = parent.push(IgnoreRules.parse(text, base=rel_dir, case_rule=self.rule))
-            rules[rel_dir] = stack
-            return stack
+    def check_folders(
+        self,
+        fs_dir: str,
+        rel_dir: str,
+        local: IgnoreStack,
+        chain: list[_Key],
+        git: _GitRules | None,
+    ) -> None:
+        """Walk the folders under `fs_dir` with the in-house rules, reading no file but rule
+        files; each that cannot be listed, or whose rules cannot be read, is unreadable and
+        closed to the git listing (U11-F3)."""
+        probe = _RootWalk(
+            root=self.root,
+            rule=self.rule,
+            defaults=self.defaults,
+            exclude=self.exclude,
+            include=self.include,
+            never=self.never,
+            hooks_dir=self.hooks_dir,
+            dirs_only=True,
+            chain=list(chain[:-1]),
+        )
+        if rel_dir:
+            probe.walk(fs_dir, rel_dir, None, local, top=False)
+        else:
+            probe.walk(fs_dir, rel_dir, git, IgnoreStack(), top=True)
+        for gone in probe.unreadable:
+            if gone.is_dir:
+                self.blocked.add(gone.rel_path)
+                self.unreadable.append(gone)
 
-        def in_never(rel_dir: str) -> bool:
-            if rel_dir not in never_dir:
-                fs_dir = os.path.join(fs_root, *rel_dir.split("/"))
-                try:
-                    here = _identity(fs_dir) in self.never
-                except OSError:
-                    here = False
-                never_dir[rel_dir] = here or in_never(rel_dir.rpartition("/")[0])
-            return never_dir[rel_dir]
+    def listed(
+        self,
+        fs_base: str,
+        base_rel: str,
+        names: list[str],
+        base_local: IgnoreStack,
+        chain: list[_Key],
+    ) -> None:
+        """Take the paths `git ls-files` listed in `fs_base` (`base_rel` in the root), then apply
+        the filters git does not know: each folder from the base down first (the default
+        excludes, the root's patterns, `.retrellysignore`, the never-walk folders, links), then
+        each file (U11-F11)."""
+        states: dict[str, tuple[IgnoreStack, _Key] | None] = {base_rel: (base_local, chain[-1])}
+
+        def fs_of(rel: str) -> str:
+            inner = rel[len(base_rel) :].lstrip("/") if base_rel else rel
+            return os.path.join(fs_base, *inner.split("/")) if inner else fs_base
+
+        def state(rel_dir: str) -> tuple[IgnoreStack, _Key] | None:
+            if rel_dir not in states:
+                parent = state(rel_dir.rpartition("/")[0])
+                above = rel_dir.rpartition("/")[0]
+                states[rel_dir] = (
+                    None
+                    if parent is None
+                    else self.enter(fs_of(rel_dir), rel_dir, parent[0], ancestors(above))
+                )
+            return states[rel_dir]
+
+        def ancestors(rel_dir: str) -> list[_Key]:
+            keys: list[_Key] = []
+            current = rel_dir
+            while current != base_rel:
+                held = states[current]
+                if held is not None:
+                    keys.append(held[1])
+                current = current.rpartition("/")[0]
+            return chain + keys[::-1]
 
         for raw in sorted(set(names)):
-            is_dir = raw.endswith("/")
-            rel = raw.rstrip("/")
-            if not rel or (not self.root.recursive and "/" in rel):
+            inner = raw.rstrip("/")
+            if not inner or (not self.root.recursive and ("/" in inner or base_rel)):
                 continue
+            rel = _join(base_rel, inner)
             rel_dir = rel.rpartition("/")[0]
-            if self.never and in_never(rel_dir):
+            held = state(rel_dir)
+            if held is None:
                 continue
-            local = local_for(rel_dir)
-            if local is None:
-                continue
-            fs_path = os.path.join(fs_root, *rel.split("/"))
-            if any(not _encodes(seg) for seg in rel.split("/")):
-                self.note_undecodable(rel)
-                continue
+            local = held[0]
+            fs_path = fs_of(rel)
             try:
                 info = os.lstat(fs_path)
             except (FileNotFoundError, NotADirectoryError):
                 continue  # in the index, gone from the work tree
             except OSError as exc:
-                self.note_unreadable(rel, is_dir, exc)
+                self.note_unreadable(rel, raw.endswith("/"), exc)
                 continue
-            link = stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _JUNCTION
-            if link or is_dir:
+            link = _info_is_link(info)
+            is_dir = stat.S_ISDIR(info.st_mode)  # a submodule is listed with no `/` (U11-F6)
+            if link:
                 try:
                     is_dir = stat.S_ISDIR(os.stat(fs_path).st_mode)
                 except OSError:
@@ -610,15 +763,83 @@ class _RootWalk:
             if link and not self.root.follow_symlinks:
                 self.links += 1
                 continue
+            if not _encodes(rel.rpartition("/")[2]):
+                self.note_undecodable(rel)
+                continue
             if link and self.inside_never(fs_path):
                 continue
             if is_dir:
-                # A nested work tree git lists as a folder, or a followed link to a folder: the
-                # in-house walk, which starts a nested work tree's own rules where `.git` is.
                 if self.root.recursive:
-                    self.walk(fs_path, rel, None, local, top=False)
+                    self.folder_in_listing(fs_path, rel, local, ancestors(rel_dir), link)
                 continue
             self.file(fs_path, rel, link)
+
+    def enter(
+        self, fs_dir: str, rel_dir: str, local: IgnoreStack, above: list[_Key]
+    ) -> tuple[IgnoreStack, _Key] | None:
+        """A folder of git's listing, checked before anything in it is read: its rules and its
+        identity, or None when nothing under it is taken (U11-F11, U11-F15). `above` holds the
+        identities of the folders from the root down to its parent."""
+        if rel_dir in self.blocked or self.excluded(rel_dir, True, None, local):
+            return None
+        try:
+            info = os.lstat(fs_dir)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as exc:
+            self.note_unreadable(rel_dir, True, exc)
+            return None
+        if _info_is_link(info):  # git listed paths under a link or junction
+            if not self.root.follow_symlinks:
+                self.links += 1
+                return None
+            if self.inside_never(fs_dir):
+                return None
+            try:
+                key = _identity(fs_dir)
+            except OSError:
+                self.links += 1  # it leads nowhere
+                return None
+            if key in above:
+                self.links += 1  # a loop, as in the walk
+                return None
+        else:
+            key = _key(info, fs_dir)
+        if not _encodes(rel_dir.rpartition("/")[2]):
+            self.note_undecodable(rel_dir)
+            return None
+        if key in self.never:
+            return None
+        try:
+            text = _read_rules(os.path.join(fs_dir, ".retrellysignore"))
+        except _RulesUnreadable as exc:
+            self.note_unreadable(rel_dir, True, exc.error)
+            return None
+        if text is not None:
+            local = local.push(IgnoreRules.parse(text, base=rel_dir, case_rule=self.rule))
+        return local, key
+
+    def folder_in_listing(
+        self, fs_path: str, rel: str, local: IgnoreStack, chain: list[_Key], link: bool
+    ) -> None:
+        """A folder git listed as one entry: a followed link to a folder, walked in-house; a
+        nested repository, listed by its own `git ls-files` call (U11-F7); another folder
+        (a submodule not checked out), walked in-house."""
+        saved, self.chain = self.chain, list(chain)
+        try:
+            if link or not os.path.lexists(os.path.join(fs_path, ".git")):
+                self.walk(fs_path, rel, None, local, top=False)
+                return
+            held = self.enter(fs_path, rel, local, self.chain)
+            if held is None:
+                return
+            own, key = held
+            reason = self.git_tree(fs_path, rel, own, [*self.chain, key], None)
+            if reason is not None:
+                self.note_fallback(rel, reason)
+                self.walk(fs_path, rel, None, local, top=False)
+        finally:
+            self.chain = saved
 
 
 _JUNCTION = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
@@ -632,11 +853,12 @@ def _notice(code: str, detail: str, key: str) -> Notice:
 # --- git ---------------------------------------------------------------------------------------
 
 
-def _git_listing(fs_root: str, hooks_dir: Path) -> tuple[list[str] | None, str | None]:
-    """The paths `git ls-files` lists under the root, or None and the reason git could not be
-    used. The `ValueError` of a hooks directory that holds anything propagates."""
+def _git_listing(fs_root: str, hooks_dir: Path) -> tuple[list[str] | None, str | None, bool]:
+    """The paths `git ls-files` lists under the folder and whether git wrote to its standard
+    error, or None and the reason git could not be used. The `ValueError` of a hooks directory
+    that holds anything propagates."""
     if not git_available():
-        return None, "git is not on PATH"
+        return None, "git is not on PATH", False
     try:
         result = run_git(
             ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."],
@@ -645,12 +867,13 @@ def _git_listing(fs_root: str, hooks_dir: Path) -> tuple[list[str] | None, str |
             timeout_s=GIT_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
-        return None, "git timed out"
+        return None, "git timed out", False
     except OSError as exc:  # git vanished from PATH, or could not start
-        return None, f"git could not start ({type(exc).__name__})"
+        return None, f"git could not start ({type(exc).__name__})", False
     if result.returncode != 0:
-        return None, f"git exited with status {result.returncode}"
-    return [os.fsdecode(raw) for raw in result.stdout.split(b"\0") if raw], None
+        return None, f"git exited with status {result.returncode}", False
+    names = [os.fsdecode(raw) for raw in result.stdout.split(b"\0") if raw]
+    return names, None, bool(result.stderr.strip())
 
 
 # --- discover ----------------------------------------------------------------------------------
@@ -670,7 +893,7 @@ def _never_keys(never_walk: Collection[Path]) -> frozenset[tuple[object, ...]]:
     return frozenset(keys)
 
 
-def _walk_folder(walk: _RootWalk, hooks_dir: Path, notices: list[Notice]) -> None:
+def _walk_folder(walk: _RootWalk) -> None:
     """Fill `walk` from a folder root. Raises `OSError` when the root is unavailable."""
     fs_root = _fs(os.fspath(walk.root.path))
     real = os.path.realpath(fs_root, strict=True)
@@ -681,38 +904,16 @@ def _walk_folder(walk: _RootWalk, hooks_dir: Path, notices: list[Notice]) -> Non
     top = _work_tree_top(real)
     git: _GitRules | None = None
     if top is not None:
-        prefix = os.path.relpath(real, top).replace(os.sep, "/")
-        prefix = "" if prefix == "." else prefix
-        listing, reason = _git_listing(real, hooks_dir)
-        if listing is not None:
-            local = IgnoreStack()
-            text = _read_rules(os.path.join(fs_root, ".retrellysignore"))
-            if text is not None:
-                local = local.push(IgnoreRules.parse(text, case_rule=walk.rule))
-            walk.visited.add(_identity(fs_root))
-            walk.listed(fs_root, listing, local)
+        local = IgnoreStack()
+        text = _read_rules(os.path.join(fs_root, ".retrellysignore"))
+        if text is not None:
+            local = local.push(IgnoreRules.parse(text, case_rule=walk.rule))
+        rules = _fallback_git_rules(top, real, walk.rule)
+        reason = walk.git_tree(fs_root, "", local, [_identity(fs_root)], rules)
+        if reason is None:
             return
-        notices.append(
-            Notice(
-                GIT_FALLBACK_CODE,
-                (
-                    f"Root {walk.root.name} lies in a git working tree and {reason}: it was "
-                    "read with its .gitignore files and .git/info/exclude, without the global "
-                    "excludes."
-                )[:MAX_MESSAGE_CHARS],
-                key_extra=walk.root.name,
-            )
-        )
-        stack = _new_git_rules(top, walk.rule)
-        # The .gitignore files above the root, from the work-tree top down.
-        current, parts = top, prefix.split("/") if prefix else []
-        for depth in range(len(parts)):
-            text = _read_rules(os.path.join(current, ".gitignore"))
-            if text is not None:
-                base = "/".join(parts[:depth])
-                stack = stack.push(IgnoreRules.parse(text, base=base, case_rule=walk.rule))
-            current = os.path.join(current, parts[depth])
-        git = _GitRules(stack, "", prefix)
+        walk.note_fallback("", reason)
+        git = rules
     walk.walk(fs_root, "", git, IgnoreStack(), top=True)
 
 
@@ -735,11 +936,14 @@ def discover(
     *,
     hooks_dir: Path,
     never_walk: Collection[Path],
+    known: Mapping[str, KnownFile] = _NO_KNOWN,
 ) -> Discovery:
     """The files of `roots` (in declared order), each once, with the skipped files, the
     unavailable roots, the links not followed, the unreadable files and folders and the
     warnings (module docstring). Opens no transaction: `case_rules` comes from
-    `roots.settle_case_rules`; `never_walk` holds the data home and every corpus directory."""
+    `roots.settle_case_rules`; `never_walk` holds the data home and every corpus directory;
+    `known` the stored size, `mtime_ns` and format of the files found before, by canonical URI,
+    so an unchanged file is not opened (ING-031; CH-104)."""
     max_bytes = _int(settings.get("ingest.limits.max_file_bytes"), MAX_FILE_BYTES_DEFAULT)
     unknown_text = settings.get("ingest.unknown_text_as_plaintext", True) is not False
     defaults = settings.get("ingest.ignore.default_excludes", list(DEFAULT_EXCLUDES))
@@ -760,6 +964,7 @@ def discover(
             exclude=_stack(root.exclude, rule),
             include=_stack(root.include, rule) if root.include else None,
             never=never,
+            hooks_dir=hooks_dir,
         )
         if root.kind == "folder" and root.name not in case_rules:
             unavailable.append(root.name)
@@ -768,13 +973,14 @@ def discover(
             if explicit:
                 _file_root(walk)
             else:
-                _walk_folder(walk, hooks_dir, notices)
+                _walk_folder(walk)
         except _RulesUnreadable:
             unavailable.append(root.name)
             continue
         except OSError:
             unavailable.append(root.name)
             continue
+        notices.extend(walk.notices)
         walks.append(walk)
 
     # Identity (ING-011, ING-019) and ownership (ING-012).
@@ -787,7 +993,7 @@ def discover(
     for walk in walks:
         warnings.extend(walk.warnings)
         skipped.extend(walk.skipped)
-        unreadable.extend(walk.unreadable)
+        unreadable.extend(dict.fromkeys(walk.unreadable))  # a folder the check and git both met
         links += walk.links
         if walk.root.kind == "file":
             uris = {c.rel: f"file:{walk.root.name}" for c in walk.candidates}
@@ -820,7 +1026,7 @@ def discover(
     files: list[FoundFile] = []
     for held_claim in claims.claims:
         walk, candidate, uri = by_path[(held_claim.owner.name, os.fspath(held_claim.path))]
-        outcome = _classify(candidate, max_bytes, unknown_text, available)
+        outcome = _classify(candidate, max_bytes, unknown_text, available, known.get(uri))
         if isinstance(outcome, OSError):
             unreadable.append(
                 Unreadable(walk.root.name, candidate.rel, uri, False, type(outcome).__name__)
@@ -860,20 +1066,32 @@ def _int(value: object, default: int) -> int:
 
 
 def _classify(
-    candidate: _Candidate, max_bytes: int, unknown_text: bool, available: frozenset[str]
+    candidate: _Candidate,
+    max_bytes: int,
+    unknown_text: bool,
+    available: frozenset[str],
+    held: KnownFile | None,
 ) -> str | Skipped | OSError | None:
     """A file's format, the skip it gets, the `OSError` that kept it from being read, or None
-    when it is gone."""
-    if candidate.info.st_size > max_bytes:
+    when it is gone. A file `held` with this size and `mtime_ns` is not opened (ING-031)."""
+    info = candidate.info
+    if info.st_size > max_bytes:
         return Skipped("", SkipReason.TOO_LARGE)
-    try:
-        with open(candidate.fs_path, "rb") as stream:
-            head = stream.read(TEXT_SNIFF_BYTES)
-        detected = detect_format(candidate.fs_path, head, unknown_text_as_plaintext=unknown_text)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    except OSError as exc:
-        return exc
+    if held is not None and (held.size, held.mtime_ns) == (info.st_size, info.st_mtime_ns):
+        detected: str = held.format_id
+        if detected == "text" and not unknown_text and format_by_extension(candidate.rel) != "text":
+            return Skipped("", SkipReason.BINARY)  # text by its content alone (ING-023)
+    else:
+        try:
+            with open(candidate.fs_path, "rb") as stream:
+                head = stream.read(TEXT_SNIFF_BYTES)
+            detected = detect_format(
+                candidate.fs_path, head, unknown_text_as_plaintext=unknown_text
+            )
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as exc:
+            return exc
     if isinstance(detected, SkipReason):
         if detected == SkipReason.UNSUPPORTED_FORMAT:
             return Skipped("", detected, extension_of(candidate.rel) or None)

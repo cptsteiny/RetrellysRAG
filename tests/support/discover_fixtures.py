@@ -2,9 +2,10 @@
 
 Every fixture file is built here from bytes, never copied: a minimal PDF (plain or with an
 `/Encrypt` trailer), Office and EPUB zips by their member names, a plain zip, compound files
-(OLE2) holding a named stream, an image signature and other signatures. The compound files are
-only as real as sniffing needs: the signature, then the stream names in UTF-16, as a compound
-file's directory holds them.
+(OLE2) holding named streams and storages, an image signature and other signatures. A compound
+file is a real one with an empty body: a header, one FAT sector and a directory whose root's
+children are the named streams and storages; `cfb_bytes` can append raw bytes after it that no
+directory entry names (an attachment's content, as an Outlook message holds it).
 
 Entries a file system will not hold: `add_entries` makes a folder's listing also yield
 `FakeEntry`s, so a test of names that are not valid Unicode, or of two letter cases of one name,
@@ -21,12 +22,15 @@ from __future__ import annotations
 import gzip
 import io
 import os
+import struct
 import sys
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+from retrellysrag.ingest.discover import plain_path
 
 CFB_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00"
@@ -98,15 +102,110 @@ def gzip_bytes() -> bytes:
     return gzip.compress(b"hello " * 100, mtime=0)
 
 
-def cfb_bytes(*streams: str, size: int = 4096) -> bytes:
-    """A compound file holding directory entries named `streams` (UTF-16 LE, 128 bytes each,
-    as the format stores them) after a 512-byte header."""
-    header = CFB_SIGNATURE + b"\x00" * (512 - len(CFB_SIGNATURE))
-    entries = b"".join(
-        (name.encode("utf-16-le") + b"\x00\x00").ljust(128, b"\x00")
-        for name in ("Root Entry", *streams)
+_NOSTREAM = 0xFFFFFFFF
+_ENDOFCHAIN = 0xFFFFFFFE
+_FATSECT = 0xFFFFFFFD
+_FREESECT = 0xFFFFFFFF
+
+
+def _cfb_entry(name: str, kind: int, left: int, right: int, child: int) -> bytes:
+    """One 128-byte directory entry: `kind` 5 root, 1 storage, 2 stream, 0 unused."""
+    raw = (name.encode("utf-16-le") + b"\x00\x00") if name else b""
+    out = raw.ljust(64, b"\x00")
+    out += struct.pack("<HBB", len(raw), kind, 1)  # name length, type, colour black
+    out += struct.pack("<III", left, right, child)
+    out += b"\x00" * 16 + b"\x00" * 4 + b"\x00" * 16  # CLSID, state bits, times
+    out += struct.pack("<IQ", _ENDOFCHAIN, 0)  # start sector, size
+    return out
+
+
+def cfb_bytes(
+    *streams: str,
+    size: int = 4096,
+    storages: dict[str, tuple[str, ...]] | None = None,
+    trailing: bytes = b"",
+) -> bytes:
+    """A compound file (version 3, 512-byte sectors) whose root storage holds the streams
+    named `streams` and the storages of `storages` (each with the streams it names), its
+    directory chained through the FAT. `trailing` is appended after the directory, named by no
+    entry. Padded with NUL bytes to `size`."""
+    entries: list[tuple[str, int, list[int]]] = [("Root Entry", 5, [])]
+    for name in streams:
+        entries[0][2].append(len(entries))
+        entries.append((name, 2, []))
+    for name, inner in (storages or {}).items():
+        at = len(entries)
+        entries[0][2].append(at)
+        entries.append((name, 1, []))
+        for child in inner:
+            entries[at][2].append(len(entries))
+            entries.append((child, 2, []))
+    right: dict[int, int] = {}
+    child_of: dict[int, int] = {}
+    for index, (_name, _kind, children) in enumerate(entries):
+        if children:
+            child_of[index] = children[0]
+            for one, two in zip(children, children[1:], strict=False):
+                right[one] = two
+    directory = b"".join(
+        _cfb_entry(
+            name, kind, _NOSTREAM, right.get(index, _NOSTREAM), child_of.get(index, _NOSTREAM)
+        )
+        for index, (name, kind, _children) in enumerate(entries)
     )
-    return (header + entries).ljust(size, b"\x00")
+    per_sector = 512 // 128
+    count = -(-len(entries) // per_sector)
+    directory = directory.ljust(count * 512, b"\x00")
+    unused = _cfb_entry("", 0, _NOSTREAM, _NOSTREAM, _NOSTREAM)
+    directory = b"".join(
+        unused if directory[i : i + 128] == b"\x00" * 128 else directory[i : i + 128]
+        for i in range(0, len(directory), 128)
+    )
+    # Sector 0 is the FAT; sectors 1 to `count` the directory, chained in order.
+    fat = [_FATSECT] + [i + 2 for i in range(count - 1)] + [_ENDOFCHAIN]
+    fat_sector = struct.pack(f"<{len(fat)}I", *fat).ljust(512, b"\xff")
+    header = CFB_SIGNATURE + b"\x00" * 16
+    header += struct.pack("<HHHHH", 0x3E, 3, 0xFFFE, 9, 6) + b"\x00" * 6
+    header += struct.pack("<IIII", 0, 1, 1, 0)  # directory sectors (v3: 0), FAT sectors, first dir
+    header += struct.pack("<IIIII", 4096, _ENDOFCHAIN, 0, _ENDOFCHAIN, 0)
+    header += struct.pack("<109I", 0, *([_FREESECT] * 108))
+    assert len(header) == 512
+    return (header + fat_sector + directory + trailing).ljust(size, b"\x00")
+
+
+def raw_zip(names: list[bytes], *, flags: int = 0) -> bytes:
+    """A zip archive of empty stored members named `names`, written record by record (fast
+    for many members): local headers, the central directory, the end record."""
+    local, central = bytearray(), bytearray()
+    for name in names:
+        offset = len(local)
+        local += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, flags, 0, 0, 0, 0, 0, 0, len(name), 0)
+        local += name
+        central += struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50,
+            20,
+            20,
+            flags,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            len(name),
+            0,
+            0,
+            0,
+            0,
+            0,
+            offset,
+        )
+        central += name
+    end = struct.pack(
+        "<IHHHHIIH", 0x06054B50, 0, 0, len(names), len(names), len(central), len(local), 0
+    )
+    return bytes(local + central + end)
 
 
 def write(path: Path, data: bytes | str) -> Path:
@@ -197,17 +296,24 @@ class _Listing:
             close()
 
 
+def _same_folder_key(path: str) -> str:
+    """A folder's resolved path, compared without the Windows extended-length prefix and
+    without regard to case where the system ignores it: discovery lists the `\\\\?\\` form on
+    Windows, and `ntpath.realpath` keeps a prefix it was given and adds none (U11-F2)."""
+    return os.path.normcase(plain_path(os.path.realpath(path)))
+
+
 def add_entries(
     monkeypatch: pytest.MonkeyPatch, folder: Path, names: list[tuple[str, bool]]
 ) -> None:
     """Make every listing of `folder` (by `os.scandir`) also yield `FakeEntry`s named `names`,
     each `(name, is_dir)`. Wraps whatever `os.scandir` is in place, so a spy stays in force."""
     real = os.scandir
-    wanted = os.path.realpath(folder)
+    wanted = _same_folder_key(os.fspath(folder))
 
     def scandir(path: object = ".") -> object:
         inner = real(path)  # type: ignore[arg-type]
-        if isinstance(path, str) and os.path.realpath(path) == wanted:
+        if isinstance(path, str) and _same_folder_key(path) == wanted:
             extra = [FakeEntry(path, name, is_dir=is_dir) for name, is_dir in names]
             return _Listing(inner, extra)
         return inner

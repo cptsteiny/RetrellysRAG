@@ -55,8 +55,8 @@ def test_content_wins_over_extension__ING_021(tmp_path: Path) -> None:
     assert detect(tmp_path / "notes.pdf", "just some words\n") == "text"
     # An image signature under a text extension is an image, not text.
     assert detect(tmp_path / "pic.txt", fx.PNG) == "image"
-    # The PDF header may follow other bytes within the first KiB.
-    assert detect(tmp_path / "late.bin", b"junk\n" * 10 + fx.pdf_bytes()) == "pdf"
+    # Under `.pdf` the header may follow other bytes within the first KiB (U11-F4).
+    assert detect(tmp_path / "late.pdf", b"junk\n" * 10 + fx.pdf_bytes()) == "pdf"
 
 
 def test_encrypted_and_archive_detected_by_content__ING_022(tmp_path: Path) -> None:
@@ -182,3 +182,155 @@ def test_legacy_extension_with_text_content_is_text__ING_021(tmp_path: Path, ext
     # A legacy Office extension whose content is not a compound file is what its content is.
     assert detect(tmp_path / f"t{ext}", "plain words\n") == "text"
     assert detect(tmp_path / f"r{ext}", b"{\\rtf1 hello}") == "rtf"
+
+
+# --- FB-U11 ------------------------------------------------------------------------------------
+
+
+def test_pdf_mark_inside_text_is_not_a_pdf__ING_021(tmp_path: Path) -> None:
+    # U11-F4: `%PDF-` at the start of a file makes it a PDF; later in the first KiB only under
+    # `.pdf`, so a text file that names the header stays text.
+    note = "# PDF\n\nA PDF file starts with %PDF-1.7 and ends with %%EOF.\n"
+    assert detect(tmp_path / "notes.md", note) == "markdown"
+    code = 'HEADER = b"%PDF-"\n\n\ndef is_pdf(data: bytes) -> bool:\n    return True\n'
+    assert detect(tmp_path / "check.py", code) == "code:python"
+    assert detect(tmp_path / "notes.txt", "see %PDF-1.4 above\n") == "text"
+    assert detect(tmp_path / "notes.cfg", "magic = %PDF-\n") == "text"
+    # Under `.pdf` a real header later in the first KiB still confirms the extension; under
+    # another extension the bytes before it decide.
+    assert detect(tmp_path / "pre.pdf", b"preamble line\n" + fx.pdf_bytes()) == "pdf"
+    assert detect(tmp_path / "late.bin", b"\x00junk" * 10 + fx.pdf_bytes()) == SkipReason.BINARY
+    assert detect(tmp_path / "late.md", "intro\n" + "%PDF-1.7 rest\n") == "markdown"
+    assert detect(tmp_path / "start.txt", fx.pdf_bytes()) == "pdf"
+
+
+def _pypdf_encrypted(user: str, algorithm: str) -> bytes:
+    import io
+
+    import pypdf
+
+    writer = pypdf.PdfWriter()
+    writer.add_blank_page(72, 72)
+    writer.encrypt(user_password=user, owner_password="owner-secret", algorithm=algorithm)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("algorithm", ["RC4-40", "RC4-128", "AES-128", "AES-256-R5"])
+def test_pdf_with_owner_password_only_is_a_pdf__ING_022(tmp_path: Path, algorithm: str) -> None:
+    # U11-F5: a PDF whose user password is empty opens without one: it is a PDF. One that needs
+    # a user password is skipped `encrypted` (ING-333). Fixtures are written by pypdf (a
+    # declared dependency); AES needs its optional crypto provider.
+    if algorithm.startswith("AES"):
+        pytest.importorskip("cryptography")
+    assert detect(tmp_path / "owner.pdf", _pypdf_encrypted("", algorithm)) == "pdf"
+    assert detect(tmp_path / "user.pdf", _pypdf_encrypted("user-secret", algorithm)) == (
+        SkipReason.ENCRYPTED
+    )
+
+
+def test_pdf_encryption_the_check_cannot_read_is_encrypted__ING_022(tmp_path: Path) -> None:
+    # An /Encrypt entry whose dictionary cannot be read, or whose handler the check does not
+    # know, is skipped `encrypted`, as before U11-F5.
+    assert detect(tmp_path / "e.pdf", fx.pdf_bytes(encrypted=True)) == SkipReason.ENCRYPTED
+    other = fx.pdf_bytes(encrypted=True).replace(
+        b"trailer", b"5 0 obj << /Filter /Adobe.PubSec /R 4 >> endobj\ntrailer"
+    )
+    assert detect(tmp_path / "pubsec.pdf", other) == SkipReason.ENCRYPTED
+    # Revision 6 (AES-256) needs AES to check, which the standard library lacks: such a file is
+    # skipped `encrypted` even when its user password is empty (a known limit, U11-F5).
+    pytest.importorskip("cryptography")
+    assert detect(tmp_path / "r6.pdf", _pypdf_encrypted("", "AES-256")) == SkipReason.ENCRYPTED
+
+
+def test_pdf_encryption_dictionary_found_anywhere__ING_022(tmp_path: Path) -> None:
+    # The encryption dictionary is read wherever it is: beyond the head and the tail (a scan of
+    # the file), or written inline in the trailer.
+    data = _pypdf_encrypted("", "RC4-128")
+    begin = data.rindex(b"5 0 obj", 0, data.index(b"/Filter /Standard"))
+    at = data.index(b"endobj", begin) + len(b"endobj")
+    pad = b"% padding\n"
+    middle = data[:begin] + pad * 2000 + data[begin:at] + b"\n" + pad * 8000 + data[at:]
+    assert middle.index(b"5 0 obj") > TEXT_SNIFF_BYTES
+    assert len(middle) - middle.index(b"5 0 obj") > 64 * 1024  # beyond the tail too
+    assert detect(tmp_path / "middle.pdf", middle) == "pdf"
+    start = data.index(b"<<", data.rindex(b"obj", 0, data.index(b"/Filter /Standard")))
+    inline = data[start : data.index(b">>", start) + 2]
+    moved = data.replace(b"/Encrypt 5 0 R", b"/Encrypt " + inline)
+    assert detect(tmp_path / "inline.pdf", moved) == "pdf"
+    user = _pypdf_encrypted("user-secret", "RC4-128")
+    start = user.index(b"<<", user.rindex(b"obj", 0, user.index(b"/Filter /Standard")))
+    moved = user.replace(
+        b"/Encrypt 5 0 R", b"/Encrypt " + user[start : user.index(b">>", start) + 2]
+    )
+    assert detect(tmp_path / "inline-user.pdf", moved) == SkipReason.ENCRYPTED
+
+
+def test_compound_file_streams_read_from_its_directory__ING_021(tmp_path: Path) -> None:
+    # U11-F10: the stream names come from the root storage's entries in the compound file's
+    # directory, not from anywhere in its bytes.
+    attachment = fx.cfb_bytes("EncryptionInfo", "EncryptedPackage")
+    mail = fx.cfb_bytes(
+        "__properties_version1.0",
+        "__substg1.0_37010102",
+        storages={"__attach_version1.0_#00000000": ("EncryptedPackage", "WordDocument")},
+        trailing=attachment,  # an attached encrypted Office file's bytes
+    )
+    assert detect(tmp_path / "mail.msg", mail) == "msg"
+    assert detect(tmp_path / "mail.bin", mail) == "msg"
+    # A drawing that embeds a Word object holds `WordDocument` only below the root.
+    drawing = fx.cfb_bytes("VisioDocument", storages={"_1234": ("WordDocument",)})
+    assert detect(tmp_path / "plan.vsd", drawing) == SkipReason.UNSUPPORTED_FORMAT
+    # A password-protected Office file holds `EncryptedPackage` at the root: encrypted.
+    assert detect(tmp_path / "locked.docx", attachment) == SkipReason.ENCRYPTED
+    # Many entries: the directory spans several sectors.
+    many = fx.cfb_bytes(*[f"Stream{i}" for i in range(40)], "WordDocument", size=32768)
+    assert detect(tmp_path / "many.bin", many) == SkipReason.LEGACY_OFFICE
+    # A compound file whose directory cannot be read is unsupported, not a crash.
+    broken = fx.CFB_SIGNATURE + b"\xff" * 600
+    assert detect(tmp_path / "broken.bin", broken) == SkipReason.UNSUPPORTED_FORMAT
+    # A directory chain that loops through the FAT, asked for a far entry, is followed only as
+    # far as the file has sectors; a cycle of sibling entries is met once. (The FAT is sector
+    # 0 at offset 512; the directory sector 1 at offset 1024, the root entry first.)
+    looped = bytearray(fx.cfb_bytes("WordDocument"))
+    looped[512 + 4 : 512 + 8] = (1).to_bytes(4, "little")  # sector 1 follows itself
+    looped[1024 + 0x4C : 1024 + 0x50] = (0xFFFFFFF0).to_bytes(4, "little")  # the root's child
+    assert detect(tmp_path / "loop.bin", bytes(looped)) == SkipReason.UNSUPPORTED_FORMAT
+    cycle = bytearray(fx.cfb_bytes("WordDocument"))
+    cycle[1024 + 128 + 0x48 : 1024 + 128 + 0x4C] = (1).to_bytes(4, "little")  # own sibling
+    assert detect(tmp_path / "cycle.bin", bytes(cycle)) == SkipReason.LEGACY_OFFICE
+
+
+def test_zip_member_names_read_with_bounded_memory__ING_021(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F14: the member names are read from the central directory's bytes; a directory over
+    # the bound is an `archive`, read no further.
+    import tracemalloc
+
+    from retrellysrag.ingest import sniff
+
+    names = [b"[Content_Types].xml", b"word/document.xml"]
+    names += [b"media/image%06d.png" % i for i in range(8000)]
+    data = fx.raw_zip(names)
+    assert detect(tmp_path / "big.docx", data) == "docx"  # 8,000 members, under the bound
+    monkeypatch.setattr(sniff, "_ZIP_DIR_MAX_BYTES", 64 * 1024, raising=False)
+    path = tmp_path / "big2.docx"
+    fx.write(path, data)
+    head = data[:TEXT_SNIFF_BYTES]
+    tracemalloc.start()
+    try:
+        result = detect_format(str(path), head)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 128 * 1024, peak  # the directory (about 400 KB) was never held
+    assert result == SkipReason.ARCHIVE
+    # Flags and names still decide under the bound.
+    monkeypatch.setattr(sniff, "_ZIP_DIR_MAX_BYTES", 4 * 1024 * 1024, raising=False)
+    flagged = fx.raw_zip([b"[Content_Types].xml", b"xl/workbook.xml"], flags=1)
+    assert detect(tmp_path / "f.xlsx", flagged) == SkipReason.ENCRYPTED
+    assert detect(tmp_path / "e.epub", fx.epub_bytes()) == "epub"
+    commented = fx.docx_bytes()[:-2] + b"\x05\x00hello"  # an archive comment after the end record
+    assert detect(tmp_path / "c.docx", commented) == "docx"

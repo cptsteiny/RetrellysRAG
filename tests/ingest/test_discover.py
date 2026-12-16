@@ -55,14 +55,17 @@ def run(
     values: dict[str, object] | None = None,
     never_walk: tuple[Path, ...] = (),
     rule: str = "exact",
+    known: dict[str, object] | None = None,
 ) -> Discovery:
     rules = {r.name: rule for r in roots if r.kind == "folder"}
+    extra: dict[str, object] = {} if known is None else {"known": known}
     return discover(
         roots,
         rules,  # type: ignore[arg-type]
         IngestSettings(values=values or {}),
         hooks_dir=tmp_path / "hooks",
         never_walk=never_walk,
+        **extra,  # type: ignore[arg-type]
     )
 
 
@@ -239,8 +242,9 @@ def test_links_and_junctions_not_followed_unless_asked__ING_013(
     # of the raw relative paths (ING-012).
     assert rels(followed) <= expected_follow
     assert len(followed.files) == 2
-    # Two links to one folder: the second reaches a folder already walked and is cut there.
-    assert followed.links_skipped == (1 if sys.platform == "win32" else 0)
+    # Two links to one folder (Windows): the second path is walked too and not counted
+    # (ING-012, U11-F12).
+    assert followed.links_skipped == 0
     assert sorted(rels(followed))[0] == "a.txt"
     first_path = sorted(expected_follow - {"a.txt"})[0]
     assert first_path in rels(followed)
@@ -454,6 +458,7 @@ def _work_tree(tmp_path: Path, env: dict[str, str]) -> Path:
     fx.write(nested / "n.md", "n\n")
     fx.write(nested / ".gitignore", "*.txt\n")
     fx.write(nested / "skip.txt", "s\n")
+    fx.write(nested / "n.glob", "g\n")  # the global excludes apply here too (U11-F7)
     _git("add", "docs/a.md", cwd=top, env=env)  # one tracked file, the rest untracked
     return docs
 
@@ -488,14 +493,22 @@ def test_folder_in_work_tree_honours_gitignore__ING_015(
         ".",
     ]
     assert calls[0][1] == Path(os.path.realpath(docs))
+    # The nested repository is listed by its own call, so the global excludes apply in it.
+    assert calls[1][1] == Path(os.path.realpath(docs / "nested")) and len(calls) == 2
     assert not [w for w in with_git.warnings if w.code == discover_module.GIT_FALLBACK_CODE]
+
+    # `recursive = false`: the root's own files only, as git lists them (U11-F8, P15).
+    calls.clear()
+    flat = run(tmp_path, [folder("docs", docs, recursive=False)])
+    assert rels(flat) == {".gitignore", "a.md"}
+    assert len(calls) == 1
 
     # Without git the in-house matcher reads the .gitignore files from the work-tree top down
     # and .git/info/exclude, not the global excludes, and a notice says so.
     no_git(monkeypatch)
     calls.clear()
     without = run(tmp_path, [folder("docs", docs)])
-    assert rels(without) == common | {"d.glob"}
+    assert rels(without) == common | {"d.glob", "nested/n.glob"}
     assert calls == []
     notices = [w for w in without.warnings if w.code == discover_module.GIT_FALLBACK_CODE]
     assert len(notices) == 1 and "docs" in notices[0].message
@@ -515,7 +528,7 @@ def test_git_failure_falls_back_with_a_notice__ING_015(
 ) -> None:
     docs = _work_tree(tmp_path, git_home)
     expected = {".gitignore", "a.md", "sub/y.txt", "sub/.retrellysignore", "nested/.gitignore"}
-    expected |= {"nested/n.md", "d.glob"}
+    expected |= {"nested/n.md", "d.glob", "nested/n.glob"}
 
     # A real timeout: the call is killed and the folder is read by the in-house matcher.
     monkeypatch.setattr(discover_module, "GIT_TIMEOUT_S", 0.0)
@@ -532,6 +545,32 @@ def test_git_failure_falls_back_with_a_notice__ING_015(
     failed = run(tmp_path, [folder("broken", broken)])
     assert rels(failed) == {"a.md"}
     assert [w.code for w in failed.warnings] == [discover_module.GIT_FALLBACK_CODE]
+
+    # git that cannot start (an `OSError` other than "not found"): the same fallback (P10).
+    real_run_git = discover_module.run_git
+
+    def refused(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        raise PermissionError(13, "Permission denied", "git")
+
+    monkeypatch.setattr(discover_module, "run_git", refused)
+    denied = run(tmp_path, [folder("docs", docs)])
+    assert rels(denied) == expected
+    assert [w.code for w in denied.warnings] == [discover_module.GIT_FALLBACK_CODE]
+    assert "PermissionError" in denied.warnings[0].message
+
+    # git lists the root but fails in the nested repository: only that folder falls back, with
+    # its own notice (U11-F7).
+    def nested_fails(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        if Path(cwd).name == "nested":
+            return gitcmd.GitResult(128, b"", b"fatal: broken\n")
+        return real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+
+    monkeypatch.setattr(discover_module, "run_git", nested_fails)
+    part = run(tmp_path, [folder("docs", docs)])
+    assert rels(part) == expected - {"d.glob"}  # the outer listing applied the global excludes
+    (notice,) = part.warnings
+    assert notice.code == discover_module.GIT_FALLBACK_CODE and "nested" in notice.message
+    monkeypatch.setattr(discover_module, "run_git", real_run_git)
 
     # A hooks directory that holds anything is a broken security invariant: it propagates.
     fx.write(tmp_path / "hooks" / "pre-commit", "#!/bin/sh\n")
@@ -755,19 +794,540 @@ def test_ignore_rule_file_that_cannot_be_read_closes_its_folder__ING_016(
     assert [(u.rel_path, u.is_dir) for u in found.unreadable] == [("sub", True)]
 
 
+@pytest.mark.parametrize("walk_rmtree", [False, True], ids=["platform-rmtree", "walk-rmtree"])
 def test_vanished_root_between_resolve_and_walk_is_unavailable__ING_013(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, walk_rmtree: bool
 ) -> None:
+    # `walk_rmtree`: `shutil.rmtree` lists folders by name with `os.walk`, as on Windows, where
+    # it has no file-descriptor functions; the spy must not call itself through it (U11-F1).
     no_git(monkeypatch)
+    if walk_rmtree:
+        monkeypatch.setattr(shutil, "_use_fd_functions", False)
     root = tmp_path / "root"
     fx.write(root / "a.txt", "a\n")
     real = os.scandir
+    fired: list[str] = []
 
     def vanish(path: object = ".") -> object:
-        if isinstance(path, str) and path.rstrip("\\/").endswith("root") and root.exists():
+        if not fired and isinstance(path, str) and path.rstrip("\\/").endswith("root"):
+            fired.append(path)  # once: rmtree lists the root through this same function
             shutil.rmtree(root)
         return real(path)  # type: ignore[arg-type]
 
     monkeypatch.setattr(os, "scandir", vanish)
     found = run(tmp_path, [folder("r", root)])
+    assert fired and not root.exists()
     assert found.unavailable_roots == ("r",) and found.files == ()
+
+
+# --- FB-U11 ------------------------------------------------------------------------------------
+
+
+def _git_repo(top: Path, env: dict[str, str]) -> Path:
+    top.mkdir(parents=True, exist_ok=True)
+    _git("init", "-q", ".", cwd=top, env=env)
+    return top
+
+
+def _commit(top: Path, env: dict[str, str]) -> None:
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    _git(*who, "commit", "-q", "--allow-empty", "-m", "c", cwd=top, env=env)
+
+
+def _deny_listing(monkeypatch: pytest.MonkeyPatch, *folder_names: str) -> None:
+    """Make `os.scandir` refuse folders named `folder_names` (Windows, where a mode bit does not
+    stop a listing)."""
+    real = os.scandir
+
+    def refuse(path: object = ".") -> object:
+        if isinstance(path, str) and os.path.basename(path.rstrip("\\/")) in folder_names:
+            raise PermissionError(13, "Access is denied", path)
+        return real(path)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "scandir", refuse)
+
+
+@pytest.mark.slow
+def test_unreadable_untracked_folder_in_work_tree_kept__ING_013(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F3: git cannot open `sub/`, warns on its standard error, exits 0 and lists nothing
+    # under it. The folder is unreadable, so sync keeps its sources; it is not gone.
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    fx.write(top / "sub" / "x.md", "x\n")  # untracked, ingested by an earlier sync
+    nested = _git_repo(top / "nested", git_home)  # listed by its own call, which warns too
+    fx.write(nested / "n.md", "n\n")
+    fx.write(nested / "sub2" / "y.md", "y\n")
+    if sys.platform != "win32" and os.geteuid() == 0:
+        pytest.skip("root reads a folder whatever its mode")
+    real_run_git = discover_module.run_git
+
+    def found_with(names: tuple[str, ...], *, follow: bool = False) -> Discovery:
+        """Discover with the folders `names` shut: by their mode on POSIX; on Windows (a
+        folder whose ACL denies listing) git is shown hiding them and warning, as it does on
+        every system, and the walk's own listing is refused."""
+        root = folder("top", top, follow_symlinks=follow)
+        if sys.platform == "win32":
+            hidden = tuple(f"{n}/".encode() for n in names)
+
+            def hiding(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+                got = real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+                listed = [p for p in got.stdout.split(b"\0") if p]
+                kept = [p for p in listed if not p.startswith(hidden)]
+                warning = b"warning: could not open directory: Permission denied\n"
+                stderr = warning if len(kept) < len(listed) else got.stderr
+                return gitcmd.GitResult(got.returncode, b"\0".join(kept) + b"\0", stderr)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(discover_module, "run_git", hiding)
+                _deny_listing(patch, *names)
+                return run(tmp_path, [root])
+        paths = [top / "sub" if n == "sub" else nested / n for n in names]
+        for path in paths:
+            path.chmod(0)
+        try:
+            return run(tmp_path, [root])
+        finally:
+            for path in paths:
+                path.chmod(stat.S_IRWXU)
+
+    found = found_with(("sub", "sub2"))
+    assert rels(found) == {"a.md", "nested/n.md"}
+    assert sorted((u.rel_path, u.canonical_uri, u.is_dir) for u in found.unreadable) == [
+        ("nested/sub2", "folder:top:nested/sub2", True),
+        ("sub", "folder:top:sub", True),
+    ]
+    assert found.unavailable_roots == ()
+    assert not [w for w in found.warnings if w.code == discover_module.GIT_FALLBACK_CODE]
+    # Only the nested repository's folder shut: the root's listing has no warning, and the
+    # nested repository's own call checks its folders.
+    inner = found_with(("sub2",))
+    assert rels(inner) == {"a.md", "nested/n.md", "sub/x.md"}
+    assert [(u.rel_path, u.is_dir) for u in inner.unreadable] == [("nested/sub2", True)]
+    if sys.platform != "win32":
+        # Followed, a link is a second path into the shut folder: it is unreadable there too,
+        # and each path is listed once, though the check and the listing both meet it.
+        fx.make_dir_link(top / "alias", top / "sub")
+        both = found_with(("sub", "sub2"), follow=True)
+        assert sorted((u.rel_path, u.is_dir) for u in both.unreadable) == [
+            ("alias", True),
+            ("nested/sub2", True),
+            ("sub", True),
+        ]
+
+
+@pytest.mark.slow
+def test_gitlink_folder_listed_with_and_without_git__ING_015(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F6: `ls-files --cached` lists a committed nested repository (a gitlink) as `nested`,
+    # with no trailing `/`; it is a folder, and its files are found as without git.
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    nested = _git_repo(top / "nested", git_home)
+    fx.write(nested / "n.md", "n\n")
+    _git("add", "n.md", cwd=nested, env=git_home)
+    _commit(nested, git_home)
+    _git("add", "nested", "a.md", cwd=top, env=git_home)
+    with_git = run(tmp_path, [folder("top", top)])
+    assert rels(with_git) == {"a.md", "nested/n.md"}
+    assert with_git.warnings == ()
+    no_git(monkeypatch)
+    without = run(tmp_path, [folder("top", top)])
+    assert rels(without) == {"a.md", "nested/n.md"}
+
+
+@pytest.mark.slow
+def test_links_in_work_tree_not_followed_and_data_home_cut__ING_013(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F8 (P1, P3, P21) and U11-F15: links and junctions inside a work tree, under git's
+    # listing and under the in-house walk, give the same result.
+    outside = tmp_path / "outside"
+    fx.write(outside / "o.txt", "o\n")
+    home = tmp_path / "datahome"
+    fx.write(home / "originals" / "stored.txt", "stored\n")
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    fx.write(top / "sub" / "s.md", "s\n")
+    fx.make_dir_link(top / "linked", outside)
+    fx.make_dir_link(top / "via", home)  # into the data home
+    fx.make_dir_link(top / "deeper", home / "originals")  # into a folder inside it
+    fx.make_dir_link(top / "sub" / "up", top)  # to the root: a loop
+    fx.write(top / "x.md", "x\n")  # `sub/up/x.md` would sort before `x.md`
+    paths_to_o = {"linked/o.txt"}
+    if sys.platform == "win32":
+        fx.make_junction(top / "junction", outside)  # U11-F15: a junction under git
+        paths_to_o.add("junction/o.txt")
+    links = 3  # `via`, `deeper` and `sub/up`
+    if fx.can_symlink(tmp_path):
+        (top / "filelink.txt").symlink_to(outside / "o.txt")
+        paths_to_o.add("filelink.txt")
+        (top / "stored.txt").symlink_to(home / "originals" / "stored.txt")
+        links += 1
+    links += len(paths_to_o)
+
+    for git_on in (True, False):
+        if not git_on:
+            no_git(monkeypatch)
+        plain = run(tmp_path, [folder("top", top)], never_walk=(home,))
+        assert rels(plain) == {"a.md", "sub/s.md", "x.md"}, git_on
+        assert plain.links_skipped == links, git_on
+        followed = run(tmp_path, [folder("top", top, follow_symlinks=True)], never_walk=(home,))
+        # One source for o.txt, at the first of its paths in sorted order (ING-012); nothing of
+        # the data home; the loop to the root cut once and counted.
+        assert rels(followed) == {"a.md", "sub/s.md", "x.md", min(paths_to_o)}, git_on
+        assert followed.links_skipped == 1, git_on
+        assert followed.warnings == () if git_on else len(followed.warnings) == 1
+
+
+@pytest.mark.slow
+def test_unreadable_rule_files_under_git_listing__ING_016(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F8 (P9, P22): under git's listing, a folder whose `.retrellysignore` cannot be read is
+    # unreadable and not listed; the root's own makes the root unavailable, with git or without.
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "ok.md", "ok\n")
+    sub_rule = fx.write(top / "sub" / ".retrellysignore", "*.md\n")
+    fx.write(top / "sub" / "a.md", "a\n")
+    fx.write(top / "sub" / "b.txt", "b\n")
+    root_rule = top / ".retrellysignore"
+
+    def locked_run(paths: list[Path], extra: Root | None = None) -> Discovery:
+        roots = [folder("top", top)] + ([extra] if extra is not None else [])
+        if sys.platform == "win32" or os.geteuid() == 0:
+            real_open = open
+            names = {os.path.normcase(str(p)) for p in paths}
+
+            def refuse(file: object, *args: object, **kw: object) -> object:
+                if os.path.normcase(plain_path(os.fspath(file))) in names:  # type: ignore[arg-type]
+                    raise PermissionError(13, "Permission denied", os.fspath(file))  # type: ignore[arg-type]
+                return real_open(file, *args, **kw)  # type: ignore[call-overload]
+
+            with monkeypatch.context() as patch:
+                patch.setattr("builtins.open", refuse)
+                return run(tmp_path, roots)
+        for path in paths:
+            path.chmod(0)
+        try:
+            return run(tmp_path, roots)
+        finally:
+            for path in paths:
+                path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+    found = locked_run([sub_rule])
+    assert rels(found) == {"ok.md"}
+    assert [(u.rel_path, u.is_dir) for u in found.unreadable] == [("sub", True)]
+
+    fx.write(root_rule, "*.txt\n")
+    loose = tmp_path / "loose"  # outside a work tree: the in-house walk reads it
+    fx.write(loose / "l.md", "l\n")
+    loose_rule = fx.write(loose / ".retrellysignore", "*.txt\n")
+    for git_on in (True, False):
+        if not git_on:
+            no_git(monkeypatch)
+        unavailable = locked_run([root_rule, loose_rule], extra=folder("loose", loose))
+        assert unavailable.unavailable_roots == ("top", "loose"), git_on
+        assert unavailable.files == (), git_on
+
+
+def plain_path(text: str) -> str:
+    return discover_module.plain_path(text)
+
+
+def test_claim_time_read_error_kept_as_unreadable__ING_013(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F8 (P14): a file the walk listed whose identity `claim` cannot read (a lock, a denied
+    # permission) is unreadable, so its source is kept.
+    from retrellysrag.ingest import roots as roots_module
+
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "ok.txt", "ok\n")
+    fx.write(root / "locked.txt", "locked\n")
+    real_key = roots_module._file_key
+
+    def key(path: Path) -> tuple[object, ...]:
+        if Path(path).name == "locked.txt":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_key(path)
+
+    monkeypatch.setattr(roots_module, "_file_key", key)
+    found = run(tmp_path, [folder("r", root)])
+    assert rels(found) == {"ok.txt"}
+    assert [(u.rel_path, u.canonical_uri, u.is_dir, u.error) for u in found.unreadable] == [
+        ("locked.txt", "folder:r:locked.txt", False, "PermissionError")
+    ]
+
+
+def _without_blocking(call: object, fifos: list[Path], limit_s: float = 10.0) -> Discovery:
+    """Run `call` in a thread; if it is still running after `limit_s`, open each named pipe for
+    writing until it ends, so a blocked read returns, and fail."""
+    import threading
+
+    box: dict[str, object] = {}
+
+    def target() -> None:
+        try:
+            box["value"] = call()  # type: ignore[operator]
+        except BaseException as exc:  # noqa: BLE001  # re-raised below
+            box["error"] = exc
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(limit_s)
+    blocked = worker.is_alive()
+    while worker.is_alive():
+        for fifo in fifos:
+            try:
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass  # no reader on this one now
+        worker.join(0.1)
+    assert not blocked, "discovery blocked on a named pipe"
+    if "error" in box:
+        raise box["error"]  # type: ignore[misc]
+    return box["value"]  # type: ignore[return-value]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="named pipes in a folder are POSIX only")
+def test_named_pipes_neither_found_nor_blocking__ING_013(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F8 (P17, P23) and U11-F13: a named pipe is never opened, whatever its name: as a
+    # file, as a `.retrellysignore`, as a `.git` file and as a git directory's `commondir`.
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "a.txt", "a\n")
+    fx.write(root / "rules" / "r.md", "r\n")
+    fx.write(root / "dotgit" / "d.md", "d\n")
+    fx.write(root / "common" / "c.md", "c\n")
+    (root / "common" / ".git").mkdir()
+    fifos = [
+        root / "pipe.txt",
+        root / "rules" / ".retrellysignore",
+        root / "dotgit" / ".git",
+        root / "common" / ".git" / "commondir",
+    ]
+    for fifo in fifos:
+        os.mkfifo(fifo)
+    found = _without_blocking(lambda: run(tmp_path, [folder("r", root)]), fifos)
+    assert rels(found) == {"a.txt", "rules/r.md", "dotgit/d.md", "common/c.md"}
+    assert found.unreadable == () and found.skipped_total == 0
+
+
+@pytest.mark.slow
+def test_linked_work_tree_reads_common_info_exclude__ING_015(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F8 (P4, P5): in a linked work tree `.git` is a file naming its git directory, whose
+    # `commondir` leads to the main repository's `info/exclude`; the fallback reads both.
+    main = _git_repo(tmp_path / "main", git_home)
+    _commit(main, git_home)
+    fx.write(main / ".git" / "info" / "exclude", "*.secret\n")
+    _git("worktree", "add", "-q", str(tmp_path / "wt"), cwd=main, env=git_home)
+    wt = tmp_path / "wt"
+    assert (wt / ".git").is_file()
+    fx.write(wt / "a.md", "a\n")
+    fx.write(wt / "b.secret", "b\n")
+    assert rels(run(tmp_path, [folder("wt", wt)])) == {"a.md"}
+    no_git(monkeypatch)
+    without = run(tmp_path, [folder("wt", wt)])
+    assert rels(without) == {"a.md"}
+    assert [w.code for w in without.warnings] == [discover_module.GIT_FALLBACK_CODE]
+
+
+@pytest.mark.slow
+def test_excluded_folder_in_work_tree_not_read__ING_010(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F11: git enumerates folders discovery excludes (the root's `exclude`, the default
+    # excludes, the data home); nothing in them is read, so none is reported unreadable.
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    for folder_name in ("skip", "node_modules", "datahome"):
+        fx.write(top / folder_name / "x.md", "x\n")
+        fx.write(top / folder_name / ".retrellysignore", "*.txt\n")
+    real_open = open
+    touched: list[str] = []
+    fenced = ("skip", "node_modules", "datahome")
+
+    def refuse(file: object, *args: object, **kw: object) -> object:
+        parts = Path(plain_path(os.fspath(file))).parts  # type: ignore[arg-type]
+        if any(name in parts for name in fenced):
+            touched.append(os.fspath(file))  # type: ignore[arg-type]
+            raise PermissionError(13, "Permission denied", os.fspath(file))  # type: ignore[arg-type]
+        return real_open(file, *args, **kw)  # type: ignore[call-overload]
+
+    monkeypatch.setattr("builtins.open", refuse)
+    found = run(tmp_path, [folder("top", top, exclude=("skip/",))], never_walk=(top / "datahome",))
+    assert rels(found) == {"a.md"}
+    assert found.unreadable == ()
+    assert touched == []
+
+
+def test_two_paths_into_one_folder_first_in_sorted_order__ING_012(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F12: `a/f.txt` and `a-b/f.txt` (a followed link to `a`) are one file, at the first
+    # path in sorted order of the whole relative paths (`-` sorts before `/`); the other path
+    # is not counted.
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "a" / "f.txt", "f\n")
+    fx.make_dir_link(root / "a-b", root / "a")
+    found = run(tmp_path, [folder("r", root, follow_symlinks=True)])
+    assert rels(found) == {"a-b/f.txt"}
+    assert found.links_skipped == 0
+    # A link to an ancestor is still a loop: cut once and counted.
+    fx.make_dir_link(root / "a" / "up", root)
+    looped = run(tmp_path, [folder("r", root, follow_symlinks=True)])
+    assert rels(looped) == {"a-b/f.txt"}
+    assert looped.links_skipped == 2  # `a/up` and `a-b/up`, each a way back to the root
+    # One folder is walked by at most `MAX_PATHS_PER_FOLDER` paths; the rest are cut and
+    # counted, so a farm of links cannot multiply the walk.
+    (root / "a" / "up").unlink() if fx.can_symlink(tmp_path) else os.rmdir(root / "a" / "up")
+    for i in range(4):
+        fx.make_dir_link(root / f"l{i}", root / "a")
+    monkeypatch.setattr(discover_module, "MAX_PATHS_PER_FOLDER", 3)
+    farm = run(tmp_path, [folder("r", root, follow_symlinks=True)])
+    assert rels(farm) == {"a-b/f.txt"}
+    assert farm.links_skipped == 3  # six paths into `a`: three walked, three cut
+
+
+def test_known_unchanged_files_not_opened__ING_031(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F9: given the stored size, `mtime_ns` and format by canonical URI, an unchanged file
+    # costs its `stat`: it is not opened and its stored format is used; a changed one is
+    # sniffed again.
+    import builtins
+    import io
+
+    no_git(monkeypatch)
+    root = tmp_path / "root"
+    fx.write(root / "a.txt", "a\n")
+    fx.write(root / "b.md", "# b\n")
+    fx.write(root / "c.pdf", fx.pdf_bytes())
+    fx.write(root / "d.docx", fx.docx_bytes())
+    fx.write(root / "e.msg", fx.cfb_bytes("__properties_version1.0"))
+    first = run(tmp_path, [folder("r", root)])
+    assert len(first.files) == 5
+    known = {
+        f.canonical_uri: discover_module.KnownFile(f.size, f.mtime_ns, f.format_id)
+        for f in first.files
+    }
+
+    opened: list[str] = []
+    real_open = builtins.open
+
+    def spy_open(file: object, *args: object, **kw: object) -> object:
+        if isinstance(file, (str, os.PathLike)):
+            opened.append(plain_path(os.fspath(file)))
+        return real_open(file, *args, **kw)  # type: ignore[call-overload]
+
+    sniffed: list[str] = []
+    real_detect = discover_module.detect_format
+
+    def spy_detect(path: str, head: bytes, **kw: bool) -> str:
+        sniffed.append(os.path.basename(path))
+        return real_detect(path, head, **kw)
+
+    monkeypatch.setattr(builtins, "open", spy_open)
+    monkeypatch.setattr(io, "open", spy_open)
+    monkeypatch.setattr(discover_module, "detect_format", spy_detect)
+    under_root = os.path.normcase(os.path.realpath(root)) + os.sep
+
+    def inside(paths: list[str]) -> list[str]:
+        return [p for p in paths if os.path.normcase(os.path.realpath(p)).startswith(under_root)]
+
+    again = run(tmp_path, [folder("r", root)], known=known)
+    assert again.files == first.files
+    assert inside(opened) == []
+    assert sniffed == []
+
+    # A file whose `mtime_ns` changed, and one whose size changed, are sniffed again.
+    a_info = os.stat(root / "a.txt")
+    os.utime(root / "a.txt", ns=(a_info.st_atime_ns, a_info.st_mtime_ns + 1_000_000_000))
+    b_info = os.stat(root / "b.md")
+    fx.write(root / "b.md", "# b, longer\n")
+    os.utime(root / "b.md", ns=(b_info.st_atime_ns, b_info.st_mtime_ns))
+    changed = run(tmp_path, [folder("r", root)], known=known)
+    assert sorted(sniffed) == ["a.txt", "b.md"]
+    assert {f.rel_path: f.format_id for f in changed.files}["b.md"] == "markdown"
+
+    # The stored format still meets today's settings without a read: the size limit, the
+    # parsers installed, and `unknown_text_as_plaintext` for a file found as text by content.
+    sniffed.clear()
+    fx.write(root / "f.cfg", "key = value\n")
+    base = run(tmp_path, [folder("r", root)])
+    known = {
+        f.canonical_uri: discover_module.KnownFile(f.size, f.mtime_ns, f.format_id)
+        for f in base.files
+    }
+    sniffed.clear()
+    opened.clear()
+    monkeypatch.setattr(discover_module, "_available_formats", lambda: ALL_BUT_IMAGE - {"pdf"})
+    limited = run(
+        tmp_path,
+        [folder("r", root)],
+        known=known,
+        values={"ingest.limits.max_file_bytes": 5, "ingest.unknown_text_as_plaintext": False},
+    )
+    assert sniffed == [] and inside(opened) == []
+    reasons = {s.path: (s.reason, s.detail) for s in limited.skipped}
+    assert reasons["folder:r:b.md"] == (SkipReason.TOO_LARGE, None)
+    assert reasons["folder:r:c.pdf"] == (SkipReason.TOO_LARGE, None)
+    assert "a.txt" in rels(limited)  # two bytes, under the limit
+    small = run(
+        tmp_path,
+        [folder("r", root)],
+        known=known,
+        values={"ingest.unknown_text_as_plaintext": False},
+    )
+    reasons = {s.path: (s.reason, s.detail) for s in small.skipped}
+    assert reasons["folder:r:c.pdf"] == (SkipReason.UNSUPPORTED_FORMAT, ".pdf")
+    assert reasons["folder:r:f.cfg"] == (SkipReason.BINARY, None)
+    assert "a.txt" in rels(small)  # `.txt` is text by its extension
+    assert sniffed == []
+
+
+@pytest.mark.slow
+def test_paths_git_lists_under_a_link_follow_the_link_rules__ING_013(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U11-F15: Git for Windows may list the files under a junction. Each folder of a listed path
+    # is checked for a link, so such paths follow the link rules: not taken (and the link
+    # counted once) unless `follow_symlinks`; taken when followed, except into the data home;
+    # a link back to a folder above it is a loop, cut and counted. Shown here by adding such
+    # paths to git's real listing.
+    outside = tmp_path / "outside"
+    fx.write(outside / "o.txt", "o\n")
+    fx.write(outside / "p.txt", "p\n")
+    home = tmp_path / "datahome"
+    fx.write(home / "stored.txt", "stored\n")
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    fx.write(top / "deep" / "d.md", "d\n")
+    fx.make_dir_link(top / "linked", outside)
+    fx.make_dir_link(top / "via", home)
+    fx.make_dir_link(top / "deep" / "back", top / "deep")
+    real_run_git = discover_module.run_git
+    extra = b"linked/o.txt\0linked/p.txt\0via/stored.txt\0deep/back/d.md\0"
+
+    def through_links(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        got = real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
+        names = [p for p in got.stdout.split(b"\0") if p and p not in (b"linked", b"via")]
+        names = [p for p in names if p != b"deep/back"]
+        return gitcmd.GitResult(got.returncode, b"\0".join(names) + b"\0" + extra, got.stderr)
+
+    monkeypatch.setattr(discover_module, "run_git", through_links)
+    plain = run(tmp_path, [folder("top", top)], never_walk=(home,))
+    assert rels(plain) == {"a.md", "deep/d.md"}
+    assert plain.links_skipped == 3  # `linked` once for its two files, `via`, `deep/back`
+    followed = run(tmp_path, [folder("top", top, follow_symlinks=True)], never_walk=(home,))
+    assert rels(followed) == {"a.md", "deep/d.md", "linked/o.txt", "linked/p.txt"}
+    assert followed.links_skipped == 1  # the loop `deep/back`
