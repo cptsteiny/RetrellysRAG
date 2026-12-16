@@ -125,3 +125,12 @@ PARSE_DEADLINE_SLACK_S = 0.5
 # waits this long for it to start decoding too. A thread that has reached `_decode_answer` starts
 # its decode within microseconds when nothing holds it back.
 PARSE_DECODE_OVERLAP_S = 1
+# `parse_pool.KILL_WAIT_S` in the tests that hold a reader thread inside its pipe (U12-R1, U12-R2):
+# how long the pool waits for a reader to leave before the parse returns without it. Short, so a
+# held reader costs the test little; the pool's rule (the pipes stay open until the reader has
+# left) does not depend on it.
+PARSE_READER_WAIT_TEST_S = 0.5
+# A reader thread slow to leave its pipe once told to (U12-R2): it stays this long after its read.
+# Far below `parse_pool.KILL_WAIT_S` (10 s), which the pool waits for it, and far above the kill
+# of a child, so a parse that did not wait for its reader would return while it is still there.
+PARSE_READER_LINGER_S = 1

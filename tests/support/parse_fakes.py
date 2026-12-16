@@ -15,7 +15,9 @@ marker file under `test.marker_dir`, named `<name>-<pid>.json`.
 `test:regex` and `test:gil` hold the GIL inside one C call that never ends in a test's life (a
 backtracking regular expression, a builtin sum), so no Python thread of the child runs meanwhile
 (U12-F1). `test:escape` leaves a process outside the child's tree and process group that holds
-the answer pipe open (U12-F3).
+the answer pipe open (U12-F3), then answers, so a test sets it up under a generous timeout and
+times out a later request (U12-R5). `test:linger` leaves a process of the child's own group
+running after it answers (U12-R3).
 """
 
 from __future__ import annotations
@@ -106,7 +108,9 @@ def _probe(data: bytes, options: ParseOptions) -> ParseResult:
 def _sleep(data: bytes, options: ParseOptions) -> ParseResult:
     """Hang. With `test.grandchild`, first start a process of its own (a sleeping Python), so
     a kill of only the child would leave it running; the marker lists the pids of this
-    process's whole tree once the grandchild's interpreter runs."""
+    process's whole tree once the grandchild's interpreter runs, and on POSIX the process group
+    of each (`groups`). With `test.own_session` too, that process leads a session of its own
+    (POSIX): in the child's tree, not in its group."""
     import psutil
 
     if options.get("test.grandchild"):
@@ -121,6 +125,7 @@ def _sleep(data: bytes, options: ParseOptions) -> ParseResult:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            start_new_session=os.name == "posix" and bool(options.get("test.own_session")),
         )
         deadline = time.monotonic() + 60
         while not ready.exists():
@@ -129,7 +134,9 @@ def _sleep(data: bytes, options: ParseOptions) -> ParseResult:
             time.sleep(0.05)
     me = psutil.Process()
     tree = [os.getpid(), *(p.pid for p in me.children(recursive=True))]
-    _marker(options, "sleep", {"pid": os.getpid(), "ppid": os.getppid(), "tree": tree})
+    groups = [os.getpgid(pid) for pid in tree] if os.name == "posix" else []
+    marker = {"pid": os.getpid(), "ppid": os.getppid(), "tree": tree, "groups": groups}
+    _marker(options, "sleep", marker)
     time.sleep(SLEEP_S)
     return _result()
 
@@ -174,8 +181,10 @@ _INTERMEDIATE = (
 def _escape(data: bytes, options: ParseOptions) -> ParseResult:
     """Leave a process that holds the answer pipe's write end but is neither in this child's
     tree nor in its process group (a daemonizing helper, or a compromised child on purpose),
-    write the marker `escape-<pid>.json` with its pids, then hang. With `test.same_group` the
-    process stays in the child's process group (on POSIX), out of its tree only."""
+    write the marker `escape-<pid>.json` with its pids, then answer. The setup starts two
+    interpreters, so a test runs it under a generous timeout and lets a later request hang
+    (U12-R5). With `test.same_group` the process stays in the child's process group (on POSIX),
+    out of its tree only."""
     channel = parse_child._channel
     assert channel is not None
     os.set_inheritable(channel.fileno(), True)
@@ -200,8 +209,19 @@ def _escape(data: bytes, options: ParseOptions) -> ParseResult:
     )
     os.set_inheritable(channel.fileno(), False)
     _marker(options, "escape", {"pid": os.getpid(), "escapee": json.loads(pids_file.read_text())})
-    time.sleep(SLEEP_S)
     return _result()
+
+
+def _linger(data: bytes, options: ParseOptions) -> ParseResult:
+    """Start a sleeping Python in this child's process group and answer with its pid, leaving it
+    running, as a parser's background helper might (U12-R3)."""
+    member = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", f"import time; time.sleep({SLEEP_S})"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return _result(member=member.pid)
 
 
 def _overflow(data: bytes, options: ParseOptions) -> ParseResult:
@@ -336,6 +356,7 @@ FAKES = {
     "test:regex": _Fake(_regex),
     "test:gil": _Fake(_gil),
     "test:escape": _Fake(_escape),
+    "test:linger": _Fake(_linger),
     "test:overflow": _Fake(_overflow),
 }
 

@@ -421,3 +421,310 @@ None: no plan, spec or kickoff text was changed.
 ### Not completed
 
 Nothing in the round's scope is left undone. Only CI can verify the Windows and Linux rows above.
+
+## FB-U16b
+
+The second fix round on review unit U12 (`docs/plans/reviews/m1-p2-u12-parse-pool.md`,
+"Re-review of FB-U16" and its audit: U12-R1, U12-R2, U12-R3, U12-R5 and the docstring item;
+U12-R4 the coordinator fixed). Files: `src/retrellysrag/ingest/parse_pool.py`,
+`src/retrellysrag/ingest/parse_child.py`, `tests/ingest/test_parse_pool.py`,
+`tests/support/parse_fakes.py`, `tests/support/parse_pool_parent.py` and the parse-pool region of
+`tests/support/timing.py`. This is a second round, so the invariant and its cases come first and
+the fix is made against them.
+
+### The invariant
+
+Every child the pool starts is in exactly one of two states once a `parse` call has ended,
+whichever way it ended:
+
+- **Serving:** in its slot, healthy (its process running), idle (no parse holds it) and with no
+  reader thread in its pipe; or
+- **Retired:** out of every slot, its whole process group and tree gone, its pipes closed exactly
+  once and never while a reader thread is inside them or a parse still holds them, and its reader
+  thread gone.
+
+The pipe rule behind the second state: a child's pipes are closed by whichever of three parties
+is the last to be done with a killed child (the killer, the parse that held it, its reader
+thread), and a reader enters a pipe only while it is open. A descriptor closed under a reader
+could be reused by the next `open` in the process (a SQLite file of the lease thread), and the
+reader would then read that file.
+
+### The cases
+
+| # | How a `parse` call ends | State it must leave |
+|---|---|---|
+| C1 | A good answer | Serving |
+| C2 | A timeout | Retired |
+| C3 | A crash (the child exits, its pipe ends) | Retired |
+| C4 | A malformed answer (not JSON, wrong shape, too deep, a float overflow, a foreign code) | Retired |
+| C5 | An answer over the bound | Retired |
+| C6 | A child exception answer (`exception`) | Retired |
+| C7 | A spawn failure (`OSError` at the start, a silent or wrong first frame, a Windows job failure) | Retired (or never started) |
+| C8 | A thread-start failure in `_await_ready` (and in the request) | Retired; the error propagates; the next document parses |
+| C9 | A `KeyboardInterrupt` or `SystemExit` while waiting (for the answer, or for the ready frame) | Retired; the exception propagates; the next document parses |
+| C10 | A reader thread that starts only after its child has been retired | It never enters the pipe |
+| C11 | An escapee holding the pipe (no hang-up reaches the reader) | Retired; the reader leaves on the stop flag; the pipes stay open until it has left |
+| C12 | `close` during a parse | Retired; the pipes are closed after both the parse and its reader are done |
+| C13 | A child found dead while idle | Retired (its group killed before it is reaped), then a new child |
+| C14 | Each case of the first round, F1 to F10 | As each finding's test states |
+
+### How each case is met, and its test
+
+The fix makes one rule close every child's pipes, with three parties instead of two. `_settle`
+changes a child's flags under its guard, and whoever leaves a killed child with no parse holding
+it (`busy`) and no reader inside (`reading`) closes the pipes, once (`closed`). The three parties
+are `_kill` (sets `killed`), `_release` (clears `busy`) and the reader thread itself
+(`_reader_main`, which clears `reading` as it leaves). A reader enters the pipe only if `closed`
+is not set. `parse` and `_ready_child` retire the child on any `BaseException`; `_exchange` (the
+one reader-and-wait used by the ready handshake and by the request) tells its reader to leave and
+waits for it, at most `KILL_WAIT_S`, on a timeout and on any exception before it returns or
+re-raises. `_RequestFailed` and the `reader_left` hand-over are gone.
+
+| # | Case | Test (all in `tests/ingest/test_parse_pool.py`) | Red run or fault |
+|---|---|---|---|
+| C1 | Good answer | every parse test (`_assert_plain` after each failure case) | serving state is the base case |
+| C2 | Timeout | `test_timeout_fails_document_and_kills_tree__ING_103`; `test_a_parse_ends_after_its_reader_has_left__ING_103[timeout]`; `test_a_reader_still_in_the_pipe_keeps_it_open__ING_103`; `test_group_kill_comes_before_the_reap__ING_103` | red on HEAD (still-in-the-pipe, group kill); FB, FH, FN, P5 |
+| C3 | Crash | `test_crash_and_malformed_answer_fail_only_that_document__ING_103` (`test:exit`, `test:system_exit`) | P6 (same test) |
+| C4 | Malformed answer | the crash test (`test:not_json`, `wrong_shape`, `foreign_code`, `deep`, `bad_name`, `overflow`) | P6 |
+| C5 | Answer over the bound | `test_answer_size_bound__ING_103` | P4 |
+| C6 | Child exception answer | the crash test (`test:memory_error`) | P6 |
+| C7 | Spawn failure | `test_spawn_failure_is_reported_apart__ING_103`; `test_silent_or_wrong_start_is_spawn_failed__ING_103` | P7a, P7b |
+| C8 | Thread-start failure (ready and request) | `test_reader_thread_start_failure_leaves_the_slot_clean__ING_103[parse-ready]`, `[parse-answer]` | red on HEAD (both); probe on HEAD: the next document fails; FE2, FF2, FU |
+| C9 | Interrupt or `SystemExit` while waiting | `test_interrupt_while_waiting_leaves_the_slot_clean__ING_103` (three cases); `test_a_parse_ends_after_its_reader_has_left__ING_103[interrupt]` | red on HEAD (all four); probe on HEAD: the next document times out; FE, FF, FG |
+| C10 | Reader thread that starts after its child is retired | `test_a_reader_that_starts_after_its_child_is_retired_reads_nothing__ING_103` | red on HEAD; FD |
+| C11 | Escapee holding the pipe | `test_escaped_pipe_holder_cannot_hang_the_pool__ING_103`; `test_a_reader_still_in_the_pipe_keeps_it_open__ING_103` | FI, FJ, FK, FL; FB |
+| C12 | `close` during a parse | `test_close_during_a_parse_closes_the_pipes_once_after_its_reader__ING_103`; `test_close_leaves_no_child__ING_103`; the escapee test (second part) | FA, FC, FR, FJ |
+| C13 | Child found dead while idle | `test_dead_idle_child_is_replaced__ING_103`; `test_group_kill_comes_before_the_reap__ING_103` (second part, `test:linger`) | probe on HEAD: the member survives; FO, FS, PD |
+| C14 | F1 to F10 | the first round's tests, unchanged except the two of U12-R5 | the first round's table stands for `parse_child.py` (unchanged); P2b, P4, P4b, P5, P6, P7a, P7b rerun here on the new code |
+
+The process kill (U12-R3) and the tree beyond the group: `_kill_child_tree` stops the group, kills
+each subtree under the child with `kill_tree(..., timeout_s=0)`, sends the group `SIGKILL` while
+the child is unreaped (its pid still names the group), then waits for the subtrees. `_kill` reaps
+the child (`proc.wait`) only after that. A child found dead while idle is detected without
+reaping it, through a `psutil.Process` handle taken at spawn (`is_running` is true for a zombie
+and false once the pid is freed or reused). `test_kill_reaches_the_tree_beyond_the_group__ING_103`
+(new) covers a process in the child's tree but in a session of its own. Before this round,
+`kill_tree(pid)` on the child covered it, and no test failed without it.
+
+U12-R5: `test:escape` now sets up its escapee and answers. Both tests run that setup under
+`PARSE_GENEROUS_TIMEOUT_S`, then set the pool's timeout to `PARSE_TIMEOUT_TEST_S` (`monkeypatch`
+on `pool._timeout_s`) and time out a `test:sleep` request. The new tree test kills through `close`
+for the same reason.
+
+Docstring: the module docstring now names the one kill under the pool lock (a Windows child that
+cannot join the job object), states the invariant and the three-party close, lists the error
+class of an interrupt, a `SystemExit` or a thread-start failure (propagated unchanged), and
+describes the kill order.
+
+### Files
+
+| File | Change |
+|---|---|
+| `src/retrellysrag/ingest/parse_pool.py` | `_settle`, `_reader_main`, `_exchange`, `_stop_reader`, `_kill_child_tree`, `_unreaped`, `_has_ended`; `_Child` gains `handle`, `reading`, `closed`; `parse`, `_ready_child`, `_request`, `_await_ready`, `_release`, `_kill` rewritten; `_RequestFailed` removed; module docstring |
+| `tests/ingest/test_parse_pool.py` | `_thread_class`, `_PipeWatch`, `_raise_in_join`, `_unreaped`, `_kill_escapees`, `_sleep_marker_pid`; eight new test functions (twelve items; the file now collects 35); the escapee and group tests changed (U12-R5, and their spy now wraps `_kill_child_tree`) |
+| `tests/support/parse_fakes.py` | `test:escape` answers after its setup; `test:sleep` takes `test.own_session` and records `groups`; new `test:linger` |
+| `tests/support/timing.py` | `PARSE_READER_WAIT_TEST_S` (0.5), `PARSE_READER_LINGER_S` (1), each with its reason |
+| `src/retrellysrag/ingest/parse_child.py`, `tests/support/parse_pool_parent.py` | unchanged |
+
+### Red run (the new tests on HEAD's `src/`)
+
+In a scratch worktree at HEAD with the final test files copied in:
+
+```
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<wt>/src:<wt> <repo>/.venv/bin/python -m pytest -p no:randomly \
+  -p no:cacheprovider -q -n 8 --timeout 120 tests/ingest/test_parse_pool.py -rf
+10 failed, 25 passed in 29.14s
+```
+
+| Test | Failure on HEAD |
+|---|---|
+| `test_interrupt_while_waiting_leaves_the_slot_clean__ING_103` (all three cases) | `assert [<pid>] == []`: the interrupted child stays in its slot |
+| `test_reader_thread_start_failure_leaves_the_slot_clean__ING_103[parse-ready]`, `[parse-answer]` | `assert [<pid>] == []` |
+| `test_a_reader_that_starts_after_its_child_is_retired_reads_nothing__ING_103` | `assert [<pid>] == []`: the child keeps serving with the late reader in its pipe |
+| `test_a_parse_ends_after_its_reader_has_left__ING_103[interrupt]` | `the parse ended while its reader was in the pipe`, `assert ['parse-answer'] == []` |
+| `test_a_reader_still_in_the_pipe_keeps_it_open__ING_103` | `child <pid>: its pipes were closed 0 times`: HEAD never closed the pipes of a child whose reader left late |
+| `test_group_kill_comes_before_the_reap__ING_103` | `[(<pid>, SIGSTOP, True), (<pid>, SIGKILL, False)]`: the group `SIGKILL` came after the reap |
+| `test_escaped_pipe_holder_cannot_hang_the_pool__ING_103` | `AttributeError: ... no attribute '_kill_child_tree'`: a changed test, red only on the name; its power is shown by FI to FL |
+
+Probes on HEAD, run in a scratch copy of the test file with the earlier assertions removed:
+
+- After an interrupt, the next document ends `ING_PARSE_TIMEOUT` (both `parse-answer` cases).
+- After a thread-start failure in the ready wait, the next document ends `ING_PARSE_FAILED`: the
+  stale ready frame was read as its answer.
+- The dead idle child's group member survives (`timed out after 8 s waiting for the dead child's
+  group member`).
+
+Passing on HEAD, as expected:
+
+- `test_close_during_a_parse_closes_the_pipes_once_after_its_reader__ING_103`: HEAD's `busy`
+  guard holds for this case.
+- `test_a_parse_ends_after_its_reader_has_left__ING_103[timeout]`: HEAD joined on a timeout.
+- `test_kill_reaches_the_tree_beyond_the_group__ING_103`: HEAD's `kill_tree(pid)` reached the
+  tree.
+- `test_interrupt_while_waiting_leaves_the_slot_clean__ING_103[parse-ready-...]` and the
+  `[parse-answer]` start failure: the next document parsed on HEAD, but the child was not
+  retired.
+
+Each of these is shown by a planted fault below.
+
+### Planted faults
+
+Each fault is a one-line change to `parse_pool.py`, except FL (the kill moved inside the lock, two
+lines) and FU (the `try`/`except` removed, three lines). Each was
+run in a scratch worktree at HEAD with `parse_pool.py`, `test_parse_pool.py`, `parse_fakes.py`
+and `timing.py` copied in. A script checked that the worktree's `.git` existed and that the file
+was inside it before each edit, planted the fault, ran the named tests and restored the file:
+
+```
+git worktree add --detach <scratch>/fbu16b-wt<n> HEAD
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<wt>/src:<wt> <repo>/.venv/bin/python -m pytest -p no:randomly \
+  -p no:cacheprovider -q -n 6 --timeout 120 tests/ingest/test_parse_pool.py -k <tests>
+```
+
+The baseline there gave `35 passed in 29.14s`. FQ, FU and FV ran in a third worktree after the
+tree test's final change; the rest ran on the final `src/`. Each worktree was removed with
+`git worktree remove --force`, and no `parse_fakes`, `parse_child` or sleeping test process was
+left (`pgrep`).
+
+| # | Guard | Fault | Test | Result |
+|---|---|---|---|---|
+| FA | U12-R1 fault A: `_kill` never closes under a reader | `_kill`'s `_settle(child, killed=True)` → `_close_pipes(child)` | close during a parse | `the pipes were closed while the reader was inside them` |
+| FB | U12-R1 fault B: the release keeps the pipes while the reader has not left | `_settle`: `and not child.reading` dropped | reader still in the pipe | `the pipes were closed while the reader was inside them` |
+| FC | No close while a parse holds the child | `_settle`: `not child.busy` dropped | close during a parse | `the pipes were closed while a reader or a parse was using them` (`parse_inside: True`) |
+| FD | A reader never enters a closed pipe | `_reader_main`: `if child.closed:` → `if False:` | late reader | `the late reader read a closed pipe`, `assert [15] == []` |
+| FE | An interrupt retires the child | `parse`: `except BaseException:` → `except Exception:` | interrupt (both `parse-answer` cases) | 2 failed, `assert [<pid>] == []` |
+| FE2 | A thread-start failure in the request retires the child | `parse`: → `except RagError:` | start failure `[parse-answer]` | `assert [<pid>] == []` |
+| FF | An interrupt in the ready wait retires the child | `_ready_child`: `except BaseException:` → `except Exception:` | interrupt `[parse-ready-...]` | `assert [<pid>] == []` |
+| FF2 | A thread-start failure in the ready wait retires the child | `_ready_child`: → `except RagError:` | start failure `[parse-ready]` | `assert [<pid>] == []` |
+| FG | An exception while waiting waits for the reader | `_exchange`'s `except`: `_stop_reader(...)` removed | slow reader `[interrupt]` | `the parse ended while its reader was in the pipe` |
+| FH | A timeout waits for the reader | `_exchange`: `_stop_reader(...)` → `child.stop.set()` | slow reader `[timeout]` | the same |
+| FI | A timeout tells the reader to leave | `_stop_reader`: `child.stop.set()` → `pass` | escapee | `the timed-out parse waited for the escapee` |
+| FJ | `close` tells a busy reader to leave | `close`: `child.stop.set()` → `pass` | escapee (second part) | `assert not True` (the busy parse did not end) |
+| FK | The reader never blocks | `poll(READ_POLL_S * 1000)` → `poll(-1)` | escapee | `the timed-out parse waited for the escapee` |
+| FL | No kill under the pool lock | `_retire`: the kill moved inside `with self._lock:` | escapee | the same |
+| FM | The group `SIGKILL` | `_signal_group(pid, SIGKILL)` → `kill_tree(pid)` | group beyond the tree; group before reap | 2 failed: the member outside the tree not gone; no `SIGKILL` sent |
+| FN | U12-R3: the group kill before the reap | the group `SIGKILL` preceded by `os.kill(pid, SIGKILL), os.waitpid(pid, 0)` | group before reap | `[(<pid>, SIGSTOP, True), (<pid>, SIGKILL, False)]` |
+| FO | U12-R3: a dead idle child found without reaping | `_has_ended(child)` → `child.proc.poll() is not None` | group before reap | `timed out after 8 s waiting for the dead child's group member` |
+| FS | A zombie counts as ended | `_has_ended`: `or child.handle.status() == STATUS_ZOMBIE` dropped | group before reap | `ING_PARSE_FAILED` for the next document (the dead child was kept) |
+| FP | The group is killed at all | `group=not _WINDOWS and _unreaped(child)` → `group=False` | group beyond the tree; group before reap | 2 failed |
+| FQ | The tree beyond the group | `kill_tree(process.pid, timeout_s=0)` → `pass` | tree beyond the group | `timed out after 8 s waiting for the tree member outside the group` |
+| FR | The reader closes when it is last | `_reader_main`'s `finally: _settle(...)` → `pass` | close during a parse, still in the pipe, interrupt | 5 failed, `its pipes were closed 0 times` |
+| FU | A never-started reader is not joined | `_stop_reader`: `try`/`except RuntimeError` removed | start failure (both) | 2 failed, `Regex pattern did not match` (the join's error replaced the start's) |
+| FV | No second close | `_settle`: `and not child.closed` dropped | whole file | **35 passed**: no test fails (see below) |
+| P2b | F2: the child leads its own group | `start_new_session=False` | group beyond the tree; group before reap | 2 failed |
+| P4 | F4: the 64 MiB bound | `80 * 1024**2` | size bound | `DID NOT RAISE RagError` |
+| P4b | F4: one decode at a time | `with _DECODE_LOCK:` → `if True:` | decode | `two answers were decoded at once` |
+| P5 | F5: the wait from the request | `deadline = ... + wait_s * 2` | timeout | `assert 49663.01 <= ((49659.01 + 2) + 0.5)` |
+| P6 | F6: every decoding error is the child's | `except RecursionError` | crash | `OverflowError` escapes |
+| P7a | F7: the start wait is bounded | `reader.join()` | silent start | `silent.py: the start did not end` |
+| P7b | F7: the first frame must be ready | `return isinstance(hello, dict)` | silent start | `('ING_PARSE_TIMEOUT', 'timeout') != (..., 'spawn_failed')` |
+| PD | A dead idle child is replaced | `_has_ended(child)` → `False` | dead idle | `ING_PARSE_FAILED` for the next document |
+
+### Guards without a failing test
+
+- **`_settle`'s `not child.closed` (FV).** Each party settles a killed child at most once: one
+  kill, one release by the parse that held it, one reader exit. So a second close cannot occur in
+  any ordering, and no test can show one. The `closed` flag itself is needed for FD.
+- **`_unreaped`'s check that the pid was not freed elsewhere.** In production only `_kill` reaps
+  a child. Only a test (`test_dead_idle_child_is_replaced__ING_103`, through `kill_tree` from the
+  test process) reaps one elsewhere, and a pid reuse in that instant cannot be produced on demand.
+- **The fallback when `psutil.Process` cannot be taken at spawn.** It is never seen: an unwaited
+  child always has a process entry. The child is then watched by `poll`, which reaps it, so its
+  group is not killed.
+- **`psutil.wait_procs(below, ...)` in `_kill_child_tree`.** A bounded wait for the killed
+  subtrees. A kill is asynchronous, so a test cannot tell a short wait from none, and the tests
+  wait for the tree anyway.
+
+### Other callers and paths of the changed code (step 6)
+
+| Path | Test |
+|---|---|
+| `_exchange` from `_await_ready` (ready frame, `START_TIMEOUT_S`) | silent/wrong start; spawn; interrupt `[parse-ready]`; start failure `[parse-ready]` |
+| `_exchange` from `_request` (answer, `timeout_s`) | every parse test |
+| `_settle` from `_kill`, `_release`, `_reader_main` | close during a parse; still in the pipe; late reader; interrupt; start failure |
+| `_kill` from `_retire` (parse and `_ready_child`), from `close`, for a dead idle child, and for the Windows job failure under the lock | timeout, crash, size, spawn tests; close tests; dead idle; Windows job failure: no test (Windows only, as before) |
+| `_kill_child_tree` on POSIX (group) and on Windows (`kill_tree(pid)`, unchanged) | group, tree and timeout tests; on Windows every kill test on CI |
+| `_has_ended` (POSIX handle; Windows `poll`) | dead idle; group before reap |
+| The test kits: `_spy_answer_waits` and the new `_thread_class` patch the same `threading` namespace; the escapee and group tests share `test:escape` | both escape users changed for U12-R5. The new tree test uses `close`, not a short timeout |
+
+Does a fix move the failure elsewhere?
+
+- **An interrupt during the cleanup itself** (inside `_retire`'s kill, or inside `_stop_reader`'s
+  join) still escapes. The child is then out of its slot, but its kill may not have run. No
+  handler can cover a second interrupt.
+- **A reader that never leaves** (it cannot: it checks `stop` every `READ_POLL_S`) would keep its
+  child's pipes open for good. It never closes them under itself.
+- **Siblings of the R5 form.** `test_timeout_fails_document_and_kills_tree__ING_103` still starts
+  one grandchild interpreter (`test:sleep` with `test.grandchild`) inside `PARSE_TIMEOUT_TEST_S`.
+  I kept it, for two reasons. It is one interpreter start where R5 was two, and its assertion
+  already names the slow-runner cause (`the fake had not started its process before the
+  timeout`). Changing it would also change the test that carries P5. CI's Windows legs at C2
+  settle it.
+
+Error classes at the boundary: `spawn_failed` stays the only retry class. An interrupt, a
+`SystemExit` or a `RuntimeError` from a thread start is neither the child's nor the document's.
+It propagates unchanged after the child is retired (the allow-list rule: an unknown error keeps
+its own class). Every other outcome is as in the first round.
+
+### Commands and results
+
+| Command | Result |
+|---|---|
+| `uv run ruff check` and `uv run ruff format --check` on the six files | All checks passed; 6 files already formatted |
+| `timeout 900 uv run pytest tests/ingest/test_parse_pool.py tests/tools tests/storage/test_worker.py` | 566 passed in 28.58 s |
+| `timeout 900 uv run --isolated --python 3.12 pytest tests/ingest/test_parse_pool.py` | 35 passed in 29.11 s |
+| `uv run pytest tests/ingest/test_parse_pool.py -q -n 8` (random order), twice | 35 passed, 35 passed |
+| `uv run pytest tests/docs/test_publishable.py -n 0` (after this section was written) | 167 passed in 6.04 s |
+| The full suite and `--serial` | not run: other agents are working in the tree; per the dispatch, only the named checks |
+
+New test times (call phase, `-n 8`): the slow-reader `[timeout]` case is 3.1 s, the
+still-in-the-pipe test 2.6 s, the group-before-reap test 2.4 s and the tree test 2.1 s. Every
+other new item is under 1.2 s. All new tests start a child and are `slow`, and each stops what it
+starts in a `finally` or in the `make_pool` teardown.
+
+A first 3.12 run failed: Python 3.12 on macOS has no `os.waitid`, which an earlier form of
+`_unreaped` used. The final form uses a `psutil` handle on every version. That failed run left one
+own-session grandchild of the tree test, because `_kill` raised before its kill. I found it with
+`pgrep` and killed it. Two other test processes seen once by `pgrep` belonged to another agent's
+run in progress (an xdist worker of the shared tree), and they ended on their own.
+
+### Deviations and assumptions
+
+1. **The close rule has three parties, not two.** The audit's suggested fix joined the reader and
+   passed `reader_left` to `_release`. Here the reader thread is a party of its own: whoever is
+   last closes the pipes. A reader that leaves after the parse has returned then closes them
+   itself, where HEAD left them open for good. The dispatch's fault A ("`_kill` closing the pipes
+   while a reader is busy") is FA. Fault B ("`_release` without its check that the reader has
+   left") is FB, the `not child.reading` term of the shared condition that `_release` goes
+   through.
+2. **The tree-and-group kill is in `parse_pool.py`** (`_kill_child_tree`), not a split of
+   `security.subproc.kill_tree`, whose file is not this round's. It calls `kill_tree` for each
+   subtree under the child, with no wait. A wait there would last 5 s, because a killed process
+   stays a zombie while its stopped parent lives.
+3. **A dead idle child is detected without reaping it** (C13; the second half of U12-R3's
+   scenario). The audit named only the kill's order.
+4. **No separate kill of the child.** The child leads its session, so it cannot leave its group,
+   and the group `SIGKILL` ends it.
+5. **A thread-start failure in the request retires a child that could have kept serving.** This
+   keeps one rule: every outcome but a good answer retires the child.
+6. **`_kill` no longer sets `stop`.** `close` and `_exchange` do, before any kill that has a
+   reader. FI and FJ show each.
+7. **The reader is told to leave and joined before the kill**, not after it.
+8. **The test's `_unreaped` reads `psutil.Process(pid)`.** A pid reused in the instant after a
+   reap would read as unreaped. That could only hide a fault, never fail a correct pool.
+9. **U12-R5 sets `pool._timeout_s` through `monkeypatch`** between the setup request and the
+   hanging one, as the review suggested.
+
+### Items for the coordinator
+
+- The R5-form sibling kept above (the timeout test's one nested start within 2 s).
+- Only CI can show the Windows legs: the escapee and group tests' new form, and `_has_ended`'s
+  `poll` branch on Windows.
+
+### CH rows proposed
+
+None: no plan, spec or kickoff text was changed.
+
+### Not completed
+
+Nothing in the round's scope is left undone. Only CI can verify the Windows rows above.

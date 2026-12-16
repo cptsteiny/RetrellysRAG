@@ -34,30 +34,46 @@ What a request can end in (plan, "Error boundaries"):
 - A child that cannot be started (`OSError` at spawn or job assignment), or that ends or stays
   silent before it reports ready within `START_TIMEOUT_S`: `ING_PARSE_FAILED`, cause
   `spawn_failed`. **Retry** the document; the job counts spawn failures in a row (Task 29).
+- Anything that is neither the child's nor the document's: an interrupt or `SystemExit` raised
+  in the caller's thread while it waits, or a reader thread that cannot start (`RuntimeError`, a
+  thread limit). It propagates unchanged (U12-R2).
 
-After any outcome but a good answer the child is killed and its private directory removed; the
-next request starts a new child. A kill stops the child's process group (POSIX), kills its whole
-tree (`security.subproc.kill_tree`), then kills what is left of the group: the processes whose
-parent died, which the tree no longer shows. A child found dead before a request (killed while
-idle) is replaced first, since that is not the document's fault. Each error's `detail` holds
-`format_id`, `cause` and, for a child's exception, its type name; never a path or any document
-text.
+After any outcome but a good answer the child is retired: taken from its slot, killed, its
+private directory removed; the next request starts a new child. A kill stops the child's process
+group (POSIX), kills the tree under the child (`security.subproc.kill_tree` on each subtree, so a
+process in another group is reached too), kills the group, which reaches the processes whose
+parent died and which the tree no longer shows, and only then waits for the child and reaps it:
+until the reap the child's pid still names its group, so the group kill cannot reach a process
+that took that number since (U12-R3). A child found dead before a request (killed while idle) is
+found so without reaping it, for the same reason, and is retired and replaced first, since that
+is not the document's fault. Each error's `detail` holds `format_id`, `cause` and, for a child's
+exception, its type name; never a path or any document text.
 
 `ParsePool` is thread-safe: `workers` children (the `ingest.parse_workers` value, `resolve_workers`)
 serve as many callers at once; children start when work arrives. `close` (and leaving a `with`
 block) kills every child's tree, a busy one included, removes the private directories and closes
 the job object; a parse after `close` raises `RuntimeError`.
 
-The pool lock guards only the slots and the closed flag: no kill, close or wait happens under it.
+The pool lock guards only the slots and the closed flag: no kill, close or wait happens under it,
+with one exception: a Windows child that cannot join the job object is killed under it, a new
+suspended process with no tree and no reader, so that kill's waits end at once and are bounded.
 A process that leaves the child's tree and group while holding the answer pipe (U12-F3) must not
 hold the pool, so a child's stdout is never read through a blocking call: its reader thread polls
 the raw pipe (`poll` on POSIX, `PeekNamedPipe` on Windows) every `READ_POLL_S` and reads only
-what is there, and leaves when its child is killed (the child's `stop` flag). The pipes are
-closed by whoever is last done with the child, the killer or the parse that held it, and only
-once its reader has left, so no reader ever holds a closed descriptor.
+what is there, and leaves when told to (the child's `stop` flag, set by a timeout, an exception
+while waiting, or `close`).
+
+The pool's invariant: every child it starts is either serving (in its slot, running, idle, no
+reader in its pipe) or retired (out of every slot, its group and tree killed, its pipes closed
+exactly once, its reader gone), whichever way a `parse` call ends. The pipes of a killed child
+are closed by whichever of three is last done with it: the killer, the parse that held it
+(`busy`), or its reader thread (`reading`); a reader enters the pipe only while it is still
+open. So no reader ever polls a closed descriptor, which the process could reuse for another
+file, and no parse uses a closed pipe. A parse waits at most `KILL_WAIT_S` for its reader to
+leave; a reader that leaves later closes the pipes itself.
 
 Its reader threads are not daemon threads (MST-020): each ends when its child answers, its pipe
-ends, or its child is killed, and every wait on one is bounded.
+ends, or it is told to leave, and every wait on one is bounded.
 
 `InlineParseRunner` parses in the calling process through the same request code and JSON round
 trip; it is for unit tests of later tasks only and has no isolation.
@@ -406,6 +422,20 @@ def _read_answer(reader: _PipeReader, limit: int, box: _Box) -> None:
         box.found = ("eof", None)
 
 
+def _reader_main(child: _Child, reader: _PipeReader, limit: int, box: _Box) -> None:
+    """A reader thread's body: it enters the pipe only while the pipe is open, and the last to
+    leave a killed child closes its pipes (module docstring)."""
+    with child.guard:
+        if child.closed:  # retired before this thread ran: never touch the descriptor
+            box.found = ("stopped", None)
+            return
+        child.reading = True
+    try:
+        _read_answer(reader, limit, box)
+    finally:
+        _settle(child, reading=False)
+
+
 # --- the pool -----------------------------------------------------------------------------------
 
 
@@ -413,10 +443,36 @@ def _read_answer(reader: _PipeReader, limit: int, box: _Box) -> None:
 class _Child:
     proc: subprocess.Popen[bytes]
     work_dir: Path
-    stop: threading.Event = field(default_factory=threading.Event)  # set by a kill
-    guard: threading.Lock = field(default_factory=threading.Lock)  # for the two flags below
-    busy: bool = True  # a parse (or the start handshake) holds the child
+    handle: psutil.Process | None = None  # POSIX: the child, watched without reaping it
+    stop: threading.Event = field(default_factory=threading.Event)  # its reader leaves the pipe
+    guard: threading.Lock = field(default_factory=threading.Lock)  # for the four flags below
+    busy: bool = True  # a parse (or the start handshake) holds the child and uses its pipes
+    reading: bool = False  # a reader thread is inside its stdout
     killed: bool = False
+    closed: bool = False  # its pipes are closed, or are being closed
+
+
+def _settle(
+    child: _Child,
+    *,
+    busy: bool | None = None,
+    reading: bool | None = None,
+    killed: bool | None = None,
+) -> None:
+    """Change the child's flags. Whoever leaves a killed child with no parse holding it and no
+    reader inside closes its pipes, once (module docstring)."""
+    with child.guard:
+        if busy is not None:
+            child.busy = busy
+        if reading is not None:
+            child.reading = reading
+        if killed is not None:
+            child.killed = killed
+        close = child.killed and not child.busy and not child.reading and not child.closed
+        if close:
+            child.closed = True
+    if close:
+        _close_pipes(child)
 
 
 @dataclass
@@ -429,6 +485,46 @@ def _signal_group(pgid: int, signum: int) -> None:
         os.killpg(pgid, signum)
     except OSError:
         pass  # the group is gone
+
+
+def _unreaped(child: _Child) -> bool:
+    """POSIX: whether the child still holds its pid (running, or ended and not waited for), so
+    its pid still names its process group. The check reaps nothing: `is_running` is true for a
+    zombie, and false once the pid is free or another process's (psutil compares start times)."""
+    return child.proc.returncode is None and child.handle is not None and child.handle.is_running()
+
+
+def _has_ended(child: _Child) -> bool:
+    """Whether the child has ended; on POSIX without reaping it (U12-R3)."""
+    if _WINDOWS or child.handle is None:
+        return child.proc.poll() is not None
+    try:
+        return not child.handle.is_running() or child.handle.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+def _kill_child_tree(pid: int, *, group: bool) -> None:
+    """Kill the child `pid`, every process under it and, with `group` (POSIX, the child not yet
+    reaped), its process group; the caller then reaps the child. The group is stopped first, so
+    none of its members starts a process meanwhile; each subtree under the child is killed with
+    `kill_tree`, which suspends each process before it reads its children (no wait there: a
+    killed process stays a zombie while its stopped parent lives); then the group is killed while
+    the child's pid still names it (U12-R3), the child with it (it leads its session, so it
+    cannot leave that group), and the processes under it are waited for, at most `KILL_WAIT_S`.
+    Raises `psutil.Error` other than a process already gone."""
+    if not group:
+        kill_tree(pid)  # Windows: the venv launcher and the interpreter under it
+        return
+    _signal_group(pid, signal.SIGSTOP)
+    try:
+        below = psutil.Process(pid).children()
+    except psutil.NoSuchProcess:
+        below = []
+    for process in below:
+        kill_tree(process.pid, timeout_s=0)  # a process in another group is reached too
+    _signal_group(pid, signal.SIGKILL)  # the child, and members whose parent died
+    psutil.wait_procs(below, timeout=KILL_WAIT_S)
 
 
 class ParsePool:
@@ -468,15 +564,13 @@ class ParsePool:
         slot = self._idle.get()
         try:
             child = self._ready_child(slot, format_id)
-            reader_left = True
             try:
-                result, reader_left = self._request(slot, child, format_id, request)
-                return result
-            except _RequestFailed as failed:
-                reader_left = failed.reader_left
-                raise failed.error from None
+                return self._request(child, format_id, request)
+            except BaseException:
+                self._retire(slot, child)  # every outcome but a good answer
+                raise
             finally:
-                self._release(child, reader_left=reader_left)
+                self._release(child)
         finally:
             self._idle.put(slot)
 
@@ -510,52 +604,67 @@ class ParsePool:
 
     # -- one request ----------------------------------------------------------------------------
 
-    def _request(
-        self, slot: _Slot, child: _Child, format_id: str, request: bytes
-    ) -> tuple[ParseResult, bool]:
-        """One request to a ready child: the result and whether its reader has left the pipe;
-        raises `_RequestFailed`."""
+    def _exchange(
+        self, child: _Child, *, name: str, limit: int, wait_s: float, request: bytes | None
+    ) -> tuple[str, object] | None:
+        """Start a reader of the child's stdout, send `request` if there is one, and wait up to
+        `wait_s` from now for one frame: the reader's finding, or None when the wait ran out.
+        When the wait runs out or anything is raised, the reader is told to leave and waited
+        for (at most `KILL_WAIT_S`) before this returns or re-raises; the caller retires the
+        child. Only a parse holding the child (`busy`) calls this."""
         stdin, stdout = child.proc.stdin, child.proc.stdout
         assert stdin is not None and stdout is not None
         box = _Box()
         reader = threading.Thread(
-            target=_read_answer,
-            args=(_PipeReader(stdout.fileno(), child.stop), ANSWER_LIMIT_BYTES, box),
-            name="parse-answer",
+            target=_reader_main,
+            args=(child, _PipeReader(stdout.fileno(), child.stop), limit, box),
+            name=name,
         )
-        deadline = time.monotonic() + self._timeout_s
-        reader.start()
+        deadline = time.monotonic() + wait_s
         try:
-            parse_child.write_frame(stdin, request)  # type: ignore[arg-type]
-        except OSError:
-            pass  # the child is gone: the reader sees the end of its stdout
-        reader.join(max(0.0, deadline - time.monotonic()))
-        if reader.is_alive():
-            self._retire(slot, child)
-            reader.join(KILL_WAIT_S)
-            error = make_error(
+            reader.start()
+            if request is not None:
+                try:
+                    parse_child.write_frame(stdin, request)  # type: ignore[arg-type]
+                except OSError:
+                    pass  # the child is gone: the reader sees the end of its stdout
+            reader.join(max(0.0, deadline - time.monotonic()))
+            if not reader.is_alive():
+                return box.found or ("eof", None)  # a reader that died found nothing
+        except BaseException:
+            _stop_reader(child, reader)
+            raise
+        _stop_reader(child, reader)
+        return None
+
+    def _request(self, child: _Child, format_id: str, request: bytes) -> ParseResult:
+        """One request to a ready child: its result, or the request's `RagError`. The caller
+        retires the child unless this returns."""
+        found = self._exchange(
+            child,
+            name="parse-answer",
+            limit=ANSWER_LIMIT_BYTES,
+            wait_s=self._timeout_s,
+            request=request,
+        )
+        if found is None:
+            raise make_error(
                 "ING_PARSE_TIMEOUT",
                 detail={"format_id": format_id, "cause": "timeout", "timeout_s": self._timeout_s},
             )
-            raise _RequestFailed(error, reader_left=not reader.is_alive())
-        kind, value = box.found or ("eof", None)  # a reader that died found nothing
+        kind, value = found
         if kind != "answer":
-            self._retire(slot, child)
-            cause = "answer_too_large" if kind == "too_large" else "child_exited"
-            raise _RequestFailed(_failed(format_id, cause))
+            raise _failed(format_id, "answer_too_large" if kind == "too_large" else "child_exited")
         try:
             answer = _decode_answer(value)  # type: ignore[arg-type]
         except ValueError:
-            self._retire(slot, child)
-            raise _RequestFailed(_failed(format_id, "malformed_answer")) from None
+            raise _failed(format_id, "malformed_answer") from None
         if isinstance(answer, ParseResult):
-            return answer, True
-        self._retire(slot, child)
+            return answer
         code, name = answer
-        error = make_error(
+        raise make_error(
             code, detail={"format_id": format_id, "cause": "exception", "exception": name}
         )
-        raise _RequestFailed(error)
 
     # -- children -------------------------------------------------------------------------------
 
@@ -566,7 +675,7 @@ class ParsePool:
             if self._closed:
                 raise RuntimeError("the parse pool is closed")
             child = slot.child
-            if child is not None and child.proc.poll() is not None:
+            if child is not None and _has_ended(child):  # not reaped: see `_kill`
                 _log.debug("parse child found dead before a request; replaced")
                 dead, slot.child, child = child, None, None
             if child is not None:
@@ -587,11 +696,13 @@ class ParsePool:
                 format_id, "spawn_failed", exception=type(spawn_error).__name__
             ) from spawn_error
         assert child is not None
-        ready, reader_left = self._await_ready(child)
-        if not ready:
-            self._retire(slot, child)
-            self._release(child, reader_left=reader_left)
-            raise _failed(format_id, "spawn_failed")
+        try:
+            if not self._await_ready(child):
+                raise _failed(format_id, "spawn_failed")
+        except BaseException:
+            self._retire(slot, child)  # a failed start, an interrupt, a thread that cannot start
+            self._release(child)
+            raise
         return child
 
     def _spawn(self) -> _Child:
@@ -618,6 +729,11 @@ class ParsePool:
             shutil.rmtree(work_dir, ignore_errors=True)
             raise
         child = _Child(proc, work_dir)
+        if not _WINDOWS:
+            try:  # our unwaited child has a process entry (a zombie at worst)
+                child.handle = psutil.Process(proc.pid)
+            except psutil.Error:
+                pass  # never seen: the child is then watched by `poll`, which reaps it
         if _WINDOWS:
             try:
                 if self._job is None:
@@ -631,34 +747,22 @@ class ParsePool:
                 raise OSError(f"the parse child could not join its job object: {exc}") from exc
         return child
 
-    def _await_ready(self, child: _Child) -> tuple[bool, bool]:
-        """Whether the child reported ready within `START_TIMEOUT_S`, and whether the reader has
-        left its pipe."""
-        stdout = child.proc.stdout
-        assert stdout is not None
-        box = _Box()
-        reader = threading.Thread(
-            target=_read_answer,
-            args=(
-                _PipeReader(stdout.fileno(), child.stop),
-                parse_child.REQUEST_LIMIT_BYTES,
-                box,
-            ),
+    def _await_ready(self, child: _Child) -> bool:
+        """Whether the child reported ready within `START_TIMEOUT_S`."""
+        found = self._exchange(
+            child,
             name="parse-ready",
+            limit=parse_child.REQUEST_LIMIT_BYTES,
+            wait_s=START_TIMEOUT_S,
+            request=None,
         )
-        reader.start()
-        reader.join(START_TIMEOUT_S)
-        if reader.is_alive():
-            child.stop.set()
-            reader.join(KILL_WAIT_S)
-            return False, not reader.is_alive()
-        if box.found is None or box.found[0] != "answer":
-            return False, True
+        if found is None or found[0] != "answer":
+            return False
         try:
-            hello = json.loads(box.found[1])  # type: ignore[arg-type]
+            hello = json.loads(found[1])  # type: ignore[arg-type]
         except ValueError:
-            return False, True
-        return isinstance(hello, dict) and hello.get("ready") is True, True
+            return False
+        return isinstance(hello, dict) and hello.get("ready") is True
 
     def _retire(self, slot: _Slot, child: _Child) -> None:
         """Kill `child` unless `close` has taken it (and kills it itself)."""
@@ -670,52 +774,34 @@ class ParsePool:
             self._kill(child)
 
     @staticmethod
-    def _release(child: _Child, *, reader_left: bool) -> None:
-        """The parse that held `child` is done with it; it closes the pipes of a killed child.
-        A reader still in the pipe (never seen) keeps the child held, so no one closes them."""
-        if not reader_left:
-            _log.warning("a parse child's reader did not leave its pipe; its pipes stay open")
-            return
-        with child.guard:
-            child.busy = False
-            close_now = child.killed
-        if close_now:
-            _close_pipes(child)
+    def _release(child: _Child) -> None:
+        """The parse that held `child` is done with it (module docstring: who closes the pipes)."""
+        _settle(child, busy=False)
 
     @staticmethod
     def _kill(child: _Child) -> None:
-        """Kill the child's group and tree (outside the pool lock), close its pipes unless a
-        parse still holds it, wait for it and remove its directory."""
-        child.stop.set()
-        pid = child.proc.pid
-        group = not _WINDOWS and child.proc.returncode is None  # unreaped: its pid is its group's
-        if group:
-            _signal_group(pid, signal.SIGSTOP)  # nothing in the group starts a process meanwhile
+        """Kill the child's tree and group (outside the pool lock), then reap it, close its pipes
+        when no parse holds it and no reader is inside, and remove its directory. A reader still
+        in the pipe was told to leave by the caller (`_exchange`, `close`)."""
         try:
-            kill_tree(pid)
+            _kill_child_tree(child.proc.pid, group=not _WINDOWS and _unreaped(child))
         except psutil.Error:
             _log.warning("a parse child's tree could not be killed")
-        if group:
-            _signal_group(pid, signal.SIGKILL)  # members whose parent died: not in the tree
-        with child.guard:
-            child.killed = True
-            close_now = not child.busy
-        if close_now:
-            _close_pipes(child)
+        _settle(child, killed=True)
         try:
-            child.proc.wait(timeout=KILL_WAIT_S)
+            child.proc.wait(timeout=KILL_WAIT_S)  # the reap: only after the group kill (U12-R3)
         except subprocess.TimeoutExpired:
             _log.warning("a killed parse child did not end")
         shutil.rmtree(child.work_dir, ignore_errors=True)
 
 
-class _RequestFailed(Exception):
-    """A request's error, and whether its reader has left the pipe."""
-
-    def __init__(self, error: RagError, *, reader_left: bool = True) -> None:
-        super().__init__(error.code)
-        self.error = error
-        self.reader_left = reader_left
+def _stop_reader(child: _Child, reader: threading.Thread) -> None:
+    """Tell the reader to leave its pipe and wait for it, at most `KILL_WAIT_S`."""
+    child.stop.set()
+    try:
+        reader.join(KILL_WAIT_S)
+    except RuntimeError:
+        pass  # it never started
 
 
 def _close_pipes(child: _Child) -> None:
