@@ -367,3 +367,120 @@ The count is in exact operations, never time.
 | (c) | Registering the rules in reverse order gives the same result for each case of the FB-U14b grid |
 
 If FB-U14c's re-review finds a new must-fix, it goes to the owner.
+
+## Re-review of FB-U14c
+
+| | |
+|---|---|
+| Fix under review | commit cacd7bc (FB-U14c); HEAD differs from it only in the kickoff. Judged against the two invariants and their case tables in "Audit of the FB-U14b re-review"; spec 03 ING-204, spec 12 CFG-103 |
+| Result | 0 blocker, 0 major, 1 minor. Invariant 2 holds in every case. Invariant 1 holds for every case of its table; one form outside the table, a whole-container copy of the index's list or array, still passes the work test (U14-T1). No must-fix |
+
+Method: macOS, Python 3.13. One scratch worktree at HEAD (a unique name under the session
+scratchpad, removed afterwards). A helper refused each planted edit unless `<dir>/.git` existed and
+the file resolved under `<dir>`, required the anchor to occur once, and restored and checked the
+file after the run. Runs: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python
+-m pytest -p no:randomly -p no:cacheprovider -n 0 -q --rootdir=<dir> -c <dir>/pyproject.toml
+<tests>`. No file in the shared tree was edited.
+
+### Invariant 1: the work-count test of `placement_for`
+
+Baseline: `tests/ingest/test_drafts.py` 19 passed.
+
+| Case | Fault rerun | Result |
+|---|---|---|
+| P1 | `holder` over `range(len(self._starts))` | holds: FAILED `(611562, 8292666)` |
+| P2 | `line_of` as `sum(1 for n in self._newlines if n <= offset - 1)` | holds: FAILED `(1410720, 21092480)` |
+| P3 | not rerun; same form as P1 and D15 through the same `_CountingList` | holds by the report's run |
+| P4 | `self.text[:offset].count("\n")` | holds: FAILED `(6695720, 108171880)` |
+| P5 | `len(self.text[:offset].encode(self.encoding))` | holds: FAILED `(3429968, 54471984)` |
+| P6 | `re.findall("\n", self.text[:offset])`; also `_WORD.findall(self.text, 0, offset)` | holds: FAILED `(13259120, 215724880)`, `(13410268, 218863484)` |
+| P7 | prefix `find`, `rfind`, `count`, `in`, `split`; bounded `rfind`; whole `encode` | holds: each FAILED |
+| D13, D15 | as the report | holds: FAILED `(13410268, 218863484)`, `(611562, 8292666)` |
+
+Every other test of the file passed under each fault, so each fault keeps the placements and only
+the work test sees it. The counts match the report's exactly.
+
+### Invariant 2: the kept values do not depend on the rules' order
+
+Structural check: in both loops (`config/userfile.py:147-165`, `config/resolver.py:114-132`)
+every validator and rule of a pass reads one view built before the pass; `broken` is a set union,
+which does not depend on the order of `registry.rules()` or of the layer's keys; the drop runs over
+`sorted(broken)`, so the ignored list and its notices have a fixed order. Each repeating pass drops
+at least one key still in `values` (a validator's key, or `present`, which is a subset of
+`values`), so the loop ends; a dropped key leaves `values`, so it is listed once. Baseline: the two
+config test files, 63 passed.
+
+| Case | Evidence | Result |
+|---|---|---|
+| (a) | N1 (`userfile.py`: `broken.update(present); break`) fails (a) with `[(200, 'user')...] == [(60, 'default')...]`, and (c); N2 (the same in `resolver.py`) fails (a) in the corpus layer, (c) and the corpus write test `[False]` | holds |
+| (b) | M1p and M2p (one pass only) fail the FB-U14b probe, grid, write and `REG_CHAIN` tests (4 and 3 failures) | holds |
+| (c) | `_reverse_rules` patches `KeyRegistry.rules` at class level, so both loaders and the write path see the reverse list; the test asserts the reversal and its restore, and compares exact tuples over more than 72 loads. N3 and N4 (first broken validator only) fail the validator test | holds |
+
+### The behaviour change
+
+A layer whose values break two rules on the view the load read now loses the keys of both.
+ING-204 says "when the effective values break it, the values of all three keys from the highest
+layer that sets any of them are ignored", and CFG-103 says the same for every rule; both are
+stated per rule on the effective values, with no order among rules. The old order kept the
+minimum of 200 in case (a) although the size rule was broken on the values read, so the new
+result is the literal one. After a drop, the layer below supplies the keys: for the user file the
+defaults, which keep every rule; for the corpus layer the user layer, which is already at its
+fixed point. So "the next layer down" of ING-204 is still reached.
+
+The corpus writes now refused (stored target 600 and overlap 100, write `min_tokens = 20`) are
+writes whose own row the load would ignore, so refusing them follows ING-204's "a write ... that
+would break it is refused" and CFG-251 step 5. A broken layer can still be repaired: an unset
+is refused only when it makes a row ignored that the load applies now (`storage/settings.py`,
+`_check_layer_after`), and the rows of a broken layer are already ignored. Example traced: stored
+target 600, overlap 100; `unset target_tokens` leaves overlap 100, already ignored, so the unset
+is accepted.
+
+M0: STO-199 is a one-rule case, unchanged by a union over one rule; no registered validator reads
+the view, so the validators' new single view changes no production result. The suites `config`,
+`storage-core`, `pipeline` and `interfaces` pass in the scratch worktree at HEAD (2239 passed; the
+shared tree's count differs by the uncommitted tests of another agent).
+
+### The test's stated blind spots
+
+The docstring of `_CountingText` names three: a method called unbound on `str`, a C function other
+than `re` that reads the buffer (`codecs`, `unicodedata`), and a pattern reached through another
+module's name. `drafts.py` uses none of them in `PlacementIndex`'s query methods or in
+`placement_for`: it imports neither `codecs` nor `unicodedata`, has no `str.<method>(` call, and its
+one pattern `_WORD` and `split_sentences` serve only the chunking helpers, which `placement_for` does
+not call. `line_count(text)` from `assemble` runs once in `__init__`, before the count starts, and
+calls `text.count`, which would be counted anyway.
+
+### U14-T1: a whole copy of the index's line-break list or byte array passes the work test
+
+| Field | Content |
+|---|---|
+| ID | U14-T1 |
+| Severity | minor |
+| Status | confirmed |
+| Requirement | Invariant 1 of the audit, case P2 ("`line_of` scans every line break"); U14-F5, ING-200; D-112 |
+| Where | `tests/ingest/test_drafts.py:777-806` (`_CountingList` counts `__getitem__`, `__iter__`, `__reversed__`, `__contains__`, `index`, `count`, but not `copy` or `__add__`); `:832-866` (`_CountingArray`'s docstring says "the whole length for a copy out of it", but the buffer protocol, used by `bytes()` and `memoryview()`, calls no method) |
+| Scenario | One-line faults, each O(n) per placement and O(n²) per version, that keep every placement: `line_of` as `bisect_right(self._newlines.copy(), offset - 1)`; the same with `self._newlines + []`; `_byte_of`'s return with `+ 0 * len(bytes(counts))`; `memoryview(counts)[offset]` in place of `counts[offset]`. A fifth, `bytes(self.text, "utf-8")` in `line_of`, is in the docstring's named class ("a C function other than `re`") and is listed for completeness only |
+| Evidence | Scratch worktree at HEAD, `tests/ingest/test_drafts.py`: each of the five gives 19 passed. `tuple(self._newlines)`, by contrast, fails with `(1410720, 21092480)`, since it iterates. No code in `drafts.py` copies a list or the array, so the defect is the test's reach, not a slow placement today. Minor rather than major: the faults are whole-container copies through C fast paths, not a plausible edit of a lookup |
+| Suggested fix | Count `copy`, `__add__`, `__radd__`, `__mul__` and `__rmul__` in `_CountingList` and `_CountingArray` (each the container's length), and name the buffer protocol (`bytes()`, `memoryview()`) among the blind spots in the docstrings, correcting `_CountingArray`'s claim. Exit test: the two list faults above fail `test_placement_work_grows_linearly__ING_200`, the fixed code passes under the 6 times bound, and the report records both |
+
+### Checked and found sound
+
+| Item | What was checked |
+|---|---|
+| Invariant 1 cases | P1, P2, P4, P5, P6 (two forms), seven P7 forms, D13, D15 each fail the work test alone, with the report's counts |
+| Count restore | The test swaps `drafts.re` and each compiled pattern in `monkeypatch.context()` and asserts both names restored; `_CountingText.reads` and `_COUNTS` change through `monkeypatch` only |
+| Invariant 2 cases | (a), (b), (c) hold; N1 to N4, M1p and M2p fail the named tests in the scratch worktree with the report's messages |
+| Termination and one notice per key | `broken` is a subset of `values`; a dropped key leaves `values` |
+| Spec agreement | The union drop is the literal reading of ING-204 and CFG-103 on the values the load read; the extra corpus refusals are writes whose own row the load would ignore; a broken layer can still be cleaned by `unset` |
+| M0 | STO-199 and the registered validators are unaffected; four suites pass at HEAD |
+| Test cost | The changed config and drafts files run in about 2.3 s and 0.3 s in one process; no test is over 1 s |
+
+## Audit of the FB-U14c re-review
+
+Every case of both invariants holds; no must-fix.
+
+| Finding | Outcome |
+|---|---|
+| U14-T1 | Fixed by the coordinator: `_CountingList` counts `copy`, `+` and `*`, and `_CountingArray` counts `tobytes`, `__copy__`, `+` and `*`; the docstrings name `list(...)`, `bytes(...)` and `memoryview(...)` as blind spots. Planted in a scratch worktree, `self._newlines.copy()` and `self._newlines + []` in `line_of` each fail `test_placement_work_grows_linearly__ING_200`, which passes on the code as it is |
+
+U14 is closed.

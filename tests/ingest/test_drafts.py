@@ -775,8 +775,10 @@ _COUNTS = {"block_reads": 0, "index_reads": 0}
 
 
 class _CountingList(list):  # type: ignore[type-arg]
-    """One of the index's own lists: counts each item its readers touch (U14-R2). `bisect`
-    reads a list subclass through `__getitem__`, so a binary search counts its steps."""
+    """One of the index's own lists: counts each item its readers touch (U14-R2), and the whole
+    length for a copy (`copy`, `+`, `*`; U14-T1). `bisect` reads a list subclass through
+    `__getitem__`, so a binary search counts its steps. It cannot see `list(...)` or `[*xs]`
+    called on it, which read it through the C iterator protocol of the base type."""
 
     def _add(self, n: int) -> None:
         _COUNTS["index_reads"] += n
@@ -805,6 +807,18 @@ class _CountingList(list):  # type: ignore[type-arg]
         self._add(len(self))
         return super().count(item)
 
+    def copy(self):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().copy()
+
+    def __add__(self, other):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().__add__(other)
+
+    def __mul__(self, n):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().__mul__(n)
+
 
 class _CountingDict(dict):  # type: ignore[type-arg]
     """One of the index's own maps: a lookup is one read, a walk over it reads every entry."""
@@ -831,7 +845,9 @@ class _CountingDict(dict):  # type: ignore[type-arg]
 
 class _CountingArray(array):  # type: ignore[type-arg]
     """One of the index's own arrays (the bytes before each character): counts as
-    `_CountingList` does, and the whole length for a copy out of it."""
+    `_CountingList` does, and the whole length for a copy out of it through its methods and
+    operators (U14-T1). It cannot see `bytes(...)` or `memoryview(...)` of it, which read its
+    buffer directly."""
 
     def _add(self, n: int) -> None:
         _COUNTS["index_reads"] += n
@@ -859,6 +875,18 @@ class _CountingArray(array):  # type: ignore[type-arg]
     def tolist(self):  # type: ignore[no-untyped-def]
         self._add(len(self))
         return super().tolist()
+
+    def __copy__(self):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().__copy__()
+
+    def __add__(self, other):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().__add__(other)
+
+    def __mul__(self, n):  # type: ignore[no-untyped-def]
+        self._add(len(self))
+        return super().__mul__(n)
 
     def tobytes(self) -> bytes:
         self._add(len(self))
