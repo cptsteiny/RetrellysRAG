@@ -131,7 +131,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 17 PDF parser | Not started; also takes U11-F5's revision 6 case: `sniff.py` gives `pdf` for a revision 6 (AES-256) file it cannot check, and the parser, in the parse child, reports a file that needs a user password as skipped `encrypted` (no new dependency) | U16 | — |
 | 18 Word, PowerPoint and Excel | Not started | U16 | — |
 | 25 Metadata | Not started | U15 | — |
-| 37 The processing fingerprint | Not started | U15 | — |
+| 37 The processing fingerprint | Done; golden vectors match; `processing_fingerprint` takes `ocr_installed` and `formulas_provided` (default `False`), which Task 27 passes from the installed extras (ING-132) | U15 | — |
 | 19 HTML, EPUB and XML | Not started | U17 | — |
 | 20 Markdown, RTF, CSV, JSON, YAML, plain text | Not started | U17 | — |
 | 22 Code parser and code chunking | Not started | U18 | — |
@@ -199,6 +199,7 @@ Exit tests: `docs/plans/reviews/m1-p1-open-questions.md` (Q-3 to Q-22) and
 | FB-U7b-R5: in a log line, a `'` inside user-info ends the URL early, so a token that is the whole user-info shows. Exit test: `redact` masks a token user-info that holds a `'` | SEC-082, SEC-083 | P2, before the phase close | Placed, P2 close |
 | U8-S1b: `Path.resolve()` calls in `storage/` and `config/` raise `RuntimeError`, not `OSError`, for a symbolic-link loop on Python 3.12, so a loop reaches callers as an internal error. Exit test: each such call site, given a link loop on 3.12, raises or reports the catalogued I/O error it gives for any other unresolvable path | STO, CFG (path checks) | P2, before the phase close | Placed, P2 close |
 | U11-D1: a folder root that is not in a work tree but holds repositories is read in-house on macOS and Linux without asking git (no global excludes, no tracked files, no notice). Exit test: under such a root, a repository's file that only the global excludes name is excluded, a force-added ignored tracked file is found, as git's own listing gives | ING-015 | P2, before the phase close | Placed, P2 close |
+| T37-1: `IngestSettings.from_view` reads only `ingest.*` keys, so a user's `conflicts.scope_keys` never reaches the processing fingerprint. Exit test: with `conflicts.scope_keys` registered, `from_view` reads it and a changed value changes a version's fingerprint | ING-045, MST-126 | M2, with the `conflicts.*` keys (spec 12 section 13) | Placed, M2 planning |
 | U5-R1: the cancel paths leave `approval_id` on a final job. Exit test: a job cancelled during a consent wait shows no `approval_id` | STO-164 | P3, with `settle_consent` | Placed, P3 |
 | RF14-N1: a retried relocation's `previous_path` repair under a new lease | STO-155 | P5 | Placed, P5 |
 | R12-F3b: a `cancel` at a requeue keeps the worker's run report | MST-093 | P5 | Placed, P5 |
