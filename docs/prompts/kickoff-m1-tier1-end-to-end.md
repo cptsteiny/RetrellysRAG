@@ -230,7 +230,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** U7 to U10, U8, U13 and U14 closed; FB-U11b and FB-U16b committed; C2 in progress: `7cf49d3` pushed to `public`, CI run 49967128992 failed; Linux (case oracle) and Windows MOD-075 fixed in `bc61baf`; Windows discovery is FB-U11d (CH-109), in flight. The coordinator pushes each attempt to branch `ci/windows-discovery`, runs `gh workflow run ci.yml --ref ci/windows-discovery -R cptsteiny/RetrellysRAG`, sends the Windows result to the agent, and once all six legs pass, commits, pushes `main`, deletes the branch and closes C2; next after C2: and P3's plan in its own session; re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** U7 to U10, U8, U13 and U14 closed; FB-U11b and FB-U16b committed; C2 in progress: `7cf49d3` pushed to `public`, CI run 49967128992 failed; Linux (case oracle) and Windows MOD-075 fixed in `bc61baf`; Windows discovery is FB-U11d (CH-109), in flight. The coordinator pushes each attempt to branch `ci/windows-discovery`, runs `gh workflow run ci.yml --ref ci/windows-discovery -R cptsteiny/RetrellysRAG`, sends the Windows result to the agent, and once all six legs pass, commits, pushes `main`, deletes the branch and closes C2; after C2, P3's plan is written in its own session; re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
