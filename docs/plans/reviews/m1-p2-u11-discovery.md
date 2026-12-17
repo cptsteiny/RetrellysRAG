@@ -430,3 +430,107 @@ FB-U11b (`45a23f1`) fixes against the invariant above. git's listing is kept onl
 | A `.git` file or `commondir` naming an over-long path makes the root unavailable | Accepted: the root's sources are kept (ING-034), and the notice names the root |
 
 Next: a short re-review of FB-U11b against cases (a) to (h). A new must-fix there goes to the owner.
+
+## Re-review of FB-U11b
+
+Scope: commit 45a23f1 (`src/retrellysrag/ingest/discover.py`, `src/retrellysrag/ingest/sniff.py`,
+`tests/ingest/test_discover.py`, `tests/support/discover_fixtures.py`), the FB-U11b section of
+`docs/plans/reports/m1-p2-task-14.md`, and the plan's discovery interface (CH-104, CH-106,
+CH-107). Discovery's files are unchanged from 45a23f1 to HEAD.
+
+Method: a scratch worktree at 6920aaf (removed afterwards), `<dir>/.git` checked before every
+planted edit, one fault at a time, the file restored after each, with
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q --timeout=120 <dir>/tests/ingest/test_discover.py`.
+Baseline there: 47 passed. Probes under `<dir>/tests/_review_u11s/` (removed with the worktree).
+git 2.54 on macOS (APFS, case-insensitive), Python 3.13.
+
+Counts: 0 must-fix, 1 should-fix, 2 minor.
+
+### Cases (a) to (h)
+
+| Case | How the code keeps the invariant | Test | Planted fault | Result |
+|---|---|---|---|---|
+| (a) | git's warning makes `_git_listing` return a reason; the repository is walked in-house | `test_folder_git_could_not_open_is_read_in_house__ING_013` | W1 (`if result.stderr.strip()` → `if False`) | fails |
+| (b) | `config --get --type=bool core.ignorecase` before each listing; a mismatch with the root's rule falls back | `test_git_case_setting_against_the_root_case_rule__ING_015` (6 items) | W2 (mismatch check off): 3 items fail; W3 (exit 1 not read as unset): 2 fail | fails |
+| (c) | the in-house walk's `folder_rules` raises for the unreadable `.gitignore`; reached because git warned | `test_unreadable_gitignore_in_untracked_folder_closes_it__ING_015[plain]` | W1 | fails |
+| (d) | no comparison of git's paths with the walk's remains | `...closes_it__ING_015[decomposed]` (the parameter holds NFD bytes in the source) | W1 | fails |
+| (e) | a nested call that warns returns a reason; `folder_in_listing` walks that repository in-house | `test_folder_denied_to_git_is_unreadable__ING_013` (gitlink), `test_unreadable_untracked_folder_in_work_tree_kept__ING_013` (untracked) | W1: both fail; NF (the in-house walk after a nested fallback removed): both fail | fails |
+| (f) | `enter` reads `.retrellysignore` by name; a folder shut after listing raises there, so it is `unreadable` | `test_folder_shut_after_git_listing_keeps_its_files__ING_013` | E1 (`enter` reads no `.retrellysignore`) | fails |
+| (g) | unchanged: `enter` and the walk close a folder whose `.retrellysignore` cannot be read | `test_unreadable_rule_files_under_git_listing__ING_016` | E1 | fails |
+| (h) | the F3 test now expects the notice | `test_unreadable_untracked_folder_in_work_tree_kept__ING_013` | W1, NF | fails |
+
+Further faults: RG (the root's fallback walk without `_fallback_git_rules`) fails 9 tests. A
+nested repository whose `core.ignorecase` differs from the root's rule falls back alone, with
+its own notice (probe, passes).
+
+With both triggers, git's listing is used only when git read every folder and rule file it
+met, so no folder can drop out of both lists; and `enter` remains the net for a folder shut
+after the listing (also where git's untracked cache skipped the folder). The fallback itself
+does not keep the invariant for one class of file: U11-S1.
+
+### U11-S1 (should-fix): the new fallback triggers drop tracked files that a `.gitignore` names, with git working
+
+| Field | Content |
+|---|---|
+| ID | U11-S1 |
+| Severity | should-fix |
+| Status | confirmed (two probes) |
+| Requirement | ING-015 ("With `git` on `PATH`, enumeration uses `git ls-files --cached --others --exclude-standard`"), ING-013, ING-031; the invariant of the FB-U11 audit |
+| Where | `src/retrellysrag/ingest/discover.py:867-908` (`_git_listing`: stderr and case mismatch return a reason), `discover.py:928-948` (`_walk_folder`), `discover.py:848-851` (`folder_in_listing`) |
+| Scenario | A tracked file inside a folder its `.gitignore` names (`build/keep.md`, added with `git add -f`, as generated docs and vendored notes often are) is in `files` under git's listing, since `--cached` lists every tracked file. The in-house walk does not list it (the known difference in the module docstring). Before FB-U11b only an absent, failing or timed-out git reached that walk. Now any output on git's standard error does, and so does a `core.ignorecase` that differs from the root's rule. (1) An unrelated folder `other/` is shut for one sync (a share that drops, an editor's lock folder, a permission changed back and forth): git warns, the repository falls back, and `build/keep.md` is in neither `files`, `skipped` nor `unreadable`, so Task 28 removes its source; the next sync adds it again, parsed and embedded again. That is the swing U11-R1 (a) was raised for, moved from the shut folder's files to the tracked ignored files of the whole repository. (2) A repository whose `core.ignorecase` differs from the root's rule never ingests its tracked ignored files, while git works and ING-015 says git lists them. The audit row "the fallback keeps every file ... and loses only the global excludes" rests on this not happening |
+| Evidence | Probe 1: tracked `build/keep.md` under `.gitignore` `build/`, untracked `other/o.md`; clean sync: `files` holds `build/keep.md`; with `other/` at mode 0: `files ['.gitignore', 'a.md']`, `unreadable ['other']`, no skip for it, one fallback notice. Probe 2: the same tree without `other/`; with `core.ignorecase` false (agrees with `exact`) `build/keep.md` is found, with it set true it is not |
+| Suggested fix | When git can run but its listing is not used (stderr or case mismatch), add the tracked files: `git ls-files --cached -z` reads only the index, opens no folder (so nothing can be hidden) and matches no pattern (so `core.ignorecase` does not change it), and SEC-093 already allows it. Pass those paths through `listed`'s filters (default excludes, `exclude`, `.retrellysignore`, `never_walk`, links) and merge them with the walk's candidates; a folder the walk found unreadable keeps its files under that entry. Exit test: both probes' trees keep `build/keep.md` in `files`, and each fails with the merge removed |
+
+### U11-S2 (minor): a repository git refuses for its owner (`safe.directory`) gets a notice that blames `core.ignorecase`
+
+| Field | Content |
+|---|---|
+| ID | U11-S2 |
+| Severity | minor |
+| Status | confirmed (reproduced with git 2.54) |
+| Requirement | ING-015, ING-352 (`ING_GIT_FALLBACK`), MST-100 (a message that says what to fix) |
+| Where | `src/retrellysrag/ingest/discover.py:877-893` |
+| Scenario | A repository owned by another account (an external disk, a shared folder, a checkout made as root). `git config --get` does not die for dubious ownership: it reads no repository configuration and exits 1 ("not set"), which the code reads as false. Under a `fold` root (the macOS and Windows default) that is a mismatch, so the notice says "git's core.ignorecase (false) differs from the root's case rule (fold)" though the repository has it `true`; the user is sent to change a setting that is right. Under an `exact` root `ls-files` then exits 128 and the notice is correct. No file is lost: the fallback runs either way |
+| Evidence | In a scratch repository with `core.ignorecase true`, `GIT_TEST_ASSUME_DIFFERENT_OWNER=1 git config --get --type=bool core.ignorecase` exited 1 with no output; `ls-files` in the same environment exited 128 with "detected dubious ownership" |
+| Suggested fix | Run `ls-files` first and read `core.ignorecase` only when it succeeded, or treat exit 1 as unset only after `ls-files` exits 0. Exit test: a spy on `run_git` that answers `config` with exit 1 and `ls-files` with exit 128 under a `fold` root gives the notice "git exited with status 128" |
+
+### U11-S3 (minor): ING-015 and ING-352 do not state the new fallback triggers or the case rule's precedence
+
+| Field | Content |
+|---|---|
+| ID | U11-S3 |
+| Severity | minor |
+| Status | confirmed (document reading) |
+| Requirement | ING-015, ING-352; living documents say what is true now (`docs/README.md`, conventions) |
+| Where | `docs/specs/03-ingestion.md:63` (ING-015), `docs/specs/03-ingestion.md:507` (ING-352, `ING_GIT_FALLBACK`: "`git` could not list a folder in a work tree") |
+| Scenario | ING-015 says that with `git` on `PATH` enumeration uses `git ls-files`, and the notice is described as git being unable to list. The code now also reads in-house when git lists fine but wrote to its standard error, and when `core.ignorecase` differs from the root's case rule; the audit's choice that the root's rule governs (ING-018, ING-019) is recorded only in the review file and the module docstring. CH-107 covers the `KnownFile` change only. A reader of the spec, or Task 28's implementer, cannot learn that a working git still falls back, or why |
+| Evidence | `grep -n "ignorecase\|standard error" docs/specs/03-ingestion.md docs/plans/2026-12-10-m1-p2-ingestion.md` finds nothing |
+| Suggested fix | Edit ING-015 in place to list the three triggers (git unusable, a warning on its standard error, `core.ignorecase` other than the root's case rule) and that the root's rule governs; widen ING-352's description of `ING_GIT_FALLBACK` to match; one CH row naming U11-S3. If U11-S1's fix is taken, say there that tracked files are kept |
+
+### R4 to R7
+
+| Finding | State | Evidence |
+|---|---|---|
+| U11-R4 | Fixed. `KnownFile.sniff_version` is required; `_classify` reuses a stored format only at `SNIFF_VERSION`. The plan's interface and Task 28 carry it (CH-107) | Fault R4 (version check → `True`) fails `test_known_file_of_another_detection_version_sniffed_again__ING_031`; the test spies on `detect_format` for versions one below and one above |
+| U11-R5 | Fixed (test). | Fault R5 (`stream.read()`) fails `test_git_pointer_files_read_at_most_4_kib__ING_015` |
+| U11-R6 | Fixed. Links and undecodable names are kept by entry (folder identity, raw name); collisions are warned once per entry; the first path in sorted order is the one named. The folder keys of the walk (`_identity`) and of git's listing (`_key` of `lstat`) are the same `(st_dev, st_ino)` form | Faults R6c (links per path) fail 2 tests; R6b (undecodable per path), R6d (collisions per path), R6s (first walked path, not first sorted) each fail `test_second_path_into_a_folder_gives_no_warning_or_count__ING_012` |
+| U11-R7 | Test in place; open until Windows CI runs it (the audit's row). `fx.shut` denies with a real `icacls` entry, restored in `finally`; the test asserts git's own warning before the outcome, so a Git for Windows that stays silent fails at `warned == ["top"]` with a clear cause | Reading; W1 fails it on macOS |
+
+### Checked and found sound
+
+- **The fallback triggers cannot hide a folder.** With no output on standard error, git opened every folder and read every rule file it met (`dir.c` warns for any `opendir` or rule-file `open` error other than "not there"). `core.fsmonitor` is off (SEC-093). A folder skipped by git's untracked cache (`core.trustctime` false, a shut folder) is listed from the cache; `enter` then cannot read its `.retrellysignore` and records it `unreadable` (reasoning, the same path as fault E1).
+- **The triggers apply no filter git would not, except the known ones.** The in-house walk adds the files the global excludes hide (the safe side) and drops tracked ignored files (U11-S1). The `ValueError` of a non-empty hooks directory still propagates, from either call.
+- **Error classes at the boundary.** `config` exit 0 and 1 are normal, other codes fall back; a timeout or `OSError` from either call falls back; stderr only on `ls-files` counts. A nested repository with a differing `core.ignorecase` falls back alone (probe).
+- **Removal of `check_folders`, `blocked` and `dirs_only`.** No path comparison between git's output and the walk remains, so U11-R3's NFD case is gone; the decomposed item uses real NFD bytes and passes on macOS, where git prints NFC.
+- **Tests.** The report's planted-fault table names tests that exist; W1, W2, W3, E1, R4, R5, R6b, R6c, R6d, RG and NF were re-run here and each fails (results above). Every new test that starts git is `slow`; the three without git clear `PATH`; `builtins.open`, `run_git` and `detect_format` are patched only through `monkeypatch`; `fx.shut` restores modes and ACL entries in `finally`; `icacls` is found through `SystemRoot`, so a cleared `PATH` does not break it. The (c) and (d) expectations sort the same on every system.
+- **Privacy.** The new notice reasons name the setting, the case rule and an exit status, never a path or git's own message text.
+
+## Audit of the FB-U11b re-review
+
+The invariant holds for cases (a) to (h), and every planted fault fails its test. The fallback itself drops one class of file (U11-S1), so the audit row "the fallback keeps every file" was wrong for force-added tracked files.
+
+| Finding | Decision |
+|---|---|
+| U11-S1 (should-fix): the fallback walk drops tracked files that a `.gitignore` names | Confirmed: ING-015 lists `--cached` files under git, and the in-house matcher excludes them, so a fallback sync removes their sources and the next good sync adds them back. A data-loss case on a third round, so it went to the owner, who chose to fix it now (FB-U11c). When git runs but its listing is not used, `git ls-files --cached -z` (allowed by SEC-093 and `security/gitcmd.py`) is merged through `listed`'s filters, except the ignore rules. The coordinator checks the fix with a planted fault; there is no further review round |
+| U11-S2 (minor): `config --get` exit 1 under `safe.directory` is read as "not set" | Fix in FB-U11c: run `ls-files` first and read `core.ignorecase` only after it succeeds, so the notice names the real cause |
+| U11-S3 (minor): ING-015 does not name the fallback triggers or that the root's case rule wins | Fix as a spec clarification with a CH row after FB-U11c, written to match the code |
