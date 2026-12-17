@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
 import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -63,9 +64,10 @@ def folder(name: str, path: Path, *, tags: tuple[str, ...] = (), recursive: bool
 
 def fs_folds_case(scratch: Path) -> bool:
     """Oracle: does the file system under `scratch` ignore case? Create a name, then try to
-    create its upper-case form exclusively."""
-    probe = scratch / "case-oracle"
-    probe.mkdir(parents=True, exist_ok=True)
+    create its upper-case form exclusively, in a new folder each time: a second call in one
+    folder would find the first call's upper-case file on a case-sensitive file system."""
+    scratch.mkdir(parents=True, exist_ok=True)
+    probe = Path(tempfile.mkdtemp(prefix="case-oracle-", dir=scratch))
     (probe / "oracle.txt").write_bytes(b"x")
     try:
         with open(probe / "ORACLE.TXT", "xb"):

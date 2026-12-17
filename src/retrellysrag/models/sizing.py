@@ -245,6 +245,10 @@ def _read(path: Path) -> bytes | None:
         return path.read_bytes()
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return None
+    except PermissionError:
+        if path.is_dir():  # Windows opens a folder with EACCES, not EISDIR (MOD-075)
+            return None
+        raise
 
 
 def fix_sizing_tokenizer(name: str, tokenizer_file: Path | None) -> tuple[str, list[Notice]]:
