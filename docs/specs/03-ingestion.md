@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-16 (CH-110) |
+| Last changed | 2026-12-17 (CH-115) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-092 for the end-of-run `embed` job and the consent of a `cpu-heavy` run (ING-290); D-101 and D-103 for the processing fingerprint's bytes; D-108; D-114 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -354,7 +354,7 @@ Every date found is stored (DAT-090); spec 08 chooses. Confidence is set here on
 | `frontmatter` | Markdown front matter `date`, `created`, `updated`, `modified` | 0.95 |
 | `header_date` | Email `Date` header | 0.95 |
 | `embedded_created`, `embedded_modified` | PDF Info and XMP; Office core properties; EPUB `dc:date`; HTML `<meta>` (`article:published_time`, `date`) and JSON-LD `datePublished`, `dateModified`; notebook metadata | 0.8 |
-| `body_mention` | `dateparser` (BSD-3-Clause) over the first `ingest.dates.body_scan_chars` (20,000 `[CAL]`) characters: labeled ("last updated", "effective", "revised", "as of", "date") 0.7; bare date in the first 2,000 characters 0.4; other 0.2; ambiguous day-month order minus 0.2 | 0.2 to 0.7 |
+| `body_mention` | `dateparser` (BSD-3-Clause) over the first `ingest.dates.body_scan_chars` (20,000 `[CAL]`) characters: labeled ("last updated", "effective", "revised", "as of", "date") 0.7; bare date in the first 2,000 characters 0.4; other 0.2; ambiguous day-month order minus 0.2, never below 0.2 (CH-113) | 0.2 to 0.7 |
 | `git_first`, `git_last` | The one `git log` pass (ING-085): clean tracked file 0.7; `git_last` of a `vcs_dirty` file 0.3; `git_first` when history was cut at the commit limit 0.3 | 0.3 to 0.7 |
 | `http_last_modified` | Response header; 0.6, or 0.3 within 60 s of fetch time | 0.3 to 0.6 |
 | `fs_mtime`, `fs_birth` | `stat`; birth time via `st_birthtime` where available | 0.4, 0.3 |
@@ -368,7 +368,7 @@ Every date found is stored (DAT-090); spec 08 chooses. Confidence is set here on
 
 | ID | Requirement |
 |---|---|
-| ING-170 | Title is the first usable of: PDF Info title, Office core title, front-matter `title`, HTML `<title>` or `og:title`, email Subject, first level-1 heading, first non-empty line of up to 120 characters `[CAL]`, file name without extension. A value that looks like a file name or tool string (such as "Microsoft Word - ...") is not usable. Author is the first of: Info author, core creator, front-matter `author`, email From; else null. |
+| ING-170 | Title is the first usable of: PDF Info title, Office core title, front-matter `title`, HTML `<title>` or `og:title`, email Subject, first level-1 heading, first non-empty line of up to 120 characters `[CAL]`, file name without extension. The line source reads the first non-empty line after any front matter, in formats other than code and structured data (`json`, `yaml`, `xml`, `csv`); a longer first line is skipped and no later line is tried (CH-114). Each value is taken with runs of white space collapsed to one space. A value is not usable when it is empty, has no letter or digit, begins with a tool string (`Microsoft` followed by `Word`, `Excel`, `PowerPoint`, `Publisher`, `Visio` or `Outlook` and a hyphen), is a placeholder (`Untitled` or `Untitled document`, alone or followed by a number, such as `Untitled document 2`), or ends in a file extension (those of ING-117, and `.doc`, `.dot`, `.ppt`, `.xls`, `.odt`, `.ods`, `.odp`, `.pages`, `.key`, `.numbers`, `.tmp`), each compared without regard to case (CH-114). Author is the first of: Info author, core creator, front-matter `author`, email From; else null. |
 | ING-172 | Language is detected with `py3langid` (BSD-3) on the first 5,000 characters `[CAL]` of prose and stored as ISO 639-1 when normalized probability is at least 0.5 `[CAL]` and the text has at least 200 characters `[CAL]`; else null. Code and structured data have null language (a code file's programming language is `native.language`). The language does not select sentence-splitter rules: one rule set serves every language, so an edit that changes a document's detected language moves no boundary in a section nobody edited (ING-201; CH-097). `ingest.language.detect` switches detection off (CH-100). |
 
 ### 10.3 Authority, scope, tags
@@ -376,8 +376,8 @@ Every date found is stored (DAT-090); spec 08 chooses. Confidence is set here on
 | ID | Requirement |
 |---|---|
 | ING-180 | The metadata step calls spec 08's authority-rule evaluator (CFL-111) with source address, relative path, file type and document metadata (front matter, Office and PDF properties) and stores the class on the source. Reclassification is spec 08's (CFL-113) and needs no re-parse. |
-| ING-181 | **Scope hints** (MST-202) are stored on the source version as key to value and origin; keys are `conflicts.scope_keys` plus user labels. Sources, strongest first: (1) document metadata keys named in `ingest.scope.metadata_keys` or equal to a scope key (origin `metadata`); (2) `ingest.scope.path_rules`, each a glob or regular expression over the relative path with a key and a value that may use captures, such as `docs/v(?P<version>[0-9.]+)/` giving `version` (origin `path`); (3) the exact git tag at `HEAD` as `version` when `ingest.scope.use_git_tag` (origin `vcs`). A stronger source wins per key. Facts true of the whole corpus are not stored on versions: they are spec 08's `conflicts.scope_defaults`, applied at query time (CFL-015). Extraction is a pure function of its inputs with no model call (CFL-019). |
-| ING-183 | **Tags** come from the `ingest` call, the root's `tags`, `ingest.tags.path_rules` (glob to tags) and front-matter `tags` or `keywords`. Tags are lowercased, trimmed, at most 64 characters `[CAL]`, at most 50 per source `[CAL]`. Manual tags (call and root) persist across versions; rule and metadata tags are recomputed per version. |
+| ING-181 | **Scope hints** (MST-202) are stored on the source version as key to value and origin; keys are `conflicts.scope_keys` plus user labels. Sources, strongest first: (1) document metadata keys named in `ingest.scope.metadata_keys` or equal to a scope key (origin `metadata`); (2) `ingest.scope.path_rules` over the relative path (origin `path`); (3) the exact git tag at `HEAD` as `version` when `ingest.scope.use_git_tag` (origin `vcs`). A stronger source wins per key, and among path rules the first in list order that gives a key wins (CH-111). A path rule is a table whose only fields are `glob`, `regex`, `key` and `value`, all text. It has a `glob`, a `regex` or both, and applies when the `glob` matches the whole relative path (`/` separators, case-sensitive, `*` also matching `/`) and the `regex` is found anywhere in it (a search, not a match from the start; case-sensitive unless the pattern sets a flag). Its `value` is used as written; in a rule with a `regex` it may use the captures as `\g<name>` or `\1`, so `regex = 'docs/v(?P<version>[0-9.]+)/'`, `key = 'version'`, `value = '\g<version>'` gives `version` (CH-111). An entry that is not a table, has another field, has a field that is not text, or has a `regex` that does not compile or that SEC-065's check refuses (a repeat of varying count inside a repeat, an alternation under a repeat) is an invalid value of the key: a write is refused with `CFG_VALUE_INVALID` (CFG-121), whose `detail.expected` names the four fields and suggests spelling the group out or using a character class, and a layer holding it at load is handled as CFG-110 states (CH-111). At extraction, a rule with no `key` or an empty one, no `value`, neither `glob` nor `regex`, or a `value` naming a capture its `regex` lacks gives no hint and is counted as a failed rule, and the document goes on; a rule whose `value` comes out empty gives no hint (CH-111). Facts true of the whole corpus are not stored on versions: they are spec 08's `conflicts.scope_defaults`, applied at query time (CFL-015). Extraction is a pure function of its inputs with no model call (CFL-019). |
+| ING-183 | **Tags** come from the `ingest` call, the root's `tags`, `ingest.tags.path_rules` and front-matter `tags` or `keywords`. A tag rule is a table with a `glob`, matched as a path rule's `glob` (ING-181), and `tags`, a list of text or one text; one text, here and in front matter, is split at `,` and `;`. A rule without a text `glob` or without `tags` in either form is skipped and counted as a failed rule, and the document goes on (CH-112). Tags are lowercased, trimmed, at most 64 characters `[CAL]`, at most 50 per source `[CAL]`. Manual tags (call and root) persist across versions; rule and metadata tags are recomputed per version. |
 | ING-184 | Author, title, language and the document-property map are stored on the source version (interface dependency, section 22). |
 
 ## 11. Chunking
@@ -485,7 +485,7 @@ Algorithm per code file.
 |---|---|
 | ING-330 | Word files have no page numbers (DAT-120); PowerPoint, Excel, EPUB and HTML have none either (DAT-121). Multi-column PDF pages in the base parser may read across columns. |
 | ING-331 | A PDF with no outline gets its heading path from font-size heuristics unless layout analysis is enabled (DAT-123). The base install cannot read scanned pages or image files (DAT-122, ING-153). |
-| ING-333 | Legacy `.doc`, `.xls`, `.ppt`, password-protected files and archives are skipped with the reasons of ING-022. From Office files the base parsers read what section 8.3 lists. Footnotes, text boxes and comments are not read: a fixture holding each shows its text absent from the extracted text (Open points). |
+| ING-333 | Legacy `.doc`, `.xls`, `.ppt`, password-protected files and archives are skipped with the reasons of ING-022. From Office files the base parsers read what section 8.3 lists. They do not read footnotes, text boxes or comments of Word files, comments of PowerPoint files, or cell comments and drawing text boxes of Excel files: a fixture holding each shows its text absent from the extracted text. A PowerPoint text box is an ordinary shape, and its text is read as shape text (section 8.3) (CH-115). |
 | ING-334 | PDF tables need layout analysis (ING-146). Charts are not interpreted. Notebook outputs, images in documents, audio and video are not ingested in the base install. URL sources need no login; one URL is one document. |
 
 ## 18. Tools
@@ -597,7 +597,6 @@ What this spec needs from other specs. These are agreed requirements on those sp
 
 To be verified when M1 is implemented:
 
-2. How completely `python-docx`, `python-pptx` and `openpyxl` expose footnotes, text boxes and comments (ING-333).
 5. Whether a document whose encoding `charset-normalizer` guessed (ING-104) should carry a warning naming the codec: the library reads some cp1252 French and Portuguese text as cp1250 (`è` becomes `č`) with no replacement, so nothing in the run report shows it.
 
-(Numbers 1, 3 and 4 were used; they are not reused.)
+(Numbers 1 to 4 were used; they are not reused.)
