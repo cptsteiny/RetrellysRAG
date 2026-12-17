@@ -554,3 +554,7 @@ ING-015 and ING-352 now state the fallback triggers, the case rule and the track
 | The two new `icacls` tests show their Windows behaviour only in CI | Open with U11-R7 and U11-F15 until Windows CI answers |
 
 U11 is closed, apart from the CI items above.
+
+## Windows CI at check-in C2
+
+CI run 49967128992, the C2 push, answered U11-R7: Git for Windows lists a repository without a warning when an ACL deny entry shuts one of its folders, and leaves that folder's files out. Under git on Windows those files were in no list. Four real-`icacls` tests failed. One of them also showed that the tracked-file merge added `sub/t.md` under a list-denied `sub/`; the cause is not yet known. This is a data-loss case, so it went to the owner, who chose to stop using git's listing on Windows. There the in-house walk reads every folder, together with the global excludes file and git's tracked files (CH-109). FB-U11d implements it. Each attempt is checked on a short-lived CI branch, and `main` gets the result once Windows passes (owner's choice). U11 reopens until then.
