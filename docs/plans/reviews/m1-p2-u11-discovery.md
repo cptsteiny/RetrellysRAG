@@ -558,3 +558,19 @@ U11 is closed, apart from the CI items above.
 ## Windows CI at check-in C2
 
 CI run 49967128992, the C2 push, answered U11-R7: Git for Windows lists a repository without a warning when an ACL deny entry shuts one of its folders, and leaves that folder's files out. Under git on Windows those files were in no list. Four real-`icacls` tests failed. One of them also showed that the tracked-file merge added `sub/t.md` under a list-denied `sub/`; the cause is not yet known. This is a data-loss case, so it went to the owner, who chose to stop using git's listing on Windows. There the in-house walk reads every folder, together with the global excludes file and git's tracked files (CH-109). FB-U11d implements it. Each attempt is checked on a short-lived CI branch, and `main` gets the result once Windows passes (owner's choice). U11 reopens until then.
+
+## Audit of FB-U11d
+
+FB-U11d (`66a74f1`) implements CH-109. Windows reads every work-tree folder in-house, and the in-house walk applies the global excludes and the tracked files wherever git is usable. Its red run had 24 failures, all of them behaviour. Each of its 41 planted faults fails a test in one branch or the other. CI run 49983319093 on branch `ci/windows-discovery` passed all six legs, and `main` was pushed at `956bc27`.
+
+The deny probe settles what run 49967128992 could not. On the hosted Windows runners `SeBackupPrivilege` is enabled, so an ACL deny entry does not stop a folder's listing: git lists the file and gives no warning. On macOS and Linux the listing is denied and git warns. CH-109's first reason was wrong, and CH-110 corrects it. The rule stands, since the in-house walk keeps a denied folder's sources whatever git does. A real denial on Windows cannot be shown on a hosted runner. The Windows branch is proven by forcing it on with real denials on macOS and Linux, and the Windows tests check the invariant whichever way the deny turns out.
+
+| Point the report raises | Decision |
+|---|---|
+| On Windows with `HOME` unset, git's default file is found the way Git for Windows finds it (`HOMEDRIVE`+`HOMEPATH`, else `USERPROFILE`) | Accepted: it is "git's default file" of ING-015 |
+| A tracked-files call that exits non-zero drops the global excludes too | Accepted: ING-015 counts a non-zero exit as git unusable |
+| Each nested repository where git fell short gets its own notice | Accepted |
+| Two git processes per repository per sync on Windows | Accepted |
+| A folder root outside any work tree that holds repositories is read in-house on macOS and Linux without asking git, with no notice | Deferred to P2's close as U11-D1 (kickoff's "Deferred findings"): ING-015 says a nested repository is listed by its own call |
+
+U11 is closed, apart from U11-D1.
