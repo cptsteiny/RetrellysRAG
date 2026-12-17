@@ -493,24 +493,19 @@ def test_folder_in_work_tree_honours_gitignore__ING_015(
 
     with_git = run(tmp_path, [folder("docs", docs)])
     # git applied the .gitignore files, .git/info/exclude and the global excludes; the root
-    # limited the listing; .retrellysignore and the default excludes applied on top.
+    # limited the listing; .retrellysignore and the default excludes applied on top. On
+    # Windows the in-house walk applies the same rules and asks git in each repository for the
+    # files it tracks and the global excludes file (CH-109).
     assert rels(with_git) == common
-    assert listings()[0][0] == [
-        "ls-files",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "--",
-        ".",
-    ]
-    assert listings()[0][1] == Path(os.path.realpath(docs))
-    # The nested repository is listed by its own call, so the global excludes apply in it.
-    assert listings()[1][1] == Path(os.path.realpath(docs / "nested")) and len(listings()) == 2
-    # Each listing is followed by a read of that repository's `core.ignorecase` (U11-R1,
-    # U11-S2).
-    config = ["config", "--get", "--type=bool", "core.ignorecase"]
-    assert [c for c in calls if c[0][0] == "config"] == [(config, c[1]) for c in listings()]
+    folders = [Path(os.path.realpath(docs)), Path(os.path.realpath(docs / "nested"))]
+    if discover_module._WINDOWS:
+        assert calls == [(args, f) for f in folders for args in (_TRACKED, _EXCLUDES)]
+    else:
+        # The nested repository is listed by its own call, so the global excludes apply in it.
+        assert listings() == [(_FULL, f) for f in folders]
+        # Each listing is followed by a read of that repository's `core.ignorecase` (U11-R1,
+        # U11-S2).
+        assert [c for c in calls if c[0][0] == "config"] == [(_CONFIG, f) for f in folders]
     assert not [w for w in with_git.warnings if w.code == discover_module.GIT_FALLBACK_CODE]
 
     # `recursive = false`: the root's own files only, as git lists them (U11-F8, P15).
@@ -869,7 +864,8 @@ def test_unreadable_untracked_folder_in_work_tree_kept__ING_013(
     tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # U11-F3: git cannot open `sub/`, warns on its standard error, exits 0 and lists nothing
-    # under it. The folder is unreadable, so sync keeps its sources; it is not gone.
+    # under it. The folder is unreadable, so sync keeps its sources; it is not gone. (On
+    # Windows the in-house walk reads every folder and finds it unreadable itself, CH-109.)
     top = _git_repo(tmp_path / "top", git_home)
     fx.write(top / "a.md", "a\n")
     fx.write(top / "sub" / "x.md", "x\n")  # untracked, ingested by an earlier sync
@@ -878,28 +874,13 @@ def test_unreadable_untracked_folder_in_work_tree_kept__ING_013(
     fx.write(nested / "sub2" / "y.md", "y\n")
     if sys.platform != "win32" and os.geteuid() == 0:
         pytest.skip("root reads a folder whatever its mode")
-    real_run_git = discover_module.run_git
 
     def found_with(names: tuple[str, ...], *, follow: bool = False) -> Discovery:
-        """Discover with the folders `names` shut: by their mode on POSIX; on Windows (a
-        folder whose ACL denies listing) git is shown hiding them and warning, as it does on
-        every system, and the walk's own listing is refused."""
+        """Discover with the folders `names` shut: by their mode on POSIX; on Windows, where
+        git's listing is never used (CH-109), the walk's own listing of them is refused."""
         root = folder("top", top, follow_symlinks=follow)
         if sys.platform == "win32":
-            hidden = tuple(f"{n}/".encode() for n in names)
-
-            def hiding(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
-                got = real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
-                if args[0] != "ls-files":
-                    return got  # the `core.ignorecase` read
-                listed = [p for p in got.stdout.split(b"\0") if p]
-                kept = [p for p in listed if not p.startswith(hidden)]
-                warning = b"warning: could not open directory: Permission denied\n"
-                stderr = warning if len(kept) < len(listed) else got.stderr
-                return gitcmd.GitResult(got.returncode, b"\0".join(kept) + b"\0", stderr)
-
             with monkeypatch.context() as patch:
-                patch.setattr(discover_module, "run_git", hiding)
                 _deny_listing(patch, *names)
                 return run(tmp_path, [root])
         paths = [top / "sub" if n == "sub" else nested / n for n in names]
@@ -918,16 +899,23 @@ def test_unreadable_untracked_folder_in_work_tree_kept__ING_013(
         ("sub", "folder:top:sub", True),
     ]
     assert found.unavailable_roots == ()
-    # git warned, so the root was walked in-house, with the fallback notice (U11-R1).
-    assert [w.code for w in found.warnings] == [discover_module.GIT_FALLBACK_CODE]
-    assert found.warnings[0].message.startswith("Root top ")
+    # git warned, so the root was walked in-house, with the fallback notice (U11-R1). On
+    # Windows git's listing is never used, and git works: no notice (CH-109).
+    if discover_module._WINDOWS:
+        assert found.warnings == ()
+    else:
+        assert [w.code for w in found.warnings] == [discover_module.GIT_FALLBACK_CODE]
+        assert found.warnings[0].message.startswith("Root top ")
     # Only the nested repository's folder shut: the root's listing has no warning, and the
     # nested repository's own call warns, so that folder alone is walked in-house.
     inner = found_with(("sub2",))
     assert rels(inner) == {"a.md", "nested/n.md", "sub/x.md"}
     assert [(u.rel_path, u.is_dir) for u in inner.unreadable] == [("nested/sub2", True)]
-    assert [w.code for w in inner.warnings] == [discover_module.GIT_FALLBACK_CODE]
-    assert inner.warnings[0].message.startswith("Folder nested of root top ")
+    if discover_module._WINDOWS:
+        assert inner.warnings == ()
+    else:
+        assert [w.code for w in inner.warnings] == [discover_module.GIT_FALLBACK_CODE]
+        assert inner.warnings[0].message.startswith("Folder nested of root top ")
     if sys.platform != "win32":
         # Followed, a link is a second path into the shut folder: it is unreadable there too,
         # and each path is listed once.
@@ -1381,15 +1369,18 @@ def test_folder_git_could_not_open_is_read_in_house__ING_013(
     # Case (a): git cannot open `sub/` while it lists (a share that drops for a moment, a mode
     # changed back), warns and lists nothing under it; when discovery looks, `sub/` can be
     # read. git's warning makes discovery walk the tree in-house, with the fallback notice, so
-    # `sub/x.md` is found, not lost from both lists.
+    # `sub/x.md` is found, not lost from both lists. On Windows git's listing is never used
+    # (Git for Windows gives no warning there, CH-109): the walk finds `sub/x.md`, no notice.
     _shut_or_skip()
     top = _git_repo(tmp_path / "top", git_home)
     fx.write(top / "a.md", "a\n")
     fx.write(top / "sub" / "x.md", "x\n")
     real_run_git = discover_module.run_git
+    calls: list[list[str]] = []
 
     def flaky(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
-        if args[0] != "ls-files":
+        calls.append(list(args))
+        if args != _FULL:
             return real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
         with fx.shut(top / "sub"):  # shut for git's listing only
             return real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
@@ -1398,6 +1389,9 @@ def test_folder_git_could_not_open_is_read_in_house__ING_013(
     found = run(tmp_path, [folder("top", top)])
     assert rels(found) == {"a.md", "sub/x.md"}
     assert found.unreadable == ()
+    if discover_module._WINDOWS:
+        assert _FULL not in calls and _fallbacks(found) == []
+        return
     (message,) = _fallbacks(found)
     assert message.startswith("Root top ") and "warning" in message
 
@@ -1440,7 +1434,7 @@ def test_git_case_setting_against_the_root_case_rule__ING_015(
     expected = {".gitignore", "a.md"} | (set() if rule == "fold" else {"Build/b.md"})
     assert rels(with_git) == rels(without) == expected
     agree = (rule == "fold") == (ignorecase == "true")
-    if agree:
+    if agree or discover_module._WINDOWS:  # on Windows the in-house walk reads it (CH-109)
         assert _fallbacks(with_git) == []
     else:
         (message,) = _fallbacks(with_git)
@@ -1487,7 +1481,8 @@ def test_unreadable_gitignore_in_untracked_folder_closes_it__ING_015(
                 (composed, f"folder:top:{composed}", True),
             ][:: 1 if composed == "sub" else -1]
         ), git_on
-        assert len(_fallbacks(found)) == 1, git_on
+        # On Windows, where git's listing is never used, git working gives no notice (CH-109).
+        assert len(_fallbacks(found)) == (0 if git_on and discover_module._WINDOWS else 1), git_on
 
 
 @pytest.mark.slow
@@ -1497,7 +1492,10 @@ def test_folder_denied_to_git_is_unreadable__ING_013(
     # U11-R7 and case (e): a real denial (a deny entry in the folder's ACL on Windows, its mode
     # on POSIX) and the real `git`. git warns for the folder of the root's repository, and for
     # the folder of a committed nested repository (a submodule's gitlink) in that
-    # repository's own call; each warning reaches `unreadable`, with that listing's notice.
+    # repository's own call; each warning reaches `unreadable`, with that listing's notice. On
+    # Windows git's listing is never used (Git for Windows gave no warning here, CH-109): the
+    # in-house walk finds the folder unreadable itself, with no notice, or, where the account's
+    # token bypasses the deny entry (`fx.listing_denied`), lists it and finds its files.
     _shut_or_skip()
     top = _git_repo(tmp_path / "top", git_home)
     fx.write(top / "a.md", "a\n")
@@ -1508,30 +1506,34 @@ def test_folder_denied_to_git_is_unreadable__ING_013(
     _commit(nested, git_home)
     _git("add", "nested", "a.md", cwd=top, env=git_home)
     fx.write(nested / "sub2" / "y.md", "y\n")  # untracked in the nested repository
-    warned: list[str] = []
-    real_run_git = discover_module.run_git
-
-    def spy(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
-        got = real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
-        if args[0] == "ls-files" and got.stderr.strip():
-            warned.append(Path(cwd).name)
-        return got
-
-    monkeypatch.setattr(discover_module, "run_git", spy)
-    with fx.shut(top / "sub"):
-        outer = run(tmp_path, [folder("top", top)])
-    assert warned == ["top"]  # git itself warned for the denied folder
-    assert rels(outer) == {"a.md", "nested/n.md", "nested/sub2/y.md"}
-    assert [(u.rel_path, u.is_dir) for u in outer.unreadable] == [("sub", True)]
-    assert [m.split(" lies ")[0] for m in _fallbacks(outer)] == ["Root top"]
-
-    warned.clear()
-    with fx.shut(nested / "sub2"):
-        inner = run(tmp_path, [folder("top", top)])
-    assert warned == ["nested"]
-    assert rels(inner) == {"a.md", "nested/n.md", "sub/x.md"}
-    assert [(u.rel_path, u.is_dir) for u in inner.unreadable] == [("nested/sub2", True)]
-    assert [m.split(" lies ")[0] for m in _fallbacks(inner)] == ["Folder nested of root top"]
+    calls = _record_git(monkeypatch)
+    log = _merge_log(monkeypatch)
+    windows = discover_module._WINDOWS
+    for shut, rel, base in (
+        (top / "sub", "sub", "top"),
+        (nested / "sub2", "nested/sub2", "nested"),
+    ):
+        calls.clear()
+        log.clear()
+        with fx.shut(shut):
+            denied = fx.listing_denied(shut)
+            found = run(tmp_path, [folder("top", top)])
+        why = f"denied={denied} calls={calls} merge={log} unreadable={found.unreadable}"
+        every = {"a.md", "nested/n.md", "sub/x.md", "nested/sub2/y.md"}
+        inside = {f for f in every if f.startswith(rel + "/")}
+        if windows:
+            assert [c for c in calls if c[0] == _FULL] == [], why
+            assert _fallbacks(found) == [], why
+        else:
+            assert [c[1] for c in calls if c[2]] == [base], why  # git itself warned
+            where = "Root top" if base == "top" else "Folder nested of root top"
+            assert [m.split(" lies ")[0] for m in _fallbacks(found)] == [where], why
+        if denied:
+            assert rels(found) == every - inside, why
+            assert [(u.rel_path, u.is_dir) for u in found.unreadable] == [(rel, True)], why
+        else:  # only where an ACL deny entry did not hold (Windows)
+            assert sys.platform == "win32" and windows, why
+            assert rels(found) == every and found.unreadable == (), why
 
 
 @pytest.mark.slow
@@ -1539,8 +1541,10 @@ def test_folder_shut_after_git_listing_keeps_its_files__ING_013(
     tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Case (f): `sub/` is shut after git listed it. On POSIX nothing in it can be reached, so it
-    # is unreadable as a folder; on Windows a folder whose listing is denied still opens its
-    # files by name, so they are found. Either way no file is lost.
+    # is unreadable as a folder. On Windows git's listing is never used and `sub/` is shut after
+    # git's first call (the tracked files), before the walk lists it: it is unreadable where
+    # the deny entry holds, and its files are found where the account's token bypasses it
+    # (`fx.listing_denied`). Either way no file is lost.
     import contextlib
 
     _shut_or_skip()
@@ -1549,11 +1553,13 @@ def test_folder_shut_after_git_listing_keeps_its_files__ING_013(
     fx.write(top / "sub" / "x.md", "x\n")
     real_run_git = discover_module.run_git
     later = contextlib.ExitStack()
+    denied: list[bool] = []
 
     def then_shut(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
         got = real_run_git(args, cwd=cwd, hooks_dir=hooks_dir, timeout_s=timeout_s)
-        if args[0] == "ls-files":
+        if args[0] == "ls-files" and not denied:
             later.enter_context(fx.shut(top / "sub"))
+            denied.append(fx.listing_denied(top / "sub"))
         return got
 
     monkeypatch.setattr(discover_module, "run_git", then_shut)
@@ -1561,12 +1567,14 @@ def test_folder_shut_after_git_listing_keeps_its_files__ING_013(
         found = run(tmp_path, [folder("top", top)])
     finally:
         later.close()
-    assert _fallbacks(found) == []
-    if sys.platform == "win32":
-        assert rels(found) == {"a.md", "sub/x.md"} and found.unreadable == ()
-    else:
-        assert rels(found) == {"a.md"}
-        assert [(u.rel_path, u.is_dir) for u in found.unreadable] == [("sub", True)]
+    why = f"denied={denied} unreadable={found.unreadable}"
+    assert _fallbacks(found) == [], why
+    if denied == [True]:
+        assert rels(found) == {"a.md"}, why
+        assert [(u.rel_path, u.is_dir) for u in found.unreadable] == [("sub", True)], why
+    else:  # only where an ACL deny entry did not hold (Windows)
+        assert sys.platform == "win32" and denied == [False], why
+        assert rels(found) == {"a.md", "sub/x.md"} and found.unreadable == (), why
 
 
 def test_git_pointer_files_read_at_most_4_kib__ING_015(
@@ -1724,7 +1732,10 @@ def test_tracked_ignored_files_kept_when_git_warns__ING_015(
     # U11-S1, probe 1: `build/keep.md` is tracked under an ignored `build/`, and so is
     # `nested/gen/keep.md` in a committed nested repository (a gitlink). An unrelated folder is
     # shut for one sync, so git warns and the repository is walked in-house: the tracked files
-    # stay in `files`, so the sync removes no source; the shut folder is `unreadable`.
+    # stay in `files`, so the sync removes no source; the shut folder is `unreadable`. On
+    # Windows git's listing is never used (CH-109): the in-house walk reads every sync, keeps
+    # the tracked files the same way, and gives no notice; where the account's token bypasses
+    # the deny entry (`fx.listing_denied`) the shut folder's files are found instead.
     _shut_or_skip()
     top = _git_repo(tmp_path / "top", git_home)
     fx.write(top / ".gitignore", "build/\n")
@@ -1741,6 +1752,8 @@ def test_tracked_ignored_files_kept_when_git_warns__ING_015(
     _commit(nested, git_home)
     _git("add", "-f", "build/keep.md", "nested", cwd=top, env=git_home)
     calls = _record_git(monkeypatch)
+    log = _merge_log(monkeypatch)
+    windows = discover_module._WINDOWS
 
     clean = run(tmp_path, [folder("top", top)])
     assert _fallbacks(clean) == []
@@ -1754,31 +1767,41 @@ def test_tracked_ignored_files_kept_when_git_warns__ING_015(
         "nested/other2/p.md",
     }
 
-    calls.clear()
-    with fx.shut(top / "other"):
-        outer = run(tmp_path, [folder("top", top)])
-    assert [c[1] for c in calls if c[2]] == ["top"]  # git itself warned, in the root's call
-    assert rels(outer) == rels(clean) - {"other/o.md"}
-    assert [(u.rel_path, u.is_dir) for u in outer.unreadable] == [("other", True)]
-    (message,) = _fallbacks(outer)
-    assert message.startswith("Root top ") and "warning" in message
-    assert "files git tracks" in message
-    # The root's tracked files, then those of the nested repository the walk met; the gitlink
-    # in the root's tracked list starts no listing of its own.
-    assert [(c[0], c[1]) for c in calls] == [
-        (_FULL, "top"),
-        (_TRACKED, "top"),
-        (_TRACKED, "nested"),
-    ]
-
-    calls.clear()
-    with fx.shut(nested / "other2"):
-        inner = run(tmp_path, [folder("top", top)])
-    assert [c[1] for c in calls if c[2]] == ["nested"]
-    assert rels(inner) == rels(clean) - {"nested/other2/p.md"}
-    assert [(u.rel_path, u.is_dir) for u in inner.unreadable] == [("nested/other2", True)]
-    (message,) = _fallbacks(inner)
-    assert message.startswith("Folder nested of root top ") and "files git tracks" in message
+    for shut, rel, base in (
+        (top / "other", "other", "top"),
+        (nested / "other2", "nested/other2", "nested"),
+    ):
+        calls.clear()
+        log.clear()
+        with fx.shut(shut):
+            denied = fx.listing_denied(shut)
+            found = run(tmp_path, [folder("top", top)])
+        why = f"denied={denied} calls={calls} merge={log} unreadable={found.unreadable}"
+        inside = {f for f in rels(clean) if f.startswith(rel + "/")}
+        if denied:
+            assert rels(found) == rels(clean) - inside, why
+            assert [(u.rel_path, u.is_dir) for u in found.unreadable] == [(rel, True)], why
+        else:  # only where an ACL deny entry did not hold (Windows)
+            assert sys.platform == "win32" and windows, why
+            assert rels(found) == rels(clean) and found.unreadable == (), why
+        if windows:
+            assert [c for c in calls if c[0] in (_FULL, _CONFIG)] == [], why
+            assert _fallbacks(found) == [], why
+            continue
+        assert [c[1] for c in calls if c[2]] == [base], why  # git itself warned, in that call
+        (message,) = _fallbacks(found)
+        where = "Root top " if base == "top" else "Folder nested of root top "
+        assert message.startswith(where) and message.endswith(f": it was read {_ALL}."), why
+        if base == "top":
+            # The root's tracked files and global excludes, then those of the nested repository
+            # the walk met; the gitlink in the root's tracked list starts no listing of its own.
+            assert [(c[0], c[1]) for c in calls] == [
+                (_FULL, "top"),
+                (_TRACKED, "top"),
+                (_EXCLUDES, "top"),
+                (_TRACKED, "nested"),
+                (_EXCLUDES, "nested"),
+            ]
 
 
 @pytest.mark.slow
@@ -1788,6 +1811,7 @@ def test_tracked_ignored_files_kept_when_case_rules_differ__ING_015(
 ) -> None:
     # U11-S1, probe 2: the repository's `core.ignorecase` differs from the root's case rule, so
     # it is walked in-house; the tracked `build/keep.md` under the ignored `build/` stays found.
+    # On Windows it is always walked in-house, with no notice (CH-109).
     top = _git_repo(tmp_path / "top", git_home)
     _git("config", "core.ignorecase", ignorecase, cwd=top, env=git_home)
     fx.write(top / ".gitignore", "build/\n")
@@ -1797,19 +1821,24 @@ def test_tracked_ignored_files_kept_when_case_rules_differ__ING_015(
     _git("add", "-f", "build/keep.md", cwd=top, env=git_home)
     found = run(tmp_path, [folder("top", top)], rule=rule)
     assert rels(found) == {".gitignore", "a.md", "build/keep.md"}
+    if discover_module._WINDOWS:
+        assert _fallbacks(found) == []
+        return
     (message,) = _fallbacks(found)
-    assert f"core.ignorecase ({ignorecase})" in message and "files git tracks" in message
+    assert f"core.ignorecase ({ignorecase})" in message and message.endswith(f"read {_ALL}.")
 
 
 @pytest.mark.slow
 def test_tracked_merge_applies_every_filter_but_the_ignore_rules__ING_015(
-    tmp_path: Path, git_home: dict[str, str]
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # U11-S1: the tracked files are added through the listing's own filters except the ignore
     # rules: the default excludes (a file and a folder), the root's `exclude` and `include`, a
     # `.retrellysignore`, the never-walk folders, links, the size limit; a tracked file gone
     # from disk adds nothing. So a sync that falls back (`core.ignorecase` true under an `exact`
-    # root) gives what git's own listing gives (`false`) on the same tree.
+    # root) gives what git's own listing gives (`false`) on the same tree, and so does the
+    # Windows branch, which never uses git's listing (CH-109). Each branch is chosen here
+    # (`_as_windows`), so all three run on every system.
     top = _git_repo(tmp_path / "top", git_home)
     fx.write(top / ".gitignore", "build/\n")
     fx.write(top / "a.md", "a\n")
@@ -1844,25 +1873,30 @@ def test_tracked_merge_applies_every_filter_but_the_ignore_rules__ING_015(
             never_walk=(top / "build" / "kept",),
         )
 
+    _as_windows(monkeypatch, False)
     listing = found_with("false")
     fallback = found_with("true")
+    _as_windows(monkeypatch)
+    windows = found_with("false")
     assert _fallbacks(listing) == [] and len(_fallbacks(fallback)) == 1
+    assert _fallbacks(windows) == []
     assert rels(listing) == {"a.md", "build/keep.md"}
     assert [(s.path, s.reason) for s in listing.skipped] == [
         ("folder:top:build/big.md", SkipReason.TOO_LARGE)
     ]
     assert listing.links_skipped == (0 if sys.platform == "win32" else 1)
-    for found in (listing, fallback):
+    for found in (listing, fallback, windows):
         assert found.unreadable == ()
-    assert rels(fallback) == rels(listing)
-    assert fallback.skipped == listing.skipped
-    assert fallback.skipped_total == listing.skipped_total
-    assert fallback.links_skipped == listing.links_skipped
+    for found in (fallback, windows):
+        assert rels(found) == rels(listing)
+        assert found.skipped == listing.skipped
+        assert found.skipped_total == listing.skipped_total
+        assert found.links_skipped == listing.links_skipped
 
 
 @pytest.mark.slow
 def test_tracked_merge_adds_no_second_path_to_one_identifier__ING_012(
-    tmp_path: Path, git_home: dict[str, str]
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # U11-S1: a tracked path the walk gave already, by its identifier and its file, adds
     # nothing: a decomposed (NFD) folder name, which git on macOS prints composed, and a file
@@ -1873,7 +1907,8 @@ def test_tracked_merge_adds_no_second_path_to_one_identifier__ING_012(
     # another identifier is added too, so the file's source is at the first of its paths in
     # sorted order, as with git's listing: the hard link `0gen/z.md` (ignored, tracked) before
     # `z.md`. The fallback (`core.ignorecase` false under a `fold` root) gives what git's own
-    # listing (`true`) gives, by identifier and warning.
+    # listing (`true`) gives, by identifier and warning, and so does the Windows branch
+    # (CH-109); each branch is chosen here, so all three run on every system.
     top = _git_repo(tmp_path / "top", git_home)
     decomposed = "café"
     fx.write(top / ".gitignore", "strasse/\n0gen/\n")
@@ -1893,38 +1928,52 @@ def test_tracked_merge_adds_no_second_path_to_one_identifier__ING_012(
         _git("config", "core.ignorecase", ignorecase, cwd=top, env=git_home)
         return run(tmp_path, [folder("top", top)], rule="fold")
 
+    _as_windows(monkeypatch, False)
     listing = found_with("true")
     fallback = found_with("false")
+    _as_windows(monkeypatch)
+    windows = found_with("true")
     assert _fallbacks(listing) == [] and len(_fallbacks(fallback)) == 1
-    assert _uris(fallback) == _uris(listing)
-    assert {"folder:top:café/n.md", "folder:top:0gen/z.md"} <= _uris(fallback)
-    assert "folder:top:z.md" not in _uris(fallback)  # one source, at the first path (ING-012)
-    if (top / "README.MD").exists():
-        assert "folder:top:readme.md" in _uris(fallback)
-    assert len(fallback.files) == len(listing.files)
+    assert _fallbacks(windows) == []
 
     def collisions(found: Discovery) -> list[str]:
         return [w.message for w in found.warnings if w.code == "ING_CASE_COLLISION"]
 
-    assert len(collisions(fallback)) == len(collisions(listing))
-    if (top / "strasse").stat().st_ino != (top / "straße").stat().st_ino:
-        (message,) = collisions(fallback)
-        assert "kept strasse/x.md, skipped straße/x.md" in message
-        assert "strasse/x.md" in rels(fallback)
-    else:
-        assert collisions(fallback) == []
+    for found in (fallback, windows):
+        assert _uris(found) == _uris(listing)
+        assert {"folder:top:café/n.md", "folder:top:0gen/z.md"} <= _uris(found)
+        assert "folder:top:z.md" not in _uris(found)  # one source, at the first path (ING-012)
+        if (top / "README.MD").exists():
+            assert "folder:top:readme.md" in _uris(found)
+        assert len(found.files) == len(listing.files)
+        assert len(collisions(found)) == len(collisions(listing))
+        if (top / "strasse").stat().st_ino != (top / "straße").stat().st_ino:
+            (message,) = collisions(found)
+            assert "kept strasse/x.md, skipped straße/x.md" in message
+            assert "strasse/x.md" in rels(found)
+        else:
+            assert collisions(found) == []
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    "windows",
+    [True] if sys.platform == "win32" else [False, True],
+    ids=["windows"] if sys.platform == "win32" else ["listing", "windows"],
+)
 def test_tracked_files_not_added_under_a_folder_the_walk_found_unreadable__ING_013(
-    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch, windows: bool
 ) -> None:
     # U11-S1: `sub/` can be searched but not listed (POSIX: mode 0o300; Windows: a deny entry on
     # listing, whose files still open by name), and `rules/` can be listed but its `.gitignore`
-    # cannot be read. git warns, the walk records both folders unreadable, and their tracked
-    # files `sub/t.md` and `rules/r.md` add nothing: each folder's entry keeps the sources
-    # under it.
+    # cannot be read. The walk records both folders unreadable, and their tracked files
+    # `sub/t.md` and `rules/r.md` add nothing: each folder's entry keeps the sources under it.
+    # Under git's listing git warns for `rules/.gitignore`, so the tree is walked in-house; on
+    # Windows (`windows`, run here on every system) it always is, with no notice (CH-109).
+    # Where the account's token bypasses the deny entry (`fx.listing_denied`), the walk lists
+    # `sub/` and finds `sub/t.md` itself: the merge's diagnostics then show it added nothing.
     _shut_or_skip()
+    _as_windows(monkeypatch, windows)
     top = _git_repo(tmp_path / "top", git_home)
     fx.write(top / "a.md", "a\n")
     fx.write(top / "sub" / "t.md", "t\n")
@@ -1932,47 +1981,87 @@ def test_tracked_files_not_added_under_a_folder_the_walk_found_unreadable__ING_0
     fx.write(top / "rules" / "r.md", "r\n")
     _git("add", "sub/t.md", "rules/r.md", cwd=top, env=git_home)
     calls = _record_git(monkeypatch)
+    log = _merge_log(monkeypatch)
     sub = top / "sub"
     if sys.platform == "win32":
         with fx.shut(sub, rule_file):
+            denied = fx.listing_denied(sub)
             found = run(tmp_path, [folder("top", top)])
     else:
         sub.chmod(stat.S_IWUSR | stat.S_IXUSR)
         try:
             assert (sub / "t.md").exists()  # reachable by name
+            denied = fx.listing_denied(sub)
             with fx.shut(rule_file):
                 found = run(tmp_path, [folder("top", top)])
         finally:
             sub.chmod(stat.S_IRWXU)
-    assert [c[1] for c in calls if c[2]] == ["top"]
-    assert (_TRACKED, "top", False) in calls
-    assert rels(found) == {"a.md"}
-    assert sorted((u.rel_path, u.is_dir) for u in found.unreadable) == [
-        ("rules", True),
-        ("sub", True),
-    ]
+    why = f"denied={denied} calls={calls} merge={log} unreadable={found.unreadable}"
+    if sys.platform == "win32":
+        why += f" sub={discover_module._identity(os.fspath(sub))}"
+    assert (_TRACKED, "top", False) in calls, why
+    if windows:
+        assert [c for c in calls if c[0] in (_FULL, _CONFIG)] == [], why
+        assert _fallbacks(found) == [], why
+    else:
+        assert [c[1] for c in calls if c[2]] == ["top"], why
+    assert [entry["added"] for entry in log] == [[]], why  # the merge added nothing
+    if denied:
+        assert rels(found) == {"a.md"}, why
+        assert sorted((u.rel_path, u.is_dir) for u in found.unreadable) == [
+            ("rules", True),
+            ("sub", True),
+        ], why
+    else:  # only where an ACL deny entry did not hold (Windows): the walk listed `sub/`
+        assert sys.platform == "win32", why
+        assert rels(found) == {"a.md", "sub/t.md"}, why
+        assert [(u.rel_path, u.is_dir) for u in found.unreadable] == [("rules", True)], why
 
 
 def _fake_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A work tree (`top/.git`) with `a.md` and the ignored `build/keep.md`; `git` is taken as
-    present, and each test answers `run_git` itself, so no process starts."""
+    present, and each test answers `run_git` itself, so no process starts. The home variables
+    point into `tmp_path`, where git's default global excludes file
+    (`<home>/.config/git/ignore`) names `*.glob`, so no file of this machine is read."""
     top = tmp_path / "top"
     (top / ".git").mkdir(parents=True)
     fx.write(top / ".gitignore", "build/\n")
     fx.write(top / "a.md", "a\n")
     fx.write(top / "build" / "keep.md", "k\n")
+    home = tmp_path / "fakehome"
+    fx.write(home / ".config" / "git" / "ignore", "*.glob\n")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setattr(discover_module, "git_available", lambda: True)
     return top
 
 
+def _as_windows(monkeypatch: pytest.MonkeyPatch, on: bool = True) -> None:
+    """Discovery's Windows branch (`on`: git's listing never used, ING-015, CH-109) on any
+    system, or the other systems' branch on Windows."""
+    monkeypatch.setattr(discover_module, "_WINDOWS", on, raising=False)
+
+
+_EXCLUDES = ["config", "--get", "--type=path", "core.excludesFile"]
+_UNUSABLE = "with its .gitignore files and .git/info/exclude, without the global excludes or the files git tracks"  # noqa: E501
+_ALL = "with its .gitignore files, .git/info/exclude, the global excludes and the files git tracks"
+
+
+@pytest.mark.parametrize("windows", [False, True], ids=["listing", "windows"])
 @pytest.mark.parametrize("failure", ["exit", "stderr", "timeout", "oserror", None])
 def test_tracked_listing_that_fails_keeps_the_walk__ING_015(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None, windows: bool
 ) -> None:
-    # U11-S1: git warned, so the tree is walked in-house; when the call for the tracked files
-    # fails, times out, cannot start or writes to its standard error, its output is not used
-    # (even a path it printed) and the notice says why. `None`: the call works and is merged.
+    # U11-S1, CH-109: the tree is walked in-house (git warned while listing it; on Windows git's
+    # listing is never used). The call for the tracked files comes first. When it exits
+    # non-zero, times out or cannot start, git is unusable there: neither the tracked files nor
+    # the global excludes are used, and nothing more is asked. When it writes to its standard
+    # error its output is not used (even a path it printed), and the global excludes are. The
+    # notice says what is missing and why. `None`: both are used, and on Windows no notice.
     top = _fake_repository(tmp_path, monkeypatch)
+    _as_windows(monkeypatch, windows)
+    fx.write(top / "d.glob", "d\n")  # git's default global excludes file names it
     calls: list[list[str]] = []
 
     def answer(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
@@ -1981,6 +2070,8 @@ def test_tracked_listing_that_fails_keeps_the_walk__ING_015(
             return gitcmd.GitResult(0, b"false\n", b"")  # agrees with the `exact` root
         if args == _FULL:
             return gitcmd.GitResult(0, b"a.md\0.gitignore\0", b"warning: could not open\n")
+        if args == _EXCLUDES:
+            return gitcmd.GitResult(1, b"", b"")  # not set: git's default file
         assert args == _TRACKED, args
         if failure == "timeout":
             raise subprocess.TimeoutExpired(args, timeout_s)
@@ -1992,17 +2083,15 @@ def test_tracked_listing_that_fails_keeps_the_walk__ING_015(
 
     monkeypatch.setattr(discover_module, "run_git", answer)
     found = run(tmp_path, [folder("top", top)])
-    (message,) = _fallbacks(found)
-    assert message.startswith("Root top ") and "git wrote a warning while listing it" in message
+    unusable = failure in ("exit", "timeout", "oserror")
+    expected = {".gitignore", "a.md"} | ({"d.glob"} if unusable else set())
+    assert rels(found) == expected | ({"build/keep.md"} if failure is None else set())
+    # On the other systems the full listing first; it warned, so `core.ignorecase` is not read.
+    assert calls == ([] if windows else [_FULL]) + [_TRACKED] + ([] if unusable else [_EXCLUDES])
+    messages = _fallbacks(found)
+    listing = "Root top lies in a git working tree and git wrote a warning while listing it"
     if failure is None:
-        assert rels(found) == {".gitignore", "a.md", "build/keep.md"}
-        assert "files git tracks" in message
-    else:
-        assert rels(found) == {".gitignore", "a.md"}
-        assert "files git tracks" not in message
-    # The full listing first; it warned, so neither `core.ignorecase` nor more is read.
-    assert calls == [_FULL, _TRACKED]
-    if failure is None:
+        assert messages == ([] if windows else [f"{listing}: it was read {_ALL}."])
         return
     reason = {
         "exit": "git exited with status 128",
@@ -2010,7 +2099,19 @@ def test_tracked_listing_that_fails_keeps_the_walk__ING_015(
         "timeout": "git timed out",
         "oserror": "git could not start (PermissionError)",
     }[failure]
-    assert message.endswith(f"tracked files those rules name ({reason}).")
+    if not unusable:
+        how = (
+            "with its .gitignore files, .git/info/exclude and the global excludes, "
+            f"without the files git tracks ({reason})"
+        )
+        head = listing if not windows else "Root top lies in a git working tree"
+        assert messages == [f"{head}: it was read {how}."]
+    elif windows:
+        assert messages == [
+            f"Root top lies in a git working tree and {reason}: it was read {_UNUSABLE}."
+        ]  # noqa: E501
+    else:
+        assert messages == [f"{listing}: it was read {_UNUSABLE} ({reason})."]
 
 
 def test_refused_repository_notice_names_the_refusal__ING_015(
@@ -2019,8 +2120,11 @@ def test_refused_repository_notice_names_the_refusal__ING_015(
     # U11-S2: git refuses a repository owned by another account (`safe.directory`): `ls-files`
     # exits 128, and `config --get` reads no repository configuration and exits 1 ("not set").
     # `ls-files` runs first, so under a `fold` root the notice names the refusal, not
-    # `core.ignorecase`; nothing more is asked of a repository git refused.
+    # `core.ignorecase`; nothing more is asked of a repository git refused. (The listing's
+    # branch; on Windows the tracked-files call finds the refusal, as in
+    # `test_windows_notice_only_where_git_cannot_give_its_part__ING_015`.)
     top = _fake_repository(tmp_path, monkeypatch)
+    _as_windows(monkeypatch, False)
     calls: list[str] = []
 
     def refused(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
@@ -2035,3 +2139,425 @@ def test_refused_repository_notice_names_the_refusal__ING_015(
     (message,) = _fallbacks(found)
     assert "git exited with status 128" in message and "ignorecase" not in message
     assert calls == ["ls-files"]
+
+
+# --- FB-U11d: on Windows git's listing is never used; the global excludes in the in-house walk --
+#
+# CH-109: Windows CI showed a repository with an ACL deny entry on one of its folders listed by
+# Git for Windows with no warning. On Windows the in-house matcher reads every work-tree folder.
+# Wherever it reads a repository while git is usable (Windows always; the other systems on the
+# fallback triggers where git ran) it reads the global excludes file (`core.excludesFile`, or
+# git's default file) at the lowest precedence and adds the files git tracks. `_as_windows`
+# runs that branch on every system; the real-`icacls` legs run on Windows in CI.
+
+
+def _global_ignore(home: Path, monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    """Put the global excludes (`*.glob`, `gen/`) where git looks for them: `key`, the file
+    `core.excludesFile` names (`git_home`'s configuration); with the key unset, `xdg`,
+    `$XDG_CONFIG_HOME/git/ignore`; `home`, `$HOME/.config/git/ignore` with `XDG_CONFIG_HOME`
+    unset; `home-empty-xdg`, the same with it empty."""
+    text = "*.glob\ngen/\n"
+    if where == "key":
+        fx.write(home / "global_ignore", text)
+        return
+    (home / ".gitconfig").unlink()
+    if where == "xdg":
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
+        fx.write(home / "xdg" / "git" / "ignore", text)
+        return
+    if where == "home":
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", "")
+    fx.write(home / ".config" / "git" / "ignore", text)
+
+
+def _excludes_tree(tmp_path: Path, env: dict[str, str]) -> Path:
+    """`top/`, a repository: `.gitignore` re-includes `keep.glob` and `.git/info/exclude`
+    re-includes `info.glob` (both outrank the global excludes); `gen/` and the other `*.glob`
+    files are for the global excludes; a nested repository holds `n.glob`."""
+    top = _git_repo(tmp_path / "top", env)
+    fx.write(top / ".gitignore", "!keep.glob\n")
+    fx.write(top / ".git" / "info" / "exclude", "!info.glob\n")
+    for rel in ("a.md", "d.glob", "keep.glob", "info.glob", "gen/g.md", "sub/s.glob"):
+        fx.write(top / rel, "w\n")
+    nested = _git_repo(top / "nested", env)
+    fx.write(nested / "n.md", "n\n")
+    fx.write(nested / "n.glob", "g\n")
+    return top
+
+
+_GLOBAL_KEPT = {".gitignore", "a.md", "keep.glob", "info.glob", "nested/n.md"}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("where", ["key", "xdg", "home", "home-empty-xdg"])
+def test_global_excludes_read_by_the_in_house_walk__ING_015(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    # CH-109: the in-house walk reads the global excludes file from the path git gives
+    # (`config --get --type=path core.excludesFile`) or, with the key unset, git's default
+    # file, with the same home variables git gets. It is matched from the work-tree top at the
+    # lowest precedence (a `.gitignore` or `.git/info/exclude` `!` rule re-includes; an excluded
+    # folder is not entered), in each repository it reads. The result is git's own listing's.
+    _global_ignore(Path(git_home["HOME"]), monkeypatch, where)
+    top = _excludes_tree(tmp_path, git_home)
+    calls = _record_git(monkeypatch)
+    _as_windows(monkeypatch)
+    in_house = run(tmp_path, [folder("top", top)])
+    assert rels(in_house) == _GLOBAL_KEPT
+    assert _fallbacks(in_house) == []  # git works: no notice on Windows
+    assert [(c[0], c[1]) for c in calls] == [
+        (_TRACKED, "top"),
+        (_EXCLUDES, "top"),
+        (_TRACKED, "nested"),
+        (_EXCLUDES, "nested"),
+    ]
+    _as_windows(monkeypatch, False)
+    assert rels(run(tmp_path, [folder("top", top)])) == _GLOBAL_KEPT  # git's own listing
+    # A fallback where git runs (`core.ignorecase` other than the root's rule) reads them too.
+    _git("config", "core.ignorecase", "true", cwd=top, env=git_home)
+    fallback = run(tmp_path, [folder("top", top)])
+    assert rels(fallback) == _GLOBAL_KEPT
+    (message,) = _fallbacks(fallback)
+    assert message.endswith(f": it was read {_ALL}.")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("state", ["missing", "unreadable"])
+def test_global_excludes_file_missing_or_unreadable__ING_015(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    # CH-109: a global excludes file that is not there excludes nothing and is no failure, as
+    # with git. One that cannot be read leaves the result without it, with a notice in each
+    # repository that names it; the tracked files are still added.
+    global_file = Path(git_home["HOME"]) / "global_ignore"
+    top = _excludes_tree(tmp_path, git_home)
+    fx.write(top / ".gitignore", "!keep.glob\nbuild/\n")
+    fx.write(top / "build" / "keep.md", "k\n")
+    _git("add", "-f", "build/keep.md", cwd=top, env=git_home)
+    _as_windows(monkeypatch)
+    every = {".gitignore", "a.md", "d.glob", "keep.glob", "info.glob", "gen/g.md", "sub/s.glob"}
+    every |= {"build/keep.md", "nested/n.md", "nested/n.glob"}
+    if state == "missing":
+        global_file.unlink()
+        found = run(tmp_path, [folder("top", top)])
+        assert rels(found) == every
+        assert _fallbacks(found) == []
+        return
+    _shut_or_skip()
+    with fx.shut(global_file):
+        found = run(tmp_path, [folder("top", top)])
+    assert rels(found) == every
+    without = "without the global excludes (the global excludes file could not be read"
+    assert [m.split(" lies ")[0] for m in _fallbacks(found)] == [
+        "Root top",
+        "Folder nested of root top",
+    ]
+    assert _fallbacks(found)[0] == (
+        "Root top lies in a git working tree: it was read with its .gitignore files, "
+        f".git/info/exclude and the files git tracks, {without} (PermissionError))."
+    )
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout", "oserror", "relative", None])
+def test_global_excludes_path_from_git_config__ING_015(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None
+) -> None:
+    # CH-109: `git config --get --type=path core.excludesFile` that exits other than 0 or 1
+    # ("not set"), times out or cannot start leaves the global excludes out, with the notice
+    # saying so; the tracked files are still added. A relative path is read from the work-tree
+    # top, as git does. `None`: unset, git's default file (`_fake_repository`) applies.
+    top = _fake_repository(tmp_path, monkeypatch)
+    _as_windows(monkeypatch)
+    fx.write(top / "d.glob", "d\n")
+    fx.write(top / "e.rel", "e\n")
+    fx.write(top / "my_ignore", "*.rel\n")
+    calls: list[list[str]] = []
+
+    def answer(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        calls.append(list(args))
+        if args == _TRACKED:
+            return gitcmd.GitResult(0, b"build/keep.md\0a.md\0", b"")
+        assert args == _EXCLUDES, args
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, timeout_s)
+        if failure == "oserror":
+            raise PermissionError(13, "Permission denied", "git")
+        if failure == "relative":
+            return gitcmd.GitResult(0, b"my_ignore\n", b"")
+        return gitcmd.GitResult(3 if failure == "exit" else 1, b"", b"")
+
+    monkeypatch.setattr(discover_module, "run_git", answer)
+    found = run(tmp_path, [folder("top", top)])
+    assert calls == [_TRACKED, _EXCLUDES]
+    kept = {".gitignore", "a.md", "build/keep.md", "my_ignore"}
+    if failure is None:
+        assert rels(found) == kept | {"e.rel"} and _fallbacks(found) == []
+        return
+    if failure == "relative":
+        assert rels(found) == kept | {"d.glob"} and _fallbacks(found) == []
+        return
+    assert rels(found) == kept | {"d.glob", "e.rel"}
+    reason = {
+        "exit": "git exited with status 3",
+        "timeout": "git timed out",
+        "oserror": "git could not start (PermissionError)",
+    }[failure]
+    assert _fallbacks(found) == [
+        "Root top lies in a git working tree: it was read with its .gitignore files, "
+        f".git/info/exclude and the files git tracks, without the global excludes ({reason})."
+    ]
+
+
+@pytest.mark.parametrize("source", ["userprofile", "homedrive"])
+def test_global_excludes_default_home_on_windows__ING_015(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    # CH-109, SEC-093: with `HOME` unset, Git for Windows takes its home from `HOMEDRIVE` and
+    # `HOMEPATH` when they name a folder, else from `USERPROFILE`; the default global excludes
+    # file is read from there.
+    top = _fake_repository(tmp_path, monkeypatch)
+    _as_windows(monkeypatch)
+    fx.write(top / "d.glob", "d\n")
+    monkeypatch.delenv("HOME")
+    other = tmp_path / "profile"
+    fx.write(other / ".config" / "git" / "ignore", "*.glob\n")
+    if source == "homedrive":
+        text = str(other)
+        drive, rest = os.path.splitdrive(text) if sys.platform == "win32" else (text[:1], text[1:])
+        monkeypatch.setenv("HOMEDRIVE", drive)
+        monkeypatch.setenv("HOMEPATH", rest)
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "fakehome-unused"))
+    else:
+        monkeypatch.delenv("HOMEDRIVE", raising=False)
+        monkeypatch.delenv("HOMEPATH", raising=False)
+        monkeypatch.setenv("USERPROFILE", str(other))
+
+    def answer(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        if args == _TRACKED:
+            return gitcmd.GitResult(0, b"a.md\0", b"")
+        return gitcmd.GitResult(1, b"", b"")
+
+    monkeypatch.setattr(discover_module, "run_git", answer)
+    found = run(tmp_path, [folder("top", top)])
+    assert rels(found) == {".gitignore", "a.md"} and _fallbacks(found) == []
+
+
+def _merge_log(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """A spy on the tracked-file merge, for a failure's message: the folders the walk found
+    unreadable (with the identities it closed), and the paths the merge added."""
+    log: list[dict[str, object]] = []
+    real = discover_module._RootWalk.merge_tracked
+
+    def spy(self: object, trees: object) -> object:
+        before = {c.rel for c in self.candidates}  # type: ignore[attr-defined]
+        out = real(self, trees)  # type: ignore[arg-type]
+        log.append(
+            {
+                "shut": sorted(map(str, self.shut)),  # type: ignore[attr-defined]
+                "unreadable": [(u.rel_path, u.error) for u in self.unreadable],  # type: ignore[attr-defined]
+                "added": sorted(c.rel for c in self.candidates if c.rel not in before),  # type: ignore[attr-defined]
+            }
+        )
+        return out
+
+    monkeypatch.setattr(discover_module._RootWalk, "merge_tracked", spy)
+    return log
+
+
+@pytest.mark.slow
+def test_windows_reads_a_list_denied_folder_in_house__ING_013(
+    tmp_path: Path, git_home: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CH-109: on Windows git's listing is never used, so a folder whose listing is denied (its
+    # mode on POSIX, an ACL deny entry on Windows) cannot drop out of every list: the in-house
+    # walk records it `unreadable`, which keeps its sources, in the root's repository and in a
+    # nested one; the tracked file under it adds nothing. git works, so there is no notice.
+    # Where the account's token bypasses the deny entry (`fx.listing_denied`), the folder is
+    # listed and its files are found: no file is lost either way.
+    _shut_or_skip()
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    fx.write(top / "sub" / "x.md", "x\n")
+    fx.write(top / "sub" / "t.md", "t\n")
+    nested = _git_repo(top / "nested", git_home)
+    fx.write(nested / "n.md", "n\n")
+    fx.write(nested / "sub2" / "y.md", "y\n")
+    _git("add", "sub/t.md", cwd=top, env=git_home)
+    _as_windows(monkeypatch)
+    calls = _record_git(monkeypatch)
+    log = _merge_log(monkeypatch)
+    with fx.shut(top / "sub", nested / "sub2"):
+        denied = (fx.listing_denied(top / "sub"), fx.listing_denied(nested / "sub2"))
+        found = run(tmp_path, [folder("top", top)])
+    why = f"denied={denied} calls={calls} merge={log} unreadable={found.unreadable}"
+    assert {c[0][0] for c in calls} <= {"ls-files", "config"}, why
+    assert [c[0] for c in calls if c[0] in (_FULL, _CONFIG)] == [], why
+    assert _fallbacks(found) == [], why
+    expected = {"a.md", "nested/n.md"}
+    unreadable = []
+    if denied[0]:
+        unreadable.append(("sub", True))
+    else:
+        expected |= {"sub/x.md", "sub/t.md"}
+    if denied[1]:
+        unreadable.insert(0, ("nested/sub2", True))
+    else:
+        expected.add("nested/sub2/y.md")
+    assert rels(found) == expected, why
+    assert sorted((u.rel_path, u.is_dir) for u in found.unreadable) == unreadable, why
+    if sys.platform != "win32":
+        assert denied == (True, True)
+
+
+def test_windows_notice_only_where_git_cannot_give_its_part__ING_015(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CH-109: on Windows a sync where git works gives no notice. A nested repository git
+    # refuses (its tracked-files call exits 128) is read without the global excludes or the
+    # tracked files, with a notice for that folder, and nothing more is asked of it. Without
+    # git on `PATH` the root is read without both, with one notice. A folder root outside any
+    # work tree reads each repository in it the same way. When git refuses the root's
+    # repository, nothing is asked in the repositories inside it.
+    top = _fake_repository(tmp_path, monkeypatch)
+    _as_windows(monkeypatch)
+    fx.write(top / "d.glob", "d\n")
+    nested = top / "nested"
+    (nested / ".git").mkdir(parents=True)
+    fx.write(nested / ".gitignore", "gen/\n")
+    fx.write(nested / "n.md", "n\n")
+    fx.write(nested / "n.glob", "g\n")
+    fx.write(nested / "gen" / "keep.md", "k\n")
+    plain = tmp_path / "plain"
+    (plain / "repo" / ".git").mkdir(parents=True)
+    fx.write(plain / "repo" / ".gitignore", "gen/\n")
+    fx.write(plain / "repo" / "gen" / "keep.md", "k\n")
+    fx.write(plain / "repo" / "r.glob", "r\n")
+    calls: list[tuple[list[str], str]] = []
+
+    def answer(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        calls.append((list(args), Path(cwd).name))
+        if Path(cwd).name == "nested":
+            return gitcmd.GitResult(128, b"", b"fatal: detected dubious ownership\n")
+        if args == _TRACKED:
+            listed = {"top": b"build/keep.md\0a.md\0nested\0", "repo": b"gen/keep.md\0"}
+            return gitcmd.GitResult(0, listed[Path(cwd).name], b"")
+        assert args == _EXCLUDES, args
+        return gitcmd.GitResult(1, b"", b"")
+
+    monkeypatch.setattr(discover_module, "run_git", answer)
+    found = run(tmp_path, [folder("top", top), folder("plain", plain)])
+    assert rels(found, "top") == {".gitignore", "a.md", "build/keep.md", "nested/.gitignore"} | {
+        "nested/n.md",
+        "nested/n.glob",
+    }
+    assert rels(found, "plain") == {"repo/.gitignore", "repo/gen/keep.md"}
+    assert _fallbacks(found) == [
+        "Folder nested of root top lies in a git working tree and git exited with status 128: "
+        f"it was read {_UNUSABLE}."
+    ]
+    assert calls == [
+        (_TRACKED, "top"),
+        (_EXCLUDES, "top"),
+        (_TRACKED, "nested"),
+        (_TRACKED, "repo"),
+        (_EXCLUDES, "repo"),
+    ]
+
+    # git refuses the root's repository: nothing is asked in the repositories inside it, and
+    # one notice names the refusal.
+    refused = {"top": b"", "repo": b"gen/keep.md\0"}
+
+    def refuse_top(args: list[str], *, cwd: Path, hooks_dir: Path, timeout_s: float) -> object:
+        calls.append((list(args), Path(cwd).name))
+        if Path(cwd).name == "top":
+            return gitcmd.GitResult(128, b"", b"fatal: detected dubious ownership\n")
+        if args == _TRACKED:
+            return gitcmd.GitResult(0, refused[Path(cwd).name], b"")
+        return gitcmd.GitResult(1, b"", b"")
+
+    monkeypatch.setattr(discover_module, "run_git", refuse_top)
+    calls.clear()
+    found = run(tmp_path, [folder("top", top)])
+    assert rels(found) == {".gitignore", "a.md", "d.glob", "nested/.gitignore"} | {
+        "nested/n.md",
+        "nested/n.glob",
+    }
+    assert _fallbacks(found) == [
+        "Root top lies in a git working tree and git exited with status 128: "
+        f"it was read {_UNUSABLE}."
+    ]
+    assert calls == [(_TRACKED, "top")]
+
+    monkeypatch.setattr(discover_module, "git_available", lambda: False)
+    calls.clear()
+    found = run(tmp_path, [folder("top", top), folder("plain", plain)])
+    assert rels(found, "top") == {".gitignore", "a.md", "d.glob", "nested/.gitignore"} | {
+        "nested/n.md",
+        "nested/n.glob",
+    }
+    assert rels(found, "plain") == {"repo/.gitignore", "repo/r.glob"}
+    assert _fallbacks(found) == [
+        f"Root top lies in a git working tree and git is not on PATH: it was read {_UNUSABLE}."
+    ]
+    assert calls == []
+
+
+def _backup_privilege() -> str:
+    """The line `whoami /priv` prints for `SeBackupPrivilege` (Windows only): a token holding it
+    enabled opens a folder for listing whatever its ACL says, when the open asks for backup
+    semantics."""
+    system = os.environ.get("SystemRoot", "C:\\Windows")
+    tool = os.path.join(system, "System32", "whoami.exe")
+    out = subprocess.run([tool, "/priv"], capture_output=True, text=True, timeout=60).stdout
+    line = next((ln for ln in out.splitlines() if "SeBackupPrivilege" in ln), "absent")
+    return " ".join(line.split())
+
+
+@pytest.mark.slow
+@pytest.mark.probe
+def test_folder_deny_probe__ING_013(
+    tmp_path: Path,
+    git_home: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: pytest.RecordProperty,
+) -> None:
+    # FB-U11d: what a denial of a folder's listing (`fx.shut`) does on this system, printed so
+    # each CI leg's log records it: whether this account is refused the listing, whether a file
+    # in it still opens by name, and whether git's own listing (SEC-093's call) lists that file
+    # or warns. Windows CI run 49967128992 showed Git for Windows listing such a file with no
+    # warning. Discovery on Windows never uses git's listing (CH-109). Asserted: the invariant,
+    # the file is found exactly when its folder could be listed, else the folder is unreadable.
+    import json
+
+    _shut_or_skip()
+    top = _git_repo(tmp_path / "top", git_home)
+    fx.write(top / "a.md", "a\n")
+    fx.write(top / "sub" / "x.md", "x\n")
+    _as_windows(monkeypatch)
+    with fx.shut(top / "sub"):
+        denied = fx.listing_denied(top / "sub")
+        try:
+            opens = (top / "sub" / "x.md").read_bytes() == b"x\n"
+        except OSError:
+            opens = False
+        got = gitcmd.run_git(_FULL, cwd=top, hooks_dir=tmp_path / "hooks", timeout_s=60.0)
+        found = run(tmp_path, [folder("top", top)])
+    names = [os.fsdecode(p) for p in got.stdout.split(b"\0") if p]
+    result: dict[str, object] = {
+        "platform": sys.platform,
+        "listing_denied": denied,
+        "opens_by_name": opens,
+        "git_exit": got.returncode,
+        "git_lists_file": "sub/x.md" in names,
+        "git_warned": bool(got.stderr.strip()),
+    }
+    if sys.platform == "win32":
+        result["backup_privilege"] = _backup_privilege()
+    record_property("folder_deny_probe", json.dumps(result))
+    print(f"folder deny probe: {json.dumps(result)}")
+    unreadable = [(u.rel_path, u.is_dir) for u in found.unreadable]
+    assert ("sub/x.md" in rels(found)) is (not denied), result
+    assert unreadable == ([("sub", True)] if denied else []), result
+    assert _fallbacks(found) == [], result

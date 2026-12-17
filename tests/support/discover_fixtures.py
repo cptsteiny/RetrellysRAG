@@ -13,7 +13,8 @@ runs on a volume that refuses them (macOS) as on one that keeps them (Linux).
 
 Denial: `shut` denies this account, and the `git` it starts, a folder's listing or a file's
 data, by mode on POSIX and by a real deny entry in the ACL on Windows (`icacls`), so git meets
-the denial as the walk does (U11-R7).
+the denial as the walk does (U11-R7). `listing_denied` tells whether a shut folder's listing is
+refused now: on Windows an account whose token bypasses the ACL still lists it.
 
 Links: `make_dir_link` makes a symbolic link to a directory where this account may make one
 and a junction otherwise (Windows without the symlink privilege); `make_junction` makes a
@@ -279,6 +280,18 @@ def shut(*paths: Path) -> Iterator[None]:
                 _icacls(str(path), "/remove:d", "*S-1-1-0")
             else:
                 path.chmod(stat.S_IRWXU if path.is_dir() else stat.S_IRUSR | stat.S_IWUSR)
+
+
+def listing_denied(path: Path) -> bool:
+    """Whether this account is refused the listing of the folder `path` now (call it inside
+    `shut`). On POSIX a mode of 0 always refuses it. On Windows a deny entry refuses it unless
+    the account's token bypasses the ACL (a backup privilege in force), which a hosted runner
+    may hold, so a test checks what the system did (FB-U11d)."""
+    try:
+        os.listdir(path)
+    except PermissionError:
+        return True
+    return False
 
 
 def can_symlink(scratch: Path) -> bool:

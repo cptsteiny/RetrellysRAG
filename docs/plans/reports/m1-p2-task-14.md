@@ -841,3 +841,171 @@ For the ING-015 and ING-352 edit the coordinator writes: `| CH-NNN | <date> | do
 
 - Fault D2 is shown only on a volume that keeps `straße` and `strasse` apart (Linux and Windows CI).
 - The Windows legs of the two new `icacls` tests run first in CI (deviation 6).
+
+## FB-U11d
+
+Fix round for review unit U11 after Windows CI at check-in C2 (run 49967128992): on Windows
+git's listing is never used (ING-015, ING-352, CH-109). Not committed; nothing pushed. Python
+3.13 on macOS (APFS, case-insensitive), git 2.54, unless stated. Only
+`src/retrellysrag/ingest/discover.py`, `tests/ingest/test_discover.py`,
+`tests/support/discover_fixtures.py` and this report changed.
+
+### What changed
+
+| Part | Change |
+|---|---|
+| Windows branch | `_walk_folder` never runs git's listing when `_WINDOWS` (a module flag, `sys.platform == "win32"`, which tests set with `monkeypatch` so the branch runs on every system). In a work tree it walks in-house: with `git` on `PATH` it asks git for the root's repository first, then walks; without git the notice is `git is not on PATH`. A folder root outside any work tree asks git in each repository the walk meets in it. |
+| Asking git (`_git_extras`) | Wherever the in-house walk reads a repository while git is usable (Windows; macOS and Linux after the two CH-108 triggers where `ls-files` exited 0), git is asked, in that repository's folder: (1) `ls-files --cached -z -- .` first. Exit non-zero, `TimeoutExpired` or `OSError` make git unusable there (`_Extras.unusable`): neither part is used and nothing more is asked. Output on standard error drops the tracked files only. (2) `config --get --type=path core.excludesFile` (already allowed by `security/gitcmd.py`). For the root this happens before the walk; for each nested work tree, when the walk enters it (`folder_rules`), so its global excludes apply while it is walked. The tracked paths are merged after the walk as before (`merge_tracked`, now with no git call of its own). |
+| Global excludes (`_global_excludes`, `_default_excludes_file`) | Exit 0: the path printed (a relative one joined to the work-tree top, as git does: checked with git 2.54 from a subfolder). Exit 1 (unset): `$XDG_CONFIG_HOME/git/ignore`, or `$HOME/.config/git/ignore` when `XDG_CONFIG_HOME` is unset or empty, read from `gitcmd.git_env` (SEC-093's environment); on Windows with `HOME` unset, Git for Windows' own home: `HOMEDRIVE` + `HOMEPATH` when that names a folder, else `USERPROFILE`. Any other exit, `TimeoutExpired` or `OSError` is a failure. The file is read by `_read_rules`: not there (or not a regular file) gives no rules and no failure, as with git; an `OSError` gives `the global excludes file could not be read (<class>)`. The rules are matched from the work-tree top and pushed first in `_new_git_rules`, below `.git/info/exclude` and the `.gitignore` files. |
+| Notices (`finish`, `note_fallback`) | One for the folder read in place of git's listing when there is a listing reason or git did not give both parts, and one for each nested work tree where git did not. The text names what was used and what is missing, with each reason: `<where> lies in a git working tree[ and <reason>]: it was read with its .gitignore files, .git/info/exclude[, the global excludes][ and the files git tracks][, without the global excludes (<reason>) or the files git tracks (<reason>)].` On Windows, a sync where git gives both parts has no notice. |
+| Docstring | The module docstring's Git section, the in-house walk and the error classes state the above. |
+
+Error classes at the new boundary (`_git_extras`, `_global_excludes`): tracked-files call `OSError`, `TimeoutExpired` or non-zero exit: git unusable in that repository, neither part, notice; its standard-error output: tracked files dropped, notice; excludes call `OSError`, `TimeoutExpired` or exit other than 0 or 1, or an `OSError` reading the file other than "not there": global excludes dropped, notice. Each keeps the walk's result. The hooks directory's `ValueError` propagates from either call, as from every call. Nothing is retried or halted.
+
+### The merge bug of the fourth test: diagnosis
+
+The fourth CI failure (`test_tracked_files_not_added_under_a_folder_the_walk_found_unreadable__ING_013`: `{'a.md', 'sub/t.md'} == {'a.md'}`) is most likely not a merge bug. The CI log of run 49967128992 (Windows, 3.12 and 3.13) shows, for `test_folder_git_could_not_open_is_read_in_house__ING_013`, that `assert rels(found) == {"a.md", "sub/x.md"}` and `assert found.unreadable == ()` passed and the test failed only at the notice (line 1401). That run used git's listing, and `listed` takes only the paths git printed, so Git for Windows printed `sub/x.md` while `sub/` carried the `icacls /deny *S-1-1-0:(RD)` entry, and wrote no warning. So on the hosted runner the deny entry did not stop git from listing the folder. The same account's `os.scandir` very likely lists it too, which would make the walk itself find `sub/t.md`, record no `sub` entry, and leave the merge's shut guard nothing to do. A token with `SeBackupPrivilege` enabled would explain both: a directory opened for listing with backup semantics, as `FindFirstFileExW` and git's `fscache` do, ignores the ACL, and a plain `open` of a file's data does not. File denials did hold on Windows in that run: the shut `.gitignore` tests passed. The same evidence means run 49967128992 does not show Git for Windows leaving a denied folder's files out, as CH-109 reads. It shows a deny entry that did not take effect for listing, so the tests' premise (`fx.shut` denies listing on Windows) did not hold there. The owner's choice stands and is implemented. I could not reproduce any of this on macOS, where mode 0o300 denies listing and the merge's guard holds (faults SHUT and T3 fail the test in both branches).
+
+What the next CI run shows, without failing on it:
+
+- `fx.listing_denied(path)` (new) tells, inside `shut`, whether this account is refused the listing now. The Windows legs of the denial tests branch on it. Where the denial holds, the folder must be `unreadable` and its files absent. Where it does not hold (Windows only; asserted), the files must be found and nothing recorded. Either way no file is lost.
+- Each such test's assertion message carries `denied=…`, git's calls (arguments, folder, whether it warned), the merge's log (`shut` identities, the walk's `unreadable` entries with error class, and the paths the merge added) and, in the fourth test on Windows, `discover_module._identity` of `sub`. The fourth test also asserts that the merge added nothing (`[entry["added"] for entry in log] == [[]]`). If the merge did add `sub/t.md` under a recorded `sub`, that assertion fails and prints the identities.
+- `test_folder_deny_probe__ING_013` (marked `probe` and `slow`) prints one line per leg in the "Platform probes" step, `folder deny probe: {...}`: `listing_denied`, `opens_by_name`, `git_exit`, `git_lists_file`, `git_warned`, and on Windows the `SeBackupPrivilege` line of `whoami /priv`. macOS gives `{"listing_denied": true, "opens_by_name": false, "git_exit": 0, "git_lists_file": false, "git_warned": true}`.
+
+### Tests
+
+New (7 functions, 16 items):
+
+| Test | What it asserts |
+|---|---|
+| `test_global_excludes_read_by_the_in_house_walk__ING_015[key, xdg, home, home-empty-xdg]` (`slow`, real git) | The Windows branch excludes `*.glob` and `gen/` from the global file found by the key, by `$XDG_CONFIG_HOME`, and by `$HOME` with `XDG_CONFIG_HOME` unset or empty. A `.gitignore` `!` rule and a `.git/info/exclude` `!` rule re-include. It also applies in a nested repository. There is no notice, and the calls are exactly tracked then excludes for `top` and then `nested`. git's own listing (`_as_windows(False)`) gives the same set on the same tree, which checks the derivation against git. A CH-108 fallback (`core.ignorecase` true) gives it too, with the notice ending `the global excludes and the files git tracks.` |
+| `test_global_excludes_file_missing_or_unreadable__ING_015[missing, unreadable]` (`slow`) | Missing: nothing excluded, no notice. Unreadable (`fx.shut`): nothing excluded, tracked `build/keep.md` still added, one notice for the root and one for the nested repository, the root's text exact |
+| `test_global_excludes_path_from_git_config__ING_015[exit, timeout, oserror, relative, None]` (fake git) | A failing excludes call gives the exact notice, with the tracked files still added. A relative value is read from the work-tree top. Unset reads the default file. Calls are `[_TRACKED, _EXCLUDES]` |
+| `test_global_excludes_default_home_on_windows__ING_015[userprofile, homedrive]` (fake git) | With `HOME` unset in the Windows branch, `HOMEDRIVE` + `HOMEPATH` wins over `USERPROFILE`, and `USERPROFILE` applies alone |
+| `test_windows_reads_a_list_denied_folder_in_house__ING_013` (`slow`) | The Windows branch with a real denial of `sub/` and `nested/sub2/`: no full listing or `core.ignorecase` call, no notice, both folders `unreadable` and their files (and the tracked `sub/t.md`) absent, or found where the deny did not hold |
+| `test_windows_notice_only_where_git_cannot_give_its_part__ING_015` (fake git) | A nested repository git refuses gets an exact notice and only one call. A folder root outside a work tree asks git in its repository (tracked file added, global `*.glob` applied). A root git refuses asks nothing in its nested repository. Without git, one notice and no call |
+| `test_folder_deny_probe__ING_013` (`probe`, `slow`) | The diagnostics above, and the invariant |
+
+Rewritten: `test_tracked_listing_that_fails_keeps_the_walk__ING_015` (now parametrized `listing`/`windows`, 10 items, exact notices and call lists) and `test_refused_repository_notice_names_the_refusal__ING_015` (pinned to the listing branch). `_fake_repository` now points `HOME` and `USERPROFILE` into `tmp_path` and clears `XDG_CONFIG_HOME`, so no file of the machine is read.
+
+Adjusted to the Windows branch while keeping the invariant on every system (they branch on `discover_module._WINDOWS`, or choose the branch with `_as_windows`): the four CI failures (`test_folder_git_could_not_open_is_read_in_house__ING_013`, `test_folder_denied_to_git_is_unreadable__ING_013`, `test_tracked_ignored_files_kept_when_git_warns__ING_015`, `test_tracked_files_not_added_under_a_folder_the_walk_found_unreadable__ING_013`, the last now parametrized `listing` and `windows` on POSIX and `windows` only on Windows), and `test_folder_in_work_tree_honours_gitignore__ING_015`, `test_unreadable_untracked_folder_in_work_tree_kept__ING_013`, `test_git_case_setting_against_the_root_case_rule__ING_015`, `test_unreadable_gitignore_in_untracked_folder_closes_it__ING_015`, `test_folder_shut_after_git_listing_keeps_its_files__ING_013`, `test_tracked_ignored_files_kept_when_case_rules_differ__ING_015`. `test_tracked_merge_applies_every_filter_but_the_ignore_rules__ING_015` and `test_tracked_merge_adds_no_second_path_to_one_identifier__ING_012` now compare all three branches (git's listing, the CH-108 fallback, Windows) on every system. Before the adjustment, the whole file run with `_WINDOWS` forced on (a scratch `-p` plugin outside the repository) failed 15 items, all on notice or call-list expectations, none on a file set. After it, the file passes with the flag forced on and off.
+
+### Red run (before the change)
+
+`discover.py` as at HEAD (0203ece), with the new and rewritten tests in place:
+`uv run pytest -n 0 -p no:randomly -q --timeout=120 tests/ingest/test_discover.py -k "global_excludes or windows_ or tracked_listing_that_fails or refused_repository"`: **24 failed, 3 passed**. The 3 that passed: `test_refused_repository_notice_names_the_refusal__ING_015` (unchanged behaviour), `test_global_excludes_file_missing_or_unreadable__ING_015[missing]` (asserts that nothing is excluded, as at HEAD; its guard is shown by fault E-MISSING), and `test_long_paths_on_windows__ING_010` (an earlier test whose name matches `windows_`). `_as_windows` sets the flag with `raising=False`, so the red failures are behaviour, not a missing name:
+
+| Test | Assertion on HEAD |
+|---|---|
+| `test_global_excludes_read_by_the_in_house_walk__ING_015[*]` (4) | call list: `(['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'], 'top') != (['ls-files', '--cached', '-z', '--', '.'], 'top')`: git's listing used in the Windows branch |
+| `test_tracked_listing_that_fails_keeps_the_walk__ING_015[*-windows]` (5) | `exit`, `timeout`, `oserror`: the full listing called first; `stderr`, `None`: `d.glob` found (no global excludes) |
+| `...[*-listing]` (5) | `exit`, `timeout`, `oserror`: the old notice text (`the tracked files those rules name`); `stderr`, `None`: `d.glob` found |
+| `test_global_excludes_file_missing_or_unreadable__ING_015[unreadable]` | `['Root top'] == ['Root top', 'Folder nested of root top']` |
+| `test_global_excludes_path_from_git_config__ING_015[*]` (5) | the fake git's `assert args == _EXCLUDES` met the full listing |
+| `test_global_excludes_default_home_on_windows__ING_015[*]` (2) | `d.glob` found |
+| `test_windows_reads_a_list_denied_folder_in_house__ING_013` | the full listing was called (`[['ls-files', ...]] == []`) |
+| `test_windows_notice_only_where_git_cannot_give_its_part__ING_015` | the fake git met the full listing |
+
+### Planted faults
+
+A scratch worktree at HEAD under the session scratchpad (`git worktree add --detach <dir> HEAD`), the three changed files copied in. `<dir>/.git` and that the edited file lay under `<dir>` and outside the main tree were checked before each fault. One fault at a time, the file restored after each and compared with the main tree's copy at the end. The worktree was removed (`git worktree remove --force`). Each fault ran the whole file twice, from the main repository root:
+
+- `normal`: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q --timeout=120 <dir>/tests/ingest/test_discover.py`
+- `win`: the same with a scratch plugin directory first on `PYTHONPATH` and `-p force_windows`, which sets `_WINDOWS = True` for the session. A test's own `_as_windows` still overrides it.
+
+Baseline there: 81 passed. "Fails" gives the failing items, normal / win.
+
+| ID | Fault (`discover.py`) | Fails (normal / win) | Includes |
+|---|---|---|---|
+| W-WIN | `if _WINDOWS:` in `_walk_folder` → `if False:` | 21 / 33 | every Windows-branch test |
+| W-NOGIT | `reason = None if usable else "git is not on PATH"` → `reason = None` | 1 / 1 | `test_windows_notice_only…` |
+| W-PLAIN | outside a work tree `ask_git = _WINDOWS and git_available()` → `False` | 1 / 1 | `test_windows_notice_only…` (the plain root) |
+| U-EXIT | tracked call's non-zero exit not unusable | 3 / 3 | `tracked_listing…[exit-*]`, `test_windows_notice_only…` |
+| U-TIMEOUT | tracked call's timeout → `_Extras()` | 2 / 3 | `[timeout-*]`; win also `test_git_failure_falls_back…` |
+| U-OSERROR | tracked call's `OSError` → `_Extras()` | 2 / 3 | `[oserror-*]`; win also `test_git_failure_falls_back…` |
+| U-STDERR | tracked call's standard error ignored | 2 / 2 | `[stderr-*]` |
+| E-UNSET | excludes exit 1 not read as unset | 11 / 11 | |
+| E-EXIT | excludes exit other than 0 or 1 taken as success | 1 / 1 | `path_from_git_config[exit]` |
+| E-TIMEOUT | excludes timeout → `None` | 1 / 1 | `[timeout]` |
+| E-OSERROR | excludes `OSError` → `None` | 1 / 1 | `[oserror]` |
+| E-REL | relative path joined to the process's working directory, not the work-tree top | 1 / 1 | `[relative]` |
+| E-UNREADABLE | unreadable global file → `None` | 1 / 1 | `missing_or_unreadable[unreadable]` |
+| E-MISSING | missing global file → a failure | 1 / 1 | `missing_or_unreadable[missing]` |
+| H-XDG-EMPTY | `if xdg:` → `if xdg is not None:` | 1 / 1 | `read_by_the_in_house_walk[home-empty-xdg]` |
+| H-XDG | XDG branch off | 1 / 1 | `[xdg]` |
+| H-WINHOME | Windows home fallback off | 2 / 2 | `default_home_on_windows[*]` |
+| H-DRIVE | `HOMEDRIVE` + `HOMEPATH` off | 1 / 1 | `[homedrive]` |
+| P-ORDER | global excludes pushed above `.git/info/exclude` (two lines: the push moved to the end of `_new_git_rules`) | 4 / 4 | `read_by_the_in_house_walk[*]` (`info.glob`) |
+| N-NESTED | `folder_rules` does not ask git in a nested work tree | 7 / 9 | |
+| N-UNUSABLE | `ask_git` set when the root's git is unusable | 1 / 2 | `test_windows_notice_only…` (refused root) |
+| F-HEAD-ALWAYS | the read folder always gets a notice | 16 / 35 | |
+| F-OTHERS | nested work trees get no notice | 2 / 3 | `missing_or_unreadable[unreadable]`, `test_windows_notice_only…` |
+| F-HEAD-INCOMPLETE | the read folder's notice only with a listing reason | 9 / 10 | |
+| M-SKIP | merge skips every tree | 15 / 15 | |
+| L-NESTED-ASK | a macOS/Linux nested fallback does not ask git (`fallback.tracks` → `False`) | 1 / 0 | `test_tracked_ignored_files_kept_when_git_warns` (the listing branch; not reachable in win) |
+| SHUT | `enter`'s shut guard off | 2 / 2 | `not_added_under_a_folder…[listing, windows]` |
+| E1 | `enter` reads no `.retrellysignore` | 5 / 1 | `test_folder_shut_after_git_listing…` (normal) |
+| WL | a folder the walk cannot list not recorded `unreadable` | 8 / 9 | `test_folder_shut_after_git_listing…` (win), `test_windows_reads_a_list_denied…` |
+| R1 | a refused repository (listing branch) asks git anyway (`usable = True`) | 2 / 1 | `test_refused_repository…` |
+| W1, W2, S1a, S1b, M3, RG, D1, T3, NF | the earlier faults (FB-U11b, FB-U11c), re-run after the restructure | 12/6, 11/6, 7/6, 8/6, 3/4, 34/34, 1/1, 2/2, 4/0 | each still fails |
+
+Each changed test and the faults that fail it (normal / win): `folder_in_work_tree_honours_gitignore`: RG, E1, R1 / W-WIN, N-NESTED. `unreadable_untracked_folder_in_work_tree_kept`: W1, NF, WL / W-WIN, WL. `folder_git_could_not_open_is_read_in_house`: W1 / W-WIN. `git_case_setting…`: W2 / W-WIN. `unreadable_gitignore_in_untracked_folder_closes_it`: W1 / W-WIN. `folder_denied_to_git_is_unreadable`: W1, NF, WL / W-WIN, WL. `folder_shut_after_git_listing_keeps_its_files`: E1 / WL. `tracked_ignored_files_kept_when_git_warns`: L-NESTED-ASK, N-NESTED, M-SKIP, S1a, M3 / W-WIN, N-NESTED, M-SKIP. `…_case_rules_differ`: M-SKIP, S1b / W-WIN, M-SKIP. `…every_filter…`: M-SKIP, S1b, E1 / M-SKIP, E1. `…no_second_path…`: D1, M-SKIP, S1b / D1. `not_added_under_a_folder…`: SHUT, T3, WL / SHUT, T3, WL. `tracked_listing_that_fails…`: U-EXIT, U-TIMEOUT, U-OSERROR, U-STDERR, F-HEAD-INCOMPLETE / the same. `refused_repository…`: R1 / R1.
+
+### Guards and branches added, with their tests
+
+| Guard or branch | Named failure | Test | Fault |
+|---|---|---|---|
+| Windows never runs git's listing | CH-109: a folder an ACL denies left out of git's listing with no warning | `test_windows_reads_a_list_denied_folder_in_house__ING_013`, `read_by_the_in_house_walk` | W-WIN |
+| no git on Windows: notice | ING-015 "ING_GIT_FALLBACK says so" | `test_windows_notice_only…` | W-NOGIT |
+| a folder root outside a work tree asks git in its repositories (Windows) | tracked files and global excludes lost there | `test_windows_notice_only…` | W-PLAIN |
+| tracked call first; its failure makes git unusable, nothing more asked | a refused repository read with the global excludes of an account git refused | `tracked_listing_that_fails…[exit, timeout, oserror]`, `test_windows_notice_only…` | U-EXIT, U-TIMEOUT, U-OSERROR, N-UNUSABLE |
+| tracked call's standard error drops only the tracked files | a partial index listing taken as whole | `[stderr-*]` | U-STDERR |
+| excludes exit 1 = unset, default file; other exits, timeout, `OSError` = failure | wrong file read, or a failure hidden | `path_from_git_config[*]` | E-UNSET, E-EXIT, E-TIMEOUT, E-OSERROR |
+| relative path from the work-tree top | a different file than git reads | `[relative]` | E-REL |
+| unreadable global file: failure, notice; missing: none | a hidden failure; a false notice | `missing_or_unreadable[*]` | E-UNREADABLE, E-MISSING |
+| XDG non-empty, else HOME; Windows home fallback | a different file than git reads | `read_by_the_in_house_walk[xdg, home, home-empty-xdg]`, `default_home_on_windows[*]` | H-XDG, H-XDG-EMPTY, H-WINHOME, H-DRIVE |
+| global excludes at the lowest precedence | a `!` rule of `.git/info/exclude` or a `.gitignore` overridden | `read_by_the_in_house_walk` | P-ORDER |
+| nested work trees asked when entered | their tracked files and global excludes lost | `read_by_the_in_house_walk`, warns test | N-NESTED, L-NESTED-ASK |
+| notices only where something is missing or the listing was not used | a notice on every Windows sync; a missing part not named | the Windows tests, `missing_or_unreadable[unreadable]` | F-HEAD-ALWAYS, F-HEAD-INCOMPLETE, F-OTHERS |
+
+The `try`/`finally` that restores `ask_git` after a nested fallback walk (macOS, Linux) has no test of its own: without it, only a later followed link into another repository in the same listing would ask git, which no tree here builds.
+
+### Commands and results
+
+| Command | Result |
+|---|---|
+| `uv run ruff check` on the three files | All checks passed |
+| `uv run ruff format --check` on the three files | 3 files already formatted |
+| `uv run pytest --suite pipeline -q` (3.13) | 982 passed, exit 0 |
+| `uv run --isolated --python 3.12 pytest tests/ingest/test_discover.py tests/ingest/test_formats.py -q` | 98 passed, exit 0 |
+| `uv run pytest tests/docs/test_publishable.py -q` | 167 passed, exit 0 (run again after this section) |
+| the test file with `_WINDOWS` forced on (scratch plugin) | 81 passed, exit 0 |
+| `--durations` (`-n 0`) | longest call 0.23 s; every test that starts git is `slow` |
+
+Other agents may work in the tree, so the full `uv run pytest` and `--serial` runs were not made (the dispatch lists the checks above).
+
+### Deviations and assumptions
+
+1. **The Windows branch is chosen by a module flag**, `_WINDOWS`. The same flag picks Git for Windows' home derivation, so the `HOMEDRIVE` and `USERPROFILE` tests run on every system against a fake git.
+2. **The Windows home fallback** (`HOME` unset: `HOMEDRIVE` + `HOMEPATH` when a folder, else `USERPROFILE`) goes beyond ING-015's literal `$HOME/.config/git/ignore`. It is what Git for Windows does at start, with the variables SEC-093 passes on Windows for that reason ("using the same home variables git is given"). An empty `HOME` is used as git uses it (`/.config/git/ignore`).
+3. **Unusable is decided by the tracked-files call**, also on macOS and Linux after a good listing. There, a tracked call that exits non-zero now drops the global excludes too, and the notice puts its reason after `without the global excludes or the files git tracks`. FB-U11c dropped only the tracked files. ING-015 counts "exits non-zero" as git unusable.
+4. **A notice per nested repository.** FB-U11c listed a nested repository's failed tracked call inside the root's notice (`in <folder>: <reason>`). Now each work tree where git did not give both parts gets its own notice, keyed `<root>:<folder>`, because on Windows there is often no root notice to carry it.
+5. **The global excludes are read per repository** (`config --get` in its folder), so a repository's own `core.excludesFile` wins, as with git. Cost on Windows: two git processes per repository per sync, and none of git's listing time. On macOS and Linux a CH-108 fallback adds one process per repository.
+6. **Not changed (pre-existing, every system):** a folder root outside any work tree that holds repositories is read in-house on macOS and Linux without asking git and with no notice, and on Windows with no notice when git is absent. ING-015 does not say how such a root's repositories are listed. I propose it for the coordinator as an open point: give such repositories their own listing, or a notice, with a requirement and an exit test.
+7. **CH-109's premise.** As the diagnosis above says, run 49967128992 shows Git for Windows listing a denied folder's file, not leaving it out. The change is implemented as decided. The probe's output on Windows should be read before the reason is recorded as true.
+
+### What Windows CI must show
+
+- All six legs green for `tests/ingest/test_discover.py`, with no `ING_GIT_FALLBACK` on Windows in the tests that assert none.
+- The "Platform probes" step prints `folder deny probe: {...}` for each leg. On Windows, `listing_denied` says whether the deny entry holds for listing; `git_lists_file` and `git_warned` say what Git for Windows did; `backup_privilege` gives the token's `SeBackupPrivilege` state. If `listing_denied` is false there, the Windows denial tests ran their "not denied" branch, which asserts the files are found. The walk's `unreadable` path is then shown on Windows only by the `_deny_listing` test (a refused `os.scandir`), and on macOS and Linux by real denials in the Windows branch.
+- If `test_tracked_files_not_added_under_a_folder_the_walk_found_unreadable__ING_013[windows]` fails, its message holds `denied`, git's calls, the merge log (`shut`, `unreadable`, `added`) and the identity of `sub`.
+
+### Proposed `docs/changes.md` row
+
+None: no plan, spec or kickoff text changed. CH-109 covers the spec. Deviations 2, 3 and 4 are readings of ING-015 that the coordinator may want written into it; if so, `| CH-NNN | <date> | docs/specs/03-ingestion.md (ING-015) | With HOME unset on Windows the default global excludes file follows Git for Windows' home (HOMEDRIVE+HOMEPATH, else USERPROFILE); a tracked-files call that fails makes git unusable in that repository; each work tree read in-house where git did not give both parts has its own ING_GIT_FALLBACK | FB-U11d, docs/plans/reports/m1-p2-task-14.md |`.
+
+### Not completed
+
+- The Windows legs (real `icacls`, Git for Windows, the home derivation against Git for Windows' own) run first in CI.
+- The merge bug of the fourth test is diagnosed from the CI log, not reproduced. The diagnostics above will confirm or refute it.
+- Deviation 6 is left open.
