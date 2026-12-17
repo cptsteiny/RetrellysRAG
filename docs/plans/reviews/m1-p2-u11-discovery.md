@@ -534,3 +534,23 @@ The invariant holds for cases (a) to (h), and every planted fault fails its test
 | U11-S1 (should-fix): the fallback walk drops tracked files that a `.gitignore` names | Confirmed: ING-015 lists `--cached` files under git, and the in-house matcher excludes them, so a fallback sync removes their sources and the next good sync adds them back. A data-loss case on a third round, so it went to the owner, who chose to fix it now (FB-U11c). When git runs but its listing is not used, `git ls-files --cached -z` (allowed by SEC-093 and `security/gitcmd.py`) is merged through `listed`'s filters, except the ignore rules. The coordinator checks the fix with a planted fault; there is no further review round |
 | U11-S2 (minor): `config --get` exit 1 under `safe.directory` is read as "not set" | Fix in FB-U11c: run `ls-files` first and read `core.ignorecase` only after it succeeds, so the notice names the real cause |
 | U11-S3 (minor): ING-015 does not name the fallback triggers or that the root's case rule wins | Fix as a spec clarification with a CH row after FB-U11c, written to match the code |
+
+## Audit of FB-U11c
+
+FB-U11c (`a79dce6`) fixes U11-S1 and U11-S2. Following the owner's choice, there was no further review round; the coordinator checked it against its report. When git runs but its listing is not used, `git ls-files --cached -z` is merged after the in-house walk, for the root and for every nested repository the walk entered, through every filter but the ignore rules. It only adds files: never one under a folder found unreadable, never a second path for the same file, and nothing the walk found is removed. `ls-files` runs before `core.ignorecase` is read, so a repository git refuses gets the notice `git exited with status 128`.
+
+- **Red run on HEAD:** 12 of the 15 selected tests failed. The 3 that passed are earlier tests whose names matched the selection.
+- **Planted faults:** 21 new faults, 20 of which fail their tests. The six earlier faults (W1–W4, NF, RG) were run again after the reorder, and all six still fail.
+- **Checks:** the `pipeline` suite passed (960), the discovery and format tests passed on 3.12 (76), and the publishable scan passed.
+
+ING-015 and ING-352 now state the fallback triggers, the case rule and the tracked-file merge (CH-108), which closes U11-S3.
+
+| Point the report raises | Decision |
+|---|---|
+| Fault D2 (the duplicate check keyed on the identifier alone) does not fail on macOS: APFS makes `straße/` and `strasse/` one folder | Open until Linux and Windows CI run the test at C2 |
+| Nested repositories get the tracked call too | Accepted: the same loss would happen there. It costs one more git process per nested repository in a fallback sync |
+| A failing `config --get` after a good listing makes no tracked call | Accepted: git is then treated as unusable, as on the first trigger row |
+| A link with a decomposed name can be counted twice in a fallback | Accepted: it affects only a count (ING-012), not a file or a source |
+| The two new `icacls` tests show their Windows behaviour only in CI | Open with U11-R7 and U11-F15 until Windows CI answers |
+
+U11 is closed, apart from the CI items above.
