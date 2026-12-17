@@ -728,3 +728,26 @@ None: no plan, spec or kickoff text was changed.
 ### Not completed
 
 Nothing in the round's scope is left undone. Only CI can verify the Windows rows above.
+
+## FB-U16c (coordinator, direct fix of the FB-U16b re-review)
+
+The FB-U16b re-review found no must-fix. Its three findings are small and clear, so the coordinator fixed them directly, test first.
+
+| Finding | Fix | Test |
+|---|---|---|
+| U12-S1: an error from one subtree's kill skipped the group `SIGKILL` | `_kill_child_tree` kills each subtree in its own `try`, sends the group `SIGKILL` in a `finally`, and raises the first `psutil.Error` after the group kill | `test_a_subtree_kill_error_still_kills_the_group__ING_103[AccessDenied]` and `[KeyboardInterrupt]` |
+| U12-S2: an interrupt while a dead idle child is killed left the new child in its slot without its ready handshake | The new child is retired and released on any `BaseException` from that kill | `test_interrupt_while_a_dead_child_is_killed_retires_the_new_child__ING_103` |
+| U12-S3: a child whose pid is no longer its own was killed by number | On POSIX, the tree is killed by number only when the handle says the pid is still the child's, or when there is no handle and the child is unwaited | `test_a_reaped_child_is_not_killed_by_its_number__ING_103` |
+
+**Red run on HEAD (`a0ed5e0`):** the three tests failed, each for its behaviour. The S1 test timed out waiting for the stopped group, the S2 test got `malformed_answer` from the stale ready frame, and the S3 spy saw `kill_tree` called on the freed pid.
+
+**Planted faults** (scratch worktree, `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -q -n 0 -p no:randomly <dir>/tests/ingest/test_parse_pool.py -k ...`):
+
+| Fault | Result |
+|---|---|
+| S1: the group `SIGKILL` moved out of the `finally` | `[KeyboardInterrupt]` fails; `[AccessDenied]` passes, since the per-subtree catch still reaches the kill |
+| S1b: the per-subtree catch re-raises | No test fails. Not tested: failing it needs two subtrees, the second in its own session, and no fake starts that. It keeps a later subtree's own-session process from running on, which the group kill cannot reach |
+| S2: the new child not retired on the interrupt | The S2 test fails (`malformed_answer`) |
+| S3: the tree killed by number when the pid is no longer the child's | The S3 test fails |
+
+**Checks:** `ruff check` and `ruff format`, clean. `tests/ingest/test_parse_pool.py` with `tests/tools/test_timing_scan.py` on 3.13: 44 passed. The parse-pool file on 3.12: 39 passed. No `parse_child` or `parse_fakes` process left. The worktrees were removed.

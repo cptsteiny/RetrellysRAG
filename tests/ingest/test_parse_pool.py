@@ -630,6 +630,99 @@ def test_dead_idle_child_is_replaced__ING_103(
     assert set(pool._child_pids()).isdisjoint(before)
 
 
+@pytest.mark.slow
+def test_a_reaped_child_is_not_killed_by_its_number__ING_103(
+    make_pool: Callable[..., ParsePool], plain: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dead idle child whose pid another reaper has freed is not killed by that number: the
+    number may belong to an unrelated process by then (POSIX; U12-S3)."""
+    if WINDOWS:
+        pytest.skip("POSIX pids and reapers; Windows ends the child through its job object")
+    pool = make_pool()
+    _assert_plain(pool.parse("text", plain, ParseOptions()))
+    before = pool._child_pids()
+    for pid in before:
+        kill_tree(pid)  # kills and reaps: the pid is free again
+    _wait_gone(before, timeout=PROCESS_GONE_S, what="the killed idle child")
+    calls: list[int] = []
+    real = parse_pool.kill_tree
+
+    def spy(pid: int, **kwargs: object) -> None:
+        calls.append(pid)
+        real(pid, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(parse_pool, "kill_tree", spy)
+    _assert_plain(pool.parse("text", plain, ParseOptions()))
+    assert [pid for pid in calls if pid in before] == []
+
+
+@pytest.mark.slow
+def test_interrupt_while_a_dead_child_is_killed_retires_the_new_child__ING_103(
+    make_pool: Callable[..., ParsePool], plain: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupt while the pool kills a dead idle child retires the child it started in its
+    place, so the next document is not answered by that child's unread ready frame (U12-S2)."""
+    pool = make_pool()
+    _assert_plain(pool.parse("text", plain, ParseOptions()))
+    before = pool._child_pids()
+    for pid in before:
+        psutil.Process(pid).kill()  # killed from outside, not reaped
+    _wait_gone(before, timeout=PROCESS_GONE_S, what="the killed idle child")
+    real = ParsePool._kill
+    calls: list[object] = []
+
+    def interrupted(child: object) -> None:
+        real(child)  # type: ignore[arg-type]
+        if not calls:
+            calls.append(child)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(ParsePool, "_kill", staticmethod(interrupted))
+    with pytest.raises(KeyboardInterrupt):
+        pool.parse("text", plain, ParseOptions())
+    assert len(calls) == 1
+    _assert_plain(pool.parse("text", plain, ParseOptions()))  # not the stale ready frame
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("raised", [psutil.AccessDenied, KeyboardInterrupt])
+def test_a_subtree_kill_error_still_kills_the_group__ING_103(
+    make_pool: Callable[..., ParsePool],
+    plain: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raised: type[BaseException],
+) -> None:
+    """When a subtree under a timed-out child cannot be killed (`kill_tree` raises, as for a
+    process that changed its user ids) or an interrupt arrives during that kill, the group is
+    still killed: the child and its in-group grandchild do not stay stopped and alive (POSIX;
+    U12-S1). The interrupt itself propagates."""
+    if WINDOWS:
+        pytest.skip("POSIX process groups; Windows ends the tree through its job object")
+    pool = make_pool(timeout_s=PARSE_TIMEOUT_TEST_S)
+    options = _markers(tmp_path, **{"test.grandchild": True})
+
+    def refused(pid: int, **kwargs: object) -> None:
+        raise raised(pid) if raised is psutil.AccessDenied else raised()
+
+    monkeypatch.setattr(parse_pool, "kill_tree", refused)
+    tree: list[int] = []
+    try:
+        if raised is KeyboardInterrupt:
+            with pytest.raises(KeyboardInterrupt):
+                pool.parse("test:sleep", plain, options)
+        else:
+            error = _parse_error(pool, "test:sleep", plain, options)
+            assert (error.code, error.detail.get("cause")) == ("ING_PARSE_TIMEOUT", "timeout")
+        found = list((tmp_path / "markers").glob("sleep-*.json"))
+        assert found, "the fake had not started its process before the timeout (a slow runner)"
+        tree = json.loads(found[0].read_text(encoding="utf-8"))["tree"]
+        assert len(tree) >= 2  # the child and the process it started
+        _wait_gone(tree, timeout=PROCESS_GONE_S, what="the group after a refused subtree kill")
+    finally:
+        _kill_left(tree)
+
+
 # --- close and the context manager --------------------------------------------------------------
 
 

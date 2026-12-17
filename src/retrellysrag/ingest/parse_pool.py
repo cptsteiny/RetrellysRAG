@@ -512,19 +512,30 @@ def _kill_child_tree(pid: int, *, group: bool) -> None:
     killed process stays a zombie while its stopped parent lives); then the group is killed while
     the child's pid still names it (U12-R3), the child with it (it leads its session, so it
     cannot leave that group), and the processes under it are waited for, at most `KILL_WAIT_S`.
-    Raises `psutil.Error` other than a process already gone."""
+    A subtree that cannot be killed does not stop the others, and the group is killed whatever
+    the tree kill raised (U12-S1). Raises the first `psutil.Error` other than a process already
+    gone, after the group kill."""
     if not group:
         kill_tree(pid)  # Windows: the venv launcher and the interpreter under it
         return
     _signal_group(pid, signal.SIGSTOP)
+    below: list[psutil.Process] = []
+    first: psutil.Error | None = None
     try:
-        below = psutil.Process(pid).children()
-    except psutil.NoSuchProcess:
-        below = []
-    for process in below:
-        kill_tree(process.pid, timeout_s=0)  # a process in another group is reached too
-    _signal_group(pid, signal.SIGKILL)  # the child, and members whose parent died
+        try:
+            below = psutil.Process(pid).children()
+        except psutil.NoSuchProcess:
+            pass
+        for process in below:
+            try:
+                kill_tree(process.pid, timeout_s=0)  # a process in another group is reached too
+            except psutil.Error as exc:
+                first = first or exc  # go on with the other subtrees
+    finally:
+        _signal_group(pid, signal.SIGKILL)  # the child, and members whose parent died
     psutil.wait_procs(below, timeout=KILL_WAIT_S)
+    if first is not None:
+        raise first
 
 
 class ParsePool:
@@ -690,7 +701,13 @@ class ParsePool:
                 spawn_error = None
                 slot.child = child
         if dead is not None:
-            self._kill(dead)
+            try:
+                self._kill(dead)
+            except BaseException:  # an interrupt: the new child has not given its ready frame
+                if child is not None:
+                    self._retire(slot, child)
+                    self._release(child)
+                raise
         if spawn_error is not None:
             raise _failed(
                 format_id, "spawn_failed", exception=type(spawn_error).__name__
@@ -784,7 +801,11 @@ class ParsePool:
         when no parse holds it and no reader is inside, and remove its directory. A reader still
         in the pipe was told to leave by the caller (`_exchange`, `close`)."""
         try:
-            _kill_child_tree(child.proc.pid, group=not _WINDOWS and _unreaped(child))
+            if _WINDOWS or (child.handle is None and child.proc.returncode is None):
+                _kill_child_tree(child.proc.pid, group=False)  # no handle: the pid is unwaited
+            elif _unreaped(child):
+                _kill_child_tree(child.proc.pid, group=True)
+            # Otherwise the pid is no longer the child's: nothing is killed by number (U12-S3).
         except psutil.Error:
             _log.warning("a parse child's tree could not be killed")
         _settle(child, killed=True)

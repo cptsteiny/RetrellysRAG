@@ -431,3 +431,145 @@ FB-U16b (`9100ab3`) fixes U12-R1, R2, R3, R5 and the docstring item against the 
 | A second interrupt during the cleanup itself can still escape | Accepted: a second Ctrl-C during the cleanup asks to stop at once. The process ends, and with it the pool's children (the group and, on Windows, the job) |
 
 Next: a short re-review of FB-U16b against C1 to C14. A new must-fix there goes to the owner.
+
+## Re-review of FB-U16b
+
+Unit: fix round FB-U16b, commit 9100ab3 (`ingest/parse_pool.py`, `tests/ingest/test_parse_pool.py`,
+`tests/support/parse_fakes.py`, the parse-pool region of `tests/support/timing.py`), against the
+invariant and cases C1 to C14 in the FB-U16b section of `docs/plans/reports/m1-p2-task-16.md`,
+the audit of the FB-U16 re-review and of FB-U16b above, plan choice 4 (CH-101, CH-105) and
+ING-103. The reviewed files are unchanged at the time of writing.
+
+Method: read the diff, the report's FB-U16b section, `parse_pool.py`, `parse_child.py` and
+`security/subproc.py` in full, and every new or changed test. Probes and planted faults ran in a
+scratch worktree at HEAD, one fault at a time from a saved copy of `parse_pool.py`, with
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<wt>/src:<wt> <repo>/.venv/bin/python -m pytest -p
+no:randomly -p no:cacheprovider --timeout 120`. One probe also ran in a second worktree at the
+commit before 9100ab3. Probe tests lived only under `tests/_review_u16b/` of the scratch worktree.
+Both worktrees were removed, and `pgrep` found no `parse_child` or `parse_fakes` process
+afterwards. macOS, Python 3.13 only.
+
+Counts: 0 must-fix, 1 should-fix (U12-S1), 2 minor (U12-S2, U12-S3).
+
+### The cases, checked
+
+| # | Test that proves it | Planted fault rerun here, and result |
+|---|---|---|
+| C1 | every parse test (`_assert_plain` after each failure case) | base case |
+| C2 | timeout test; slow reader `[timeout]`; reader still in the pipe; group before reap | FB (`and not child.reading` dropped): still-in-the-pipe fails. FN (child reaped before the group `SIGKILL`): group-before-reap fails |
+| C3, C4, C6 | the crash test | not rerun (P6 unchanged since the FB-U16 re-review) |
+| C5 | size bound | not rerun (P4 unchanged) |
+| C7 | spawn failure; silent or wrong start | not rerun (P7a, P7b unchanged) |
+| C8 | start failure `[parse-ready]`, `[parse-answer]` | in the 12-test baseline; not planted here (FE2, FF2, FU in the report) |
+| C9 | interrupt (three cases); slow reader `[interrupt]` | FE (`except BaseException` → `except Exception` in `parse`): 3 failed (two interrupt cases and the slow-reader case), 1 passed (`[parse-ready]`, which FF covers) |
+| C10 | late reader (`..._retired_reads_nothing`) | FD (`if child.closed` → `if False`): fails, `the late reader read a closed pipe` |
+| C11 | escapee; reader still in the pipe | not rerun (FI to FL unchanged in form) |
+| C12 | close during a parse | FA (`_kill` closes the pipes itself): fails. FC (`not child.busy` dropped): fails, `parse_inside: True` |
+| C13 | dead idle; group before reap (second part) | FO (`_has_ended` → `proc.poll() is not None`): fails after 8 s, member not gone |
+| C14 | the first round's tests | not rerun |
+| (all) | reader settles on leaving | FR (`_reader_main`'s `_settle` → `pass`): close-during and still-in-the-pipe fail |
+| (none) | `_settle`'s `not child.closed` | FV: `35 passed`, as the report states |
+
+Baseline of the twelve invariant items: `12 passed in 4.61s` (`-n 4`). Each rerun fault failed its
+test, so the report's records hold where checked. Two cases sit outside the table and the tests:
+an exception between the group `SIGSTOP` and the group `SIGKILL` (U12-S1), and an interrupt in
+`_ready_child` after the new child is placed but before its ready handshake (U12-S2).
+
+### U12-S1 (should-fix): an error from one subtree's kill skips the group `SIGKILL`; the child and its group are left stopped, alive and out of every slot
+
+| Field | Content |
+|---|---|
+| ID | U12-S1 |
+| Severity | should-fix (a regression this round brought in) |
+| Status | confirmed (probe, red on HEAD, green on the commit before 9100ab3) |
+| Requirement | ING-103 (a timeout or crash kills the child's tree); plan choice 4 (CH-101, the group kill); the invariant ("retired: its whole process group and tree gone") |
+| Where | `src/retrellysrag/ingest/parse_pool.py:519-527` (`_kill_child_tree`: `SIGSTOP`, the `kill_tree` loop, then the group `SIGKILL`, with no `try`/`finally`); `parse_pool.py:786-789` (`_kill` catches `psutil.Error` after the whole function); `src/retrellysrag/security/subproc.py:78-79` (`kill_tree` lets `AccessDenied` and any other `psutil.Error` but `NoSuchProcess` propagate, before it kills anything) |
+| Scenario | A parse child times out while a process under it cannot be signalled by the pool (for example a program that set all its user ids, such as `sudo` running a command; a compromised parser can arrange this). `_kill_child_tree` sends `SIGSTOP` to the group, then `kill_tree` on that subtree raises `AccessDenied` from `suspend()`. The loop ends there: later subtrees are not killed (and processes already suspended by `kill_tree` stay suspended), and the group `SIGKILL` on line 526 is never sent. `_kill` logs a warning, closes the pipes, waits `KILL_WAIT_S` (10 s) for a child that is stopped, logs again, and removes the directory. The child, with its memory (up to the 2 GB limit), stays alive and stopped, with every member of its group, until something sends `SIGCONT` or `SIGKILL`; an own-session process in a later subtree keeps running. Before this round the group `SIGKILL` came after `kill_tree`'s `try`/`except`, so it was sent whatever `kill_tree` raised. |
+| Evidence | Probe (`timeout_s=2`, `test:sleep` with `test.grandchild`, `parse_pool.kill_tree` made to raise `psutil.AccessDenied`, `KILL_WAIT_S` 0.5 s): after the `ING_PARSE_TIMEOUT`, both pids read `stopped` (`{<child>: 'stopped', <grandchild>: 'stopped'}`); the probe fails on HEAD. The same probe at the commit before 9100ab3: both `gone`, the probe passes. The planted error is the one `kill_tree`'s docstring says it raises. A setuid program whose real user id is still ours (`/usr/bin/top` on macOS) was checked and can be suspended, so the real trigger needs a process that changed its real user id too; that narrows it, hence should-fix, not must-fix. |
+| Suggested fix | In `_kill_child_tree`, kill each subtree in its own `try`/`except psutil.Error` (log and go on), and send the group `SIGKILL` in a `finally`, so it is sent whatever the tree kill raised; let `_kill` see the first error afterwards if a warning is wanted. Exit test: the probe above as a `slow` test (a `kill_tree` that raises for one subtree; the child and its in-group grandchild are gone within `PROCESS_GONE_S`), failing on HEAD. |
+
+### U12-S2 (minor): an interrupt while a dead idle child is killed leaves the new child in its slot without its ready handshake; the next document fails `malformed_answer`
+
+| Field | Content |
+|---|---|
+| ID | U12-S2 |
+| Severity | minor |
+| Status | confirmed (probe) |
+| Requirement | ING-103; the invariant ("whichever way a `parse` call ends", "an exception or interrupt in the parent at any point"); C9, C13 |
+| Where | `src/retrellysrag/ingest/parse_pool.py:685-693` (the new child is spawned and put in the slot under the lock, then `self._kill(dead)` runs outside any handler); the handler begins only at `parse_pool.py:699` |
+| Scenario | An idle child dies (killed from outside, or by its memory limit between documents). The next `parse` finds it dead, spawns a new child into the slot, then kills the dead one. An interrupt or `SystemExit` raised while that kill runs (its waits, `wait_procs` up to `KILL_WAIT_S`, `proc.wait`, the directory's removal) escapes before the `try` at line 699. The new child stays in its slot, marked `busy`, with its ready frame unread and no `_release`. The next document on that slot gets the stale `{"ready": true}` frame as its answer and fails `ING_PARSE_FAILED`, cause `malformed_answer`, though it was not at fault; that retires the child, so the slot heals after one lost document. If `close` comes first instead, the child is killed while `busy`, and its pipes are never closed by the pool (garbage collection closes them later). The dead child's kill may also be left half done (that part is a second interrupt during cleanup, already accepted). |
+| Evidence | Probe: one `text` parse, the idle child killed with `psutil` (not reaped), `ParsePool._kill` made to raise `KeyboardInterrupt` on its first call (the dead child). `parse` raised `KeyboardInterrupt`; the next `parse("text", ...)` ended `ING_PARSE_FAILED` with `{'format_id': 'text', 'cause': 'malformed_answer'}`. |
+| Suggested fix | Kill the dead child before the new child is spawned (both outside the lock, the slot left empty meanwhile), or bring `self._kill(dead)` inside the `try` at line 699 so the new child is retired and released on any `BaseException`. Exit test: the probe as a `slow` test asserting the next document parses, failing on HEAD. |
+
+### U12-S3 (minor): on POSIX, a child whose pid is no longer its own is still killed by that number
+
+| Field | Content |
+|---|---|
+| ID | U12-S3 |
+| Severity | minor |
+| Status | confirmed (probe that the call is made; a reuse in that instant was not produced) |
+| Requirement | U12-R3 and the module docstring ("the group kill cannot reach a process that took that number since"); ING-103 |
+| Where | `src/retrellysrag/ingest/parse_pool.py:787` with `:516-518` (`group=False` falls to `kill_tree(pid)`); `parse_pool.py:490-494` (`_unreaped` is false exactly when the handle says the pid is freed or reused) |
+| Scenario | On POSIX, `_unreaped` is false only when the child's pid is no longer the child's (another reaper took it: a host that sets `SIGCHLD` to `SIG_IGN`, a library calling `os.wait`, or, in the test suite, `kill_tree` from the test). The pool then skips the group kill, rightly, but calls `kill_tree(pid)` on the bare number, which builds a fresh `psutil.Process(pid)` with no identity check. If the number was taken by another process meanwhile, that process and its whole tree are suspended and killed. The `handle` that already knows the pid is not the child's is not used. No production reaper exists in `src/` today, so the risk is small, but the code's own docstring claims the reuse safety that this branch lacks. |
+| Evidence | Probe on `test_dead_idle_child_is_replaced__ING_103`'s steps with `parse_pool.kill_tree` spied: `kill_tree calls: [(<child>, False)]`, that is, `kill_tree` was called on the child's pid after it had been reaped (`psutil.pid_exists` false). |
+| Suggested fix | On POSIX, when `_unreaped` is false, kill nothing by number: the child is gone and its pid is not ours to signal (optionally kill `child.handle.children()` only while `child.handle.is_running()`, which checks the identity). Exit test: the probe above asserts no `kill_tree` call on a pid that `psutil.pid_exists` reports free, failing on HEAD. |
+
+### Checked and found sound
+
+- **`_settle` under every ordering of `_kill`, `_release` and `_reader_main`.** Each party moves
+  its flag once per killed child: one kill (`_retire` and `close` hand each child to exactly one
+  killer through the slot under the pool lock), one release by the one parse that holds it
+  (`_ready_child`'s failure path releases and re-raises outside `parse`'s inner `try`, so no
+  second release), and one reader exit (readers of one child run one after another: an exchange
+  returns normally only after `is_alive()` is false, and every abnormal exit retires the child).
+  The close condition is read and `closed` set under the guard, so exactly one party closes, and
+  only when no parse holds the child and no reader is inside. A killed child is never made busy
+  again (it is out of its slot before the kill). FV's `not child.closed` is defence in depth, as
+  the report says; dropping it passes all 35 tests here too.
+- **No reader left polling a pipe nobody closes.** A reader never blocks: `poll` with
+  `READ_POLL_S`, the stop flag checked each turn. Every path that leaves a reader behind sets
+  `stop` first (`_stop_reader` on a timeout or any exception, `close` for a busy child). A reader
+  whose thread starts after its child is retired (an interrupt inside `Thread.start`) sees
+  `closed` under the guard and never touches the descriptor (FD fails the late-reader test). A
+  reader that was told to leave but outlives `KILL_WAIT_S` closes the pipes itself when it is
+  last (FR).
+- **Thread-start failure.** `reader.start()` raising leaves `reading` false, `_stop_reader`'s
+  `join` raises `RuntimeError`, which is swallowed, and the retire and release close the pipes
+  once. An interrupt that lands after the thread has started but before `_started` is set is the
+  late-reader case above.
+- **The group kill before the reap (POSIX).** `_kill` reaps (`proc.wait`) only after
+  `_kill_child_tree` has sent the group `SIGKILL` while the child's pid still names its group
+  (FN fails). The child leads its session, so it cannot change its group and the group
+  `SIGKILL` reaches it. Grandchildren in `below` cannot be reaped by the stopped child, so their
+  pids stay theirs until `kill_tree` reaches them (unless the child set `SIGCHLD` to `SIG_IGN`;
+  a deliberate race in a few microseconds, not pursued).
+- **The `psutil` handle.** Taken right after `Popen`, when the unwaited child's pid cannot be
+  reused. `is_running` is true for a zombie and false once the pid is freed or taken (psutil
+  7.2.2 compares the start time); `_has_ended` short-circuits on that before `status()`, which
+  has no reuse check. A dead idle child is found without reaping it, and its group is killed
+  (FO fails). Only the number-based fallback of U12-S3 ignores what the handle knows.
+- **Windows path.** Unchanged in substance: `group` is false, so `kill_tree(pid)` kills the
+  launcher's tree as before, `_has_ended` uses `poll`, and the job assignment failure is the one
+  bounded kill under the lock, now named in the docstring. Not run here.
+- **Short timeouts and process starts.** The escapee and group tests set up under
+  `PARSE_GENEROUS_TIMEOUT_S` and time out a `test:sleep` with no process start; the tree test
+  kills through `close`; `test:linger` runs under the generous timeout. No new test starts two
+  interpreters inside a 2 s timeout. The timeout test's one grandchild start inside 2 s is the
+  kept item of the FB-U16b audit.
+- **Test cost and hygiene.** Every new test starts a child and is `slow`; each stops what it
+  starts in a `finally` or the `make_pool` teardown. `KILL_WAIT_S` is lowered through
+  `monkeypatch` to `PARSE_READER_WAIT_TEST_S`, a named timing; the 1 s linger in `_PipeWatch`
+  simulates a slow reader and is not an assertion. The twelve invariant items ran in 4.6 s on 4
+  workers.
+
+## Audit of the FB-U16b re-review
+
+No must-fix. Every case C1 to C14 holds, and the `_settle` state machine holds in every ordering. The coordinator fixed the three findings directly, test first (FB-U16c, `docs/plans/reports/m1-p2-task-16.md`).
+
+| Finding | Decision |
+|---|---|
+| U12-S1 (should-fix): a subtree kill error skipped the group `SIGKILL` | Confirmed (a regression of FB-U16b). Fixed: the group kill is in a `finally`, and each subtree's error is caught on its own. The per-subtree catch has no failing test, for the reason in the report |
+| U12-S2 (minor): an interrupt while a dead idle child is killed left the new child without its ready handshake | Confirmed. Fixed: the new child is retired on any `BaseException` from that kill |
+| U12-S3 (minor): a reaped child's pid was killed by number | Confirmed. Fixed: nothing is killed by a number the handle no longer vouches for |
+
+U12 is closed. Its Windows paths (the job object, the timeout test's one grandchild start inside 2 s) stay open until Windows CI runs at C2.
