@@ -988,6 +988,46 @@ def test_pattern_keys_refuse_values_that_do_not_compile__CFG_103() -> None:
         assert MARK not in err.message and MARK not in str(err.detail)
 
 
+def test_scope_path_rules_refuse_unknown_fields_and_nested_quantifiers__ING_181__SEC_065() -> None:
+    """ING-181's entry fields are `glob` or `regex`, `key` and `value` (T9-2); a regex with a
+    nested quantifier is refused with SEC-065's hint (U4-F3), through the check of
+    `security.secrets` that the secret rules use."""
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    rule = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": "1"}
+    ok = [
+        rule,
+        {"glob": "docs/*", "key": "k", "value": "v"},
+        {"regex": r"(?:[0-9a-f]{4}-){3}", "key": "k", "value": "v"},  # a fixed inner count
+        {"regex": r"^(?:a+)?$", "key": "k", "value": "v"},  # an outer repeat of at most 1
+    ]
+    for layer in ("user", "corpus"):
+        assert registry.validate(scope, ok, layer) == ok
+    for field in ("tags", "extra", "id", "reason", "Key"):
+        err = _refused(scope, [{"glob": "a", "key": "k", "value": "v", field: "x"}])
+        assert "glob" in str(err.detail["expected"]) and "value" in str(err.detail["expected"])
+    for bad in (
+        {"glob": "a", "key": 5, "value": "v"},
+        {"glob": "a", "key": "k", "value": ["v"]},
+        {"regex": 7, "key": "k", "value": "v"},
+    ):
+        _refused(scope, [bad])
+    hint = "spell the group out or use a character class"
+    for bad in (
+        r"^(a+)+$",
+        r"(a*)*b",
+        r"(?:\w+\.)+$",
+        r"^(a|a)*$",  # an alternation under a repeat
+        r"(?:ab|cd)+",
+    ):
+        for layer in ("user", "corpus"):
+            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+            assert hint in str(err.detail["expected"]), bad
+            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
+    # The second entry is the one refused: the check reads every entry.
+    _refused(scope, [rule, {"regex": "^(a+)+$", "key": "k", "value": "v"}])
+
+
 def test_pattern_key_unreadable_at_load_is_ignored_and_held__CFG_110(data_home: Path) -> None:
     """A stored allow-list whose regex no longer compiles is an invalid value at load: ignored,
     and, the key being restrictive, held (CFG-110, CFG-116)."""

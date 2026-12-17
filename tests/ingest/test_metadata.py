@@ -1,0 +1,745 @@
+"""Metadata of one document (spec 03 section 10; Task 25 of the M1 P2 plan).
+
+Each test builds its `ParseResult` and `MetadataContext` itself: no file, no model call. The
+language model that `py3langid` ships is read from the installed package.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import lzma
+import re
+import types
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from retrellysrag.ingest import metadata
+from retrellysrag.ingest.blocks import Block, ParseResult, RawDate
+from retrellysrag.ingest.formats import IngestSettings
+from retrellysrag.ingest.metadata import (
+    DateCandidate,
+    MetadataContext,
+    extract_metadata,
+)
+from tests.support.spec_tables import SPECS, code_names, section_lines, table_rows
+
+INGESTED = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+
+ENGLISH = (
+    "The committee reviewed the proposal for the new library building and agreed that the "
+    "plans were sound. Members asked several questions about the budget, the timetable and the "
+    "plan for moving the collection, and the architect answered each of them in turn before the "
+    "meeting closed. The chair thanked everyone for their time."
+)
+GERMAN = (
+    "Der Ausschuss prüfte den Vorschlag für das neue Bibliotheksgebäude und stellte fest, dass "
+    "die Pläne solide sind. Die Mitglieder stellten mehrere Fragen zum Haushalt, zum Zeitplan "
+    "und zum Umzug der Sammlung, und der Architekt beantwortete jede davon der Reihe nach, "
+    "bevor die Sitzung geschlossen wurde. Die Vorsitzende dankte allen für ihre Zeit. "
+)
+
+
+def settings(**values: object) -> IngestSettings:
+    return IngestSettings(values={k.replace("__", "."): v for k, v in values.items()})
+
+
+def make_ctx(**kw: object) -> MetadataContext:
+    base: dict[str, object] = {
+        "rel_path": "docs/note.md",
+        "format_id": "markdown",
+        "settings": IngestSettings(),
+        "ingested_at": INGESTED,
+    }
+    base.update(kw)
+    return MetadataContext(**base)  # type: ignore[arg-type]
+
+
+def parsed(**kw: object) -> ParseResult:
+    return ParseResult(blocks=kw.pop("blocks", ()), **kw)  # type: ignore[arg-type]
+
+
+def run(text: str = "", result: ParseResult | None = None, **ctx: object) -> metadata.Metadata:
+    return extract_metadata(result or parsed(), text, make_ctx(**ctx))
+
+
+def by_kind(m: metadata.Metadata, kind: str) -> list[DateCandidate]:
+    return [c for c in m.date_candidates if c.kind == kind]
+
+
+def ns(when: datetime) -> int:
+    return int((when - datetime(1970, 1, 1, tzinfo=UTC)).total_seconds()) * 1_000_000_000
+
+
+# --- ING-160, DAT-090 ----------------------------------------------------------------------------
+
+
+def test_every_candidate_stored_with_fields_no_winner__ING_160__DAT_090() -> None:
+    result = parsed(
+        date_candidates=(
+            RawDate("embedded_created", "D:20210311100000+01'00'", "Info.CreationDate"),
+            RawDate("embedded_modified", "2021-03-12T08:30:00Z", "core.modified"),
+            RawDate("frontmatter", "2021-03-12", "date"),
+            RawDate("header_date", "Thu, 11 Mar 2021 10:00:00 -0500", "Date"),
+        )
+    )
+    text = "Intro.\nLast updated: 12 March 2021\n"
+    m = run(
+        text,
+        result,
+        source_mtime_ns=ns(datetime(2022, 1, 2, 3, 4, 5, tzinfo=UTC)),
+        birthtime=datetime(2020, 5, 6, 7, 8, 9, tzinfo=UTC),
+    )
+    got = {c.kind: c for c in m.date_candidates}
+    assert set(got) == {
+        "embedded_created",
+        "embedded_modified",
+        "frontmatter",
+        "header_date",
+        "fs_mtime",
+        "fs_birth",
+        "body_mention",
+    }
+    expected = {  # kind: value, precision, found_in, raw_text, confidence
+        "embedded_created": ("2021-03-11T09:00:00Z", "datetime", "Info.CreationDate", 0.8),
+        "embedded_modified": ("2021-03-12T08:30:00Z", "datetime", "core.modified", 0.8),
+        "frontmatter": ("2021-03-12", "day", "date", 0.95),
+        "header_date": ("2021-03-11T15:00:00Z", "datetime", "Date", 0.95),
+        "fs_mtime": ("2022-01-02T03:04:05Z", "datetime", "filesystem", 0.4),
+        "fs_birth": ("2020-05-06T07:08:09Z", "datetime", "filesystem", 0.3),
+        "body_mention": ("2021-03-12", "day", "body", 0.7),
+    }
+    for kind, (value, precision, found_in, confidence) in expected.items():
+        c = got[kind]
+        assert (c.value, c.precision, c.found_in, c.confidence) == (
+            value,
+            precision,
+            found_in,
+            confidence,
+        ), kind
+        assert re.fullmatch(r"metadata@\d+(/dateparser@[\d.]+)?", c.extractor), c.extractor
+    # The raw text and the offsets: as found; offsets for the body mention only.
+    assert got["embedded_created"].raw_text == "D:20210311100000+01'00'"
+    assert got["fs_mtime"].raw_text is None
+    for kind in set(expected) - {"body_mention"}:
+        assert (got[kind].char_start, got[kind].char_end) == (None, None), kind
+    body = got["body_mention"]
+    assert body.raw_text == "12 March 2021"
+    assert text[body.char_start : body.char_end] == "12 March 2021"
+    # A date-only value carries no time zone; a date-time is UTC.
+    assert all("T" not in c.value for c in m.date_candidates if c.precision == "day")
+    assert all(c.value.endswith("Z") for c in m.date_candidates if c.precision == "datetime")
+    # Every candidate is kept and none is marked as the winner (DAT-090).
+    assert {f.name for f in dataclasses.fields(DateCandidate)} == {
+        "kind",
+        "value",
+        "precision",
+        "found_in",
+        "raw_text",
+        "char_start",
+        "char_end",
+        "confidence",
+        "extractor",
+    }
+    assert not hasattr(m, "date") and not hasattr(m, "chosen_date")
+    assert len(m.date_candidates) == 7
+
+
+def test_pdf_date_forms_keep_their_precision__ING_160() -> None:
+    raws = {
+        "D:2021": ("2021", "year"),
+        "D:202103": ("2021-03", "month"),
+        "D:20210311": ("2021-03-11", "day"),
+        "D:20210311100000Z": ("2021-03-11T10:00:00Z", "datetime"),
+        "D:20210311100000-05'00'": ("2021-03-11T15:00:00Z", "datetime"),
+        "D:20210311100000+01": ("2021-03-11T09:00:00Z", "datetime"),
+        "2021-03": ("2021-03", "month"),
+        "2021": ("2021", "year"),
+    }
+    result = parsed(date_candidates=tuple(RawDate("embedded_created", r, "Info") for r in raws))
+    m = run("", result)
+    assert [(c.value, c.precision) for c in m.date_candidates] == list(raws.values())
+
+
+def test_body_mentions_capped_highest_confidence_kept__ING_160() -> None:
+    filler = "word " * 420  # 2,100 characters: past the first 2,000
+    plain = "".join(f"Entry 2015-01-{d:02d} done. " for d in range(1, 13))
+    text = filler + plain + "Revised: 2019-02-03. Effective date: 2018-05-06."
+    m = run(text)
+    mentions = by_kind(m, "body_mention")
+    assert len(mentions) == 10
+    labeled = [c for c in mentions if c.confidence == 0.7]
+    assert sorted(c.raw_text for c in labeled) == ["2018-05-06", "2019-02-03"]
+    others = [c for c in mentions if c.confidence == 0.2]
+    # The eight kept are the first eight in the text: confidence ties go by position.
+    assert [c.raw_text for c in others] == [f"2015-01-{d:02d}" for d in range(1, 9)]
+    # The setting is read.
+    two = run(text, settings=settings(ingest__dates__body_max_candidates=2))
+    assert sorted(c.raw_text for c in by_kind(two, "body_mention")) == [
+        "2018-05-06",
+        "2019-02-03",
+    ]
+    assert (
+        by_kind(run(text, settings=settings(ingest__dates__body_max_candidates=0)), "body_mention")
+        == []
+    )
+
+
+def test_file_times_are_utc_and_out_of_range_ones_counted__ING_160() -> None:
+    plus5 = timezone(timedelta(hours=5))
+    m = run("", birthtime=datetime(2020, 5, 6, 7, 8, 9, 999999, tzinfo=plus5))
+    (c,) = by_kind(m, "fs_birth")
+    assert (c.value, c.precision) == ("2020-05-06T02:08:09Z", "datetime")
+    naive = run("", birthtime=datetime(2020, 5, 6, 7, 8, 9))
+    assert by_kind(naive, "fs_birth")[0].value == "2020-05-06T07:08:09Z"
+    # A value no `datetime` holds gives no candidate and is counted; the other time is kept.
+    far_future = 10**30
+    edge = datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-5)))  # past 9999 in UTC
+    m = run("", source_mtime_ns=far_future, birthtime=edge)
+    assert m.date_candidates == () and dict(m.failures) == {"date_unparsed": 2}
+    ok = run("", source_mtime_ns=far_future, birthtime=datetime(2020, 1, 1))
+    assert [c.kind for c in ok.date_candidates] == ["fs_birth"]
+    assert dict(ok.failures) == {"date_unparsed": 1}
+
+
+def test_body_scan_stops_at_the_configured_length__ING_160() -> None:
+    text = "2020-01-01" + " " * 50 + "2020-02-02"
+    short = run(text, settings=settings(ingest__dates__body_scan_chars=30))
+    assert [c.raw_text for c in by_kind(short, "body_mention")] == ["2020-01-01"]
+    assert len(by_kind(run(text), "body_mention")) == 2
+    none = run(text, settings=settings(ingest__dates__body_scan_chars=0))
+    assert by_kind(none, "body_mention") == []
+
+
+def test_body_confidence_scale__ING_160() -> None:
+    """Spec 03 section 10.1: labeled 0.7, bare in the first 2,000 characters 0.4, other 0.2,
+    ambiguous day-month order 0.2 less (never below the section's 0.2)."""
+    filler = " ".join(["word"] * 500)  # 2,499 characters
+    cases = {
+        "Last updated: 2021-03-04": 0.7,
+        "Effective 2021-03-04": 0.7,
+        "As of 2021-03-04": 0.7,
+        "revised on 2021-03-04": 0.7,
+        "Date: 2021-03-04": 0.7,
+        "Written 2021-03-04": 0.4,
+        "Date: 03/04/2021": 0.5,  # labeled and ambiguous
+        "Written 03/04/2021": 0.2,  # bare and ambiguous
+        "Written 13/04/2021": 0.4,  # the day cannot be a month: not ambiguous
+        "Written 05/05/2021": 0.4,  # the same either way
+    }
+    for text, confidence in cases.items():
+        (c,) = by_kind(run(text), "body_mention")
+        assert c.confidence == confidence, text
+    late = {
+        filler + " Written 2021-03-04": 0.2,
+        filler + " Last updated 2021-03-04": 0.7,
+        filler + " Written 03/04/2021": 0.2,  # ambiguous: the floor holds
+    }
+    for text, confidence in late.items():
+        (c,) = by_kind(run(text), "body_mention")
+        assert c.confidence == confidence, text[-30:]
+    # The month word of another language is read through the detected language.
+    (c,) = by_kind(run("Zuletzt aktualisiert: 12. März 2021 " + GERMAN), "body_mention")
+    assert c.value == "2021-03-12"
+
+
+def test_body_dates_are_explicit_and_independent_of_the_clock__ING_160() -> None:
+    text = "We shipped today and may ship more tomorrow. 3 widgets in March. Call 555-1234."
+    assert by_kind(run(text), "body_mention") == []
+    for raw, value, precision in (
+        ("March 2021", "2021-03", "month"),
+        ("March 12, 2021", "2021-03-12", "day"),
+        ("12 Mar. 2021", "2021-03-12", "day"),
+        ("2021/03/12 10:30", "2021-03-12T10:30:00Z", "datetime"),
+    ):
+        (c,) = by_kind(run(f"Posted {raw}."), "body_mention")
+        assert (c.value, c.precision, c.raw_text) == (value, precision, raw), raw
+    # Text that is shaped like a date but is not one is dropped, not counted as a failure.
+    m = run("Chapter 12 apples 2021 and Page 12 2021.")
+    assert by_kind(m, "body_mention") == []
+    assert dict(m.failures) == {}
+
+
+def test_body_attempts_are_bounded__ING_160() -> None:
+    """At most `ATTEMPTS` strings are parsed, the most likely first: a labeled date at the end
+    of a text full of date-like strings is still found."""
+    plain = "Entry 2015-01-01 done. " * (metadata.ATTEMPTS * 3)
+    parsed_strings: list[str] = []
+    real = metadata._Dates.parse
+
+    def spy(self: metadata._Dates, raw: str) -> object:
+        parsed_strings.append(raw)
+        return real(self, raw)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(metadata._Dates, "parse", spy)
+        m = run(plain + "Revised: 2019-02-03.")
+    assert len(parsed_strings) <= metadata.ATTEMPTS + 1  # + the language probe
+    assert "2019-02-03" in {c.raw_text for c in by_kind(m, "body_mention")}
+
+
+# --- ING-161 -------------------------------------------------------------------------------------
+
+
+def test_implausible_dates_get_low_confidence__ING_161() -> None:
+    day_after = (INGESTED + timedelta(days=2)).strftime("%Y-%m-%d")
+    tomorrow = (INGESTED + timedelta(days=1)).strftime("%Y-%m-%d")
+    low = ["1979-12-31", day_after, "1970-01-01", "1601-01-01", "1980-01-01", "1979"]
+    fine = ["1980-01-02", tomorrow, "1980", "1980-01", "2000-01-01"]
+    result = parsed(
+        date_candidates=tuple(RawDate("frontmatter", raw, "date") for raw in [*low, *fine])
+    )
+    m = run("", result)
+    got = {c.raw_text: c.confidence for c in m.date_candidates}
+    assert {raw: got[raw] for raw in low} == dict.fromkeys(low, 0.1)
+    assert {raw: got[raw] for raw in fine} == dict.fromkeys(fine, 0.95)
+    # Every candidate is stored, the implausible ones too (DAT-090).
+    assert len(m.date_candidates) == len(low) + len(fine)
+
+
+def test_implausible_rule_applies_to_every_kind_and_precision__ING_161() -> None:
+    # A date-time: the bound is one day after the ingestion time itself.
+    inside = (INGESTED + timedelta(hours=23)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    outside = (INGESTED + timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    result = parsed(
+        date_candidates=(
+            RawDate("embedded_created", inside, "a"),
+            RawDate("embedded_modified", outside, "b"),
+            RawDate("header_date", "1980-01-01T10:00:00Z", "c"),  # not midnight: not the default
+            RawDate("header_date", "1970-01-01T00:00:00Z", "d"),
+        )
+    )
+    got = {c.found_in: c.confidence for c in run("", result).date_candidates}
+    assert got == {"a": 0.8, "b": 0.1, "c": 0.95, "d": 0.1}
+    # The file times: a modification time of zero is the epoch default.
+    m = run("", source_mtime_ns=0, birthtime=datetime(1601, 1, 1))
+    assert {c.kind: c.confidence for c in m.date_candidates} == {"fs_mtime": 0.1, "fs_birth": 0.1}
+    # The body mentions.
+    body = run("Last updated: 1979-12-31 and Revised: 2999-01-01 and Date: 2020-01-01")
+    assert {c.raw_text: c.confidence for c in by_kind(body, "body_mention")} == {
+        "1979-12-31": 0.1,
+        "2999-01-01": 0.1,
+        "2020-01-01": 0.7,
+    }
+
+
+# --- DAT-091 -------------------------------------------------------------------------------------
+
+
+def spec_kinds() -> list[str]:
+    rows = table_rows(section_lines(SPECS / "01-data-model-and-provenance.md", "## 3. "))
+    (row,) = [r for r in rows if r[0] == "`kind`"]
+    text = re.sub(r"\([^)]*\)", "", row[2])
+    return code_names(text)
+
+
+def test_kind_outside_table_refused__DAT_091() -> None:
+    kinds = spec_kinds()
+    assert len(kinds) == 10
+    assert set(metadata.DATE_KINDS) == set(kinds)
+    for kind in kinds:
+        # Every kind of the table is accepted as a candidate.
+        DateCandidate(kind, "2021", "year", "x", None, None, None, 0.5, "e@1")
+    for bad in ("created", "body", "fs_ctime", "Frontmatter", ""):
+        with pytest.raises(ValueError):
+            DateCandidate(bad, "2021", "year", "x", None, None, None, 0.5, "e@1")
+        with pytest.raises(ValueError):
+            run("", parsed(date_candidates=(RawDate(bad, "2021-03-12", "x"),)))
+        with pytest.raises(ValueError):  # also when its text is no date
+            run("", parsed(date_candidates=(RawDate(bad, "soon", "x"),)))
+    with pytest.raises(ValueError):
+        DateCandidate("frontmatter", "2021", "decade", "x", None, None, None, 0.5, "e@1")
+    # Every kind of the table has a confidence on the section 10.1 scale: a parser's date of
+    # any kind is stored.
+    for kind in kinds:
+        m = run("", parsed(date_candidates=(RawDate(kind, "2021-03-12", "x"),)))
+        assert 0 < m.date_candidates[0].confidence <= 1
+
+
+# --- ING-170 -------------------------------------------------------------------------------------
+
+
+def h1(text: str, level: int = 1) -> Block:
+    return Block(kind="heading", text=text, level=level)
+
+
+def title_of(
+    text: str = "",
+    *,
+    title: str | None = None,
+    blocks: tuple[Block, ...] = (),
+    rel_path: str = "docs/x.md",
+    format_id: str = "markdown",
+) -> str:
+    m = run(text, parsed(title=title, blocks=blocks), rel_path=rel_path, format_id=format_id)
+    return m.title
+
+
+def test_title_order_and_unusable_values__ING_170() -> None:
+    first = "First line"
+    blocks = (h1("Heading Two", 2), h1("Heading One"))
+    # Each source in order wins over the later ones.
+    assert title_of(first, title="Parser Title", blocks=blocks) == "Parser Title"
+    assert title_of(first, title="  Spaced \n  Title\t") == "Spaced Title"
+    assert title_of(first, blocks=blocks) == "Heading One"
+    assert title_of("  The   first\tline  \nsecond line") == "The first line"
+    assert title_of("", rel_path="docs/guide.final.md") == "guide.final"
+    assert title_of("   \n\n  ", rel_path="a/b/notes.txt") == "notes"
+    # Values that look like a file name or a tool string are not usable: the next source wins.
+    unusable = (
+        "Microsoft Word - x.docx",
+        "microsoft excel - Book1",
+        "x.pdf",
+        "Quarterly Report v2.docx",
+        "C:\\Users\\a\\report.doc",
+        "slides.PPTX",
+        "Untitled",
+        "untitled document2",
+        "",
+        "   ",
+        "---",
+    )
+    for value in unusable:
+        assert title_of(first, title=value, blocks=blocks) == "Heading One", value
+        assert title_of(first, title=value) == "First line", value
+    # A value that merely contains such a word, or ends in a dot and a number, is usable.
+    for value in (
+        "Notes on Microsoft Word",
+        "Version 1.5",
+        "Untitled Goose Game",
+        "Why x.pdf fails",
+    ):
+        assert title_of(first, title=value) == value, value
+    # The first non-empty line counts up to 120 characters; a longer first line is skipped.
+    assert title_of("a" * 120 + "\nnext") == "a" * 120
+    assert title_of("a" * 121 + "\nnext", rel_path="docs/x.md") == "x"
+    # A first line that is not usable (no letter or digit, or a file name) is skipped too.
+    assert title_of("-----\ntext") == "x"
+    assert title_of("report.docx\ntext") == "x"
+    # Only a level-1 heading counts, and an empty one is passed over.
+    assert title_of("", blocks=(h1("Two", 2),)) == "x"
+    assert title_of("", blocks=(h1("  "), h1("Real"))) == "Real"
+    # A front matter block is not the first line of the document.
+    fm = "---\ntitle: Ignored\n---\n"
+    block = Block(kind="paragraph", text=fm, native={"front_matter": True})
+    assert title_of(fm + "Body first line\n", blocks=(block,)) == "Body first line"
+    # Code and structured formats have no first-line title: the file name is.
+    for fmt in ("code:python", "csv", "json", "yaml", "xml"):
+        assert title_of("Some,header\n1,2\n", format_id=fmt, rel_path="d/data.csv") == "data", fmt
+    # The title is never null.
+    assert run("", rel_path="x").title == "x"
+    assert run("", rel_path=".env").title == ".env"
+
+
+def test_author_is_the_parsers_author_or_null__ING_170() -> None:
+    assert run("", parsed(author="  Jane   Doe ")).author == "Jane Doe"
+    assert run("", parsed(author="")).author is None
+    assert run("", parsed(author="  ")).author is None
+    assert run("", parsed(author=None)).author is None
+    assert run("", parsed(author="Jane Doe", title="T")).title == "T"
+
+
+# --- ING-172 -------------------------------------------------------------------------------------
+
+
+def test_language_rule_thresholds__ING_172() -> None:
+    assert len(ENGLISH) >= 300
+    assert run(ENGLISH[:300], format_id="text").language == "en"
+    assert run(ENGLISH[:200], format_id="text").language == "en"
+    assert run(ENGLISH[:199], format_id="text").language is None
+    assert run(ENGLISH[:150], format_id="text").language is None
+    assert run(GERMAN, format_id="text").language == "de"
+    # Characters of white space do not count toward the 200.
+    assert run(ENGLISH[:150] + " " * 100, format_id="text").language is None
+    # Code and structured data have no language, however much prose they hold.
+    for fmt in ("code:python", "code:rust", "json", "yaml", "xml", "csv"):
+        assert run(ENGLISH, format_id=fmt).language is None, fmt
+    for fmt in ("markdown", "text", "html", "pdf", "docx", "eml", "ipynb"):
+        assert run(ENGLISH, format_id=fmt).language == "en", fmt
+    # Text with no language in it: a null language, whatever the model's best guess.
+    assert run("1234 5678 " * 40, format_id="text").language is None
+    # `ingest.language.detect` switches it off.
+    off = run(ENGLISH, format_id="text", settings=settings(ingest__language__detect=False))
+    assert off.language is None
+    on = run(ENGLISH, format_id="text", settings=settings(ingest__language__detect=True))
+    assert on.language == "en"
+
+
+def test_language_reads_the_first_5000_characters_only__ING_172() -> None:
+    german = (GERMAN * 40)[:5000]
+    assert len(german) == 5000
+    assert run(german + ENGLISH * 60, format_id="text").language == "de"
+    assert run(ENGLISH[:300] + "x" * 10, format_id="text").language == "en"
+    # The limit is exactly 5,000: text with no language in it fills the first 4,000 and the
+    # German after it is read; with 5,000 neutral characters the German lies past the sample.
+    neutral = "1234 5678 " * 600
+    assert run(neutral[:4000] + GERMAN * 4, format_id="text").language == "de"
+    assert run(neutral[:5000] + GERMAN * 4, format_id="text").language is None
+
+
+def test_language_needs_probability_of_one_half__ING_172(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Fake:
+        def __init__(self, probability: float, code: str = "fr") -> None:
+            self.result = (code, probability)
+
+        def classify(self, text: str) -> tuple[str, float]:
+            return self.result
+
+    original = metadata._IDENTIFIER
+    with monkeypatch.context() as patch:
+        for probability, code, expected in (
+            (0.5, "fr", "fr"),
+            (0.4999, "fr", None),
+            (0.99, "zxx", None),  # not an ISO 639-1 code
+            (0.99, "und", None),
+        ):
+            patch.setattr(metadata, "_identifier", lambda p=probability, c=code: Fake(p, c))
+            assert run(ENGLISH, format_id="text").language == expected, (probability, code)
+    assert metadata._IDENTIFIER is original
+
+
+# --- ING-181, MST-202 ----------------------------------------------------------------------------
+
+VERSION_RULE = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": r"\g<version>"}
+
+
+def hints_of(m: metadata.Metadata) -> dict[str, tuple[str, str]]:
+    return {k: (h.value, h.origin) for k, h in m.scope_hints.items()}
+
+
+def test_scope_hint_sources_strongest_wins__ING_181__MST_202() -> None:
+    rules = [
+        VERSION_RULE,
+        {"glob": "docs/*", "key": "project", "value": "FromPath"},
+        {"regex": r"^docs/", "key": "product", "value": "P"},
+    ]
+    conf = settings(
+        ingest__scope__path_rules=rules,
+        ingest__scope__metadata_keys=["custom"],
+        ingest__scope__use_git_tag=True,
+    )
+    props = {"version": "2.1", "project": "Atlas", "custom": 7, "items": [1], "owner": "x"}
+    both = run("", parsed(properties=props), rel_path="docs/v3.0/guide.md", settings=conf)
+    # A metadata key beats a path rule for the same key, and the origin says which.
+    assert hints_of(both)["version"] == ("2.1", "metadata")
+    assert hints_of(both)["project"] == ("Atlas", "metadata")
+    assert hints_of(both)["custom"] == ("7", "metadata")  # named in `metadata_keys`
+    assert hints_of(both)["product"] == ("P", "path")
+    assert "items" not in both.scope_hints and "owner" not in both.scope_hints
+    # Without the metadata key the path rule gives the value, with its capture.
+    path = run("", parsed(properties={}), rel_path="docs/v3.0/guide.md", settings=conf)
+    assert hints_of(path) == {
+        "version": ("3.0", "path"),
+        "project": ("FromPath", "path"),
+        "product": ("P", "path"),
+    }
+    # The git source is M7's: no hint has the origin `vcs`, whatever `use_git_tag` says.
+    for m in (both, path):
+        assert {h.origin for h in m.scope_hints.values()} <= {"metadata", "path"}
+    # The stored form of a hint is its value and origin.
+    assert both.scope_hints["version"].as_json() == {"value": "2.1", "origin": "metadata"}
+    # A regex rule is searched for in the path, not anchored to its start.
+    inner = run("", rel_path="site/docs/v4.1/guide.md", settings=conf)
+    assert hints_of(inner)["version"] == ("4.1", "path")
+    # A path that no rule matches gives nothing.
+    other = run("", parsed(properties={}), rel_path="notes/a.md", settings=conf)
+    assert other.scope_hints == {}
+    # Among path rules the first that gives the key wins; the glob is case-sensitive.
+    first = settings(
+        ingest__scope__path_rules=[
+            {"glob": "DOCS/*", "key": "k", "value": "upper"},
+            {"glob": "docs/*", "key": "k", "value": "first"},
+            {"glob": "docs/*", "key": "k", "value": "second"},
+        ]
+    )
+    assert hints_of(run("", rel_path="docs/a.md", settings=first)) == {"k": ("first", "path")}
+    # A key named only by a scope key, with a blank or non-scalar value, gives no hint.
+    blank = run("", parsed(properties={"version": "  ", "project": {"a": 1}, "product": True}))
+    assert blank.scope_hints == {}
+    # `conflicts.scope_keys` decides which property names count without `metadata_keys`.
+    narrow = run("", parsed(properties={"version": "1", "project": "p"}), scope_keys=("project",))
+    assert hints_of(narrow) == {"project": ("p", "metadata")}
+
+
+def test_scope_rules_that_cannot_apply_are_counted_not_fatal__ING_181() -> None:
+    rules = [
+        {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "a", "value": r"\g<nope>"},  # IndexError
+        {"regex": r"docs/", "key": "b", "value": "\\q"},  # re.error: bad escape
+        {"regex": r"docs/", "key": "c"},  # no value
+        {"regex": r"docs/", "value": "v"},  # no key
+        {"regex": r"docs/", "key": "", "value": "v"},  # an empty key
+        {"key": "d", "value": "v"},  # neither glob nor regex
+        {"regex": 5, "key": "e", "value": "v"},
+        "docs/**",
+        {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": r"\1"},
+    ]
+    m = run("", rel_path="docs/v1.2/a.md", settings=settings(ingest__scope__path_rules=rules))
+    assert hints_of(m) == {"version": ("1.2", "path")}
+    assert m.failures["scope_rule"] == 8
+
+
+# --- ING-183 -------------------------------------------------------------------------------------
+
+
+def test_tags_normalized_capped_and_merged__ING_183() -> None:
+    rules = [
+        {"glob": "docs/*", "tags": ["Delta", "  ", "BETA"]},
+        {"glob": "other/*", "tags": ["nope"]},
+        {"glob": "docs/*.md", "tags": "single"},
+    ]
+    props = {"tags": ["Epsilon", "alpha", 5], "keywords": "zeta, ETA;theta"}
+    m = run(
+        "",
+        parsed(properties=props),
+        call_tags=("  Alpha ", "BETA"),
+        root_tags=("beta", "Gamma"),
+        settings=settings(ingest__tags__path_rules=rules),
+    )
+    # Call, root, path rules, front matter, in that order, each tag once.
+    assert m.tags == (
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "single",
+        "epsilon",
+        "zeta",
+        "eta",
+        "theta",
+    )
+    # 64 characters at most, after trimming.
+    long = run("", call_tags=("A" * 70, "b " * 40))
+    assert long.tags[0] == "a" * 64
+    assert all(len(t) <= 64 for t in long.tags)
+    # 50 per source: each source keeps its first 50.
+    many = tuple(f"t{n:02d}" for n in range(60))
+    capped = run("", call_tags=many, root_tags=tuple(f"r{n:02d}" for n in range(60)))
+    assert capped.tags == many[:50] + tuple(f"r{n:02d}" for n in range(50))
+    fm = run("", parsed(properties={"tags": [f"f{n:02d}" for n in range(60)]}))
+    assert len(fm.tags) == 50
+    # Duplicates and empty values collapse; nothing gives no tags.
+    assert run("").tags == ()
+    assert run("", call_tags=("", "  ", "a", "A")).tags == ("a",)
+    # A path rule with no glob or tags cannot apply and is counted.
+    bad = run("", settings=settings(ingest__tags__path_rules=[{"tags": ["x"]}, {"glob": "d"}, 5]))
+    assert bad.tags == () and bad.failures["tag_rule"] == 3
+
+
+# --- DAT-031: the third-party wrappers ----------------------------------------------------------
+
+
+def test_dateparser_and_langid_errors_leave_null__DAT_031(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # dateparser: a date that leaves the range of `datetime` raises `OverflowError`.
+    overflow = "0001-01-01T00:00:00+05:00"
+    result = parsed(
+        date_candidates=(
+            RawDate("embedded_created", overflow, "a"),
+            RawDate("frontmatter", "2021-03-12", "b"),
+        )
+    )
+    m = run("Last updated: " + overflow + " and 2020-02-03", result)
+    assert [c.found_in for c in m.date_candidates if c.kind != "body_mention"] == ["b"]
+    assert m.failures["dateparser"] >= 2  # the parser's date and the body mention
+    assert [c.raw_text for c in by_kind(m, "body_mention")] == ["2020-02-03"]
+    # A language it does not know raises `ValueError`.
+    unknown = metadata._Dates(["xx"])
+    assert unknown.parse("2021-03-12") is None and unknown.failures == 1
+    # `for_language` reads English when dateparser does not know the document's language.
+    fallback = metadata._Dates.for_language("xx")
+    assert fallback.parse("2021-03-12") is not None and fallback.failures == 0
+    assert metadata._Dates.for_language("de").parse("12. März 2021") is not None
+    # A parser's date text that is no date is not an error: no candidate, counted apart.
+    junk = run("", parsed(date_candidates=(RawDate("frontmatter", "soon", "date"),)))
+    assert junk.date_candidates == () and dict(junk.failures) == {"date_unparsed": 1}
+    # An unlisted exception is not swallowed.
+    from dateparser.date import DateDataParser
+
+    def boom(self: object, raw: str) -> None:
+        raise RuntimeError("defect")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DateDataParser, "get_date_data", boom)
+        with pytest.raises(RuntimeError):
+            run("", parsed(date_candidates=(RawDate("frontmatter", "2021-03-12", "d"),)))
+
+    # py3langid: a model file that is missing, truncated or corrupt.
+    from py3langid import langid
+
+    good = (Path(langid.MODEL_DIR) / "data" / "model.npz.xz").read_bytes()
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "garbage.xz").write_bytes(b"not an xz file")
+    (bad / "truncated.xz").write_bytes(good[: len(good) // 2])
+    (bad / "notzip.xz").write_bytes(lzma.compress(b"plain bytes, no archive"))
+    (bad / "badzip.xz").write_bytes(lzma.compress(b"PK\x03\x04 not really an archive"))
+    np.savez(bad / "partial.npz", ptc=np.zeros(3))
+    (bad / "partial.xz").write_bytes(lzma.compress((bad / "partial.npz").read_bytes()))
+    models = {
+        "missing": bad / "absent.xz",
+        "garbage": bad / "garbage.xz",
+        "truncated": bad / "truncated.xz",
+        "notzip": bad / "notzip.xz",
+        "badzip": bad / "badzip.xz",
+        "partial": bad / "partial.xz",
+        "directory": bad,
+    }
+    original = metadata._IDENTIFIER
+    for name, path in models.items():
+        with monkeypatch.context() as patch:
+            patch.setattr(metadata, "_IDENTIFIER", None)
+            patch.setattr(langid, "MODEL_FILE", path)
+            m = run(ENGLISH, format_id="text")
+            assert m.language is None, name
+            assert m.failures["langid"] == 1, name
+            assert metadata._IDENTIFIER is None, name  # a failed load is not cached
+    assert metadata._IDENTIFIER is original
+    # A good model file gives the language; the cache it fills is restored at the end.
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "_IDENTIFIER", original)
+        assert run(ENGLISH, format_id="text").language == "en"
+
+    # An unlisted exception is not swallowed.
+    class Broken:
+        def classify(self, text: str) -> tuple[str, float]:
+            raise RuntimeError("defect")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "_identifier", lambda: Broken())
+        with pytest.raises(RuntimeError):
+            run(ENGLISH, format_id="text")
+    assert metadata._IDENTIFIER is original
+
+
+def test_scope_rule_errors_outside_the_listed_ones_propagate__ING_181(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("defect")
+
+    stub = types.SimpleNamespace(search=boom, error=re.error, split=re.split)
+    conf = settings(ingest__scope__path_rules=[VERSION_RULE])
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "re", stub)
+        with pytest.raises(RuntimeError):
+            run("", rel_path="docs/v1/a.md", settings=conf)
+    assert metadata.re is re
+    assert hints_of(run("", rel_path="docs/v1/a.md", settings=conf)) == {"version": ("1", "path")}
+
+
+def test_metadata_is_a_pure_function_of_its_inputs__ING_181() -> None:
+    result = parsed(
+        title="T",
+        properties={"version": "1", "tags": ["a"]},
+        date_candidates=(RawDate("frontmatter", "2021-03-12", "date"),),
+    )
+    text = ENGLISH + " Last updated: 2020-01-02"
+    a = run(text, result, format_id="text")
+    b = run(text, result, format_id="text")
+    assert a == b
+    assert a.properties == {"version": "1", "tags": ["a"]}
+    assert isinstance(a.scope_hints, Mapping)

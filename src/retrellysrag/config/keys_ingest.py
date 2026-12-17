@@ -154,22 +154,40 @@ _EXTRA_EXPECTED = (
 )
 
 
+_SCOPE_RULE_FIELDS = frozenset({"glob", "regex", "key", "value"})
+_SCOPE_RULE_EXPECTED = (
+    "list of tables whose only fields are glob, regex, key and value (text); a regex compiles, "
+    "with no repeat of varying count inside a repeat and no alternation under a repeat (spell "
+    "the group out or use a character class)"
+)
+
+
 def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
-    """`ingest.scope.path_rules` (ING-181): each entry is a table; a `regex` is text that
-    compiles."""
+    """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
+    and `value` and no other field; a `regex` compiles and passes SEC-065's check (no nested
+    quantifier, no alternation under a repeat), the one `ingest.secrets.*` regexes pass."""
+    from retrellysrag.security.secrets import nested_quantifier, repeated_alternation
+
     assert isinstance(value, list)
     for entry in value:
         if not isinstance(entry, Mapping):
             return "list of tables"
-        for field in ("regex", "glob"):
+        if not set(entry) <= _SCOPE_RULE_FIELDS:
+            return _SCOPE_RULE_EXPECTED
+        for field in _SCOPE_RULE_FIELDS:
             if field in entry and not isinstance(entry[field], str):
                 return f"list of tables whose {field} is text"
         pattern = entry.get("regex")
         if pattern is not None:
             try:
                 re.compile(pattern)
+                refused = nested_quantifier(pattern) or repeated_alternation(pattern)
+            # RecursionError and OverflowError: a pattern nested or counted beyond what the
+            # parser holds. Anything else is a defect and propagates.
             except (re.error, RecursionError, OverflowError):
                 return "list of tables whose regex compiles"
+            if refused is not None:
+                return _SCOPE_RULE_EXPECTED
     return None
 
 
