@@ -41,23 +41,39 @@ git's listing is used only when it agrees with the in-house walk on everything b
 excludes, so the folder (the root, or the nested repository) is walked by the in-house matcher
 (`ingest.ignore`) instead, with a notice (`GIT_FALLBACK_CODE`) giving the reason, when:
 
-- `git` is absent, cannot start, exits non-zero or times out (`GIT_TIMEOUT_S`);
-- the repository's `core.ignorecase` (read by `git config --get` before each listing; unset is
-  false, git's default) differs from the root's case rule. The root's rule governs: ING-018
-  makes it the rule of `.gitignore` matching, ING-019 the rule of identity, and it is the only
-  rule the walk without git can know;
-- git writes to its standard error. It warns, in the user's language, and still exits 0, for a
-  folder it cannot open and for a `.gitignore` it cannot read; it then lists nothing under that
-  folder, or applies none of that file's rules. The in-house walk lists the tree as it is when
-  it looks: a folder it cannot list, or whose rule files it cannot read, is `unreadable` and
-  nothing under it is taken (U11-F3, U11-R1, U11-R2).
+- `git` is absent, cannot start, times out (`GIT_TIMEOUT_S`), or its `ls-files` exits non-zero
+  (a repository git refuses, `safe.directory`, exits 128);
+- git writes to its standard error while listing. It warns, in the user's language, and still
+  exits 0, for a folder it cannot open and for a `.gitignore` it cannot read; it then lists
+  nothing under that folder, or applies none of that file's rules. The in-house walk lists the
+  tree as it is when it looks: a folder it cannot list, or whose rule files it cannot read, is
+  `unreadable` and nothing under it is taken (U11-F3, U11-R1, U11-R2);
+- the repository's `core.ignorecase` differs from the root's case rule. It is read by
+  `git config --get` after `ls-files` exited 0 with nothing on its standard error (unset is
+  false, git's default); a repository git refuses reads no repository configuration, so it is
+  read only once git has accepted the repository (U11-S2). `git config --get` exiting other
+  than 0 or 1 ("not set"), timing out or failing to start is a fallback as git being unusable.
+  The root's rule governs: ING-018 makes it the rule of `.gitignore` matching, ING-019 the rule
+  of identity, and it is the only rule the walk without git can know.
+
+**Tracked files in a fallback** (U11-S1). git's listing gives every tracked file, also one a
+`.gitignore` names (force-added); the in-house matcher drops it. In the last two cases git runs
+for the repository, so after the in-house walk `git ls-files --cached -z -- .` (the index only:
+it opens no folder and matches no pattern) is run in the folder, and in each nested work tree
+the walk entered, and each tracked path is taken through the listing's filters except the ignore
+rules: the default excludes, the root's `exclude` and `include`, `.retrellysignore`, the
+never-walk folders, links; then format and size as for every file. A tracked path that is gone,
+that is a folder (a gitlink, a link to a folder: the walk handled it), or that lies under a
+folder the walk found unreadable adds nothing; one whose identifier and file the walk gave
+already adds nothing. Nothing the walk found is removed. When that call fails, times out or
+writes to its standard error, the walk's result stands and the notice says why.
 
 The in-house matcher reads the `.gitignore` files from the work-tree top down and
 `.git/info/exclude` (with a linked work tree's common one) but not the global excludes. A
-folder outside a work tree reads no `.gitignore`. Known differences of the in-house walk: a
-tracked file that a `.gitignore` names is not listed (git lists it), and git's
-`safe.directory` and file-system-boundary rules are not applied. In a work tree it skips each
-`.git` entry, as git does.
+folder outside a work tree reads no `.gitignore`. Known differences of the in-house walk:
+without `git` (or with a `git` that cannot list the repository) a tracked file that a
+`.gitignore` names is not listed, and git's `safe.directory` and file-system-boundary rules are
+not applied. In a work tree it skips each `.git` entry, as git does.
 
 **Links** (ING-013). Symbolic links and Windows junctions are not followed unless the root's
 `follow_symlinks` is true; each one met is counted in `links_skipped`. With `follow_symlinks` a
@@ -98,11 +114,12 @@ cannot be read, and a file whose `stat` (in the walk or in `claim`) or head read
 `OSError` other than "gone" (`FileNotFoundError`, `NotADirectoryError`), are listed in
 `unreadable` (`ING_FILE_UNREADABLE` for the caller, retryable): the sources under them are kept,
 never removed. A file or folder gone since its listing is simply not found. `git`:
-`FileNotFoundError` and other `OSError` at start, a non-zero exit (of `config --get`, other than
-1 for "not set", or of `ls-files`), `subprocess.TimeoutExpired`, output on its standard error
-and a `core.ignorecase` that differs from the root's case rule fall back with a notice; the
-`ValueError` of a hooks directory that holds anything propagates (SEC-093's invariant is
-broken). Named pipes and other files that are not regular
+`FileNotFoundError` and other `OSError` at start, a non-zero exit (of `ls-files`, or of
+`config --get` other than 1 for "not set"), `subprocess.TimeoutExpired`, output on the listing's
+standard error and a `core.ignorecase` that differs from the root's case rule fall back with a
+notice; the same failures of the call for the tracked files keep the walk's result, with the
+reason in the notice; the `ValueError` of a hooks directory that holds anything propagates from
+any call (SEC-093's invariant is broken). Named pipes and other files that are not regular
 are never opened: as candidates, rule files, `.git` files or a git directory's `commondir`
 (U11-F13). Any other exception propagates.
 """
@@ -439,6 +456,18 @@ _Key = tuple[object, ...]
 _Entry = tuple[_Key | None, str]
 
 
+@dataclass(frozen=True)
+class _Tree:
+    """A work-tree folder `fs_dir` (`rel_dir` in the root), the rules of the root in force in
+    it (`local`, its own `.retrellysignore` pushed) and the identities of the folders from the
+    root down to it (`chain`)."""
+
+    fs_dir: str
+    rel_dir: str
+    local: IgnoreStack
+    chain: tuple[_Key, ...]
+
+
 @dataclass
 class _Candidate:
     rel: str
@@ -467,6 +496,11 @@ class _RootWalk:
     chain: list[_Key] = field(default_factory=list)
     link_entries: set[_Entry] = field(default_factory=set)
     undecodable: dict[_Entry, str] = field(default_factory=dict)
+    # Folders the in-house walk could not list, or whose rule files it could not read, by
+    # identity: the tracked files under them add nothing (U11-S1).
+    shut: set[_Key] = field(default_factory=set)
+    # The nested work trees the in-house walk entered, as `_Tree`s (U11-S1).
+    work_trees: list[_Tree] = field(default_factory=list)
 
     @property
     def links(self) -> int:
@@ -546,15 +580,28 @@ class _RootWalk:
             )
         return skipped, warnings
 
-    def note_fallback(self, rel: str, reason: str) -> None:
+    def note_fallback(self, rel: str, reason: str, tracked: list[str] | None = None) -> None:
+        """The notice of a folder read in-house. `tracked` is None when the files git tracks
+        were not asked for (git could not be used), else why a call for them failed (U11-S1)."""
         where = f"Root {self.root.name}" if not rel else f"Folder {rel} of root {self.root.name}"
+        if tracked is None:
+            how = "with its .gitignore files and .git/info/exclude, without the global excludes"
+        elif not tracked:
+            how = (
+                "with its .gitignore files, .git/info/exclude and the files git tracks, "
+                "without the global excludes"
+            )
+        else:
+            how = (
+                "with its .gitignore files and .git/info/exclude, without the global excludes "
+                f"or the tracked files those rules name ({'; '.join(tracked)})"
+            )
         self.notices.append(
             Notice(
                 GIT_FALLBACK_CODE,
-                (
-                    f"{where} lies in a git working tree and {reason}: it was read with its "
-                    ".gitignore files and .git/info/exclude, without the global excludes."
-                )[:MAX_MESSAGE_CHARS],
+                f"{where} lies in a git working tree and {reason}: it was read {how}."[
+                    :MAX_MESSAGE_CHARS
+                ],
                 key_extra=self.root.name if not rel else f"{self.root.name}:{rel}",
             )
         )
@@ -606,6 +653,7 @@ class _RootWalk:
             if top:
                 raise
             self.note_unreadable(rel_dir, True, exc)
+            self.shut.add(self.chain[-1])
             return
         try:
             git, local = self.folder_rules(fs_dir, rel_dir, git, local, entries)
@@ -613,6 +661,7 @@ class _RootWalk:
             if top:
                 raise exc.error from None
             self.note_unreadable(rel_dir, True, exc.error)
+            self.shut.add(self.chain[-1])
             return
         for entry in entries:
             self.visit(entry, _join(rel_dir, entry.name), git, local)
@@ -628,7 +677,8 @@ class _RootWalk:
         """The rules in force below this folder: a nested work tree starts its own git rules;
         its `.gitignore` and `.retrellysignore` are pushed."""
         names = {e.name for e in entries}
-        if ".git" in names and rel_dir:  # a nested work tree (the root's own is set up first)
+        nested = ".git" in names and bool(rel_dir)
+        if nested:  # a nested work tree (the root's own is set up first)
             git = _GitRules(_new_git_rules(fs_dir, self.rule), rel_dir, "")
         if git is not None and ".gitignore" in names:
             text = _read_rules(os.path.join(fs_dir, ".gitignore"))
@@ -640,6 +690,8 @@ class _RootWalk:
             text = _read_rules(os.path.join(fs_dir, ".retrellysignore"))
             if text is not None:
                 local = local.push(IgnoreRules.parse(text, base=rel_dir, case_rule=self.rule))
+        if nested:
+            self.work_trees.append(_Tree(fs_dir, rel_dir, local, tuple(self.chain)))
         return git, local
 
     def visit(
@@ -693,16 +745,44 @@ class _RootWalk:
 
     def git_tree(
         self, fs_dir: str, rel_dir: str, local: IgnoreStack, chain: list[_Key]
-    ) -> str | None:
+    ) -> _Fallback | None:
         """List the work-tree folder `fs_dir` (`rel_dir` in the root; its own rules `local`) by
         `git ls-files`, or return why git's listing is not used: the caller then walks the
         folder in-house, with the fallback notice. `chain` holds the identities of the folders
         from the root down to it."""
-        listing, reason = _git_listing(os.path.realpath(fs_dir), self.hooks_dir, self.rule)
-        if listing is None:
-            return reason
+        listing = _git_listing(os.path.realpath(fs_dir), self.hooks_dir, self.rule)
+        if isinstance(listing, _Fallback):
+            return listing
         self.listed(fs_dir, rel_dir, listing, local, chain)
         return None
+
+    def merge_tracked(self, trees: Sequence[_Tree]) -> list[str]:
+        """Add to the in-house walk the files git tracks in each work tree of `trees` (the
+        folder read in-house, then the nested work trees the walk entered in it), and return
+        why a call failed, for the notice (U11-S1). The walk drops a tracked file that a
+        `.gitignore` names; git's listing gives it. Each tracked path passes the listing's
+        filters except the ignore rules (`listed`, `tracked`); a path whose identifier and file
+        the walk gave already adds nothing. Nothing the walk found is removed. A call that
+        fails, times out or writes to its standard error adds nothing."""
+        held = {self.same(c) for c in self.candidates}
+        failures: list[str] = []
+        for tree in trees:
+            paths = _git_tracked(os.path.realpath(tree.fs_dir), self.hooks_dir)
+            if isinstance(paths, str):
+                failures.append(f"in {tree.rel_dir}: {paths}" if tree.rel_dir else paths)
+                continue
+            before = len(self.candidates)
+            self.listed(tree.fs_dir, tree.rel_dir, paths, tree.local, [*tree.chain], tracked=True)
+            added = [c for c in self.candidates[before:] if self.same(c) not in held]
+            del self.candidates[before:]
+            self.candidates.extend(added)
+            held.update(self.same(c) for c in added)
+        return failures
+
+    def same(self, candidate: _Candidate) -> tuple[object, ...]:
+        """A candidate's identifier and file identity: two paths of one identifier and one file
+        (a decomposed name git prints composed, another letter case) are one (U11-S1)."""
+        return (self.uri(candidate.rel), _key(candidate.info, candidate.fs_path))
 
     def listed(
         self,
@@ -711,11 +791,15 @@ class _RootWalk:
         names: list[str],
         base_local: IgnoreStack,
         chain: list[_Key],
+        *,
+        tracked: bool = False,
     ) -> None:
         """Take the paths `git ls-files` listed in `fs_base` (`base_rel` in the root), then apply
         the filters git does not know: each folder from the base down first (the default
         excludes, the root's patterns, `.retrellysignore`, the never-walk folders, links), then
-        each file (U11-F11)."""
+        each file (U11-F11). `tracked`: the files git tracks, merged with an in-house walk
+        (U11-S1): a folder entry (a gitlink, a link to a folder) adds nothing, the walk having
+        handled it, and nothing is taken under a folder the walk found unreadable."""
         states: dict[str, tuple[IgnoreStack, _Key] | None] = {base_rel: (base_local, chain[-1])}
 
         def fs_of(rel: str) -> str:
@@ -729,7 +813,9 @@ class _RootWalk:
                 states[rel_dir] = (
                     None
                     if parent is None
-                    else self.enter(fs_of(rel_dir), rel_dir, parent[0], ancestors(above))
+                    else self.enter(
+                        fs_of(rel_dir), rel_dir, parent[0], ancestors(above), tracked=tracked
+                    )
                 )
             return states[rel_dir]
 
@@ -779,17 +865,27 @@ class _RootWalk:
             if link and self.inside_never(fs_path):
                 continue
             if is_dir:
+                if tracked:
+                    continue
                 if self.root.recursive:
                     self.folder_in_listing(fs_path, rel, local, ancestors(rel_dir), link)
                 continue
             self.file(fs_path, rel, link, held[1])
 
     def enter(
-        self, fs_dir: str, rel_dir: str, local: IgnoreStack, above: list[_Key]
+        self,
+        fs_dir: str,
+        rel_dir: str,
+        local: IgnoreStack,
+        above: list[_Key],
+        *,
+        tracked: bool = False,
     ) -> tuple[IgnoreStack, _Key] | None:
         """A folder of git's listing, checked before anything in it is read: its rules and its
         identity, or None when nothing under it is taken (U11-F11, U11-F15). `above` holds the
-        identities of the folders from the root down to its parent."""
+        identities of the folders from the root down to its parent. `tracked`: a folder of the
+        tracked files merged with a walk, which takes nothing under a folder that walk found
+        unreadable (U11-S1)."""
         if self.excluded(rel_dir, True, None, local):
             return None
         try:
@@ -821,6 +917,8 @@ class _RootWalk:
             return None
         if key in self.never:
             return None
+        if tracked and key in self.shut:
+            return None  # the walk's entry for this folder keeps the sources under it
         try:
             text = _read_rules(os.path.join(fs_dir, ".retrellysignore"))
         except _RulesUnreadable as exc:
@@ -845,10 +943,12 @@ class _RootWalk:
             if held is None:
                 return
             own, key = held
-            reason = self.git_tree(fs_path, rel, own, [*self.chain, key])
-            if reason is not None:
-                self.note_fallback(rel, reason)
-                self.walk(fs_path, rel, None, local, top=False)
+            fallback = self.git_tree(fs_path, rel, own, [*self.chain, key])
+            if fallback is not None:
+                mark = len(self.work_trees)
+                self.walk(fs_path, rel, None, local, top=False)  # records this work tree too
+                failures = self.merge_tracked(self.work_trees[mark:]) if fallback.tracks else None
+                self.note_fallback(rel, fallback.reason, failures)
         finally:
             self.chain = saved
 
@@ -864,48 +964,81 @@ def _notice(code: str, detail: str, key: str) -> Notice:
 # --- git ---------------------------------------------------------------------------------------
 
 
-def _git_listing(
-    fs_root: str, hooks_dir: Path, rule: CaseRule
-) -> tuple[list[str] | None, str | None]:
-    """The paths `git ls-files` lists under the folder, or None and the reason its listing is
-    not used: git cannot be used; its `core.ignorecase` (false when unset, git's default)
-    differs from the root's case rule, so its `.gitignore` matching would differ from the
-    in-house matcher's (ING-018); or it wrote to its standard error, as it does for a folder or
-    a rule file it cannot read, so its listing may lack files (U11-R1). The `ValueError` of a
-    hooks directory that holds anything propagates."""
+@dataclass(frozen=True)
+class _Fallback:
+    """Why git's listing of a work tree is not used. `tracks`: git ran there (`ls-files` exited
+    0), so the in-house walk is merged with the files git tracks (U11-S1)."""
+
+    reason: str
+    tracks: bool
+
+
+def _git_listing(fs_root: str, hooks_dir: Path, rule: CaseRule) -> list[str] | _Fallback:
+    """The paths `git ls-files` lists under the folder, or why its listing is not used: git
+    cannot be used (absent, cannot start, times out, `ls-files` exits non-zero); it wrote to
+    its standard error, as it does for a folder or a rule file it cannot read, so its listing
+    may lack files (U11-R1); or its `core.ignorecase` (false when unset, git's default) differs
+    from the root's case rule, so its `.gitignore` matching would differ from the in-house
+    matcher's (ING-018). `ls-files` runs first and `core.ignorecase` is read only after it
+    exited 0 with nothing on its standard error: a repository git refuses (`safe.directory`)
+    reads no repository configuration and would seem to have the setting unset (U11-S2). The
+    `ValueError` of a hooks directory that holds anything propagates."""
     if not git_available():
-        return None, "git is not on PATH"
+        return _Fallback("git is not on PATH", tracks=False)
     cwd = Path(plain_path(fs_root))  # a process starts in a plain path on Windows
     try:
-        config = run_git(
-            ["config", "--get", "--type=bool", "core.ignorecase"],
-            cwd=cwd,
-            hooks_dir=hooks_dir,
-            timeout_s=GIT_TIMEOUT_S,
-        )
-        if config.returncode not in (0, 1):  # 1: not set
-            return None, f"git exited with status {config.returncode}"
-        ignorecase = config.returncode == 0 and config.stdout.strip() == b"true"
-        if ignorecase != (rule == "fold"):
-            setting = "true" if ignorecase else "false"
-            return None, (
-                f"git's core.ignorecase ({setting}) differs from the root's case rule ({rule})"
-            )
         result = run_git(
             ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."],
             cwd=cwd,
             hooks_dir=hooks_dir,
             timeout_s=GIT_TIMEOUT_S,
         )
+        if result.returncode != 0:
+            return _Fallback(f"git exited with status {result.returncode}", tracks=False)
+        if result.stderr.strip():
+            return _Fallback("git wrote a warning while listing it", tracks=True)
+        config = run_git(
+            ["config", "--get", "--type=bool", "core.ignorecase"],
+            cwd=cwd,
+            hooks_dir=hooks_dir,
+            timeout_s=GIT_TIMEOUT_S,
+        )
     except subprocess.TimeoutExpired:
-        return None, "git timed out"
+        return _Fallback("git timed out", tracks=False)
     except OSError as exc:  # git vanished from PATH, or could not start
-        return None, f"git could not start ({type(exc).__name__})"
+        return _Fallback(f"git could not start ({type(exc).__name__})", tracks=False)
+    if config.returncode not in (0, 1):  # 1: not set
+        return _Fallback(f"git exited with status {config.returncode}", tracks=False)
+    ignorecase = config.returncode == 0 and config.stdout.strip() == b"true"
+    if ignorecase != (rule == "fold"):
+        setting = "true" if ignorecase else "false"
+        return _Fallback(
+            f"git's core.ignorecase ({setting}) differs from the root's case rule ({rule})",
+            tracks=True,
+        )
+    return [os.fsdecode(raw) for raw in result.stdout.split(b"\0") if raw]
+
+
+def _git_tracked(fs_dir: str, hooks_dir: Path) -> list[str] | str:
+    """The paths git tracks under the folder (`git ls-files --cached -z`: the index only, so
+    no folder is opened and no pattern matched), or why they could not be listed: git timed
+    out, could not start, exited non-zero or wrote to its standard error (U11-S1)."""
+    try:
+        result = run_git(
+            ["ls-files", "--cached", "-z", "--", "."],
+            cwd=Path(plain_path(fs_dir)),
+            hooks_dir=hooks_dir,
+            timeout_s=GIT_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return "git timed out"
+    except OSError as exc:
+        return f"git could not start ({type(exc).__name__})"
     if result.returncode != 0:
-        return None, f"git exited with status {result.returncode}"
+        return f"git exited with status {result.returncode}"
     if result.stderr.strip():
-        return None, "git wrote a warning while listing it"
-    return [os.fsdecode(raw) for raw in result.stdout.split(b"\0") if raw], None
+        return "git wrote a warning"
+    return [os.fsdecode(raw) for raw in result.stdout.split(b"\0") if raw]
 
 
 # --- discover ----------------------------------------------------------------------------------
@@ -934,18 +1067,22 @@ def _walk_folder(walk: _RootWalk) -> None:
     if walk.inside_never(real):
         return
     top = _work_tree_top(real)
-    git: _GitRules | None = None
-    if top is not None:
-        local = IgnoreStack()
-        text = _read_rules(os.path.join(fs_root, ".retrellysignore"))
-        if text is not None:
-            local = local.push(IgnoreRules.parse(text, case_rule=walk.rule))
-        reason = walk.git_tree(fs_root, "", local, [_identity(fs_root)])
-        if reason is None:
-            return
-        walk.note_fallback("", reason)
-        git = _fallback_git_rules(top, real, walk.rule)
-    walk.walk(fs_root, "", git, IgnoreStack(), top=True)
+    if top is None:
+        walk.walk(fs_root, "", None, IgnoreStack(), top=True)
+        return
+    local = IgnoreStack()
+    text = _read_rules(os.path.join(fs_root, ".retrellysignore"))
+    if text is not None:
+        local = local.push(IgnoreRules.parse(text, case_rule=walk.rule))
+    chain = (_identity(fs_root),)
+    fallback = walk.git_tree(fs_root, "", local, [*chain])
+    if fallback is None:
+        return
+    walk.walk(fs_root, "", _fallback_git_rules(top, real, walk.rule), IgnoreStack(), top=True)
+    failures = None
+    if fallback.tracks:  # the root's tracked files, then those of each nested work tree
+        failures = walk.merge_tracked([_Tree(fs_root, "", local, chain), *walk.work_trees])
+    walk.note_fallback("", fallback.reason, failures)
 
 
 def _file_root(walk: _RootWalk) -> None:

@@ -703,3 +703,141 @@ Proposed `docs/changes.md` row (for that edit):
 
 - The Windows legs of the tests that deny with `icacls` run first in CI (deviation 6).
 - Deviations 3 and 4 need the coordinator's reading.
+
+## FB-U11c
+
+Last fix round for review unit U11 (`docs/plans/reviews/m1-p2-u11-discovery.md`, "Re-review of
+FB-U11b" and its audit: U11-S1, U11-S2). Not committed; nothing pushed. Python 3.13 on macOS
+(APFS, case-insensitive), git 2.54, unless stated. Only `src/retrellysrag/ingest/discover.py`,
+`tests/ingest/test_discover.py` and this report changed.
+
+### What changed
+
+| Finding | Fix |
+|---|---|
+| U11-S1 | When git runs for a repository but its listing is not used (`ls-files` exited 0 but wrote to its standard error, or `core.ignorecase` differs from the root's case rule), the in-house walk is followed by `git ls-files --cached -z -- .` (the index only; SEC-093 already allows it) in that folder and in each nested work tree the walk entered. Each tracked path goes through `listed` with `tracked=True`: every filter of git's listing except the ignore rules (default excludes, the root's `exclude` and `include`, `.retrellysignore`, `never_walk`, links), then format and size in `_classify` as for every file. In that mode a folder entry (a gitlink, a link to a folder) adds nothing, and `enter` takes nothing under a folder the walk recorded unreadable (`_RootWalk.shut`, by folder identity). A new candidate is dropped only when the walk already gave one with the same identifier and the same file (`same`: canonical URI and `_key`); nothing the walk found is removed, and no folder is compared by path. When the call fails, times out, cannot start or writes to its standard error, nothing of it is used and the notice gives the reason |
+| U11-S2 | `_git_listing` runs `ls-files` first and reads `core.ignorecase` only after `ls-files` exited 0 with an empty standard error. A refused repository (`safe.directory`, exit 128) now gets `git exited with status 128`, and no further call is made for it |
+
+Structure: `_git_listing` returns the listing or a `_Fallback(reason, tracks)`; `tracks` is true for the two triggers where git ran. `_git_tracked` makes the tracked call. `_RootWalk` gains `shut` (folder identities from `walk_listing`'s two failure branches) and `work_trees` (`_Tree`s recorded by `folder_rules` for each nested work tree the in-house walk enters). `merge_tracked` merges; `note_fallback` takes the merge's outcome. `_walk_folder` and `folder_in_listing` walk, merge, then write the notice. The module docstring states all of this.
+
+### What the code does on each fallback trigger (for the ING-015 clarification, U11-S3)
+
+| Trigger | Calls made | Tracked files | Notice reason |
+|---|---|---|---|
+| `git` not found on `PATH` | none | not asked for | `git is not on PATH` |
+| `ls-files` cannot start (`OSError`) or times out | `ls-files` | not asked for | `git could not start (<class>)`, `git timed out` |
+| `ls-files` exits non-zero (a repository git refuses: 128) | `ls-files` | not asked for | `git exited with status <n>` |
+| `ls-files` exits 0 with output on its standard error | `ls-files`, then `ls-files --cached -z` | merged | `git wrote a warning while listing it` |
+| `config --get` exits other than 0 or 1, times out or cannot start | `ls-files`, `config` | not asked for | as for `ls-files` above |
+| `core.ignorecase` (unset is false) differs from the root's case rule | `ls-files`, `config`, then `ls-files --cached -z` | merged | `git's core.ignorecase (<v>) differs from the root's case rule (<rule>)` |
+| none of these | `ls-files`, `config` | (git's listing is used) | no notice |
+
+The tracked call runs in the folder read in-house and in each nested work tree the walk entered in it. The notice ends `... it was read with its .gitignore files, .git/info/exclude and the files git tracks, without the global excludes.` when every tracked call worked, and `... without the global excludes or the tracked files those rules name (<reason>[; in <folder>: <reason>]).` when one failed. Messages are cut at `MAX_MESSAGE_CHARS` (300) as before.
+
+Proposed ING-015 text (the coordinator writes it):
+
+> A folder inside a git working tree honors `.gitignore` files and `.git/info/exclude`. With `git` on `PATH`, enumeration uses `git ls-files --cached --others --exclude-standard -z` limited to the root, which applies the `.gitignore` files, `.git/info/exclude` and the user's global excludes (`core.excludesFile`): git reads its global configuration, and SEC-093 states which environment variables it gets. A nested repository is listed by its own call. git's listing of a repository is not used, and the in-house matcher reads that repository instead (the `.gitignore` files from the work-tree top down and `.git/info/exclude`, not the global excludes), with the notice `ING_GIT_FALLBACK` naming the reason, when: `git` is not on `PATH`, cannot start, times out or exits non-zero (a repository git refuses for its owner exits 128); git writes to its standard error while listing (it does for a folder or a rule file it cannot read); or the repository's `core.ignorecase`, read after the listing succeeds (unset is false), differs from the root's case rule, which governs (ING-018, ING-019). In the last two cases git runs, so the files git tracks (`git ls-files --cached -z`) are added to the in-house result, through every filter but the ignore rules; when that call fails, the in-house result stands and the notice says so. A folder outside a work tree does not read `.gitignore`. (CH-NNN)
+
+And ING-352's `ING_GIT_FALLBACK`: "a notice: git's listing of a work-tree folder could not be used (git unusable, a warning, or a `core.ignorecase` other than the root's case rule), so the in-house matcher read it without the global excludes, ING-015".
+
+### Red run (before the fix)
+
+The new tests were added to `tests/ingest/test_discover.py` with `discover.py` as at HEAD (bfb7693; unchanged in the tree at that point). HEAD moved to 4ba776b during the work; discovery's three files are the same in both. Command:
+`uv run pytest -n 0 -p no:randomly -q --timeout=120 tests/ingest/test_discover.py -k "tracked or refused"`: 12 failed, 3 passed (the 3 are earlier tests whose names hold `untracked`).
+
+| Test | Assertion on HEAD |
+|---|---|
+| `test_tracked_ignored_files_kept_when_git_warns__ING_015` (probe 1) | `rels(outer) == rels(clean) - {"other/o.md"}`: missing `build/keep.md`, `nested/gen/keep.md` |
+| `test_tracked_ignored_files_kept_when_case_rules_differ__ING_015[exact-true]`, `[fold-false]` (probe 2) | `{'.gitignore', 'a.md'} == {..., 'build/keep.md'}`: missing `build/keep.md` |
+| `test_tracked_merge_applies_every_filter_but_the_ignore_rules__ING_015` | `{'a.md'} == {'a.md', 'build/keep.md'}` (fallback against git's listing) |
+| `test_tracked_merge_adds_no_second_path_to_one_identifier__ING_012` | `_uris(fallback) == _uris(listing)`: missing `folder:top:strasse/x.md` (and, with the hard-link case added later, `0gen/z.md`) |
+| `test_tracked_files_not_added_under_a_folder_the_walk_found_unreadable__ING_013` | no tracked call in the call list (its guard is shown by faults T2 to T4, below) |
+| `test_tracked_listing_that_fails_keeps_the_walk__ING_015[None]` | `{'.gitignore', 'a.md'} == {..., 'build/keep.md'}` |
+| `...[exit]`, `[stderr]`, `[timeout]`, `[oserror]` | the call list starts with `config`, not `ls-files` (HEAD keeps the walk trivially; their guards are shown by faults F1 to F4) |
+| `test_refused_repository_notice_names_the_refusal__ING_015` (U11-S2) | `'git exited with status 128' in "Root top lies in a git working tree and git's core.ignorecase (false) differs from the root's case rule (fold): ..."` |
+
+### Planted faults
+
+Scratch worktree at HEAD under the session scratchpad (`git worktree add --detach <dir> HEAD`), the two changed files copied in; `<dir>/.git` and that the edited file lay under `<dir>` were checked before each edit; one fault at a time, the file restored after each; the worktree was removed afterwards (`git worktree remove --force`). Command, from the main repository root:
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<dir>/src:<dir> .venv/bin/python -m pytest -p no:randomly -p no:cacheprovider -n 0 -q --timeout=120 <dir>/tests/ingest/test_discover.py[::<test>...]`.
+Baseline there: 59 passed. "New" means the 7 new test functions (12 items).
+
+| ID | Fault (in `discover.py`) | Tests run | Result |
+|---|---|---|---|
+| S1a | stderr fallback: `tracks=True` → `False` | new | 7 failed (warns test, unreadable-folder test, the 5 failing-call items) |
+| S1b | case-mismatch fallback: `tracks=True` → `False` | new | 4 failed (case test ×2, every-filter test, identifier test) |
+| M1 | root merge without the nested work trees | new | 1 failed (warns test) |
+| M2 | nested fallback merges nothing (`None`) | new | 1 failed (warns test) |
+| M3 | `folder_rules` records no work tree (`if False`) | new | 1 failed (warns test) |
+| T1 | `listed(tracked=True)` lists folder entries (`if tracked: continue` → `if False`) | new | 1 failed (warns test: the gitlink starts a nested listing) |
+| T2 | `enter`'s shut guard off | new | 1 failed (unreadable-folder test) |
+| T3 | a folder the walk cannot list not added to `shut` | new | 1 failed (unreadable-folder test) |
+| T4 | a folder whose rule file cannot be read not added to `shut` | new | 1 failed (unreadable-folder test) |
+| D1 | no dedupe (`if True`) | new | 1 failed (identifier test) |
+| D2 | dedupe key: identifier only | new | **passed (12)**: APFS folds `ß` into `ss`, so `straße/` and `strasse/` are one folder here; the test's branch that fails on it runs only where the volume keeps both (Linux, Windows; CI) |
+| D3 | dedupe key: file identity only | new | 1 failed (identifier test: the hard link `0gen/z.md`) |
+| D4 | dedupe key: raw relative path | new | 1 failed (identifier test: NFD name printed NFC by git, and the case-renamed file) |
+| F1 | tracked call's stderr ignored | new | 1 failed (`[stderr]`) |
+| F2 | tracked call's exit status ignored | new | 1 failed (`[exit]`) |
+| F3 | tracked call's `TimeoutExpired` not caught | new | 1 failed (`[timeout]`) |
+| F4 | tracked call's `OSError` not caught | new | 1 failed (`[oserror]`) |
+| N1 | root notice without the merge outcome | new | 8 failed |
+| N2 | failed merge reported as success (`elif not tracked` → `elif True`) | new | 4 failed (the failing-call items) |
+| R1 | a refused repository (`ls-files` non-zero) asks for tracked files | new | 1 failed (S2 test: two calls) |
+| R2 | HEAD's order: `core.ignorecase` read and checked before `ls-files` (a block) | S2 test | 1 failed |
+| W1 | listing's stderr check `if False` | whole file | 12 failed |
+| W2 | case-mismatch check `if False` | whole file | 7 failed |
+| W3 | `config` exit 1 taken as an error | whole file | 2 failed |
+| W4 | any set `core.ignorecase` read as true | whole file | 13 failed |
+| NF | nested fallback not walked in-house | whole file | 4 failed |
+| RG | root fallback without `_fallback_git_rules` | whole file | 18 failed |
+
+W1 to W4, NF and RG are the earlier faults, re-run because `_git_listing` was reordered and the fallback paths restructured.
+
+### Guards and branches added, with their tests
+
+| Guard or branch | Named failure | Test | Fault |
+|---|---|---|---|
+| tracked merge after a stderr fallback (root and nested) | U11-S1 (probe 1) | `test_tracked_ignored_files_kept_when_git_warns__ING_015` | S1a, M2 |
+| tracked merge after a case-mismatch fallback | U11-S1 (probe 2) | `test_tracked_ignored_files_kept_when_case_rules_differ__ING_015` | S1b |
+| nested work trees met by a fallback walk merged too | U11-S1 (a nested repository's force-added file under a root that falls back) | warns test | M1, M3 |
+| tracked folder entries add nothing | a gitlink would start a second listing of a repository the walk handled | warns test (call list) | T1 |
+| nothing taken under a folder the walk found unreadable | "adds nothing new: the folder entry keeps its sources" | `test_tracked_files_not_added_under_a_folder_the_walk_found_unreadable__ING_013` | T2, T3, T4 |
+| dedupe by identifier and file identity | a decomposed name git prints composed, another letter case (no double source); a hard link or an `ß`/`ss` pair (the outcome git's listing gives) | `test_tracked_merge_adds_no_second_path_to_one_identifier__ING_012` | D1, D3, D4; D2 on Linux and Windows only |
+| a failing tracked call keeps the walk and is named | U11-S1 ("keep the walk's result as it is and add that to the notice") | `test_tracked_listing_that_fails_keeps_the_walk__ING_015[exit, stderr, timeout, oserror, None]` | F1 to F4, N1, N2 |
+| `ls-files` before `core.ignorecase`; no tracked call for a refused repository | U11-S2 | `test_refused_repository_notice_names_the_refusal__ING_015` | R1, R2 |
+
+The every-filter test (`test_tracked_merge_applies_every_filter_but_the_ignore_rules__ING_015`) compares a fallback with git's own listing on one tree (default excludes for a file and a folder, `exclude`, `include`, `.retrellysignore`, `never_walk`, a tracked link, the size limit, a tracked file deleted from disk); it fails on S1b.
+
+Error classes of the new call: `TimeoutExpired`, `OSError`, a non-zero exit and any standard-error output make it a failure named in the notice (the walk's result stands); the hooks directory's `ValueError` propagates, as from every call.
+
+### Commands and results
+
+| Command | Result |
+|---|---|
+| `uv run ruff check` on the two files | All checks passed |
+| `uv run ruff format --check` on the two files | 2 files already formatted |
+| `uv run pytest --suite pipeline -q` (3.13) | 960 passed, exit 0 |
+| `uv run --isolated --python 3.12 pytest tests/ingest/test_discover.py tests/ingest/test_formats.py -q` | 76 passed, exit 0 |
+| `uv run pytest tests/docs/test_publishable.py -q` | 167 passed, exit 0 (run again after this section: below) |
+| `--durations` (`-n 0`) of the new tests | longest call 0.17 s; the five real-git tests are `slow`; the two without a git process (`_fake_repository`) take under 0.01 s each |
+
+Another agent was working in the tree, so the full `uv run pytest` and `--serial` runs were not made. The coordinator's note that a fixture folder named `home` matched the publishable scan was met: the never-walk folder is `build/kept`.
+
+### Deviations and assumptions
+
+1. **Nested work trees under a fallback are merged too.** The dispatch names the repository whose listing is not used. When the root falls back, the in-house walk also reads every nested repository in it, which would lose their force-added files the same way, so each nested work tree the walk enters gets its own tracked call. Cost: one more `git` process per nested repository in such a sync.
+2. **The tracked merge runs only after `ls-files` exited 0** (the two triggers the dispatch names). A `config --get` that fails after a good listing is treated as git being unusable, with no tracked call: that only happens with a broken git or configuration, and a call that timed out would likely time out again.
+3. **The dedupe key is the identifier and the file identity together, not the file identity alone.** File identity alone drops a hard link's tracked path, so the source would sit at the walk's path, not the first path in sorted order (ING-012) that git's listing gives (fault D3). The identifier alone drops a different file of one identifier (`strasse/` against `straße/` under `fold`), giving no collision warning where git's listing gives one (fault D2, observable only where the volume keeps both names).
+4. **A link counted under a decomposed name may be counted twice in a fallback** (the walk keeps the raw NFD name and git prints it NFC on macOS, so `note_link`'s entry key differs). A count, not a file; not changed.
+5. **The `shut` guard is by folder identity, so a tracked path reaching that folder through a path the walk did not take** (a hard-linked folder or a bind mount under an ignored folder; git tracks nothing beyond a symbolic link) also adds nothing and gets no `unreadable` entry of its own. Not testable on the supported file systems; noted.
+6. **Windows** (only CI shows): the warns test and the unreadable-folder test shut with `icacls`, as the U11-R7 test does, and assert git's warning first, so a Git for Windows that stays silent fails them with that cause (the open item with U11-R7 and U11-F15).
+
+### Proposed `docs/changes.md` row
+
+For the ING-015 and ING-352 edit the coordinator writes: `| CH-NNN | <date> | docs/specs/03-ingestion.md | ING-015 lists the fallback triggers (git unusable, a warning on its standard error, a core.ignorecase other than the root's case rule, read after the listing), that the root's case rule governs, and that tracked files are merged in the last two; ING-352's ING_GIT_FALLBACK widened to match | U11-S1, U11-S2, U11-S3, docs/plans/reviews/m1-p2-u11-discovery.md |`
+
+### Not completed
+
+- Fault D2 is shown only on a volume that keeps `straße` and `strasse` apart (Linux and Windows CI).
+- The Windows legs of the two new `icacls` tests run first in CI (deviation 6).
