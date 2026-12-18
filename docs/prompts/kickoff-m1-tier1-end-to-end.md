@@ -134,7 +134,7 @@ W5 17, 18, 25, 37; W6 19, 20, 22, 23; C3; W7 21, 24, 26, 32; W8 27, 28; C4; W9 2
 | 37 The processing fingerprint | Done; golden vectors match; `processing_fingerprint` takes `ocr_installed` and `formulas_provided` (default `False`), which Task 27 passes from the installed extras (ING-132) | U15 | — |
 | 19 HTML, EPUB and XML | Not started | U17 | — |
 | 20 Markdown, RTF, CSV, JSON, YAML, plain text | Not started | U17 | — |
-| 22 Code parser and code chunking | Not started | U18 | — |
+| 22 Code parser and code chunking | Done; the parser gives one file block with one nested block per syntax-tree unit; Task 24 skips unit blocks (`nested_unit`) and passes the file block to `chunk_code` (keywords `index`, `rel_path`, `section`). Open for U18's fix batch: `SkipReason.GENERATED` in `sniff.py` for ING-245 (Task 27 and 29 record it), and a notice code with a spec 03 row for ING-246's missing grammar (the parser warns `grammar_missing=<language>`); `code.py` calls the private `decode._guess_encoding` (a public decode-with-codec function replaces it); Task 15's decoder reads a short Latin-1 French file as `mac_latin2` (to check in U18's review) | U18 | — |
 | 23 Tables | Not started | U18 | — |
 | 21 Email and notebooks | Not started | U19 | — |
 | 24 Structure chunker | Not started | U20 | — |
