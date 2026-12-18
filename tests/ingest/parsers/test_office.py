@@ -1667,3 +1667,71 @@ def test_xlsx_hidden_sheets_rows_and_columns_still_read__ING_095() -> None:
     ]
     assert all("flags" not in b.native for b in result.blocks)
     assert result.warnings == ()
+
+
+# --- Task 23: the shared serializer (U16 hand-off, Task 18 deviations 4 and 12) ----------------
+
+
+def _table_blocks(result: ParseResult) -> list[Block]:
+    blocks = [b for b in result.blocks if b.kind == "table"]
+    assert blocks and all(b.table is not None for b in blocks)
+    return blocks
+
+
+def _wide_docx() -> bytes:
+    def fill(doc: Any) -> None:
+        table = doc.add_table(rows=3, cols=4)
+        table.cell(0, 0).merge(table.cell(0, 1)).text = "Head|er"
+        table.cell(0, 2).text = ""
+        table.cell(0, 3).text = "D"
+        for c, text in enumerate(["a", "x|y", "two\nlines", ""]):
+            table.cell(1, c).text = text
+        table.cell(2, 0).merge(table.cell(2, 3)).text = "all"
+
+    return ob.docx_bytes(fill)
+
+
+def _wide_pptx() -> bytes:
+    from pptx.util import Inches
+
+    def fill(prs: Any) -> None:
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
+        shape = slide.shapes.add_table(3, 4, Inches(1), Inches(2), Inches(6), Inches(2))
+        table = shape.table
+        table.cell(0, 0).merge(table.cell(0, 1))
+        table.cell(0, 0).text = "Head|er"
+        table.cell(0, 3).text = "D"
+        for c, text in enumerate(["a", "x|y", "two\nlines", ""]):
+            table.cell(1, c).text = text
+        table.cell(2, 0).merge(table.cell(2, 3))
+        table.cell(2, 0).text = "all"
+
+    return ob.pptx_bytes(fill)
+
+
+def test_office_table_text_is_the_shared_serializer__ING_141() -> None:
+    """The text of every Office table block is `ingest.tables.serialize_rows` of its own grid,
+    one row a line, in the pipe form and (with a lower `wide_columns`) the wide form: the parser
+    has no serializer of its own (Task 18 deviation 4)."""
+    from retrellysrag.ingest.tables import serialize_rows
+
+    fixtures = {
+        "docx": _wide_docx(),
+        "pptx": _wide_pptx(),
+        "xlsx": _xlsx_book(),
+    }
+    for format_id, data in fixtures.items():
+        for wide in (12, 3):
+            result = _parse(format_id, data, **{"ingest.tables.wide_columns": wide})
+            for block in _table_blocks(result):
+                assert block.table is not None
+                assert block.text == "\n".join(serialize_rows(block.table, wide_columns=wide)), (
+                    format_id,
+                    wide,
+                )
+    # The fixtures reach both forms and the merged and escaped cells the rule names.
+    pipe = _table_blocks(_parse("docx", _wide_docx()))[0].text
+    assert pipe.splitlines()[0] == "| Head\\|er | Head\\|er |  | D |"
+    assert pipe.splitlines()[1] == "| a | x\\|y | two lines |  |"
+    wide_text = _table_blocks(_parse("docx", _wide_docx(), **{"ingest.tables.wide_columns": 3}))
+    assert wide_text[0].text.splitlines()[2] == "Head\\|er: all; Head\\|er: all; 3: all; D: all"

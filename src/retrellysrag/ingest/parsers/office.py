@@ -78,6 +78,7 @@ from typing import TYPE_CHECKING, Any
 
 from retrellysrag.ingest.blocks import Block, ParseResult, RawDate, TableCell, TableGrid
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
+from retrellysrag.ingest.tables import WIDE_COLUMNS, serialize_rows, tables_enabled
 from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.security.zipcheck import ArchiveRefused, check_zip
 
@@ -86,10 +87,9 @@ if TYPE_CHECKING:
 
 __all__ = ["OfficeParser", "create_parser"]
 
-PARSER_REVISION = "2"  # the logic of this module; the library's version is added to it
+PARSER_REVISION = "3"  # the logic of this module; the library's version is added to it
 MAX_ARCHIVE_BYTES = 1024**3  # [CAL] SEC-092: `ingest.limits.max_archive_bytes` when not set
 MAX_ARCHIVE_RATIO = 100  # [CAL] SEC-092: `ingest.limits.max_archive_ratio` when not set
-WIDE_COLUMNS = 12  # [CAL] ING-141: `ingest.tables.wide_columns` when not set
 # [CAL] ING-103, SEC-092: the most positions (rows x columns) one table or used range may have,
 # and the most its cells' spans may cover. 2**20 is Excel's row count in one column: a table that
 # size is a data dump, not a document (measured: about 430 bytes and 17 microseconds a stored
@@ -108,7 +108,6 @@ _ON = frozenset({"1", "true", "on"})  # ST_OnOff values that mean on
 _DC = "http://purl.org/dc/elements/1.1/"
 _DCTERMS = "http://purl.org/dc/terms/"
 _HEADING = re.compile(r"^Heading ([1-9])$")
-_LINE_BREAKS = re.compile("[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]+")
 
 # The library each format needs, by its distribution name (the parser's name and version).
 _LIBRARY = {"docx": "python-docx", "pptx": "python-pptx", "xlsx": "openpyxl"}
@@ -277,47 +276,11 @@ def _wide_columns(options: ParseOptions) -> int:
     return max(1, _limit(options, "ingest.tables.wide_columns", WIDE_COLUMNS))
 
 
-def _cell_line(text: str) -> str:
-    """A cell inside a serialized row (ING-141): a line break is one space, `|` is `\\|`."""
-    return _LINE_BREAKS.sub(" ", text).replace("|", "\\|")
-
-
 def _covered(cell: TableCell, rows: int, columns: int) -> int:
     """The positions of the grid a cell's spans cover."""
     height = min(rows, cell.row + cell.row_span) - cell.row
     width = min(columns, cell.column + cell.col_span) - cell.column
     return max(0, height) * max(0, width)
-
-
-def _matrix(rows: int, columns: int, cells: Sequence[TableCell]) -> list[list[str]]:
-    """The text at every position of the grid: a merged cell repeats in each position it spans."""
-    grid = [[""] * columns for _ in range(rows)]
-    for cell in cells:
-        for r in range(cell.row, min(rows, cell.row + cell.row_span)):
-            for c in range(cell.column, min(columns, cell.column + cell.col_span)):
-                grid[r][c] = cell.text
-    return grid
-
-
-def _serialize(grid: TableGrid, wide_columns: int) -> str:
-    """The rows of `grid`, one per line (ING-141): `| a | b |` for at most `wide_columns`
-    columns, `column: value; ...` for more, named by the last header row (else the column's
-    number). Task 23's `ingest.tables` owns the canonical form; this is the one the parser needs
-    before that module exists."""
-    matrix = _matrix(grid.rows, grid.columns, grid.cells)
-    names = (
-        [_cell_line(t) or str(i + 1) for i, t in enumerate(matrix[grid.header_rows - 1])]
-        if grid.header_rows
-        else [str(i + 1) for i in range(grid.columns)]
-    )
-    lines: list[str] = []
-    for row in matrix:
-        cells = [_cell_line(t) for t in row]
-        if grid.columns <= wide_columns:
-            lines.append("| " + " | ".join(cells) + " |")
-        else:
-            lines.append("; ".join(f"{n}: {v}" for n, v in zip(names, cells, strict=True)))
-    return "\n".join(lines)
 
 
 class _Builder:
@@ -326,6 +289,7 @@ class _Builder:
     def __init__(self, options: ParseOptions) -> None:
         self.blocks: list[Block] = []
         self.wide = _wide_columns(options)
+        self.tables_on = tables_enabled(options)  # ING-131
         self.tables = 0
         self.dropped = 0
         self._stack: list[tuple[int, str]] = []
@@ -382,19 +346,31 @@ class _Builder:
         dropped: int = 0,
     ) -> None:
         """A `table` block; a table with no text takes no number and gives no block. A table above
-        `MAX_TABLE_CELLS` positions, or whose spans cover more than that, fails (ING-103)."""
+        `MAX_TABLE_CELLS` positions, or whose spans cover more than that, fails (ING-103). With
+        `ingest.special.tables` off (ING-131) the table is one paragraph block per row that has
+        text, its cells in column order joined by a tab (a merged cell once, at its first
+        position), with no table number and no grid; hidden text dropped from it flags the
+        first of them."""
         if not any(cell.text.strip() for cell in cells):
             if dropped:
                 self.vanished(dropped)
             return
         _refuse_large(rows * columns)
         _refuse_large(sum(_covered(cell, rows, columns) for cell in cells))
+        if not self.tables_on:
+            by_row: dict[int, list[str]] = {}
+            for cell in sorted(cells, key=lambda c: (c.row, c.column)):
+                if cell.text.strip():
+                    by_row.setdefault(cell.row, []).append(cell.text.strip())
+            for n, row in enumerate(by_row.values()):
+                self.text("paragraph", "\t".join(row), native, dropped=dropped if n == 0 else 0)
+            return
         self.tables += 1
         grid = TableGrid(rows=rows, columns=columns, header_rows=header_rows, cells=tuple(cells))
         self.add(
             Block(
                 kind="table",
-                text=_serialize(grid, self.wide),
+                text="\n".join(serialize_rows(grid, wide_columns=self.wide)),
                 heading_path=self.path if path is None else path,
                 table_id=f"t{self.tables}",
                 table=grid,
@@ -416,7 +392,8 @@ def _result(
         author=core.author,
         date_candidates=core.dates,
         properties=dict(core.properties or {}),
-        capabilities=FORMATS[format_id].capabilities,
+        capabilities=FORMATS[format_id].capabilities
+        - (frozenset() if builder.tables_on else {"has_tables"}),
         warnings=tuple(warnings),
     )
 
@@ -990,7 +967,13 @@ def _parse_xlsx(data: bytes, options: ParseOptions) -> ParseResult:
         builder.heading(title, 1, {"sheet": title})
         named = [(box, name, header) for box, name, header in sheet.tables]
         items: list[tuple[int, int, str, Any]] = []
-        if named:
+        if not builder.tables_on:  # ING-131: every row is a paragraph, as outside a table
+            by_row: dict[int, list[int]] = {}
+            for r, c in values:
+                by_row.setdefault(r, []).append(c)
+            for r, cols in by_row.items():
+                items.append((r, min(cols), "row", (r, sorted(cols))))
+        elif named:
             inside = [box for box, _, _ in named]
             loose: dict[int, list[int]] = {}
             for r, c in values:
