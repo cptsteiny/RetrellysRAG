@@ -3,9 +3,11 @@
 No binary file is committed. A `.docx`, `.pptx` or `.xlsx` is written through the parser's own
 library (`docx_bytes`, `pptx_bytes`, `xlsx_bytes` take a function that fills the library's
 document object), and what a library cannot write is added as a raw XML part of the zip
-(`add_part`, `edit_zip`): a Word footnote part, a text box in a Word run, a legacy PowerPoint
-comment part, a text box in an Excel drawing, and a cached formula value (`set_cached_value`).
-`bomb_zip` and `truncate_part` build the hostile and the damaged file.
+(`add_part`, `edit_zip`): a Word footnote or endnote part, a text box in a Word run, a legacy
+PowerPoint comment part, a text box in an Excel drawing, and a cached formula value
+(`set_cached_value`). `bomb_zip` and `truncate_part` build the hostile and the damaged file;
+`replace_all_in_part` widens a range in a part (a huge merge, table or hyperlink reference), and
+`move_core_part` moves the core properties to another part name (FB-U16a).
 
 The libraries are imported inside the functions, as the parsers import them (a test module that
 only reads bytes never loads them).
@@ -22,6 +24,8 @@ from typing import Any
 CONTENT_TYPES = "[Content_Types].xml"
 REL_FOOTNOTES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes"
 CT_FOOTNOTES = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"
+REL_ENDNOTES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes"
+CT_ENDNOTES = "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"
 REL_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
 CT_PPT_COMMENTS = "application/vnd.openxmlformats-officedocument.presentationml.comments+xml"
 REL_DRAWING = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"
@@ -101,6 +105,38 @@ def replace_in_part(data: bytes, name: str, old: str, new: str) -> bytes:
     return edit_zip(data, edit)
 
 
+def replace_all_in_part(data: bytes, name: str, old: str, new: str) -> bytes:
+    """`data` with every `old` replaced by `new` in the text of one part (at least once)."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        text = members[name].decode("utf-8")
+        assert old in text, f"{old!r} is not in {name}"
+        members[name] = text.replace(old, new).encode("utf-8")
+
+    return edit_zip(data, edit)
+
+
+def move_core_part(data: bytes, new_name: str, *, absolute_target: bool) -> bytes:
+    """`data` with `docProps/core.xml` moved to `new_name`, its package relationship and its
+    content-type override changed to match, as .NET's packaging library names it. The target is
+    written as `/<new_name>` or as `<new_name>` (both name a part from the package root)."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        members[new_name] = members.pop("docProps/core.xml")
+        target = f"/{new_name}" if absolute_target else new_name
+        rels = members["_rels/.rels"].decode("utf-8")
+        for old in ('Target="docProps/core.xml"', 'Target="/docProps/core.xml"'):
+            rels = rels.replace(old, f'Target="{target}"')
+        assert target in rels, "no core-properties relationship to move"
+        members["_rels/.rels"] = rels.encode("utf-8")
+        types = members[CONTENT_TYPES].decode("utf-8")
+        assert 'PartName="/docProps/core.xml"' in types
+        types = types.replace('PartName="/docProps/core.xml"', f'PartName="/{new_name}"')
+        members[CONTENT_TYPES] = types.encode("utf-8")
+
+    return edit_zip(data, edit)
+
+
 def truncate_part(data: bytes, name: str, keep: int) -> bytes:
     """`data` with the part `name` cut to its first `keep` bytes: a damaged XML part."""
 
@@ -151,16 +187,17 @@ def _apply(props: object, core: CoreProperties, names: Mapping[str, str]) -> Non
         setattr(props, names.get(key, key), value)
 
 
-def footnote_part(text: str) -> str:
-    """A Word footnotes part: the two separators and one footnote, id 1, holding `text`."""
+def footnote_part(text: str, kind: str = "footnote") -> str:
+    """A Word footnotes part (or, with `kind="endnote"`, an endnotes part): the two separators
+    and one note, id 1, holding `text`."""
     return (
         f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        f'<w:footnotes xmlns:w="{W_NS}">'
-        '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
-        '<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/>'
-        "</w:r></w:p></w:footnote>"
-        f'<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>{text}</w:t></w:r></w:p>'
-        "</w:footnote></w:footnotes>"
+        f'<w:{kind}s xmlns:w="{W_NS}">'
+        f'<w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}>'
+        f'<w:{kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/>'
+        f"</w:r></w:p></w:{kind}>"
+        f'<w:{kind} w:id="1"><w:p><w:r><w:{kind}Ref/></w:r><w:r><w:t>{text}</w:t></w:r></w:p>'
+        f"</w:{kind}></w:{kind}s>"
     )
 
 
@@ -180,6 +217,24 @@ def add_footnote(data: bytes, text: str) -> bytes:
 def footnote_reference_run() -> str:
     """The run that points at footnote 1 (`w:footnoteReference`), as an XML string."""
     return f'<w:r xmlns:w="{W_NS}"><w:footnoteReference w:id="1"/></w:r>'
+
+
+def add_endnote(data: bytes, text: str) -> bytes:
+    """`data` with an endnotes part holding `text`; the body puts `endnote_reference_run()` in a
+    paragraph."""
+    return add_part(
+        data,
+        "word/endnotes.xml",
+        footnote_part(text, "endnote"),
+        content_type=CT_ENDNOTES,
+        relationship_type=REL_ENDNOTES,
+        target="endnotes.xml",
+    )
+
+
+def endnote_reference_run() -> str:
+    """The run that points at endnote 1 (`w:endnoteReference`), as an XML string."""
+    return f'<w:r xmlns:w="{W_NS}"><w:endnoteReference w:id="1"/></w:r>'
 
 
 def text_box_run(text: str) -> str:

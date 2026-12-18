@@ -12,28 +12,45 @@ expansion ratio, member names; the limits are `ingest.limits.max_archive_bytes` 
 `.max_archive_ratio` in `ParseOptions`). Nothing in the file is executed: no macro (`keep_vba`
 stays off), no formula (`openpyxl` reads the value Excel cached, `data_only=True`), no field, no
 embedded object; no external link is followed and no sub-resource is fetched. The core-properties
-part is read with the `lxml` options of SEC-091.
+part is the one the package relationship in `_rels/.rels` names (type ending
+`/metadata/core-properties`), else `docProps/core.xml`; it and the package relationships are read
+with the `lxml` options of SEC-091.
+
+**Bounded work** (ING-103, SEC-092's intent). A range the file states is never walked position by
+position: an Excel sheet is read as the cells it stores (no merge, hyperlink or comment range is
+expanded, as `openpyxl`'s own loader would), a used range and a named table's `ref` are clipped to
+the extent of the stored cells that hold text, a merge to its table, and a Word `w:gridSpan` to the
+columns of `w:tblGrid`. A table (or used range) of more than `MAX_TABLE_CELLS` positions, or whose
+cells' spans cover more than that many positions counted with repeats (spans that overlap), fails
+`ING_PARSE_FAILED` with `detail.cause` `table_too_large`.
 
 **Errors.** A file the libraries cannot open is `ING_PARSE_FAILED` with `detail.cause` from an
 allow-list: `archive_total_size`, `archive_ratio`, `archive_member_name` (SEC-092), `not_a_zip`
 (`zipfile.BadZipFile`, which an encrypted Office file also is: it is a compound file),
 `malformed_xml` (`lxml.etree.XMLSyntaxError`, or the `xml.etree` `ParseError`) and `missing_part`
-(a `KeyError` raised while the package is opened). The list guards the library's open call only;
-any other exception keeps its own type, and the parse child then answers `ING_PARSE_FAILED`
-without its text (ING-103).
+(a `KeyError` raised while the package is opened); the list guards the library's open call only,
+and any other exception keeps its own type (the parse child then answers `ING_PARSE_FAILED`
+without its text, ING-103). A table above the cell limit is `table_too_large` (above).
 
-**What is read** (ING-333). Word: the body in order, table cells included; headers, footers,
-footnotes, endnotes and comments are other parts and are not read; a text box is a
-`w:txbxContent` inside a run of its host paragraph and is skipped; deleted text and the
-`mc:Fallback` copy of a run are skipped; inserted text is read. PowerPoint: the slide title, the
-text of every shape (a text box is a shape), tables and the notes; comments are not read. Excel:
-cached cell values; cell comments and the text boxes of a drawing are not read.
+**What is read** (ING-333). Word: the body in order, table cells included; a content control
+(`w:sdt`, its `w:sdtContent`) and a custom XML element (`w:customXml`) are transparent around
+blocks, table rows, cells and the content of a cell; headers, footers, footnotes, endnotes and
+comments are other parts and are not read; a text box is a `w:txbxContent` inside a run of its host
+paragraph and is skipped; deleted text and the `mc:Fallback` copy of a run are skipped; inserted
+text is read. PowerPoint: the slide title, the text of every shape (a text box is a shape), tables
+and the notes; comments are not read. Excel: cached cell values; cell comments and the text boxes
+of a drawing are not read.
 
 **Hidden content** (ING-095) is Word runs whose effective `w:vanish` is on (the run itself, else
-its character style, else its paragraph style). Each dropped run that held text is counted in the
-warning `hidden_dropped=<n>`, and the places it was dropped from carry
-`native.flags = ["hidden_text_dropped"]`: the block that lost a run and, for a paragraph that
-vanished whole, the blocks before and after it.
+its character style, else its paragraph style, else, in a table, the table style, else the
+document defaults `w:docDefaults/w:rPrDefault`; each through its `basedOn` chain, the first that
+states `w:vanish` deciding), PowerPoint shapes with `hidden="1"` on their `p:cNvPr` (a hidden
+group with its members), PowerPoint slides with `show="0"` (with their notes) and Excel sheets
+with `state="veryHidden"`. Ordinary hidden Excel sheets, rows and columns are read. Each dropped
+run, shape, slide or sheet that held text is counted once in the warning `hidden_dropped=<n>`, and
+the places it was dropped from carry `native.flags = ["hidden_text_dropped"]`: the block that lost
+a run and, for a paragraph, table, shape, slide or sheet that vanished whole, the blocks before and
+after it.
 
 **Blocks.** The parser supplies no `text`: the assembler builds it (ING-110). A paragraph is a
 `paragraph`, `list_item` (numbered or bulleted) or `caption`; `Heading N` styles give a `heading`
@@ -52,6 +69,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import io
+import posixpath
 import re
 import zipfile
 from collections.abc import Iterator, Mapping, Sequence
@@ -68,15 +86,25 @@ if TYPE_CHECKING:
 
 __all__ = ["OfficeParser", "create_parser"]
 
-PARSER_REVISION = "1"  # the logic of this module; the library's version is added to it
+PARSER_REVISION = "2"  # the logic of this module; the library's version is added to it
 MAX_ARCHIVE_BYTES = 1024**3  # [CAL] SEC-092: `ingest.limits.max_archive_bytes` when not set
 MAX_ARCHIVE_RATIO = 100  # [CAL] SEC-092: `ingest.limits.max_archive_ratio` when not set
 WIDE_COLUMNS = 12  # [CAL] ING-141: `ingest.tables.wide_columns` when not set
+# [CAL] ING-103, SEC-092: the most positions (rows x columns) one table or used range may have,
+# and the most its cells' spans may cover. 2**20 is Excel's row count in one column: a table that
+# size is a data dump, not a document (measured: about 430 bytes and 17 microseconds a stored
+# cell, so about 16 s and 0.45 GB dense), while a sparse range stated in a 5 KB file costs at most
+# about 0.7 s, 27 MB and 5.6 million characters of table text. A code constant, not a setting.
+MAX_TABLE_CELLS = 2**20
 FLAG_HIDDEN = "hidden_text_dropped"  # ING-095
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 _CP = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+_PR = "http://schemas.openxmlformats.org/package/2006/relationships"
+_SML = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_PML = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_ON = frozenset({"1", "true", "on"})  # ST_OnOff values that mean on
 _DC = "http://purl.org/dc/elements/1.1/"
 _DCTERMS = "http://purl.org/dc/terms/"
 _HEADING = re.compile(r"^Heading ([1-9])$")
@@ -88,6 +116,12 @@ _LIBRARY = {"docx": "python-docx", "pptx": "python-pptx", "xlsx": "openpyxl"}
 
 def _failed(cause: str) -> RagError:
     return make_error("ING_PARSE_FAILED", detail={"cause": cause})
+
+
+def _refuse_large(positions: int) -> None:
+    """A table of more positions than `MAX_TABLE_CELLS` is a parse failure (ING-103)."""
+    if positions > MAX_TABLE_CELLS:
+        raise _failed("table_too_large")
 
 
 # --- shared: the archive, the core properties, the serialized table ----------------------------
@@ -171,18 +205,47 @@ class _Core:
     properties: Mapping[str, object] | None = None
 
 
-def _core(archive: zipfile.ZipFile) -> _Core:
-    """The core properties as the file states them (`docProps/core.xml`): the text of each
-    element, null when the part or the element is absent or empty (DAT-003). A damaged part is a
-    `malformed_xml` failure, as the libraries would also refuse the package."""
+def _member(archive: zipfile.ZipFile, name: str) -> str | None:
+    """The archive member of part name `name` (part names compare without regard to case)."""
+    names = archive.namelist()
+    if name in names:
+        return name
+    folded = name.casefold()
+    return next((n for n in names if n.casefold() == folded), None)
+
+
+def _core_part(archive: zipfile.ZipFile) -> str | None:
+    """The core-properties part: the target of the package relationship whose type ends in
+    `/metadata/core-properties` (Open Packaging Conventions), else `docProps/core.xml`; None when
+    the archive holds neither. A damaged `_rels/.rels` is a `malformed_xml` failure."""
     from lxml import etree
 
-    try:
-        raw = archive.read("docProps/core.xml")
-    except KeyError:
+    rels = _member(archive, "_rels/.rels")
+    if rels is not None:
+        try:
+            root = etree.fromstring(archive.read(rels), _xml_parser())
+        except etree.XMLSyntaxError:
+            raise _failed("malformed_xml") from None
+        for rel in root.iter(f"{{{_PR}}}Relationship"):
+            if not (rel.get("Type") or "").endswith("/metadata/core-properties"):
+                continue
+            found = _member(archive, posixpath.normpath((rel.get("Target") or "").lstrip("/")))
+            if found is not None:
+                return found
+    return _member(archive, "docProps/core.xml")
+
+
+def _core(archive: zipfile.ZipFile) -> _Core:
+    """The core properties as the file states them (the part `_core_part` names): the text of
+    each element, null when the part or the element is absent or empty (DAT-003). A damaged part
+    is a `malformed_xml` failure, as the libraries would also refuse the package."""
+    from lxml import etree
+
+    part = _core_part(archive)
+    if part is None:
         return _Core()
     try:
-        root = etree.fromstring(raw, _xml_parser())
+        root = etree.fromstring(archive.read(part), _xml_parser())
     except etree.XMLSyntaxError:
         raise _failed("malformed_xml") from None
 
@@ -217,6 +280,13 @@ def _wide_columns(options: ParseOptions) -> int:
 def _cell_line(text: str) -> str:
     """A cell inside a serialized row (ING-141): a line break is one space, `|` is `\\|`."""
     return _LINE_BREAKS.sub(" ", text).replace("|", "\\|")
+
+
+def _covered(cell: TableCell, rows: int, columns: int) -> int:
+    """The positions of the grid a cell's spans cover."""
+    height = min(rows, cell.row + cell.row_span) - cell.row
+    width = min(columns, cell.column + cell.col_span) - cell.column
+    return max(0, height) * max(0, width)
 
 
 def _matrix(rows: int, columns: int, cells: Sequence[TableCell]) -> list[list[str]]:
@@ -311,11 +381,14 @@ class _Builder:
         path: tuple[str, ...] | None = None,
         dropped: int = 0,
     ) -> None:
-        """A `table` block; a table with no text takes no number and gives no block."""
+        """A `table` block; a table with no text takes no number and gives no block. A table above
+        `MAX_TABLE_CELLS` positions, or whose spans cover more than that, fails (ING-103)."""
         if not any(cell.text.strip() for cell in cells):
             if dropped:
                 self.vanished(dropped)
             return
+        _refuse_large(rows * columns)
+        _refuse_large(sum(_covered(cell, rows, columns) for cell in cells))
         self.tables += 1
         grid = TableGrid(rows=rows, columns=columns, header_rows=header_rows, cells=tuple(cells))
         self.add(
@@ -386,6 +459,24 @@ def _style_hidden(style: Any) -> bool | None:
     return None
 
 
+def _unwrapped(parent: Element) -> Iterator[Element]:
+    """The children of `parent`, with a content control (`w:sdt`, through its `w:sdtContent`) or a
+    custom XML element (`w:customXml`) replaced by its own children: both are transparent around
+    blocks, rows, cells and cell content."""
+    for child in parent.iterchildren():
+        if child.tag == _w("sdt"):
+            for content in child.iterchildren(_w("sdtContent")):
+                yield from _unwrapped(content)
+        elif child.tag == _w("customXml"):
+            yield from _unwrapped(child)
+        else:
+            yield child
+
+
+def _unwrapped_tags(parent: Element, tag: str) -> list[Element]:
+    return [child for child in _unwrapped(parent) if child.tag == _w(tag)]
+
+
 def _style_numbered(style: Any) -> bool | None:
     seen = 0
     while style is not None and seen < 64:
@@ -397,28 +488,45 @@ def _style_numbered(style: Any) -> bool | None:
     return None
 
 
+def _default_hidden(document: Any) -> bool | None:
+    """The document defaults' `w:vanish` (`w:docDefaults/w:rPrDefault/w:rPr`), None when unset."""
+    path = "/".join(_w(tag) for tag in ("docDefaults", "rPrDefault", "rPr", "vanish"))
+    vanish = document.styles.element.find(path)
+    if vanish is None:
+        return None
+    return (vanish.get(_w("val")) or "true").lower() in _ON
+
+
 class _DocxReader:
     def __init__(self, document: Any, builder: _Builder) -> None:
         self.document = document
         self.builder = builder
         self.paragraph_index = 0
         self.table_index = 0
+        self.default_hidden = _default_hidden(document)
 
     def read(self) -> None:
         self._block_level(self.document.element.body)
 
     def _block_level(self, parent: Element) -> None:
-        for child in parent.iterchildren():
+        for child in _unwrapped(parent):
             if child.tag == _w("p"):
                 self._paragraph(child)
             elif child.tag == _w("tbl"):
                 self._table(child)
-            elif child.tag == _w("sdt"):
-                for content in child.iterchildren(_w("sdtContent")):
-                    self._block_level(content)
 
-    def _paragraph_text(self, p: Element) -> tuple[str, int, Any]:
-        """The visible text of `p`, the count of hidden runs dropped, and its style."""
+    def _table_hidden(self, tbl: Element) -> bool | None:
+        """The `w:vanish` of the table's style (else the default table style), None when unset."""
+        from docx.enum.style import WD_STYLE_TYPE
+
+        style_el = tbl.find(f"{_w('tblPr')}/{_w('tblStyle')}")
+        style_id = style_el.get(_w("val")) if style_el is not None else None
+        return _style_hidden(self.document.part.get_style(style_id, WD_STYLE_TYPE.TABLE))
+
+    def _paragraph_text(self, p: Element, table_hidden: bool | None = None) -> tuple[str, int, Any]:
+        """The visible text of `p`, the count of hidden runs dropped, and its style. A run is
+        hidden by the first that states `w:vanish`: the run, its character style, the paragraph
+        style, the table style (`table_hidden`), the document defaults."""
         from docx.text.paragraph import Paragraph
         from docx.text.run import Run
 
@@ -437,6 +545,10 @@ class _DocxReader:
                 hidden = _style_hidden(run.style)
             if hidden is None:
                 hidden = paragraph_hidden
+            if hidden is None:
+                hidden = table_hidden
+            if hidden is None:
+                hidden = self.default_hidden
             if hidden:
                 dropped += 1
             else:
@@ -470,19 +582,20 @@ class _DocxReader:
             return bool(ppr.numPr.numId.val != 0)
         return bool(_style_numbered(style))
 
-    def _cell_text(self, tc: Element) -> tuple[str, int]:
+    def _cell_text(self, tc: Element, table_hidden: bool | None) -> tuple[str, int]:
         parts: list[str] = []
         dropped = 0
-        for child in tc.iterchildren():
+        for child in _unwrapped(tc):
             if child.tag == _w("p"):
-                text, hidden, _ = self._paragraph_text(child)
+                text, hidden, _ = self._paragraph_text(child, table_hidden)
                 dropped += hidden
                 if text.strip():
                     parts.append(text.strip())
             elif child.tag == _w("tbl"):  # a nested table is flattened into its cell
-                for row in child.iterchildren(_w("tr")):
-                    for nested in row.iterchildren(_w("tc")):
-                        text, hidden = self._cell_text(nested)
+                nested_hidden = self._table_hidden(child)
+                for row in _unwrapped_tags(child, "tr"):
+                    for nested in _unwrapped_tags(row, "tc"):
+                        text, hidden = self._cell_text(nested, nested_hidden)
                         dropped += hidden
                         if text:
                             parts.append(text)
@@ -491,10 +604,14 @@ class _DocxReader:
     def _table(self, tbl: Element) -> None:
         table_index = self.table_index
         self.table_index += 1
+        table_hidden = self._table_hidden(tbl)
         cells: list[TableCell] = []
         origins: dict[int, int] = {}  # column -> index into `cells` of the open vertical merge
         spans: dict[int, int] = {}  # index into `cells` -> row_span
-        rows = tbl.findall(_w("tr"))
+        rows = _unwrapped_tags(tbl, "tr")
+        # The grid's columns: a cell's span is clipped to them (a span stated beyond the grid
+        # would otherwise size the table, ING-103); with no `w:tblGrid` the cell limit applies.
+        grid_columns = len(tbl.findall(f"{_w('tblGrid')}/{_w('gridCol')}"))
         columns = 0
         header_rows = 0
         counting_headers = True
@@ -507,16 +624,18 @@ class _DocxReader:
             else:
                 counting_headers = False
             column = 0
-            for tc in tr.findall(_w("tc")):
+            for tc in _unwrapped_tags(tr, "tc"):
                 tcpr = tc.find(_w("tcPr"))
                 span_el = tcpr.find(_w("gridSpan")) if tcpr is not None else None
                 span = max(1, int(span_el.get(_w("val"), "1"))) if span_el is not None else 1
+                if grid_columns:
+                    span = min(span, max(1, grid_columns - column))
                 merge = tcpr.find(_w("vMerge")) if tcpr is not None else None
                 continues = merge is not None and merge.get(_w("val"), "continue") != "restart"
                 if continues and column in origins:
                     spans[origins[column]] += 1
                 else:
-                    text, hidden = self._cell_text(tc)
+                    text, hidden = self._cell_text(tc, table_hidden)
                     dropped += hidden
                     cells.append(TableCell(row=r, column=column, text=text, col_span=span))
                     spans[len(cells) - 1] = 1
@@ -574,13 +693,39 @@ def _frame_text(value: str) -> str:
     return value.replace("\v", "\n").strip()
 
 
-def _shapes(shapes: Any) -> Iterator[Any]:
-    """Every shape in document order; a group's members follow the group (they are shapes too)."""
+def _hidden_shape(shape: Any) -> bool:
+    """The shape is hidden: `hidden` on its `p:cNvPr` (in its non-visual properties) is on."""
+    cnvpr = shape._element.find(f"./*/{{{_PML}}}cNvPr")  # the library has no property for it
+    return cnvpr is not None and (cnvpr.get("hidden") or "").lower() in _ON
+
+
+def _shapes(shapes: Any) -> Iterator[tuple[Any, bool]]:
+    """Every shape in document order with whether it is hidden; a group's members follow the
+    group (they are shapes too), except those of a hidden group, which is hidden as a whole."""
     for shape in shapes:
-        yield shape
+        if _hidden_shape(shape):
+            yield shape, True
+            continue
+        yield shape, False
         members = getattr(shape, "shapes", None)
         if members is not None:
             yield from _shapes(members)
+
+
+def _shape_has_text(shape: Any) -> bool:
+    if getattr(shape, "has_table", False):
+        return any(cell.text.strip() for row in shape.table.rows for cell in row.cells)
+    if getattr(shape, "has_text_frame", False):
+        return bool(shape.text_frame.text.strip())
+    members = getattr(shape, "shapes", None)
+    return members is not None and any(_shape_has_text(member) for member in members)
+
+
+def _slide_has_text(slide: Any) -> bool:
+    if any(_shape_has_text(shape) for shape in slide.shapes):
+        return True
+    frame = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+    return frame is not None and bool(frame.text.strip())
 
 
 def _pptx_table(builder: _Builder, shape: Any, native: Mapping[str, object]) -> None:
@@ -627,12 +772,22 @@ def _parse_pptx(data: bytes, options: ParseOptions) -> ParseResult:
     presentation = _open(Presentation, data)
     builder = _Builder(options)
     for number, slide in enumerate(presentation.slides, start=1):
+        if (slide._element.get("show") or "1").lower() not in _ON:  # a hidden slide (ING-095)
+            if _slide_has_text(slide):
+                builder.vanished(1)
+            continue
         title = slide.shapes.title
+        if title is not None and _hidden_shape(title):
+            title = None  # read below as a hidden shape
         title_text = _frame_text(title.text_frame.text) if title is not None else ""
         builder.reset_path()
         if title_text:
             builder.heading(title_text, 1, {"slide": number, "shape_id": title.shape_id})
-        for shape in _shapes(slide.shapes):
+        for shape, hidden in _shapes(slide.shapes):
+            if hidden:  # a hidden shape or group (ING-095)
+                if _shape_has_text(shape):
+                    builder.vanished(1)
+                continue
             if title is not None and shape.shape_id == title.shape_id:
                 continue
             native = {"slide": number, "shape_id": shape.shape_id}
@@ -669,92 +824,184 @@ def _cell_value(value: object) -> str:
     return str(value)
 
 
+Box = tuple[int, int, int, int]  # min_row, min_col, max_row, max_col (from 1, inclusive)
+
+
+@dataclass(frozen=True)
+class _Sheet:
+    """One worksheet as the file stores it: the cells that hold text, the merged ranges and the
+    named tables (box, display name, header rows)."""
+
+    title: str
+    state: str
+    values: Mapping[tuple[int, int], str]
+    merges: Sequence[Box]
+    tables: Sequence[tuple[Box, str, int]]
+
+
+def _xlsx_table(raw: bytes) -> tuple[Box, str, int]:
+    """A table part: its range, its display name and its header rows (0 or 1)."""
+    from lxml import etree
+    from openpyxl.utils import range_boundaries
+
+    root = etree.fromstring(raw, _xml_parser())
+    min_col, min_row, max_col, max_row = range_boundaries(root.get("ref") or "")
+    header = 0 if (root.get("headerRowCount") or "1").strip() == "0" else 1
+    return (min_row, min_col, max_row, max_col), root.get("displayName") or "", header
+
+
+def _read_xlsx(stream: io.BytesIO) -> list[_Sheet]:
+    """The workbook's worksheets as stored, through `openpyxl`'s reader. Each sheet's XML is
+    parsed into the cells it stores; nothing is bound to a worksheet object, so no merge,
+    hyperlink or comment range is expanded into cells (the library's own loader creates a cell
+    for every position of each), and no drawing, chart or pivot table is loaded. Cached values
+    only: no formula is evaluated, no macro and no external link is kept."""
+    from openpyxl.packaging.relationship import RelationshipList, get_dependents, get_rels_path
+    from openpyxl.reader.excel import ExcelReader
+    from openpyxl.styles.stylesheet import apply_stylesheet
+    from openpyxl.utils import range_boundaries
+    from openpyxl.worksheet._reader import WorkSheetParser
+
+    reader = ExcelReader(stream, read_only=False, keep_vba=False, data_only=True, keep_links=False)
+    reader.read_manifest()
+    reader.read_strings()
+    reader.read_workbook()
+    workbook = reader.wb
+    apply_stylesheet(reader.archive, workbook)  # the date formats a cell's style may name
+    sheets: list[_Sheet] = []
+    for sheet, rel in reader.parser.find_sheets():
+        if rel.target not in reader.valid_files or "chartsheet" in rel.Type:
+            continue
+        rels_path = get_rels_path(rel.target)
+        rels = (
+            get_dependents(reader.archive, rels_path)
+            if rels_path in reader.valid_files
+            else RelationshipList()
+        )
+        values: dict[tuple[int, int], str] = {}
+        with reader.archive.open(rel.target) as source:
+            parser = WorkSheetParser(
+                source,
+                reader.shared_strings,
+                data_only=True,
+                epoch=workbook.epoch,
+                date_formats=workbook._date_formats,
+                timedelta_formats=workbook._timedelta_formats,
+            )
+            for _, row in parser.parse():
+                for cell in row:
+                    text = _cell_value(cell["value"])
+                    if text.strip():
+                        values[(cell["row"], cell["column"])] = text
+        merges: list[Box] = []
+        if parser.merged_cells is not None:
+            for merged in parser.merged_cells.mergeCell:
+                c0, r0, c1, r1 = range_boundaries(merged.ref)
+                merges.append((r0, c0, r1, c1))
+        tables = [
+            _xlsx_table(reader.archive.read(rels.get(part.id).Target))
+            for part in parser.tables.tablePart
+        ]
+        state = str(sheet.state or "visible")
+        sheets.append(_Sheet(str(sheet.name), state, values, merges, tables))
+    reader.archive.close()
+    return sheets
+
+
+def _clip(box: Box, values: Mapping[tuple[int, int], str]) -> Box | None:
+    """`box` with its far edges clipped to the cells inside it that hold text; None when none."""
+    r0, c0, r1, c1 = box
+    inside = [(r, c) for r, c in values if r0 <= r <= r1 and c0 <= c <= c1]
+    if not inside:
+        return None
+    return r0, c0, max(r for r, _ in inside), max(c for _, c in inside)
+
+
 def _xlsx_grid(
     values: Mapping[tuple[int, int], str],
-    merges: Sequence[tuple[int, int, int, int]],
-    box: tuple[int, int, int, int],
+    merges: Sequence[Box],
+    box: Box,
     header_rows: int,
 ) -> tuple[int, int, list[TableCell]]:
-    """The cells of the range `box` (min_row, min_col, max_row, max_col): a merged range is one
-    cell with its spans, clipped to the range."""
+    """The cells of the range `box`, built from the stored cells only: a merged range whose first
+    cell lies in the range is one cell with its spans, clipped to the range, and a value it covers
+    is not a cell of its own. No position is visited: the work is the stored cells plus the rows
+    of the clipped merges, whose positions (counted with repeats, as overlapping merges repeat
+    them) are held to `MAX_TABLE_CELLS` first. The table's own size is checked by `_Builder`."""
+    import bisect
+
     r0, c0, r1, c1 = box
-    covered: set[tuple[int, int]] = set()
-    spans: dict[tuple[int, int], tuple[int, int]] = {}
-    for mr0, mc0, mr1, mc1 in merges:
-        if r0 <= mr0 <= r1 and c0 <= mc0 <= c1:
-            spans[(mr0, mc0)] = (min(mr1, r1) - mr0 + 1, min(mc1, c1) - mc0 + 1)
-            covered.update(
-                (r, c)
-                for r in range(mr0, min(mr1, r1) + 1)
-                for c in range(mc0, min(mc1, c1) + 1)
-                if (r, c) != (mr0, mc0)
-            )
+    clipped = [
+        (mr0, mc0, min(mr1, r1), min(mc1, c1))
+        for mr0, mc0, mr1, mc1 in merges
+        if r0 <= mr0 <= r1 and c0 <= mc0 <= c1
+    ]
+    _refuse_large(sum((b - a + 1) * (d - c + 1) for a, c, b, d in clipped))
+    spans = {(mr0, mc0): (mr1 - mr0 + 1, mc1 - mc0 + 1) for mr0, mc0, mr1, mc1 in clipped}
+    places = {key for key in values if r0 <= key[0] <= r1 and c0 <= key[1] <= c1}
+    places.update(spans)
+    by_row: dict[int, list[int]] = {}
+    for r, c in sorted(places):
+        by_row.setdefault(r, []).append(c)
+    covered: set[tuple[int, int]] = set()  # stored places a merge covers, not its first cell
+    for mr0, mc0, mr1, mc1 in clipped:
+        for r in range(mr0, mr1 + 1):
+            cols = by_row.get(r, [])
+            for c in cols[bisect.bisect_left(cols, mc0) : bisect.bisect_right(cols, mc1)]:
+                if (r, c) != (mr0, mc0):
+                    covered.add((r, c))
     cells: list[TableCell] = []
-    for r in range(r0, r1 + 1):
-        for c in range(c0, c1 + 1):
-            if (r, c) in covered:
-                continue
-            row_span, col_span = spans.get((r, c), (1, 1))
-            cells.append(
-                TableCell(
-                    row=r - r0,
-                    column=c - c0,
-                    text=values.get((r, c), ""),
-                    row_span=row_span,
-                    col_span=col_span,
-                    is_header=r - r0 < header_rows,
-                )
+    for r, c in sorted(places - covered):
+        row_span, col_span = spans.get((r, c), (1, 1))
+        cells.append(
+            TableCell(
+                row=r - r0,
+                column=c - c0,
+                text=values.get((r, c), ""),
+                row_span=row_span,
+                col_span=col_span,
+                is_header=r - r0 < header_rows,
             )
+        )
     return r1 - r0 + 1, c1 - c0 + 1, cells
 
 
 def _parse_xlsx(data: bytes, options: ParseOptions) -> ParseResult:
-    from openpyxl import load_workbook
-    from openpyxl.utils import get_column_letter, range_boundaries
+    from openpyxl.utils import get_column_letter
 
     core = _checked_core(data, options)
-
-    def opener(stream: io.BytesIO) -> Any:
-        # Cached values only (no formula is evaluated); no macro, no external link is kept.
-        return load_workbook(stream, data_only=True, keep_vba=False, keep_links=False)
-
-    workbook = _open(opener, data)
+    sheets = _open(_read_xlsx, data)
     builder = _Builder(options)
 
-    def ref(box: tuple[int, int, int, int]) -> str:
+    def ref(box: Box) -> str:
         r0, c0, r1, c1 = box
         first = f"{get_column_letter(c0)}{r0}"
         return first if (r0, c0) == (r1, c1) else f"{first}:{get_column_letter(c1)}{r1}"
 
-    for sheet in workbook.worksheets:
-        values: dict[tuple[int, int], str] = {}
-        for row in sheet.iter_rows():
-            for cell in row:
-                text = _cell_value(cell.value)
-                if text.strip():
-                    values[(cell.row, cell.column)] = text
+    for sheet in sheets:
+        values = sheet.values
         if not values:
             continue
-        merges = [(m.min_row, m.min_col, m.max_row, m.max_col) for m in sheet.merged_cells.ranges]
-        title = str(sheet.title)
+        if sheet.state == "veryHidden":  # no menu shows it, only code (ING-095)
+            builder.vanished(1)
+            continue
+        title = sheet.title
         builder.reset_path()
         builder.heading(title, 1, {"sheet": title})
-        named: list[tuple[tuple[int, int, int, int], str, int]] = []
-        for table in sheet.tables.values():
-            min_col, min_row, max_col, max_row = range_boundaries(table.ref)
-            header = 0 if table.headerRowCount == 0 else 1
-            named.append(((min_row, min_col, max_row, max_col), str(table.displayName), header))
+        named = [(box, name, header) for box, name, header in sheet.tables]
         items: list[tuple[int, int, str, Any]] = []
         if named:
             inside = [box for box, _, _ in named]
             loose: dict[int, list[int]] = {}
-            for (r, c), _ in values.items():
+            for r, c in values:
                 if not any(a <= r <= c2 and b <= c <= d for a, b, c2, d in inside):
                     loose.setdefault(r, []).append(c)
             for r, cols in loose.items():
                 items.append((r, min(cols), "row", (r, sorted(cols))))
             for box, name, header in named:
-                items.append((box[0], box[1], "table", (box, name, header)))
+                clipped = _clip(box, values)
+                if clipped is not None:  # a table with no text takes no number (ING-112)
+                    items.append((box[0], box[1], "table", (clipped, name, header)))
         else:
             rows = [r for r, _ in values]
             cols = [c for _, c in values]
@@ -768,7 +1015,7 @@ def _parse_xlsx(data: bytes, options: ParseOptions) -> ParseResult:
                 builder.text("paragraph", text, {"sheet": title, "cell_range": address})
                 continue
             box, name, header = payload
-            rows_n, cols_n, cells = _xlsx_grid(values, merges, box, header)
+            rows_n, cols_n, cells = _xlsx_grid(values, sheet.merges, box, header)
             native: dict[str, object] = {"sheet": title, "cell_range": ref(box)}
             path = builder.path
             if name is not None:

@@ -984,8 +984,8 @@ def test_unlisted_library_error_is_not_swallowed__ING_103(monkeypatch: pytest.Mo
     """The classifier maps an allow-list of what the libraries raise for a damaged file; any other
     error keeps its own type (the parse child then answers `ING_PARSE_FAILED`)."""
     import docx
-    import openpyxl
     import pptx
+    from openpyxl.reader.excel import ExcelReader
 
     class Unexpected(RuntimeError):
         pass
@@ -1000,7 +1000,8 @@ def test_unlisted_library_error_is_not_swallowed__ING_103(monkeypatch: pytest.Mo
     ]
     monkeypatch.setattr(docx, "Document", boom)
     monkeypatch.setattr(pptx, "Presentation", boom)
-    monkeypatch.setattr(openpyxl, "load_workbook", boom)
+    # The xlsx parser reads through `openpyxl`'s reader, not `load_workbook` (FB-U16a, U16-F2).
+    monkeypatch.setattr(ExcelReader, "read_manifest", boom)
     for format_id, data in files:
         with pytest.raises(Unexpected):
             _parse(format_id, data)
@@ -1037,3 +1038,632 @@ def test_office_formats_parse_in_the_real_pool_child__ING_103(tmp_path: Path) ->
         assert caught.value.code == "ING_PARSE_FAILED"
     finally:
         pool.close()
+
+
+# --- FB-U16a: bounded work (U16-F2) ---------------------------------------------------------------
+
+PEAK_BYTES = 100 * 1024 * 1024  # the exit test's bound on traced memory
+CASE_SECONDS = 2.0  # the exit test's bound on one parse; the fixed parser takes milliseconds
+FAR = "XFD1048576"  # the last cell of a sheet: 17,179,869,184 positions from A1
+
+
+class _Overrun(BaseException):
+    """The watchdog stopped a parse that went past the memory or time bound. A `BaseException`,
+    so that no `except Exception` in a library swallows it."""
+
+
+def _bounded(run: Callable[[], object]) -> tuple[object, int, float]:
+    """`run()` under a watchdog: a thread polls the traced peak and the time and interrupts the
+    parse (`_Overrun`) as soon as either bound is passed, and again at every poll until the parse
+    has stopped, so a parser that iterates or allocates without bound fails the test instead of
+    exhausting the machine. Returns the result (or the `RagError` raised), the traced peak and the
+    time taken."""
+    import _thread
+    import signal
+    import threading
+    import time
+    import tracemalloc
+
+    def interrupt(signum: int, frame: object) -> None:
+        if not done.is_set():  # an interrupt delivered after the parse stopped is dropped
+            raise _Overrun
+
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    tracemalloc.reset_peak()
+    done = threading.Event()
+    previous = signal.signal(signal.SIGINT, interrupt)
+    tripped: list[str] = []
+    start = time.monotonic()
+
+    def watch() -> None:
+        while not done.wait(0.005):
+            peak = tracemalloc.get_traced_memory()[1]
+            if peak > PEAK_BYTES or time.monotonic() - start > CASE_SECONDS:
+                tripped.append(f"peak={peak} after {time.monotonic() - start:.2f} s")
+                _thread.interrupt_main(signal.SIGINT)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        try:
+            outcome: object = run()
+        except RagError as error:
+            outcome = error
+        elapsed = time.monotonic() - start
+        peak = tracemalloc.get_traced_memory()[1]
+    except _Overrun:
+        done.set()
+        pytest.fail(f"the parse passed its bound: {tripped[:1]}")
+    finally:
+        done.set()
+        watcher.join()
+        time.sleep(0)  # a pending interrupt is delivered here, to the handler that drops it
+        signal.signal(signal.SIGINT, previous)
+        if not was_tracing:
+            tracemalloc.stop()
+    assert signal.getsignal(signal.SIGINT) is previous and tracemalloc.is_tracing() == was_tracing
+    return outcome, peak, elapsed
+
+
+def _xlsx_cells(cells: dict[str, object], extra: Callable[[Any], None] | None = None) -> bytes:
+    def fill(wb: Any) -> None:
+        ws = wb.active
+        ws.title = "S"
+        for ref, value in cells.items():
+            ws[ref] = value
+        if extra is not None:
+            extra(ws)
+
+    return ob.xlsx_bytes(fill)
+
+
+SHEET = "xl/worksheets/sheet1.xml"
+
+
+def _far_value() -> bytes:
+    return _xlsx_cells({"A1": "a", FAR: "far"})
+
+
+def _far_styled_cell() -> bytes:
+    from openpyxl.styles import Font
+
+    def style(ws: Any) -> None:
+        ws[FAR].font = Font(bold=True)  # stored, styled, no value
+
+    data = _xlsx_cells({"A1": "a", "B1": "b"}, style)
+    assert f'<c r="{FAR}"' in ob.members_of(data)[SHEET].decode()
+    return data
+
+
+def _named_table(far_value: bool) -> bytes:
+    from openpyxl.worksheet.table import Table
+
+    def table(ws: Any) -> None:
+        ws.add_table(Table(displayName="Big", ref="A1:B2"))
+
+    cells: dict[str, object] = {"A1": "h1", "B1": "h2", "A2": "v1", "B2": "v2"}
+    if far_value:
+        cells[FAR] = "far"
+    data = _xlsx_cells(cells, table)
+    return ob.replace_all_in_part(data, "xl/tables/table1.xml", '"A1:B2"', f'"A1:{FAR}"')
+
+
+def _huge_merge() -> bytes:
+    data = _xlsx_cells({"A1": "x", "B2": "m", "A3": "end"}, lambda ws: ws.merge_cells("B2:C3"))
+    return ob.replace_in_part(data, SHEET, 'ref="B2:C3"', f'ref="B2:{FAR}"')
+
+
+def _huge_hyperlink() -> bytes:
+    def link(ws: Any) -> None:
+        ws["A1"].hyperlink = "http://example.invalid/"
+
+    data = _xlsx_cells({"A1": "linked"}, link)
+    return ob.replace_in_part(data, SHEET, 'ref="A1" r:id=', f'ref="A1:{FAR}" r:id=')
+
+
+def _huge_comment() -> bytes:
+    from openpyxl.comments import Comment
+
+    def note(ws: Any) -> None:
+        ws["A1"].comment = Comment("note", "x")
+
+    data = _xlsx_cells({"A1": "noted"}, note)
+    return ob.replace_in_part(data, "xl/comments/comment1.xml", 'ref="A1"', f'ref="A1:{FAR}"')
+
+
+def _grid_span(span: int, keep_grid: bool) -> bytes:
+    """A one-row Word table whose first cell states `w:gridSpan` `span`; `w:tblGrid` has two
+    columns, or is removed."""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import qn
+
+    def fill(doc: Any) -> None:
+        table = doc.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = "a"
+        table.cell(0, 1).text = "b"
+        tc = table.rows[0]._tr.tc_lst[0]
+        tc.get_or_add_tcPr().append(parse_xml(f'<w:gridSpan xmlns:w="{ob.W_NS}" w:val="{span}"/>'))
+        if not keep_grid:
+            table._tbl.remove(table._tbl.find(qn("w:tblGrid")))
+
+    return ob.docx_bytes(fill)
+
+
+HUGE_SPAN = 20_000_000  # far above the cell limit; HEAD allocated 8 bytes for each position
+
+# (format, builder, expected): a text the parse gives, or the `detail.cause` it fails with.
+BOUNDED_CASES = {
+    "xlsx_far_value": ("xlsx", _far_value, ("cause", "table_too_large")),
+    "xlsx_far_styled_cell": ("xlsx", _far_styled_cell, ("text", "| a | b |")),
+    "xlsx_huge_named_table_ref": (
+        "xlsx",
+        lambda: _named_table(False),
+        ("text", "| h1 | h2 |\n| v1 | v2 |"),
+    ),
+    "xlsx_named_table_far_value": (
+        "xlsx",
+        lambda: _named_table(True),
+        ("cause", "table_too_large"),
+    ),
+    "xlsx_huge_merge": ("xlsx", _huge_merge, ("text", "| x |  |\n|  | m |\n| end | m |")),
+    "xlsx_huge_hyperlink_ref": ("xlsx", _huge_hyperlink, ("text", "| linked |")),
+    "xlsx_huge_comment_ref": ("xlsx", _huge_comment, ("text", "| noted |")),
+    "docx_grid_span_clipped": (
+        "docx",
+        lambda: _grid_span(HUGE_SPAN, True),
+        ("text", "| a | a | b |"),
+    ),
+    "docx_grid_span_without_grid": (
+        "docx",
+        lambda: _grid_span(HUGE_SPAN, False),
+        ("cause", "table_too_large"),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(BOUNDED_CASES))
+def test_sparse_and_oversized_ranges_are_bounded__ING_103__SEC_092(case: str) -> None:
+    """A few-kilobyte file states a range of up to 1.7 x 10^10 positions (a far value, a far
+    styled cell, a huge named-table reference, merge, hyperlink or comment reference, a huge Word
+    `w:gridSpan`). Only stored cells are read, ranges are clipped to the stored extent and to
+    `w:tblGrid`, and a table or used range above the cell limit fails with its cause: each case
+    finishes or fails within the memory and time bound (ING-103: never a hang; SEC-092's intent)."""
+    format_id, build, (kind, expected) = BOUNDED_CASES[case]
+    data = build()
+    assert len(data) < 40 * 1024  # a small file (python-docx's own template is 36 KB)
+    outcome, peak, elapsed = _bounded(lambda: _parse(format_id, data))
+    assert peak < PEAK_BYTES and elapsed < CASE_SECONDS
+    if kind == "cause":
+        assert isinstance(outcome, RagError), outcome
+        assert outcome.code == "ING_PARSE_FAILED" and _cause(outcome) == expected
+    else:
+        assert isinstance(outcome, ParseResult), outcome
+        tables = [b for b in outcome.blocks if b.kind == "table"]
+        assert [b.text for b in tables] == [expected]
+
+
+def test_named_table_and_merge_are_clipped_to_the_stored_extent__ING_147() -> None:
+    """The clipped range is the table's address, and a merge keeps its span inside it."""
+    result, _, _ = _bounded(lambda: _parse("xlsx", _named_table(False)))
+    assert isinstance(result, ParseResult)
+    (table,) = [b for b in result.blocks if b.kind == "table"]
+    assert table.native == {"sheet": "S", "cell_range": "A1:B2", "table_name": "Big"}
+    assert table.table is not None and (table.table.rows, table.table.columns) == (2, 2)
+    merged, _, _ = _bounded(lambda: _parse("xlsx", _huge_merge()))
+    assert isinstance(merged, ParseResult)
+    (grid_block,) = [b for b in merged.blocks if b.kind == "table"]
+    assert grid_block.native == {"sheet": "S", "cell_range": "A1:B3"}
+    grid = grid_block.table
+    assert grid is not None
+    assert [(c.row, c.column, c.row_span, c.col_span) for c in grid.cells if c.text == "m"] == [
+        (1, 1, 2, 1)
+    ]
+    # A value stored inside a merge (not its first cell) is not a cell of its own: the merge's
+    # text fills its positions, as Excel shows it.
+    stored = ob.replace_in_part(
+        _xlsx_cells({"A1": "w", "B1": "COVERED-VALUE", "A2": "z"}),
+        SHEET,
+        "</sheetData>",
+        '</sheetData><mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>',
+    )
+    assert _holds(stored, "COVERED-VALUE")
+    (covered,) = [b for b in _parse("xlsx", stored).blocks if b.kind == "table"]
+    assert covered.text == "| w | w |\n| z |  |"
+
+
+def test_overlapping_spans_and_merges_count_against_the_limit__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spans that overlap cost work beyond the table's positions: the positions they cover,
+    counted with repeats, are held to the same cell limit (lowered here to keep the file small)."""
+    from pptx.util import Inches
+
+    from retrellysrag.ingest.parsers import office
+
+    def deck(overlap: bool) -> bytes:
+        def fill(prs: Any) -> None:
+            slide = prs.slides.add_slide(prs.slide_layouts[6])
+            shape = slide.shapes.add_table(2, 2, Inches(1), Inches(1), Inches(2), Inches(1))
+            for r in range(2):
+                for c in range(2):
+                    cell = shape.table.cell(r, c)
+                    cell.text = f"{r}{c}"
+                    tc = cell._tc
+                    if overlap:  # every cell claims the whole table
+                        tc.set("rowSpan", "2")
+                        tc.set("gridSpan", "2")
+
+        return ob.pptx_bytes(fill)
+
+    def sheet(merges: int) -> bytes:
+        data = _xlsx_cells({"A1": "a", "C3": "c"}, lambda ws: ws.merge_cells("A1:B2"))
+        # The same range stated again: merges that overlap (the library writes each range once).
+        return ob.replace_in_part(
+            data, SHEET, '<mergeCell ref="A1:B2"/>', '<mergeCell ref="A1:B2"/>' * merges
+        )
+
+    monkeypatch.setattr(office, "MAX_TABLE_CELLS", 8)
+    assert _parse("pptx", deck(False)).blocks  # 4 positions, 4 covered
+    # 4 positions; clipped to the grid the spans cover 4 + 2 + 2 + 1 = 9.
+    assert _cause(_fails("pptx", deck(True))) == "table_too_large"
+    monkeypatch.setattr(office, "MAX_TABLE_CELLS", 12)
+    assert _parse("xlsx", sheet(3)).blocks  # 9 positions (A1:C3), 12 covered by merges
+    assert _cause(_fails("xlsx", sheet(4))) == "table_too_large"  # 16 covered
+
+
+# --- FB-U16a: content controls in tables (U16-F3) ---------------------------------------------
+
+
+def _wrapped_table(wrapper: str) -> bytes:
+    """A table with a plain row, a row wrapped in `wrapper`, and a row whose first cell is wrapped
+    in `wrapper` and whose second cell holds a wrapped paragraph."""
+    from docx.oxml import parse_xml
+
+    ns = f'xmlns:w="{ob.W_NS}"'
+
+    def wrap(inner: str, *, root: bool = False) -> str:
+        declare = f" {ns}" if root else ""
+        if wrapper == "sdt":
+            return f"<w:sdt{declare}><w:sdtPr/><w:sdtContent>{inner}</w:sdtContent></w:sdt>"
+        return f'<w:customXml{declare} w:element="field">{inner}</w:customXml>'
+
+    def cell(text: str) -> str:
+        return f"<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+
+    def fill(doc: Any) -> None:
+        table = doc.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = "plain-cell"
+        table.cell(0, 1).text = "plain-cell-2"
+        row = f"<w:tr>{cell('ROW-IN-' + wrapper)}{cell('row-two-b')}</w:tr>"
+        table._tbl.append(parse_xml(wrap(row, root=True)))
+        inside = f"<w:p><w:r><w:t>{wrapper.upper()}-IN-CELL</w:t></w:r></w:p>"
+        third = f"<w:tr {ns}>{wrap(cell('CELL-IN-' + wrapper))}<w:tc>{wrap(inside)}</w:tc></w:tr>"
+        table._tbl.append(parse_xml(third))
+
+    return ob.docx_bytes(fill)
+
+
+def test_docx_content_controls_in_tables_are_read__ING_110() -> None:
+    """`w:sdt/w:sdtContent` and `w:customXml` are transparent around a row, around a cell and
+    inside a cell: each text is in its row and column, and the grid has three rows."""
+    for wrapper in ("sdt", "customXml"):
+        data = _wrapped_table(wrapper)
+        markers = [f"ROW-IN-{wrapper}", f"CELL-IN-{wrapper}", f"{wrapper.upper()}-IN-CELL"]
+        for marker in markers:
+            assert _holds(data, marker)
+        (block,) = _parse("docx", data).blocks
+        assert block.text == (
+            "| plain-cell | plain-cell-2 |\n"
+            f"| ROW-IN-{wrapper} | row-two-b |\n"
+            f"| CELL-IN-{wrapper} | {wrapper.upper()}-IN-CELL |"
+        ), wrapper
+        grid = block.table
+        assert grid is not None and (grid.rows, grid.columns) == (3, 2), wrapper
+        placed = {c.text: (c.row, c.column) for c in grid.cells}
+        assert [placed[m] for m in markers] == [(1, 0), (2, 0), (2, 1)], wrapper
+
+
+def test_docx_content_control_and_custom_xml_blocks_in_the_body__ING_110() -> None:
+    """A body-level `w:customXml` is as transparent as a body-level content control."""
+    from docx.oxml import parse_xml
+
+    def fill(doc: Any) -> None:
+        doc.add_paragraph("Before")
+        wrapped = parse_xml(
+            f'<w:customXml xmlns:w="{ob.W_NS}" w:element="block">'
+            "<w:p><w:r><w:t>Inside custom XML</w:t></w:r></w:p></w:customXml>"
+        )
+        doc.element.body.insert(1, wrapped)
+        doc.add_paragraph("After")
+
+    result = _parse("docx", ob.docx_bytes(fill))
+    assert [b.text for b in result.blocks] == ["Before", "Inside custom XML", "After"]
+
+
+# --- FB-U16a: hidden through the defaults and the table style (U16-F4, U16-F5 c) --------------
+
+
+def test_docx_hidden_by_document_defaults_dropped__ING_095() -> None:
+    """`w:vanish` in `w:docDefaults/w:rPrDefault` hides every run that does not say otherwise
+    (after the run, its character style and its paragraph style); a run's explicit
+    `w:val="0"` keeps it visible."""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import qn
+
+    def fill(doc: Any) -> None:
+        defaults = doc.styles.element.find(qn("w:docDefaults"))
+        rpr = defaults.find(f"{qn('w:rPrDefault')}/{qn('w:rPr')}")
+        rpr.append(parse_xml(f'<w:vanish xmlns:w="{ob.W_NS}"/>'))
+        doc.add_paragraph().add_run("Before").font.hidden = False
+        doc.add_paragraph("HIDDEN-BY-DEFAULTS")
+        doc.add_paragraph().add_run("After").font.hidden = False
+
+    data = ob.docx_bytes(fill)
+    assert _holds(data, "HIDDEN-BY-DEFAULTS")
+    assert b"<w:vanish/>" in ob.members_of(data)["word/styles.xml"]
+    result = _parse("docx", data)
+    assert [(b.text, _flags(b)) for b in result.blocks] == [("Before", [FLAG]), ("After", [FLAG])]
+    assert result.warnings == ("hidden_dropped=1",)
+    # `w:val="0"` in the defaults states the text is shown.
+    shown = ob.replace_in_part(data, "word/styles.xml", "<w:vanish/>", '<w:vanish w:val="0"/>')
+    result = _parse("docx", shown)
+    assert [b.text for b in result.blocks] == ["Before", "HIDDEN-BY-DEFAULTS", "After"]
+    assert result.warnings == ()
+
+
+def test_docx_hidden_by_table_style_dropped__ING_095() -> None:
+    """A table style's `w:vanish` hides the runs of its table that do not say otherwise; it does
+    not reach paragraphs outside the table."""
+    from docx.enum.style import WD_STYLE_TYPE
+
+    def fill(doc: Any) -> None:
+        style = doc.styles.add_style("Hidden Table", WD_STYLE_TYPE.TABLE)
+        style.font.hidden = True
+        doc.add_paragraph("Outside")
+        table = doc.add_table(rows=1, cols=2)
+        table.style = "Hidden Table"
+        table.cell(0, 0).text = "TABLE-STYLE-HIDDEN"
+        table.cell(0, 1).paragraphs[0].add_run("seen").font.hidden = False
+
+    data = ob.docx_bytes(fill)
+    assert _holds(data, "TABLE-STYLE-HIDDEN")
+    result = _parse("docx", data)
+    assert [(b.text, _flags(b)) for b in result.blocks] == [
+        ("Outside", []),
+        ("|  | seen |", [FLAG]),
+    ]
+    assert result.warnings == ("hidden_dropped=1",)
+
+
+def test_docx_table_of_only_hidden_text_is_counted_and_flags_neighbours__ING_095() -> None:
+    def fill(doc: Any) -> None:
+        doc.add_paragraph("Before")
+        table = doc.add_table(rows=1, cols=1)
+        table.cell(0, 0).paragraphs[0].add_run("SECRET-TABLE").font.hidden = True
+        doc.add_paragraph("After")
+
+    data = ob.docx_bytes(fill)
+    assert _holds(data, "SECRET-TABLE")
+    result = _parse("docx", data)
+    assert [(b.kind, b.text, _flags(b)) for b in result.blocks] == [
+        ("paragraph", "Before", [FLAG]),
+        ("paragraph", "After", [FLAG]),
+    ]
+    assert result.warnings == ("hidden_dropped=1",)
+
+
+# --- FB-U16a: an Excel table without a header row (U16-F5 d) ----------------------------------
+
+
+def test_xlsx_named_table_without_header_row__ING_140() -> None:
+    from openpyxl.worksheet.table import Table
+
+    def table(ws: Any) -> None:
+        ws.add_table(Table(displayName="NoHead", ref="A1:B2", headerRowCount=0))
+
+    data = _xlsx_cells({"A1": "r1a", "B1": "r1b", "A2": "r2a", "B2": "r2b"}, table)
+    assert b'headerRowCount="0"' in ob.members_of(data)["xl/tables/table1.xml"]
+    (block,) = [b for b in _parse("xlsx", data).blocks if b.kind == "table"]
+    assert block.table is not None and block.table.header_rows == 0
+    assert not any(c.is_header for c in block.table.cells)
+
+
+# --- FB-U16a: the core part named by the package relationship (U16-F6) ------------------------
+
+
+def test_core_properties_found_through_the_package_relationship__DAT_003() -> None:
+    """Open Packaging Conventions name the core-properties part through the package relationship
+    (`_rels/.rels`); .NET's packaging library writes it under `package/services/...`."""
+    moved = "package/services/metadata/core-properties/abc123.psmdcp"
+    fixtures = _core_fixtures()
+    cases = [(f, d, absolute) for (f, d), absolute in zip(fixtures, ("/", "", "/"), strict=True)]
+    # Part names compare without regard to case: the relationship may name the part in another
+    # case than the zip member (an `.xlsx`: the other libraries look the part up by exact name).
+    cases.append(("xlsx", fixtures[2][1], "upper"))
+    for format_id, data, form in cases:
+        moved_data = ob.move_core_part(data, moved, absolute_target=form == "/")
+        if form == "upper":
+            moved_data = ob.replace_in_part(
+                moved_data, "_rels/.rels", f'Target="{moved}"', f'Target="{moved.upper()}"'
+            )
+        assert "docProps/core.xml" not in ob.members_of(moved_data)
+        assert b"Annual Report" in ob.members_of(moved_data)[moved]
+        result = _parse(format_id, moved_data)
+        assert (result.title, result.author) == ("Annual Report", "R. Writer"), format_id
+        kinds = [d.kind for d in result.date_candidates]
+        assert kinds == ["embedded_created", "embedded_modified"], format_id
+        assert all(d.raw_text for d in result.date_candidates), format_id
+        assert dict(result.properties) == EXPECTED_PROPERTIES, format_id
+
+
+def test_core_properties_fall_back_to_the_usual_part_name__DAT_003() -> None:
+    """With no core-properties relationship, `docProps/core.xml` is read; a relationship to a
+    part the archive lacks falls back the same way (an `.xlsx`: `python-docx` and `python-pptx`
+    refuse a package with a dangling relationship)."""
+
+    def drop_relationship(members: dict[str, bytes]) -> None:
+        rels = members["_rels/.rels"].decode()
+        members["_rels/.rels"] = re.sub(
+            r"<Relationship [^>]*core-properties[^>]*/>", "", rels
+        ).encode()
+
+    def dangling(members: dict[str, bytes]) -> None:
+        rels = members["_rels/.rels"].decode()
+        members["_rels/.rels"] = rels.replace("docProps/core.xml", "missing/core.xml").encode()
+
+    cases = [
+        ("docx", drop_relationship, ob.docx_bytes(_docx_structure, core=CORE)),
+        ("xlsx", drop_relationship, ob.xlsx_bytes(lambda wb: None, core=CORE)),
+        ("xlsx", dangling, ob.xlsx_bytes(lambda wb: None, core=CORE)),
+    ]
+    for format_id, edit, built in cases:
+        data = ob.edit_zip(built, edit)
+        assert "docProps/core.xml" in ob.members_of(data)
+        assert b"core-properties" not in ob.members_of(data)["_rels/.rels"] or (
+            b"missing/core.xml" in ob.members_of(data)["_rels/.rels"]
+        )
+        result = _parse(format_id, data)
+        assert (result.title, result.author) == ("Annual Report", "R. Writer"), edit.__name__
+
+
+# --- FB-U16a: Word headers, footers and endnotes (spec review p2-ch111-115 F8) ----------------
+
+
+def test_word_headers_footers_and_endnotes_absent__ING_333() -> None:
+    """Headers, footers and endnotes are other parts of a Word file and are not read."""
+    from docx.oxml import parse_xml
+
+    markers = {"header": "HEADER-TEXT-X", "footer": "FOOTER-TEXT-X", "end": "ENDNOTE-TEXT-X"}
+
+    def fill(doc: Any) -> None:
+        section = doc.sections[0]
+        section.header.paragraphs[0].text = markers["header"]
+        section.footer.paragraphs[0].text = markers["footer"]
+        noted = doc.add_paragraph("Body with an endnote")
+        noted._p.append(parse_xml(ob.endnote_reference_run()))
+        doc.add_paragraph("Plain end")
+
+    data = ob.add_endnote(ob.docx_bytes(fill), markers["end"])
+    members = ob.members_of(data)
+    parts = {"header": "word/header1.xml", "footer": "word/footer1.xml", "end": "word/endnotes.xml"}
+    for key, part in parts.items():  # each part exists and holds its text
+        assert markers[key].encode() in members[part], part
+    result = _parse("docx", data)
+    for marker in markers.values():
+        assert marker not in _all_text(result)
+        assert marker not in assemble(result).text
+    assert [b.text for b in result.blocks] == ["Body with an endnote", "Plain end"]
+    assert result.warnings == ()
+
+
+# --- FB-U16a: hidden PowerPoint shapes and slides, very hidden sheets (U16-F10) ---------------
+
+
+def test_pptx_and_xlsx_hidden_content_dropped_and_counted__ING_095() -> None:
+    """A shape with `hidden="1"` (a group's members with it), a slide with `show="0"` (its notes
+    too) and a sheet with `state="veryHidden"` are dropped, each counted once, and the blocks
+    around the place they were dropped from carry the flag."""
+    from pptx.util import Inches
+
+    def fill(prs: Any) -> None:
+        one = prs.slides.add_slide(prs.slide_layouts[5])
+        one.shapes.title.text = "Visible slide"
+        box = one.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+        box.text_frame.text = "visible shape"
+        secret = one.shapes.add_textbox(Inches(1), Inches(2), Inches(2), Inches(1))
+        secret.text_frame.text = "HIDDEN-SHAPE-TEXT"
+        secret._element.nvSpPr.cNvPr.set("hidden", "1")
+        group = one.shapes.add_group_shape()
+        member = group.shapes.add_textbox(Inches(1), Inches(3), Inches(2), Inches(1))
+        member.text_frame.text = "HIDDEN-GROUP-TEXT"
+        group._element.nvGrpSpPr.cNvPr.set("hidden", "1")
+        after = one.shapes.add_textbox(Inches(1), Inches(4), Inches(2), Inches(1))
+        after.text_frame.text = "after shape"
+        two = prs.slides.add_slide(prs.slide_layouts[5])
+        two.shapes.title.text = "HIDDEN-SLIDE-TITLE"
+        two.shapes.add_textbox(
+            Inches(1), Inches(1), Inches(2), Inches(1)
+        ).text_frame.text = "HIDDEN-SLIDE-TEXT"
+        two.notes_slide.notes_text_frame.text = "HIDDEN-SLIDE-NOTES"
+        two._element.set("show", "0")
+        three = prs.slides.add_slide(prs.slide_layouts[5])
+        three.shapes.title.text = "Last slide"
+        empty = three.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+        empty._element.nvSpPr.cNvPr.set("hidden", "1")  # hidden, but holds no text: not counted
+        blank = prs.slides.add_slide(prs.slide_layouts[6])  # hidden, but holds no text
+        blank._element.set("show", "0")
+        four = prs.slides.add_slide(prs.slide_layouts[5])
+        four.shapes.title.text = "HIDDEN-TITLE-TEXT"
+        four.shapes.title._element.nvSpPr.cNvPr.set("hidden", "1")
+        four.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1)).text_frame.text = "tail"
+
+    deck = ob.pptx_bytes(fill)
+    markers = ["HIDDEN-SHAPE-TEXT", "HIDDEN-GROUP-TEXT", "HIDDEN-SLIDE-TITLE"]
+    markers += ["HIDDEN-SLIDE-TEXT", "HIDDEN-SLIDE-NOTES", "HIDDEN-TITLE-TEXT"]
+    for marker in markers:
+        assert _holds(deck, marker)
+    result = _parse("pptx", deck)
+    assert not any(m in _all_text(result) for m in markers)
+    assert [(b.text, _flags(b)) for b in result.blocks] == [
+        ("Visible slide", []),
+        ("visible shape", [FLAG]),
+        ("after shape", [FLAG]),
+        ("Last slide", [FLAG]),
+        ("tail", [FLAG]),
+    ]
+    assert [b.native.get("slide") for b in result.blocks] == [1, 1, 1, 3, 5]
+    assert result.blocks[-1].heading_path == ()  # a hidden title gives no heading
+    # The shape, the group, the slide and the hidden title; the empty hidden shape and the empty
+    # hidden slide are not counted.
+    assert result.warnings == ("hidden_dropped=4",)
+
+    def book(wb: Any) -> None:
+        first = wb.active
+        first.title = "Visible"
+        first["A1"] = "visible"
+        secret = wb.create_sheet("Secret")
+        secret["A1"] = "VERYHIDDEN-SHEET-TEXT"
+        secret.sheet_state = "veryHidden"
+        wb.create_sheet("After")["A1"] = "after"
+
+    workbook = ob.xlsx_bytes(book)
+    assert _holds(workbook, "VERYHIDDEN-SHEET-TEXT")
+    sheets = _parse("xlsx", workbook)
+    assert "VERYHIDDEN" not in _all_text(sheets) and "Secret" not in _all_text(sheets)
+    assert [(b.text, _flags(b)) for b in sheets.blocks] == [
+        ("Visible", []),
+        ("| visible |", [FLAG]),
+        ("After", [FLAG]),
+        ("| after |", []),
+    ]
+    assert sheets.warnings == ("hidden_dropped=1",)
+
+
+def test_xlsx_hidden_sheets_rows_and_columns_still_read__ING_095() -> None:
+    """An ordinary hidden sheet, a hidden row and a hidden column are routine data (a lookup
+    table) that a user can unhide from the menu: they are read, with no flag and no count."""
+
+    def book(wb: Any) -> None:
+        first = wb.active
+        first.title = "Main"
+        for ref, value in {"A1": "a", "B1": "HIDDEN-COLUMN", "A2": "HIDDEN-ROW", "B2": "d"}.items():
+            first[ref] = value
+        first.row_dimensions[2].hidden = True
+        first.column_dimensions["B"].hidden = True
+        lookup = wb.create_sheet("Lookup")
+        lookup["A1"] = "HIDDEN-SHEET"
+        lookup.sheet_state = "hidden"
+
+    data = ob.xlsx_bytes(book)
+    assert b'state="hidden"' in ob.members_of(data)["xl/workbook.xml"]
+    result = _parse("xlsx", data)
+    assert [b.text for b in result.blocks] == [
+        "Main",
+        "| a | HIDDEN-COLUMN |\n| HIDDEN-ROW | d |",
+        "Lookup",
+        "| HIDDEN-SHEET |",
+    ]
+    assert all("flags" not in b.native for b in result.blocks)
+    assert result.warnings == ()
