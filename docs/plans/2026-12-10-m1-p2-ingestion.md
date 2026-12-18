@@ -475,13 +475,18 @@ def effective_splitter(chosen: str, *, runnable: Collection[str] = RUNNABLE_SPLI
     # the splitter that runs, hashed by chunker_version; the caller adds ING-132's notice (CH-102)
 class PlacementIndex: ...                      # PlacementIndex(assembled, encoding="utf-8"), one per version
 def placement_for(index: PlacementIndex, start: int, end: int) -> PlacementDraft   # U14-F4, U14-F5
-def chunk_code(block: Block, text: str, tokens: SizingTokenizer, settings: ChunkSettings) -> list[ChunkDraft]
+def chunk_code(block: Block, text: str, tokens: SizingTokenizer, settings: ChunkSettings, *,
+               index: PlacementIndex | None = None, rel_path: str | None = None, section: int = 0) -> list[ChunkDraft]   # CH-117
 
 # ingest/metadata.py (Task 25)
 @dataclass(frozen=True)
 class Metadata: title: str; author: str | None; language: str | None
     date_candidates: tuple[DateCandidate, ...]; scope_hints: Mapping[str, ScopeHint]
-    tags: tuple[str, ...]; properties: Mapping[str, object]
+    tags: tuple[str, ...]; manual_tags: tuple[str, ...]; properties: Mapping[str, object]   # CH-117
+@dataclass(frozen=True)
+class MetadataContext: rel_path: str; format_id: str; settings: IngestSettings; ingested_at: datetime
+    parser_name: str; parser_version: str; call_tags: tuple[str, ...] = (); root_tags: tuple[str, ...] = ()
+    scope_keys: tuple[str, ...]; source_mtime_ns: int | None = None; birthtime: datetime | None = None   # CH-117
 def extract_metadata(parsed: ParseResult, text: str, ctx: MetadataContext) -> Metadata
 
 # ingest/acquire.py, origin.py (Task 26)
