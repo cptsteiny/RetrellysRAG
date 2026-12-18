@@ -159,27 +159,30 @@ _SCOPE_FIELDS_EXPECTED = (
     "list of tables whose only fields are glob, regex, key and value, each text"
 )
 _SCOPE_REGEX_EXPECTED = (
-    "list of tables whose regex has no repeat of varying count inside a repeat, no alternation "
-    "under a repeat and at most one unbounded repeat (*, + or {n,}); spell the group out or use "
-    "a character class, and match a path segment with one [^/]+"
+    "list of tables whose regex has no repeat of varying count inside a repeat and no "
+    "alternation under a repeat; spell the group out or use a character class"
+)
+_SCOPE_COUNT_EXPECTED = (
+    "list of tables whose regex has at most one repeat whose count can vary (*, +, ?, {n,} or "
+    "{n,m}; a fixed count {n} is not counted); use a glob rule instead, or match a path segment "
+    "with one [^/]+"
 )
 _TAG_RULE_FIELDS = frozenset({"glob", "tags"})
 _TAG_FIELDS_EXPECTED = (
     "list of tables whose only fields are glob (text) and tags (a list of text or one text)"
 )
-# At most this many repeats with no maximum (`*`, `+`, `{n,}`, greedy, lazy or possessive) in
-# a path-rule regex (U15-F2).
-_UNBOUNDED_LIMIT = 1
+# At most this many repeats whose count can vary in a path-rule regex (U15-R1, the owner's limit).
+_VARYING_LIMIT = 1
 
 
-def _unbounded_repeats(pattern: str) -> int:
-    """The number of repeats with no maximum in ``pattern``, wherever they sit (groups,
-    alternations, lookarounds, conditionals). ``pattern`` compiles.
+def _varying_repeats(pattern: str) -> int:
+    """The number of repeats in ``pattern`` whose count can vary (`*`, `+`, `?`, `{n,}`, `{n,m}`
+    with m > n; greedy, lazy or possessive), wherever they sit: groups, alternations,
+    lookarounds, conditionals, atomic groups. A fixed count `{n}` or `{n,n}` is not counted.
+    ``pattern`` compiles.
 
-    Known limits (a heuristic, like SEC-065's check): a repeat with a stated maximum is not
-    counted, so `[^/]{0,4096}` twice passes and costs what two `*` would on a long path, and
-    many bounded repeats multiply their counts; the test of this limit is
-    `test_scope_path_rules_known_limit_bounded_repeats_pass__ING_181`."""
+    With at most one such repeat and SEC-065's check passed, a search over a path does work at
+    most linear in the path times the one repeat's span (U15-R1)."""
     from re import _constants as constants  # type: ignore[attr-defined]
     from re import _parser as parser  # type: ignore[attr-defined]
 
@@ -199,7 +202,7 @@ def _unbounded_repeats(pattern: str) -> int:
     def count(sub: object) -> int:
         total = 0
         for op, av in sub:  # type: ignore[attr-defined]
-            if op in repeats and av[1] == constants.MAXREPEAT:
+            if op in repeats and av[0] != av[1]:
                 total += 1
             total += sum(count(inner) for inner in subpatterns(av))
         return total
@@ -211,8 +214,8 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
     and `value` and no other field, each text; a `regex` compiles, passes SEC-065's check (no
     nested quantifier, no alternation under a repeat), the one `ingest.secrets.*` regexes pass,
-    and holds at most one unbounded repeat (U15-F2): the rules run in the worker over every
-    relative path, outside any parse timeout. Each refusal says what is wrong."""
+    and holds at most one repeat whose count can vary (U15-R1): the rules run in the worker
+    over every relative path, outside any parse timeout. Each refusal says what is wrong."""
     from retrellysrag.security.secrets import nested_quantifier, repeated_alternation
 
     assert isinstance(value, list)
@@ -229,13 +232,15 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
             try:
                 re.compile(pattern)
                 refused = nested_quantifier(pattern) or repeated_alternation(pattern)
-                unbounded = _unbounded_repeats(pattern)
+                varying = _varying_repeats(pattern)
             # RecursionError and OverflowError: a pattern nested or counted beyond what the
             # parser holds. Anything else is a defect and propagates.
             except (re.error, RecursionError, OverflowError):
                 return "list of tables whose regex compiles"
-            if refused is not None or unbounded > _UNBOUNDED_LIMIT:
+            if refused is not None:
                 return _SCOPE_REGEX_EXPECTED
+            if varying > _VARYING_LIMIT:
+                return _SCOPE_COUNT_EXPECTED
     return None
 
 

@@ -373,6 +373,48 @@ def test_dates_are_read_relative_to_the_ingestion_time_never_the_clock__ING_160(
     assert later == m
 
 
+def test_dates_lacking_a_day_or_month_give_no_candidate__ING_160__DAT_003() -> None:
+    """A parser's date that states its year but lacks its day or its month gives no candidate
+    and is counted, as a yearless one is: a producer never guesses (DAT-003, U15-R2). The
+    missing part would otherwise come from the ingestion time, so the same text would store
+    another value at each reprocess. A month and year, or a year alone, states every part its
+    precision shows and is kept; a weekday names no day of the month."""
+    partial = (
+        "Q3 2021",
+        "2021 Q3",
+        "December 2021 10:00",
+        "2021 at 5pm",
+        "noon 2021",
+        "2021, 10:30",
+        "Thursday 2021",
+        "Sat 2021",
+    )
+    whole = (
+        ("March 2021", "2021-03"),
+        ("Thursday March 2021", "2021-03"),
+        ("2021", "2021"),
+        ("in 2021", "2021"),
+        ("12 March 2021", "2021-03-12"),
+        ("Friday, 12 March 2021", "2021-03-12"),
+        ("2021-03-12T10:00:00Z", "2021-03-12T10:00:00Z"),
+    )
+    result = parsed(
+        date_candidates=tuple(
+            RawDate("frontmatter", raw, "date") for raw in (*partial, *(w for w, _ in whole))
+        )
+    )
+    # Ingestion times whose day, month and weekday differ, a leap day among them.
+    for at in (
+        INGESTED,
+        datetime(2024, 2, 29, 23, 0, tzinfo=UTC),
+        datetime(2027, 1, 31, 6, 0, tzinfo=UTC),
+        datetime(2026, 6, 1, 0, 0, tzinfo=UTC),
+    ):
+        m = run(ENGLISH, result, ingested_at=at)
+        assert [(c.raw_text, c.value) for c in m.date_candidates] == list(whole), at
+        assert dict(m.failures) == {"date_unparsed": len(partial)}, at
+
+
 def dateparser_clock_restored() -> bool:
     import sys
 

@@ -9,6 +9,7 @@ section 13's milestone table) and from the owner tables (spec 03 section 20, spe
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
 
@@ -999,7 +1000,7 @@ def test_scope_path_rules_refuse_unknown_fields_and_nested_quantifiers__ING_181_
         rule,
         {"glob": "docs/*", "key": "k", "value": "v"},
         {"regex": r"(?:[0-9a-f]{4}-){3}", "key": "k", "value": "v"},  # a fixed inner count
-        {"regex": r"^(?:a+)?$", "key": "k", "value": "v"},  # an outer repeat of at most 1
+        {"regex": r"^(?:[0-9]{3}-)?x", "key": "k", "value": "v"},  # one `?` over a fixed count
     ]
     for layer in ("user", "corpus"):
         assert registry.validate(scope, ok, layer) == ok
@@ -1028,54 +1029,152 @@ def test_scope_path_rules_refuse_unknown_fields_and_nested_quantifiers__ING_181_
     _refused(scope, [rule, {"regex": "^(a+)+$", "key": "k", "value": "v"}])
 
 
-def test_scope_path_rules_refuse_more_than_one_unbounded_repeat__ING_181__SEC_065() -> None:
-    """A path-rule regex holds at most one unbounded repeat (`*`, `+`, `{n,}`, lazy or
-    possessive), wherever it sits (U15-F2): adjacent unbounded repeats cost time polynomial in
-    the path with a degree that grows with their number, and the scan runs in the worker over
-    every path. A path is short, so one `[^/]+` or `.*` covers a real rule. Repeats with a
-    stated maximum are not counted."""
+# One repeat written out `n` times before a `!` the path lacks: the probes of U4-F3, U15-F2 and
+# U15-R1.
+def _written_out(atom: str, n: int) -> str:
+    return atom * n + "!"
+
+
+# Path-rule regexes the check refuses for holding more than one repeat whose count can vary
+# (U15-R1, the owner's limit of one): the probes of every earlier round, varying repeats in
+# groups, alternations, lookarounds and conditionals, `?`, `{n,m}`, lazy and possessive forms.
+_TWO_OR_MORE_VARYING = [
+    _written_out(r"[\w/.]*", 6),  # U4-F3 and U15-F2
+    _written_out(r"[\w/.]{0,255}", 6),  # U15-R1
+    _written_out(r"[\w/.]{0,64}", 10),  # U15-R1
+    _written_out(r"[^/]{0,4096}", 6),  # U15-R1
+    _written_out(r".{0,9999}", 6),  # U15-R1
+    r"[^/]{0,4096}[^/]{0,4096}x",  # FB-U15's known limit
+    r"^v[0-9]{1,4}\.[0-9]{1,4}/.*",
+    r"docs/.*/.*\.md",
+    r"a+b+",
+    r"x{2,}y*",
+    r"a?b?",  # `?` varies: 0 or 1
+    r"a??b+",  # lazy `?`
+    r"a*+b++",  # possessive
+    r"a{2,3}b{1,}",
+    r"docs/.*?/.*?x",  # lazy
+    r"docs/(?:.*)/(?P<v>[^/]+)",  # one inside a group
+    r"(?=.*draft).*\.md",  # one inside a lookahead
+    r"(?!.*draft)[^/]+\.md",  # one inside a negative lookahead
+    r"(?:ab|c+)d*",  # one inside an alternation
+    r"(x)?(?(1)a|b*)",  # one inside a conditional
+    r"(?>a*)b*",  # one inside an atomic group
+    r"(?:a|b)*c+",  # a single-character alternation is a class: still two repeats
+    r"(?P<p>[^/]+)/(?P=p)/.+",
+    r"^(?:a+)?$",  # an outer `?` over a repeat: SEC-065 passes it, the count does not
+]
+# Path-rule regexes with at most one varying repeat; a fixed count `{n}` or `{n,n}` is not
+# counted, however large.
+_AT_MOST_ONE_VARYING = [
+    r"docs/v(?P<version>[0-9.]+)/",
+    r"^docs/[^/]+/",
+    r"(?:[0-9a-f]{4}-){3}",
+    r"(?i)^releases/(?P<year>\d{4})/q(?P<quarter>[1-4])/",
+    r"docs/",
+    r"^v[0-9]{1,4}\.x",
+    r"a{3}b{2,2}c*",
+    r"docs/.*?x",
+    r"(?=.*draft)",
+    r"x?",
+    r"a*+b",
+    r"(?P<p>[^/]+)/(?P=p)/",
+    r"(?:ab){2}[^/]*",
+    r"[\w/.]{0,65535}!",
+    r"(?:a{3}){100}.*!",
+    r"a{3}b{3}c{3}d{3}e{3}f{3}!",
+]
+_COUNT_LIMIT_SAYS = "at most one repeat whose count can vary"
+
+
+def test_scope_path_rules_refuse_more_than_one_varying_repeat__ING_181__SEC_065() -> None:
+    """A path-rule regex holds at most one repeat whose count can vary (`*`, `+`, `?`, `{n,}`,
+    `{n,m}` with m > n; greedy, lazy or possessive), wherever it sits; a fixed count `{n}` is not
+    counted (U15-R1, the owner's limit). Adjacent varying repeats cost time polynomial in the
+    path with a degree that grows with their number, bounded or not, and the rules run in the
+    worker over every path. The refusal names the limit and suggests a glob rule, and never
+    echoes the regex (CFG-123); it is the same on the user and the corpus layer."""
     registry = default_registry()
     scope = "ingest.scope.path_rules"
-    hint = "spell the group out or use a character class"
-    ok = [
-        r"docs/v(?P<version>[0-9.]+)/",
-        r"^docs/[^/]+/",
-        r"(?:[0-9a-f]{4}-){3}",
-        r"^(?:a+)?$",
-        r"^v[0-9]{1,4}\.[0-9]{1,4}/.*",  # bounded repeats and one unbounded
-        r"(?i)^releases/(?P<year>\d{4})/q(?P<quarter>[1-4])/",
-        r"docs/",
-    ]
-    rules = [{"regex": p, "key": "k", "value": "v"} for p in ok]
+    rules = [{"regex": p, "key": "k", "value": "v"} for p in _AT_MOST_ONE_VARYING]
     for layer in ("user", "corpus"):
         assert registry.validate(scope, rules, layer) == rules
-    refused = [
-        r"[\w/.]*[\w/.]*[\w/.]*[\w/.]*[\w/.]*[\w/.]*!",  # the review's probe
-        r"docs/.*/.*\.md",
-        r"a+b+",
-        r"x{2,}y*",
-        r"docs/.*?/.*?x",  # lazy
-        r"docs/(?:.*)/(?P<v>[^/]+)",  # one inside a group
-        r"(?=.*draft).*\.md",  # one inside a lookahead
-        r"(?:a|b)*c+",  # a single-character alternation is a class: still two repeats
-        r"(?P<p>[^/]+)/(?P=p)/.+",
-    ]
-    for bad in refused:
+    for bad in _TWO_OR_MORE_VARYING:
         for layer in ("user", "corpus"):
             err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
             expected = str(err.detail["expected"])
-            assert hint in expected and "unbounded" in expected, bad
+            assert _COUNT_LIMIT_SAYS in expected and "glob rule" in expected, (bad, expected)
             assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
     # The check reads every entry: the third is the one refused.
-    _refused(scope, [rules[0], rules[1], {"regex": r"a*b*", "key": "k", "value": "v"}])
+    _refused(scope, [rules[0], rules[1], {"regex": r"a*b?", "key": "k", "value": "v"}])
 
 
-def test_scope_path_rules_known_limit_bounded_repeats_pass__ING_181() -> None:
-    """Known limit of the unbounded-repeat count (`keys_ingest._unbounded_repeats`): a repeat
-    with a stated maximum is not counted, however large, so adjacent bounded repeats pass."""
+def test_scope_path_rules_with_two_varying_repeats_ignored_at_load__ING_181__CFG_110(
+    data_home: Path,
+) -> None:
+    """A stored path rule over the limit (U15-R1's probe) is an invalid value at load, in the
+    user file and in the corpus layer (CFG-110): the layer's list is ignored, other keys load."""
+    probe = _written_out(r"[\w/.]{0,64}", 10)
+    write_config(
+        data_home,
+        f"[[ingest.scope.path_rules]]\nregex = '{probe}'\nkey = 'k'\nvalue = 'v'\n"
+        "[ingest.chunk]\ntarget_tokens = 400\n",
+    )
+    snap = ConfigService(data_home / "config.toml", default_registry(), NoticeLog()).snapshot()
+    found = {(i.key, i.layer, i.reason) for i in snap.user_layer.ignored}
+    assert found == {("ingest.scope.path_rules", "user", "invalid_value")}
+    assert snap.get("ingest.scope.path_rules") == []
+    assert snap.get("ingest.chunk.target_tokens") == 400
+    one = json.dumps([{"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "k", "value": "v"}])
+    for value, ignored in (
+        (json.dumps([{"regex": probe, "key": "k", "value": "v"}]), True),
+        (one, False),
+    ):
+        layer = _corpus([("ingest.scope.path_rules", value), ("ingest.chunk.target_tokens", "400")])
+        reasons = {(i.key, i.reason) for i in layer.ignored}  # type: ignore[attr-defined]
+        if ignored:
+            assert reasons == {("ingest.scope.path_rules", "invalid_value")}
+            assert "ingest.scope.path_rules" not in layer.values  # type: ignore[attr-defined]
+        else:
+            assert reasons == set()
+            assert layer.values["ingest.scope.path_rules"] == json.loads(one)  # type: ignore[attr-defined]
+
+
+# The bound on one search of an accepted path-rule regex over a path (U15-R1's invariant). The
+# searches take milliseconds; the bound leaves room for a loaded runner and is not under 1 s.
+_SEARCH_BOUND_S = 1.0
+
+
+def test_accepted_path_rule_regexes_search_a_long_path_quickly__ING_181__SEC_065() -> None:
+    """Evidence of the invariant (U15-R1): each regex of the two lists above that the registry
+    accepts searches a 4,096-character adversarial path, a long run with no `!`, within
+    `_SEARCH_BOUND_S`. The path grows by a quarter at each step, so a regex of polynomial cost
+    that the check let through fails at a short path, not after minutes."""
+    import time
+
     registry = default_registry()
-    rule = [{"regex": r"[^/]{0,4096}[^/]{0,4096}x", "key": "k", "value": "v"}]
-    assert registry.validate("ingest.scope.path_rules", rule, "corpus") == rule
+    accepted = []
+    for pattern in _AT_MOST_ONE_VARYING + _TWO_OR_MORE_VARYING:
+        try:
+            registry.validate("ingest.scope.path_rules", [{"regex": pattern}], "corpus")
+        except RagError:
+            continue
+        accepted.append(pattern)
+    assert set(_AT_MOST_ONE_VARYING) <= set(accepted)
+    paths = ("docs/" + "a" * 4091, "a/" * 2048, "docs/" + "1." * 2045 + "x")
+    assert {len(path) for path in paths} == {4096}
+    for pattern in accepted:
+        compiled = re.compile(pattern)
+        for path in paths:
+            length = 16
+            while True:
+                start = time.perf_counter()
+                compiled.search(path[:length])
+                elapsed = time.perf_counter() - start
+                assert elapsed < _SEARCH_BOUND_S, (pattern, length, elapsed)
+                if length == len(path):
+                    break
+                length = min(len(path), length * 5 // 4 + 1)
 
 
 def test_tag_path_rules_refuse_other_fields_and_non_text__ING_183__CFG_121() -> None:

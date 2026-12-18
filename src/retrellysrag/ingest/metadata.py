@@ -23,13 +23,14 @@ What each field reads:
   properties, merged in that order, at most 50 per document; `manual_tags` are the call's and
   root's among them, which the caller keeps for the source's next version (ING-183).
 
-Dates are read relative to `ctx.ingested_at`, never the clock (`_Dates`): a relative expression
-("today", "2 days ago") or a text that does not state its year ("March 12") gives no candidate,
-and a parser's such text is counted as `date_unparsed`. The `extractor` of a candidate found in
-the parse (a parser's date, a body mention) is `<parser>@<version>/metadata@1/dateparser@<version>`
-from `ctx.parser_name` and `ctx.parser_version`; the file-time candidates' is `metadata@1`
-(DAT-092). ING-161's defaults are dates: a date-time is the default when its date in any zone from
-UTC-12 to UTC+14 is one.
+Dates are read relative to `ctx.ingested_at`, never the clock (`_Dates`), and never take a part
+from it: a relative expression ("today", "2 days ago"), a text that does not state its year
+("March 12") or one that lacks its day or month ("Q3 2021", "December 2021 10:00") gives no
+candidate, and a parser's such text is counted as `date_unparsed`. The `extractor` of a candidate
+found in the parse (a parser's date, a body mention) is
+`<parser>@<version>/metadata@1/dateparser@<version>` from `ctx.parser_name` and
+`ctx.parser_version`; the file-time candidates' is `metadata@1` (DAT-092). ING-161's defaults are
+dates: a date-time is the default when its date in any zone from UTC-12 to UTC+14 is one.
 
 Body dates. `dateparser.search.search_dates` is not used: it reads relative words ("today", "may")
 as dates and answers relative to the clock, which a pure function cannot. A pattern finds the
@@ -279,11 +280,17 @@ class _Dates:
     """The `dateparser` wrapper: one parser per document, the listed errors counted.
 
     Nothing reads the clock (U15-F3): relative expressions ("today", "2 days ago") are not
-    parsed at all (`relative-time` is left out of `PARSERS`), a text that does not state its
-    year gives no date (`_STATED_YEAR_RE`), and what `dateparser` takes from the present it
-    takes from `base`, the ingestion time (`RELATIVE_BASE`). A two-digit year is read in the
-    century before `base` (`PREFER_DATES_FROM = 'past'`). A day or month that the text leaves
-    out does not reach the value: its precision is `month` or `year`."""
+    parsed at all (`relative-time` is left out of `PARSERS`), and what `dateparser` takes from
+    the present it takes from `base`, the ingestion time (`RELATIVE_BASE`). A two-digit year is
+    read in the century before `base` (`PREFER_DATES_FROM = 'past'`).
+
+    A date never takes a part from `base` (DAT-003: a producer never guesses; U15-R2). The text
+    gives a date only when it states every part its precision shows, by `dateparser`'s
+    `parts`: year, month and day (precision `day`, or `datetime` with a time); year and month
+    and nothing else (`month`); or the year alone, with nothing else in the text that
+    `dateparser` reads as a day or a time (`year`). So a text without its year ("March 12"), a
+    quarter ("Q3 2021"), a month and a time without a day ("December 2021 10:00"), a year and a
+    time ("2021 at 5pm") or a year and a weekday ("Thursday 2021") gives no date."""
 
     def __init__(self, languages: Sequence[str], *, base: datetime) -> None:
         from dateparser.date import DateDataParser
@@ -312,8 +319,8 @@ class _Dates:
         return cls(["en"], base=base)
 
     def parse(self, raw: str) -> _Moment | None:
-        """The date `raw` states, or None when it is not a date, does not state its year or
-        `dateparser` fails on it."""
+        """The date `raw` states, or None when it is not a date, lacks its year, or its day or
+        month (U15-R2), or `dateparser` fails on it."""
         pdf = _pdf_moment(raw) if raw.lstrip().startswith(("D:", "d:")) else None
         if pdf is not None:
             return pdf
@@ -321,16 +328,31 @@ class _Dates:
             return None
         try:
             data = self._parser.get_date_data(raw)
+            if data.date_obj is None:
+                return None
+            precision = self._precision(raw, set(data.parts), data.period)
         except (OverflowError, ValueError):
             self.failures += 1
             return None
+        if precision is None:
+            return None  # a part the text lacks would come from `base` (U15-R2)
         when = data.date_obj
-        if when is None:
-            return None
-        when = when.astimezone(UTC) if when.tzinfo else when.replace(tzinfo=UTC)
-        if data.period in ("year", "month"):
-            return _Moment(when, data.period)
-        return _Moment(when, "datetime" if _HAS_TIME_RE.search(raw) else "day")
+        return _Moment(when.astimezone(UTC) if when.tzinfo else when.replace(tzinfo=UTC), precision)
+
+    def _precision(self, raw: str, parts: set[str], period: str | None) -> str | None:
+        """The precision whose every part `raw` states (`dateparser`'s `parts`), or None. A
+        quarter ("Q3 2021") states only its year in `parts`, but its `period` is `quarter`."""
+        if {"year", "month", "day"} <= parts:
+            return "datetime" if _HAS_TIME_RE.search(raw) else "day"
+        if parts == {"year", "month"}:
+            return "month"
+        if parts == {"year"} and period == "year":
+            # Nothing else in the text is a day or a time to `dateparser` (a weekday, "noon");
+            # "in 2021" or "(2021)" leaves nothing it reads.
+            rest = _STATED_YEAR_RE.sub(" ", raw).strip()
+            if not rest or self._parser.get_date_data(rest).date_obj is None:
+                return "year"
+        return None
 
 
 def _extractor_with_dateparser(parser_name: str, parser_version: str) -> str:
