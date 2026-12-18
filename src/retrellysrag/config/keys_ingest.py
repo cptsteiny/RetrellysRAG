@@ -155,17 +155,64 @@ _EXTRA_EXPECTED = (
 
 
 _SCOPE_RULE_FIELDS = frozenset({"glob", "regex", "key", "value"})
-_SCOPE_RULE_EXPECTED = (
-    "list of tables whose only fields are glob, regex, key and value (text); a regex compiles, "
-    "with no repeat of varying count inside a repeat and no alternation under a repeat (spell "
-    "the group out or use a character class)"
+_SCOPE_FIELDS_EXPECTED = (
+    "list of tables whose only fields are glob, regex, key and value, each text"
 )
+_SCOPE_REGEX_EXPECTED = (
+    "list of tables whose regex has no repeat of varying count inside a repeat, no alternation "
+    "under a repeat and at most one unbounded repeat (*, + or {n,}); spell the group out or use "
+    "a character class, and match a path segment with one [^/]+"
+)
+_TAG_RULE_FIELDS = frozenset({"glob", "tags"})
+_TAG_FIELDS_EXPECTED = (
+    "list of tables whose only fields are glob (text) and tags (a list of text or one text)"
+)
+# At most this many repeats with no maximum (`*`, `+`, `{n,}`, greedy, lazy or possessive) in
+# a path-rule regex (U15-F2).
+_UNBOUNDED_LIMIT = 1
+
+
+def _unbounded_repeats(pattern: str) -> int:
+    """The number of repeats with no maximum in ``pattern``, wherever they sit (groups,
+    alternations, lookarounds, conditionals). ``pattern`` compiles.
+
+    Known limits (a heuristic, like SEC-065's check): a repeat with a stated maximum is not
+    counted, so `[^/]{0,4096}` twice passes and costs what two `*` would on a long path, and
+    many bounded repeats multiply their counts; the test of this limit is
+    `test_scope_path_rules_known_limit_bounded_repeats_pass__ING_181`."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+    from re import _parser as parser  # type: ignore[attr-defined]
+
+    repeats = {
+        getattr(constants, name)
+        for name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")
+        if hasattr(constants, name)
+    }
+
+    def subpatterns(av: object) -> list[object]:
+        if isinstance(av, parser.SubPattern):
+            return [av]
+        if isinstance(av, tuple | list):
+            return [sub for item in av for sub in subpatterns(item)]
+        return []
+
+    def count(sub: object) -> int:
+        total = 0
+        for op, av in sub:  # type: ignore[attr-defined]
+            if op in repeats and av[1] == constants.MAXREPEAT:
+                total += 1
+            total += sum(count(inner) for inner in subpatterns(av))
+        return total
+
+    return count(parser.parse(pattern))
 
 
 def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
-    and `value` and no other field; a `regex` compiles and passes SEC-065's check (no nested
-    quantifier, no alternation under a repeat), the one `ingest.secrets.*` regexes pass."""
+    and `value` and no other field, each text; a `regex` compiles, passes SEC-065's check (no
+    nested quantifier, no alternation under a repeat), the one `ingest.secrets.*` regexes pass,
+    and holds at most one unbounded repeat (U15-F2): the rules run in the worker over every
+    relative path, outside any parse timeout. Each refusal says what is wrong."""
     from retrellysrag.security.secrets import nested_quantifier, repeated_alternation
 
     assert isinstance(value, list)
@@ -173,7 +220,7 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
         if not isinstance(entry, Mapping):
             return "list of tables"
         if not set(entry) <= _SCOPE_RULE_FIELDS:
-            return _SCOPE_RULE_EXPECTED
+            return _SCOPE_FIELDS_EXPECTED
         for field in _SCOPE_RULE_FIELDS:
             if field in entry and not isinstance(entry[field], str):
                 return f"list of tables whose {field} is text"
@@ -182,12 +229,33 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
             try:
                 re.compile(pattern)
                 refused = nested_quantifier(pattern) or repeated_alternation(pattern)
+                unbounded = _unbounded_repeats(pattern)
             # RecursionError and OverflowError: a pattern nested or counted beyond what the
             # parser holds. Anything else is a defect and propagates.
             except (re.error, RecursionError, OverflowError):
                 return "list of tables whose regex compiles"
-            if refused is not None:
-                return _SCOPE_RULE_EXPECTED
+            if refused is not None or unbounded > _UNBOUNDED_LIMIT:
+                return _SCOPE_REGEX_EXPECTED
+    return None
+
+
+def _tag_rules_problem(value: object, view: EffectiveView) -> str | None:
+    """`ingest.tags.path_rules` (ING-183): each entry is a table whose only fields are `glob`,
+    text, and `tags`, a list of text or one text (U15-F1). A missing field is not refused
+    here: the rule is skipped and counted at extraction. A TOML date or time is not text."""
+    assert isinstance(value, list)
+    for entry in value:
+        if not isinstance(entry, Mapping):
+            return "list of tables"
+        if not set(entry) <= _TAG_RULE_FIELDS:
+            return _TAG_FIELDS_EXPECTED
+        if "glob" in entry and not isinstance(entry["glob"], str):
+            return "list of tables whose glob is text"
+        tags = entry.get("tags", "")
+        if not isinstance(tags, str) and not (
+            isinstance(tags, list) and all(isinstance(tag, str) for tag in tags)
+        ):
+            return "list of tables whose tags is a list of text or one text"
     return None
 
 
@@ -301,7 +369,13 @@ INGEST_SPECS: tuple[KeySpec, ...] = (
     ),
     _key("ingest.scope.metadata_keys", "list", [], item_type="text"),
     _key("ingest.scope.use_git_tag", "bool", True),
-    _key("ingest.tags.path_rules", "list", [], item_type="table"),
+    _key(
+        "ingest.tags.path_rules",
+        "list",
+        [],
+        item_type="table",
+        validator=_tag_rules_problem,
+    ),
     # --- chunking (section 11) ---------------------------------------------------------------
     # Fixed at creation (CFG-037, CFG-122); the derived default is the `chars4` counter that
     # MOD-075 gives a corpus whose tokenizer file is not on disk, until spec 09's profile (P3)

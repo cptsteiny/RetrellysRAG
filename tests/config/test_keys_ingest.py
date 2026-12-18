@@ -1028,6 +1028,127 @@ def test_scope_path_rules_refuse_unknown_fields_and_nested_quantifiers__ING_181_
     _refused(scope, [rule, {"regex": "^(a+)+$", "key": "k", "value": "v"}])
 
 
+def test_scope_path_rules_refuse_more_than_one_unbounded_repeat__ING_181__SEC_065() -> None:
+    """A path-rule regex holds at most one unbounded repeat (`*`, `+`, `{n,}`, lazy or
+    possessive), wherever it sits (U15-F2): adjacent unbounded repeats cost time polynomial in
+    the path with a degree that grows with their number, and the scan runs in the worker over
+    every path. A path is short, so one `[^/]+` or `.*` covers a real rule. Repeats with a
+    stated maximum are not counted."""
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    hint = "spell the group out or use a character class"
+    ok = [
+        r"docs/v(?P<version>[0-9.]+)/",
+        r"^docs/[^/]+/",
+        r"(?:[0-9a-f]{4}-){3}",
+        r"^(?:a+)?$",
+        r"^v[0-9]{1,4}\.[0-9]{1,4}/.*",  # bounded repeats and one unbounded
+        r"(?i)^releases/(?P<year>\d{4})/q(?P<quarter>[1-4])/",
+        r"docs/",
+    ]
+    rules = [{"regex": p, "key": "k", "value": "v"} for p in ok]
+    for layer in ("user", "corpus"):
+        assert registry.validate(scope, rules, layer) == rules
+    refused = [
+        r"[\w/.]*[\w/.]*[\w/.]*[\w/.]*[\w/.]*[\w/.]*!",  # the review's probe
+        r"docs/.*/.*\.md",
+        r"a+b+",
+        r"x{2,}y*",
+        r"docs/.*?/.*?x",  # lazy
+        r"docs/(?:.*)/(?P<v>[^/]+)",  # one inside a group
+        r"(?=.*draft).*\.md",  # one inside a lookahead
+        r"(?:a|b)*c+",  # a single-character alternation is a class: still two repeats
+        r"(?P<p>[^/]+)/(?P=p)/.+",
+    ]
+    for bad in refused:
+        for layer in ("user", "corpus"):
+            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+            expected = str(err.detail["expected"])
+            assert hint in expected and "unbounded" in expected, bad
+            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
+    # The check reads every entry: the third is the one refused.
+    _refused(scope, [rules[0], rules[1], {"regex": r"a*b*", "key": "k", "value": "v"}])
+
+
+def test_scope_path_rules_known_limit_bounded_repeats_pass__ING_181() -> None:
+    """Known limit of the unbounded-repeat count (`keys_ingest._unbounded_repeats`): a repeat
+    with a stated maximum is not counted, however large, so adjacent bounded repeats pass."""
+    registry = default_registry()
+    rule = [{"regex": r"[^/]{0,4096}[^/]{0,4096}x", "key": "k", "value": "v"}]
+    assert registry.validate("ingest.scope.path_rules", rule, "corpus") == rule
+
+
+def test_tag_path_rules_refuse_other_fields_and_non_text__ING_183__CFG_121() -> None:
+    """An `ingest.tags.path_rules` entry is a table whose only fields are `glob` (text) and
+    `tags` (a list of text or one text); anything else is refused at write on every layer that
+    takes the key (U15-F1). A TOML date, time or date-time is not text."""
+    from datetime import date, datetime, time
+
+    registry = default_registry()
+    key = "ingest.tags.path_rules"
+    ok = [
+        {"glob": "docs/*", "tags": ["x", "y"]},
+        {"glob": "a/*", "tags": "x, y; z"},
+        {"glob": "b/*", "tags": []},
+        {"glob": "c/*"},  # no tags: skipped and counted at extraction (ING-183)
+        {"tags": ["x"]},  # no glob: likewise
+    ]
+    for layer in ("user", "corpus"):
+        assert registry.validate(key, ok, layer) == ok
+        assert registry.validate(key, [], layer) == []
+    day = date(1979, 5, 27)
+    for bad, says in (
+        ([{"glob": "a", "tags": ["x"], "since": day}], "only fields"),
+        ([{"glob": "a", "tags": ["x"], "extra": "y"}], "only fields"),
+        ([{"glob": "a", "tag": ["x"]}], "only fields"),
+        ([{"glob": "a", "tags": ["x"], "Glob": "b"}], "only fields"),
+        ([{"glob": "a", "tags": day}], "tags"),
+        ([{"glob": "a", "tags": [day]}], "tags"),
+        ([{"glob": "a", "tags": ["x", 5]}], "tags"),
+        ([{"glob": "a", "tags": [["x"]]}], "tags"),
+        ([{"glob": "a", "tags": {"x": "y"}}], "tags"),
+        ([{"glob": "a", "tags": time(12, 0)}], "tags"),
+        ([{"glob": datetime(1979, 5, 27, 7, 32), "tags": ["x"]}], "glob"),
+        ([{"glob": 5, "tags": ["x"]}], "glob"),
+        # The registry's item-type check (a table) answers before the rule check does.
+        (["docs/*"], "list of values"),
+        ([{"glob": "a", "tags": ["x"]}, 5], "list of values"),
+    ):
+        for layer in ("user", "corpus"):
+            err = _refused(key, bad, layer)
+            expected = str(err.detail["expected"])
+            assert says in expected, (bad, expected)
+            if says == "only fields":
+                assert "glob" in expected and "tags" in expected, expected
+
+
+def test_tag_path_rules_with_a_toml_date_ignored_at_load__ING_183__CFG_110(
+    data_home: Path,
+) -> None:
+    """The review's scenario (U15-F1): a stray TOML date in a tag rule is an invalid value at
+    load, so it never reaches the processing fingerprint."""
+    from retrellysrag.ingest.fingerprint import options_for
+    from retrellysrag.ingest.formats import IngestSettings
+
+    write_config(
+        data_home,
+        '[[ingest.tags.path_rules]]\nglob = "docs/*"\ntags = ["x"]\nsince = 1979-05-27\n'
+        "[ingest.chunk]\ntarget_tokens = 400\n",
+    )
+    snap = ConfigService(data_home / "config.toml", default_registry(), NoticeLog()).snapshot()
+    found = {(i.key, i.layer, i.reason) for i in snap.user_layer.ignored}
+    assert found == {("ingest.tags.path_rules", "user", "invalid_value")}
+    assert snap.get("ingest.tags.path_rules") == []
+    assert snap.get("ingest.chunk.target_tokens") == 400
+    options = options_for("markdown", frozenset(), IngestSettings.from_view(snap))
+    assert options["ingest.tags.path_rules"] == []
+    # A valid rule loads as written.
+    write_config(data_home, '[[ingest.tags.path_rules]]\nglob = "docs/*"\ntags = "x; y"\n')
+    snap = ConfigService(data_home / "config.toml", default_registry(), NoticeLog()).snapshot()
+    assert snap.get("ingest.tags.path_rules") == [{"glob": "docs/*", "tags": "x; y"}]
+    assert not list(snap.user_layer.ignored)
+
+
 def test_pattern_key_unreadable_at_load_is_ignored_and_held__CFG_110(data_home: Path) -> None:
     """A stored allow-list whose regex no longer compiles is an invalid value at load: ignored,
     and, the key being restrictive, held (CFG-110, CFG-116)."""

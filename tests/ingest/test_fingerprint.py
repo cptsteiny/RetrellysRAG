@@ -227,6 +227,31 @@ def test_defaults_match_the_registry_and_spec_12__ING_045() -> None:
     )
 
 
+def test_float_defaults_are_below_1e16__ING_045__MST_126() -> None:
+    """Spec 03 section 4 writes a float "in the shortest form that reads back as the same float,
+    with `.0` for a whole value". That rule is unambiguous below 1e16 only: from there Python
+    writes an exponent (`1e+16`) and another reading writes `10000000000000000.0` (U15-F14).
+    Every float default of the table, and the registry's where the key is registered, stays
+    below it, and each is written in positional form with a decimal point."""
+    registry = default_registry()
+    floats = [o for o in OPTIONS if o.json_type == "float"]
+    assert {o.key for o in floats} == {
+        "ingest.secrets.entropy.base64_min",
+        "ingest.secrets.entropy.hex_min",
+        "ingest.pdf.heading_size_ratio",
+        "ingest.ocr.min_confidence",
+    }
+    for option in floats:
+        spec = registry.lookup(option.key)
+        defaults = [option.default] + ([] if spec is None else [spec.default])
+        for default in defaults:
+            assert isinstance(default, float), option.key
+            assert abs(default) < 1e16, option.key
+            written = canonical_json([default])[1:-1]
+            assert re.fullmatch(r"-?\d+\.\d+", written), (option.key, written)
+            assert float(written) == default, option.key
+
+
 # --- options_for --------------------------------------------------------------------------------
 
 UNREGISTERED_DEFAULTS = {

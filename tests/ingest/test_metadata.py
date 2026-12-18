@@ -53,6 +53,8 @@ def make_ctx(**kw: object) -> MetadataContext:
         "format_id": "markdown",
         "settings": IngestSettings(),
         "ingested_at": INGESTED,
+        "parser_name": "markdown",
+        "parser_version": "1.0",
     }
     base.update(kw)
     return MetadataContext(**base)  # type: ignore[arg-type]
@@ -72,6 +74,42 @@ def by_kind(m: metadata.Metadata, kind: str) -> list[DateCandidate]:
 
 def ns(when: datetime) -> int:
     return int((when - datetime(1970, 1, 1, tzinfo=UTC)).total_seconds()) * 1_000_000_000
+
+
+def dateparser_version() -> str:
+    import dateparser
+
+    return str(dateparser.__version__)
+
+
+def shift_clock(patch: pytest.MonkeyPatch, delta: timedelta) -> None:
+    """Move the clock `dateparser` reads by `delta`: every `dateparser` module's `datetime`
+    becomes a subclass whose `now`, `today` and `utcnow` are shifted (a real `datetime` still
+    passes its `isinstance` checks). Changed only through `patch`, so it is restored."""
+    import sys
+
+    real = datetime
+
+    class _Meta(type):
+        def __instancecheck__(cls, obj: object) -> bool:
+            return isinstance(obj, real)
+
+    class Shifted(real, metaclass=_Meta):  # type: ignore[misc]
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:  # type: ignore[override]
+            return real.now(tz) + delta  # type: ignore[arg-type]
+
+        @classmethod
+        def today(cls) -> datetime:  # type: ignore[override]
+            return real.today() + delta
+
+        @classmethod
+        def utcnow(cls) -> datetime:  # type: ignore[override]
+            return real.now(UTC).replace(tzinfo=None) + delta
+
+    for name, module in list(sys.modules.items()):
+        if name.split(".")[0] == "dateparser" and getattr(module, "datetime", None) is real:
+            patch.setattr(module, "datetime", Shifted)
 
 
 # --- ING-160, DAT-090 ----------------------------------------------------------------------------
@@ -120,7 +158,9 @@ def test_every_candidate_stored_with_fields_no_winner__ING_160__DAT_090() -> Non
             found_in,
             confidence,
         ), kind
-        assert re.fullmatch(r"metadata@\d+(/dateparser@[\d.]+)?", c.extractor), c.extractor
+        assert re.fullmatch(
+            r"metadata@\d+|markdown@1\.0/metadata@\d+/dateparser@[\d.]+", c.extractor
+        ), c.extractor
     # The raw text and the offsets: as found; offsets for the body mention only.
     assert got["embedded_created"].raw_text == "D:20210311100000+01'00'"
     assert got["fs_mtime"].raw_text is None
@@ -156,6 +196,9 @@ def test_pdf_date_forms_keep_their_precision__ING_160() -> None:
         "D:20210311100000Z": ("2021-03-11T10:00:00Z", "datetime"),
         "D:20210311100000-05'00'": ("2021-03-11T15:00:00Z", "datetime"),
         "D:20210311100000+01": ("2021-03-11T09:00:00Z", "datetime"),
+        # `Z` followed by a zero offset, as some PDF writers put it (U15-F8).
+        "D:20230101120000Z00'00'": ("2023-01-01T12:00:00Z", "datetime"),
+        "D:20230101120000Z00'00": ("2023-01-01T12:00:00Z", "datetime"),
         "2021-03": ("2021-03", "month"),
         "2021": ("2021", "year"),
     }
@@ -212,6 +255,21 @@ def test_body_scan_stops_at_the_configured_length__ING_160() -> None:
     assert len(by_kind(run(text), "body_mention")) == 2
     none = run(text, settings=settings(ingest__dates__body_scan_chars=0))
     assert by_kind(none, "body_mention") == []
+    # A date the limit cuts gives no candidate, never the date its first characters spell
+    # (U15-F9): with 15 characters the scan holds `2021-03-1`.
+    cut = "Date: 2021-03-12 is the day"
+    for limit in (8, 10, 14, 15):
+        got = run(cut, settings=settings(ingest__dates__body_scan_chars=limit))
+        assert by_kind(got, "body_mention") == [], limit
+    whole = run(cut, settings=settings(ingest__dates__body_scan_chars=16))
+    assert [(c.raw_text, c.value) for c in by_kind(whole, "body_mention")] == [
+        ("2021-03-12", "2021-03-12")
+    ]
+    # A time the limit cuts: the date-time is not read as a shorter one.
+    timed = "Date: 2021-03-12 10:30 here"
+    for limit in (17, 20):
+        got = run(timed, settings=settings(ingest__dates__body_scan_chars=limit))
+        assert by_kind(got, "body_mention") == [], limit
 
 
 def test_body_confidence_scale__ING_160() -> None:
@@ -263,6 +321,101 @@ def test_body_dates_are_explicit_and_independent_of_the_clock__ING_160() -> None
     assert dict(m.failures) == {}
 
 
+def test_dates_are_read_relative_to_the_ingestion_time_never_the_clock__ING_160() -> None:
+    """A parser's date text is read like a body date: a relative expression or a value with no
+    year gives no candidate and is counted (U15-F3); the rest is read relative to
+    `ctx.ingested_at` with `PREFER_DATES_FROM = 'past'`, so the real clock changes nothing."""
+    relative = (
+        "today",
+        "yesterday",
+        "2 days ago",
+        "now",
+        "in 2 days",
+        "March 12",
+        "12 March",
+        "Mar 30",
+        "Monday",
+        # Four digits that are no year: the relative parser is off, not just the year check.
+        "1000 days ago",
+        "in 2000 hours",
+    )
+    result = parsed(
+        date_candidates=(
+            *(RawDate("frontmatter", raw, "date") for raw in relative),
+            RawDate("frontmatter", "March 2021", "date"),
+            RawDate("embedded_created", "12/03/21", "Info"),
+        )
+    )
+    text = "Posted today. Written 12/03/21 and in March 2021."
+    m = run(text, result)
+    from_parser = [(c.raw_text, c.value) for c in m.date_candidates if c.found_in != "body"]
+    # A two-digit year is read in the century before the ingestion time ('past').
+    assert from_parser == [("March 2021", "2021-03"), ("12/03/21", "2021-12-03")]
+    assert dict(m.failures) == {"date_unparsed": len(relative)}
+    assert {c.raw_text: c.value for c in by_kind(m, "body_mention")} == {
+        "12/03/21": "2021-12-03",
+        "March 2021": "2021-03",
+    }
+    # The same under a clock moved forward or back: nothing reads it.
+    from dateparser.date import DateDataParser
+
+    for delta in (timedelta(days=400), timedelta(days=-4000)):
+        with pytest.MonkeyPatch.context() as patch:
+            shift_clock(patch, delta)
+            # The shift reaches `dateparser`: its own default parser now reads "today" there.
+            probe = DateDataParser(languages=["en"]).get_date_data("today").date_obj
+            assert probe is not None
+            assert abs(probe.replace(tzinfo=None) - (datetime.now() + delta)) < timedelta(days=2)
+            assert run(text, result) == m, delta
+    assert dateparser_clock_restored()
+    # Another ingestion time in the same century changes none of these values.
+    later = run(text, result, ingested_at=INGESTED + timedelta(days=400))
+    assert later == m
+
+
+def dateparser_clock_restored() -> bool:
+    import sys
+
+    for name, module in list(sys.modules.items()):
+        value = getattr(module, "datetime", None) if name.split(".")[0] == "dateparser" else None
+        if isinstance(value, type) and issubclass(value, datetime) and value is not datetime:
+            return False
+    return True
+
+
+def test_extractor_names_the_parser_and_its_version__ING_161__DAT_092() -> None:
+    """Re-extraction under a new parser version adds candidates told apart by `extractor`
+    (DAT-092): the parser's name and version lead the extractor of every candidate that comes
+    from the parse; the file-time candidates, which no parser makes, keep theirs (U15-F4)."""
+    result = parsed(
+        date_candidates=(
+            RawDate("embedded_created", "2021-03-12", "Info"),
+            RawDate("embedded_modified", "D:20210311100000Z", "Info"),
+        )
+    )
+    text = "Last updated: 2020-01-02"
+    times = {"source_mtime_ns": ns(datetime(2022, 1, 2, tzinfo=UTC)), "birthtime": INGESTED}
+    one = run(text, result, parser_name="pdf", parser_version="4.30.0", **times)
+    two = run(text, result, parser_name="pdf", parser_version="4.31.0", **times)
+    other = run(text, result, parser_name="pdf-layout", parser_version="4.30.0", **times)
+    dp = dateparser_version()
+    assert {c.kind: c.extractor for c in one.date_candidates} == {
+        "embedded_created": f"pdf@4.30.0/metadata@1/dateparser@{dp}",
+        "embedded_modified": f"pdf@4.30.0/metadata@1/dateparser@{dp}",
+        "body_mention": f"pdf@4.30.0/metadata@1/dateparser@{dp}",
+        "fs_mtime": "metadata@1",
+        "fs_birth": "metadata@1",
+    }
+    for a, b, c in zip(
+        one.date_candidates, two.date_candidates, other.date_candidates, strict=True
+    ):
+        assert dataclasses.replace(a, extractor="") == dataclasses.replace(b, extractor="")
+        if a.kind in ("fs_mtime", "fs_birth"):
+            assert a.extractor == b.extractor == c.extractor == "metadata@1"
+        else:
+            assert len({a.extractor, b.extractor, c.extractor}) == 3, a.kind
+
+
 def test_body_attempts_are_bounded__ING_160() -> None:
     """At most `ATTEMPTS` strings are parsed, the most likely first: a labeled date at the end
     of a text full of date-like strings is still found."""
@@ -302,21 +455,56 @@ def test_implausible_dates_get_low_confidence__ING_161() -> None:
 
 def test_implausible_rule_applies_to_every_kind_and_precision__ING_161() -> None:
     # A date-time: the bound is one day after the ingestion time itself.
-    inside = (INGESTED + timedelta(hours=23)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    outside = (INGESTED + timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    def iso(when: datetime) -> str:
+        return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
     result = parsed(
         date_candidates=(
-            RawDate("embedded_created", inside, "a"),
-            RawDate("embedded_modified", outside, "b"),
-            RawDate("header_date", "1980-01-01T10:00:00Z", "c"),  # not midnight: not the default
+            RawDate("embedded_created", iso(INGESTED + timedelta(hours=23)), "a"),
+            RawDate("embedded_modified", iso(INGESTED + timedelta(hours=25)), "b"),
+            # Exactly one day after ingestion is not later than it (U15-F15); a second more is.
+            RawDate("embedded_created", iso(INGESTED + timedelta(days=1)), "edge"),
+            RawDate("embedded_created", iso(INGESTED + timedelta(days=1, seconds=1)), "past"),
             RawDate("header_date", "1970-01-01T00:00:00Z", "d"),
+            # The 1980-01-01 default at any time of that day in any zone, UTC-12 to UTC+14
+            # (U15-F5): in UTC, up to 1980-01-02T12:00:00Z.
+            RawDate("header_date", "1980-01-01T10:00:00Z", "c"),
+            RawDate("embedded_created", "1980-01-01T00:00:00-05:00", "west"),
+            RawDate("embedded_created", "D:19800101000000-12'00'", "far_west"),
+            RawDate("embedded_created", "1980-01-02T11:59:59Z", "last"),
+            RawDate("embedded_created", "1980-01-02T12:00:00Z", "after"),
+            RawDate("embedded_created", "1980-01-02", "next_day"),
+            RawDate("embedded_created", "1980-01-02T00:00:00+14:00", "east"),
         )
     )
     got = {c.found_in: c.confidence for c in run("", result).date_candidates}
-    assert got == {"a": 0.8, "b": 0.1, "c": 0.95, "d": 0.1}
-    # The file times: a modification time of zero is the epoch default.
+    assert got == {
+        "a": 0.8,
+        "b": 0.1,
+        "edge": 0.8,
+        "past": 0.1,
+        "d": 0.1,
+        "c": 0.1,
+        "west": 0.1,
+        "far_west": 0.1,
+        "last": 0.1,
+        "after": 0.8,
+        "next_day": 0.8,
+        "east": 0.1,  # 1980-01-01T10:00:00Z
+    }
+    # The file times: a modification time of zero is the epoch default, and one of 1980-01-01
+    # local time west of UTC is the 1980 default.
     m = run("", source_mtime_ns=0, birthtime=datetime(1601, 1, 1))
     assert {c.kind: c.confidence for c in m.date_candidates} == {"fs_mtime": 0.1, "fs_birth": 0.1}
+    west = run(
+        "",
+        source_mtime_ns=ns(datetime(1980, 1, 1, 5, tzinfo=UTC)),
+        birthtime=datetime(1980, 1, 2, 12, tzinfo=UTC),
+    )
+    assert {c.kind: c.confidence for c in west.date_candidates} == {
+        "fs_mtime": 0.1,
+        "fs_birth": 0.3,
+    }
     # The body mentions.
     body = run("Last updated: 1979-12-31 and Revised: 2999-01-01 and Date: 2020-01-01")
     assert {c.raw_text: c.confidence for c in by_kind(body, "body_mention")} == {
@@ -411,8 +599,21 @@ def test_title_order_and_unusable_values__ING_170() -> None:
         "Version 1.5",
         "Untitled Goose Game",
         "Why x.pdf fails",
+        # A code or configuration extension does not make a file name (U15-F7).
+        "Learning Node.js",
+        "Getting started with Next.js",
+        "Intro to Vue.js",
+        "Chart.js",
+        "Why Go.rs",
+        "Using config.yaml",
+        "The settings.json file",
+        "web.xml",
+        "Build with main.py",
     ):
         assert title_of(first, title=value) == value, value
+    # Every document-file extension still makes a value unusable, whatever its case.
+    for value in ("notes.md", "a.TXT", "b.html", "c.epub", "d.csv", "scan.jpg", "old.xls"):
+        assert title_of(first, title=value) == "First line", value
     # The first non-empty line counts up to 120 characters; a longer first line is skipped.
     assert title_of("a" * 120 + "\nnext") == "a" * 120
     assert title_of("a" * 121 + "\nnext", rel_path="docs/x.md") == "x"
@@ -614,18 +815,64 @@ def test_tags_normalized_capped_and_merged__ING_183() -> None:
     long = run("", call_tags=("A" * 70, "b " * 40))
     assert long.tags[0] == "a" * 64
     assert all(len(t) <= 64 for t in long.tags)
-    # 50 per source: each source keeps its first 50.
+    # 50 per document over the merged list, call and root first (U15-F6; a source is a
+    # document, spec 01).
     many = tuple(f"t{n:02d}" for n in range(60))
     capped = run("", call_tags=many, root_tags=tuple(f"r{n:02d}" for n in range(60)))
-    assert capped.tags == many[:50] + tuple(f"r{n:02d}" for n in range(50))
+    assert capped.tags == many[:50]
+    thirty = tuple(f"t{n:02d}" for n in range(30))
+    mixed = run(
+        "",
+        parsed(properties={"tags": [f"f{n:02d}" for n in range(60)]}),
+        call_tags=thirty,
+        settings=settings(ingest__tags__path_rules=[{"glob": "*", "tags": ["rule"]}]),
+    )
+    assert mixed.tags == (*thirty, "rule", *(f"f{n:02d}" for n in range(19)))
     fm = run("", parsed(properties={"tags": [f"f{n:02d}" for n in range(60)]}))
     assert len(fm.tags) == 50
+    # Duplicates across sources count once toward the 50.
+    dup = run("", call_tags=thirty, root_tags=thirty + tuple(f"r{n:02d}" for n in range(30)))
+    assert dup.tags == thirty + tuple(f"r{n:02d}" for n in range(20))
     # Duplicates and empty values collapse; nothing gives no tags.
     assert run("").tags == ()
     assert run("", call_tags=("", "  ", "a", "A")).tags == ("a",)
     # A path rule with no glob or tags cannot apply and is counted.
     bad = run("", settings=settings(ingest__tags__path_rules=[{"tags": ["x"]}, {"glob": "d"}, 5]))
     assert bad.tags == () and bad.failures["tag_rule"] == 3
+
+
+def test_manual_tags_kept_apart_from_recomputed_ones__ING_183() -> None:
+    """Manual tags (call and root) persist across versions; rule and metadata tags are
+    recomputed per version (ING-183). `Metadata.manual_tags` holds the manual ones as they
+    stand in `tags`, so the step that stores them can keep them for the next version and pass
+    them back as call tags, while the recomputed ones follow the new version (U15-F6)."""
+    rules = settings(ingest__tags__path_rules=[{"glob": "drafts/*", "tags": ["draft"]}])
+    first = run(
+        "",
+        parsed(properties={"keywords": "budget"}),
+        rel_path="drafts/plan.md",
+        call_tags=("Q3", "budget"),
+        root_tags=("team",),
+        settings=rules,
+    )
+    assert first.tags == ("q3", "budget", "team", "draft")
+    assert first.manual_tags == ("q3", "budget", "team")
+    # A later sync has no call tags: the source's manual tags are passed back, the file has
+    # moved out of `drafts/` and lost its keyword, so the rule and metadata tags are gone.
+    later = run(
+        "",
+        parsed(properties={"keywords": "final"}),
+        rel_path="done/plan.md",
+        call_tags=first.manual_tags,
+        settings=rules,
+    )
+    assert later.tags == ("q3", "budget", "team", "final")
+    assert later.manual_tags == first.manual_tags
+    # Manual tags are cut by the same 50 as the merged list: never more than `tags` holds.
+    many = run("", call_tags=tuple(f"t{n:02d}" for n in range(60)))
+    assert many.manual_tags == many.tags and len(many.tags) == 50
+    # No manual tag: none kept, the recomputed ones still given.
+    assert run("", parsed(properties={"tags": "x"})).manual_tags == ()
 
 
 # --- DAT-031: the third-party wrappers ----------------------------------------------------------
@@ -647,12 +894,12 @@ def test_dateparser_and_langid_errors_leave_null__DAT_031(
     assert m.failures["dateparser"] >= 2  # the parser's date and the body mention
     assert [c.raw_text for c in by_kind(m, "body_mention")] == ["2020-02-03"]
     # A language it does not know raises `ValueError`.
-    unknown = metadata._Dates(["xx"])
+    unknown = metadata._Dates(["xx"], base=INGESTED)
     assert unknown.parse("2021-03-12") is None and unknown.failures == 1
     # `for_language` reads English when dateparser does not know the document's language.
-    fallback = metadata._Dates.for_language("xx")
+    fallback = metadata._Dates.for_language("xx", base=INGESTED)
     assert fallback.parse("2021-03-12") is not None and fallback.failures == 0
-    assert metadata._Dates.for_language("de").parse("12. März 2021") is not None
+    assert metadata._Dates.for_language("de", base=INGESTED).parse("12. März 2021") is not None
     # A parser's date text that is no date is not an error: no candidate, counted apart.
     junk = run("", parsed(date_candidates=(RawDate("frontmatter", "soon", "date"),)))
     assert junk.date_candidates == () and dict(junk.failures) == {"date_unparsed": 1}

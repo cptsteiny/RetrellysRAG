@@ -20,17 +20,27 @@ What each field reads:
 - scope hints: `parsed.properties` (source 1), then `ingest.scope.path_rules` (source 2);
   source 3, the git tag, is M7's;
 - tags: the call's, the root's, `ingest.tags.path_rules` and the `tags` and `keywords`
-  properties.
+  properties, merged in that order, at most 50 per document; `manual_tags` are the call's and
+  root's among them, which the caller keeps for the source's next version (ING-183).
+
+Dates are read relative to `ctx.ingested_at`, never the clock (`_Dates`): a relative expression
+("today", "2 days ago") or a text that does not state its year ("March 12") gives no candidate,
+and a parser's such text is counted as `date_unparsed`. The `extractor` of a candidate found in
+the parse (a parser's date, a body mention) is `<parser>@<version>/metadata@1/dateparser@<version>`
+from `ctx.parser_name` and `ctx.parser_version`; the file-time candidates' is `metadata@1`
+(DAT-092). ING-161's defaults are dates: a date-time is the default when its date in any zone from
+UTC-12 to UTC+14 is one.
 
 Body dates. `dateparser.search.search_dates` is not used: it reads relative words ("today", "may")
 as dates and answers relative to the clock, which a pure function cannot. A pattern finds the
 text that is shaped like an explicit date (ISO, numeric, day-month-year and month-day-year with a
 month word of any language, month and year), and `dateparser` parses each of those with the
-document's language and English (`PREFER_DATES_FROM = 'past'`); a string it does not read as a date
-is dropped. Spec 03 section 10.1's confidence scale applies: labeled 0.7, bare in the first 2,000
-characters 0.4, other 0.2, and 0.2 less when the day and month order is ambiguous, never below 0.2
-(the section's range is 0.2 to 0.7). At most `ATTEMPTS` candidates are parsed per document, the
-most likely first, so a text full of date-like strings costs a bounded time.
+document's language and English; a string it does not read as a date is dropped. A date the
+`ingest.dates.body_scan_chars` limit cuts is not read. Spec 03 section 10.1's confidence scale
+applies: labeled 0.7, bare in the first 2,000 characters 0.4, other 0.2, and 0.2 less when the day
+and month order is ambiguous, never below 0.2 (the section's range is 0.2 to 0.7). At most
+`ATTEMPTS` candidates are parsed per document, the most likely first, so a text full of
+date-like strings costs a bounded time.
 
 Error classes (the third-party wrappers; `.claude/rules/python.md`). Each wrapper lists the
 exceptions it takes and counts them in `Metadata.failures`; the field is null (no candidate, no
@@ -60,7 +70,7 @@ import typing
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import PurePosixPath
 
 from retrellysrag.ingest.blocks import ParseResult, RawDate
@@ -109,11 +119,15 @@ _LABELED, _BARE, _OTHER, _AMBIGUOUS_PENALTY, _BODY_FLOOR = 0.7, 0.4, 0.2, 0.2, 0
 _BARE_CHARS = 2000
 _IMPLAUSIBLE = 0.1  # ING-161
 _FIRST_PLAUSIBLE_YEAR = 1980
-_KNOWN_DEFAULTS = frozenset({(1970, 1, 1), (1601, 1, 1), (1980, 1, 1)})
+_KNOWN_DEFAULTS = (date(1970, 1, 1), date(1601, 1, 1), date(1980, 1, 1))
+# A default written in local time west of UTC falls up to 12 hours into the next UTC day (zones
+# run to UTC-12; U15-F5). East of UTC (to UTC+14) it falls on the UTC day before, which for
+# every default is before 1980 and caught by that rule.
+_ZONE_WEST = timedelta(hours=12)
 ATTEMPTS = 200  # body candidates parsed per document
 _LANGUAGE_CHARS, _LANGUAGE_MIN_CHARS, _LANGUAGE_MIN_PROB = 5000, 200, 0.5
 _TITLE_LINE_MAX = 120
-_TAG_MAX_CHARS, _TAGS_PER_SOURCE = 64, 50
+_TAG_MAX_CHARS, _TAGS_PER_DOCUMENT = 64, 50
 _STRUCTURED_FORMATS = frozenset({"json", "yaml", "xml", "csv"})
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -162,7 +176,9 @@ class MetadataContext:
     format_id: str
     settings: IngestSettings
     ingested_at: datetime  # aware; the bound of ING-161 is one day after it
-    call_tags: tuple[str, ...] = ()  # the `ingest` call's tags
+    parser_name: str  # the parser that made `parsed` (`Parser.name`), for `extractor`
+    parser_version: str  # its `Parser.version` (DAT-092)
+    call_tags: tuple[str, ...] = ()  # the `ingest` call's tags, or the source's manual tags
     root_tags: tuple[str, ...] = ()  # the root's tags
     scope_keys: tuple[str, ...] = DEFAULT_SCOPE_KEYS  # `conflicts.scope_keys`
     source_mtime_ns: int | None = None  # for the `fs_mtime` candidate
@@ -176,7 +192,8 @@ class Metadata:
     language: str | None
     date_candidates: tuple[DateCandidate, ...]
     scope_hints: Mapping[str, ScopeHint]
-    tags: tuple[str, ...]
+    tags: tuple[str, ...]  # every tag of the version, manual first, at most 50
+    manual_tags: tuple[str, ...]  # the call's and root's tags as they stand in `tags`
     properties: Mapping[str, object]
     failures: Mapping[str, int] = field(default_factory=dict)  # see the module docstring
 
@@ -205,10 +222,19 @@ _LABEL_RE = re.compile(
 _LABEL_WINDOW = 48
 _NUMERIC_RE = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}")
 _HAS_TIME_RE = re.compile(r"\d{1,2}:\d{2}|\d\s?[ap]\.?m\b", re.IGNORECASE)
+# `Z` may be followed by a zero offset, `Z00'00'`, as some PDF writers put it (U15-F8).
 _PDF_DATE_RE = re.compile(
-    r"D:(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?(?:(Z)|([+-])(\d{2})(?:'?(\d{2})'?)?)?",
+    r"D:(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?"
+    r"(?:(Z)(?:00'?(?:00'?)?|')?|([+-])(\d{2})(?:'?(\d{2})'?)?)?",
     re.IGNORECASE,
 )
+# A text `dateparser` reads must state its year: four digits standing alone, or a numeric
+# day-month-year with a two-digit year (U15-F3). "March 12" or "Mar 30" would otherwise be read
+# with the number as the year, and a text with no year at all from the clock.
+_STATED_YEAR_RE = re.compile(r"(?<!\d)\d{4}(?!\d)|\A\s*\d{1,2}[-/.]\d{1,2}[-/.]\d{2}\s*\Z")
+# The longest text `_DATE_RE` matches is well under this; the body scan reads this much past
+# its limit so that a date the limit cuts is seen whole and dropped (U15-F9).
+_DATE_SPAN_MAX = 100
 
 
 @dataclass(frozen=True)
@@ -250,16 +276,25 @@ def _pdf_moment(raw: str) -> _Moment | None:
 
 
 class _Dates:
-    """The `dateparser` wrapper: one parser per document, the listed errors counted."""
+    """The `dateparser` wrapper: one parser per document, the listed errors counted.
 
-    def __init__(self, languages: Sequence[str]) -> None:
+    Nothing reads the clock (U15-F3): relative expressions ("today", "2 days ago") are not
+    parsed at all (`relative-time` is left out of `PARSERS`), a text that does not state its
+    year gives no date (`_STATED_YEAR_RE`), and what `dateparser` takes from the present it
+    takes from `base`, the ingestion time (`RELATIVE_BASE`). A two-digit year is read in the
+    century before `base` (`PREFER_DATES_FROM = 'past'`). A day or month that the text leaves
+    out does not reach the value: its precision is `month` or `year`."""
+
+    def __init__(self, languages: Sequence[str], *, base: datetime) -> None:
         from dateparser.date import DateDataParser
 
         self.failures = 0
         self._parser = DateDataParser(
             languages=list(languages),
             settings={
+                "PARSERS": ["timestamp", "custom-formats", "absolute-time", "no-spaces-time"],
                 "PREFER_DATES_FROM": "past",
+                "RELATIVE_BASE": base.astimezone(UTC).replace(tzinfo=None),
                 "RETURN_AS_TIMEZONE_AWARE": True,
                 "TIMEZONE": "UTC",
                 "TO_TIMEZONE": "UTC",
@@ -267,20 +302,23 @@ class _Dates:
         )
 
     @classmethod
-    def for_language(cls, language: str | None) -> _Dates:
+    def for_language(cls, language: str | None, *, base: datetime) -> _Dates:
         """The document's language and English; English alone when `dateparser` does not know
         the language (it raises `ValueError` at the first parse, which is probed here)."""
         if language and language != "en":
-            candidate = cls([language, "en"])
+            candidate = cls([language, "en"], base=base)
             if candidate.parse("2000-01-01") is not None:
-                return cls([language, "en"])
-        return cls(["en"])
+                return cls([language, "en"], base=base)
+        return cls(["en"], base=base)
 
     def parse(self, raw: str) -> _Moment | None:
-        """The date `raw` states, or None when it is not a date or `dateparser` fails on it."""
+        """The date `raw` states, or None when it is not a date, does not state its year or
+        `dateparser` fails on it."""
         pdf = _pdf_moment(raw) if raw.lstrip().startswith(("D:", "d:")) else None
         if pdf is not None:
             return pdf
+        if not _STATED_YEAR_RE.search(raw):
+            return None
         try:
             data = self._parser.get_date_data(raw)
         except (OverflowError, ValueError):
@@ -295,10 +333,16 @@ class _Dates:
         return _Moment(when, "datetime" if _HAS_TIME_RE.search(raw) else "day")
 
 
-def _extractor_with_dateparser() -> str:
+def _extractor_with_dateparser(parser_name: str, parser_version: str) -> str:
+    """The extractor of a candidate found in the parse: the parser, this step and `dateparser`,
+    each with its version, so a re-extraction under a new parser version adds rows told apart
+    by `extractor` (DAT-092, U15-F4)."""
     import dateparser
 
-    return f"metadata@{METADATA_VERSION}/dateparser@{dateparser.__version__}"
+    return (
+        f"{parser_name}@{parser_version}/metadata@{METADATA_VERSION}"
+        f"/dateparser@{dateparser.__version__}"
+    )
 
 
 def _plausible(moment: _Moment, ingested_at: datetime) -> bool:
@@ -316,10 +360,12 @@ def _plausible(moment: _Moment, ingested_at: datetime) -> bool:
         start = w
     if start > ingested_at + timedelta(days=1):
         return False
-    midnight = moment.precision == "day" or (
-        moment.precision == "datetime" and (w.hour, w.minute, w.second) == (0, 0, 0)
-    )
-    return not (midnight and (w.year, w.month, w.day) in _KNOWN_DEFAULTS)
+    if moment.precision == "day":
+        return w.date() not in _KNOWN_DEFAULTS
+    if moment.precision == "datetime":
+        # The default at any time of its day in any zone from UTC-12 to UTC+14 (U15-F5).
+        return w.date() not in _KNOWN_DEFAULTS and (w - _ZONE_WEST).date() not in _KNOWN_DEFAULTS
+    return True
 
 
 def _candidate(
@@ -356,7 +402,9 @@ def _body_dates(
     if limit <= 0 or keep <= 0:
         return []
     found: list[tuple[float, int, int, str]] = []
-    for m in _DATE_RE.finditer(text, 0, limit):
+    for m in _DATE_RE.finditer(text, 0, limit + _DATE_SPAN_MAX):
+        if m.end() > limit:  # cut by the limit (or past it): not read (U15-F9)
+            continue
         base = (
             _LABELED
             if _LABEL_RE.search(text[max(0, m.start() - _LABEL_WINDOW) : m.start()])
@@ -410,8 +458,15 @@ _TOOL_TITLE_RE = re.compile(
 _EXTRA_EXTENSIONS = frozenset(
     {".doc", ".dot", ".ppt", ".xls", ".odt", ".ods", ".odp", ".pages", ".key", ".numbers", ".tmp"}
 )
+# Document-file extensions only: those of code and of configuration or structured data
+# (`json`, `yaml`, `xml`) also end common titles, "Learning Node.js", "Using config.yaml"
+# (U15-F7).
+_NOT_DOCUMENT_FORMATS = frozenset({"json", "yaml", "xml"})
 _FILE_EXTENSIONS: frozenset[str] = _EXTRA_EXTENSIONS | {
-    ext for entry in FORMATS.values() for ext in entry.extensions
+    ext
+    for format_id, entry in FORMATS.items()
+    if not format_id.startswith("code:") and format_id not in _NOT_DOCUMENT_FORMATS
+    for ext in entry.extensions
 }
 
 
@@ -565,19 +620,17 @@ def _tag_list(value: object) -> list[str]:
     return []
 
 
-def _normalized(tags: Sequence[str]) -> list[str]:
-    """Lowercased, trimmed, at most 64 characters, at most 50, without duplicates (ING-183)."""
-    out: dict[str, None] = {}
-    for tag in tags:
-        tag = tag.strip().lower()[:_TAG_MAX_CHARS].strip()
-        if tag:
-            out.setdefault(tag)
-        if len(out) == _TAGS_PER_SOURCE:
-            break
-    return list(out)
+def _normalized(tag: str) -> str:
+    """Lowercased, trimmed, at most 64 characters (ING-183)."""
+    return tag.strip().lower()[:_TAG_MAX_CHARS].strip()
 
 
-def _tags(parsed: ParseResult, ctx: MetadataContext, failures: dict[str, int]) -> tuple[str, ...]:
+def _tags(
+    parsed: ParseResult, ctx: MetadataContext, failures: dict[str, int]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Every tag of the version and the manual ones among them. The merged list is call, root,
+    path rules, then the `tags` and `keywords` properties, each tag once, and holds at most 50
+    per document, the first 50 in that order (U15-F6: a source is a document)."""
     rule_tags: list[str] = []
     rules = ctx.settings.get("ingest.tags.path_rules", [])
     for rule in rules if isinstance(rules, list) else []:
@@ -589,11 +642,15 @@ def _tags(parsed: ParseResult, ctx: MetadataContext, failures: dict[str, int]) -
             rule_tags.extend(_tag_list(tags))
     props = parsed.properties
     front = [*_tag_list(props.get("tags")), *_tag_list(props.get("keywords"))]
-    merged: dict[str, None] = {}
-    for source in (list(ctx.call_tags), list(ctx.root_tags), rule_tags, front):
-        for tag in _normalized(source):
-            merged.setdefault(tag)
-    return tuple(merged)
+    manual = [*ctx.call_tags, *ctx.root_tags]
+    merged: dict[str, bool] = {}  # tag: manual
+    for position, raw in enumerate([*manual, *rule_tags, *front]):
+        tag = _normalized(raw)
+        if tag and tag not in merged:
+            if len(merged) == _TAGS_PER_DOCUMENT:
+                break
+            merged[tag] = position < len(manual)
+    return tuple(merged), tuple(tag for tag, is_manual in merged.items() if is_manual)
 
 
 # --- the entry point -----------------------------------------------------------------------------
@@ -603,8 +660,8 @@ def extract_metadata(parsed: ParseResult, text: str, ctx: MetadataContext) -> Me
     """Everything the metadata step stores for one version (see the module docstring)."""
     failures: dict[str, int] = {}
     language = _language(text, ctx, failures)
-    dates = _Dates.for_language(language)
-    extractor = _extractor_with_dateparser()
+    dates = _Dates.for_language(language, base=ctx.ingested_at)
+    extractor = _extractor_with_dateparser(ctx.parser_name, ctx.parser_version)
     fs_extractor = f"metadata@{METADATA_VERSION}"
     candidates: list[DateCandidate] = []
     unparsed = 0
@@ -654,13 +711,15 @@ def extract_metadata(parsed: ParseResult, text: str, ctx: MetadataContext) -> Me
         failures["dateparser"] = dates.failures
     if unparsed:
         failures["date_unparsed"] = unparsed
+    tags, manual_tags = _tags(parsed, ctx, failures)
     return Metadata(
         title=_title(parsed, text, ctx),
         author=_author(parsed),
         language=language,
         date_candidates=tuple(candidates),
         scope_hints=_scope_hints(parsed, ctx, failures),
-        tags=_tags(parsed, ctx, failures),
+        tags=tags,
+        manual_tags=manual_tags,
         properties=dict(parsed.properties),
         failures=failures,
     )
