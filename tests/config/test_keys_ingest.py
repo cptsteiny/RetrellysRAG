@@ -1083,8 +1083,68 @@ _AT_MOST_ONE_VARYING = [
     r"[\w/.]{0,65535}!",
     r"(?:a{3}){100}.*!",
     r"a{3}b{3}c{3}d{3}e{3}f{3}!",
+    # At the alternation cap of 4 with the one varying repeat (U15-R4): the worst cases.
+    r".*(?:aa|a)(?:aa|a)!",
+    r"(?:aa|a).*(?:aa|a)!",
+    r"[^/]*(?:aa|a)(?:aa|a)!",
+    r".*?(?:ab|ab)(?:ab|ab)!",
+    r".{0,4096}(?:aa|a)(?:aa|a)!",
+    r".*(?:a|aa|aaa|aaaa)!",
+    r".*(?:.|..|...|....)!",
+    r"(?=.*(?:aa|a)(?:aa|a)!)",
 ]
 _COUNT_LIMIT_SAYS = "at most one repeat whose count can vary"
+
+# Path-rule regexes whose alternation groups allow more than 4 ways together (the product of
+# their branch counts, U15-R4), wherever the groups sit; none has more than one varying repeat.
+_OVER_THE_ALTERNATION_CAP = [
+    "(?:aa|a)" * 22 + "!",  # U15-R4's probes
+    "(?:ab|ab)" * 22 + "!",
+    "(?:aa|a)" * 3 + "!",  # three two-way groups: 8
+    ".*(?:aa|a)(?:aa|a)(?:aa|a)!",
+    r"^(docs|notes|guides|api|blog)/",  # one five-way group
+    "(?:" + "|".join("a" * k for k in range(1, 6)) + ")!",
+    r"^(docs|notes|guides|api)/(?:ab|cd)",  # four ways times two
+    r"(?:a(?:bb|cd)|ef)(?:gh|ij)",  # a group inside a group: 2 x 2 x 2
+    r"(?=(?:ab|cd))(?:ef|gh)(?:ij|kl)",  # one inside a lookahead
+    r"(?:ab|cd)?(?:ef|gh)(?:ij|kl)",  # one under `?`
+    r"(?>(?:ab|cd))(?:ef|gh)(?:ij|kl)",  # one inside an atomic group
+    r"(?:ab|cd)(?:ef|gh)(?P<x>ij|kl)",  # a capturing group counts too
+]
+# Path-rule regexes at or under the cap.
+_AT_THE_ALTERNATION_CAP = [
+    r"^(docs|notes)/[^/]+\.md$",
+    r"^(docs|notes|guides|api)/[^/]+\.md$",  # one four-way group
+    "(?:aa|a)(?:aa|a)!",  # two two-way groups: 4
+    r"(?:a|b)(?:c|d)(?:e|f)(?:g|h)(?:i|j)",  # single characters: classes, no alternation
+    r"(?:ab|ac)(?:ad|ae)(?:af|ag)",  # a shared first character: classes after it
+    r"(x)?(?(1)ab|cd)(?(1)ef|gh)(?(1)ij|kl)",  # conditionals choose by the group, no backtracking
+]
+_CAP_SAYS = "at most 4 ways together"
+
+
+def test_scope_path_rules_refuse_alternation_product_over_the_cap__ING_181__SEC_065() -> None:
+    """The alternation groups of a path-rule regex allow at most 4 ways together: the product
+    of their branch counts, counted wherever the groups sit (U15-R4). Groups whose branches can
+    match the same text backtrack through every combination with no repeat at all
+    (`(?:aa|a)` 22 times: seconds on a 200-character path). An alternation the parser turns
+    into a character class (single characters, a shared first character) is no group. The
+    refusal names the limit and suggests a glob rule or separate rules, and never echoes the
+    regex (CFG-123); it is the same on the user and the corpus layer."""
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    rules = [{"regex": p, "key": "k", "value": "v"} for p in _AT_THE_ALTERNATION_CAP]
+    for layer in ("user", "corpus"):
+        assert registry.validate(scope, rules, layer) == rules
+    for bad in _OVER_THE_ALTERNATION_CAP:
+        for layer in ("user", "corpus"):
+            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+            expected = str(err.detail["expected"])
+            assert _CAP_SAYS in expected, (bad, expected)
+            assert "glob rule" in expected and "separate rules" in expected, expected
+            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
+    # The check reads every entry: the third is the one refused.
+    _refused(scope, [rules[0], rules[1], {"regex": "(?:ab|cd)" * 3, "key": "k", "value": "v"}])
 
 
 def test_scope_path_rules_refuse_more_than_one_varying_repeat__ING_181__SEC_065() -> None:
@@ -1109,12 +1169,17 @@ def test_scope_path_rules_refuse_more_than_one_varying_repeat__ING_181__SEC_065(
     _refused(scope, [rules[0], rules[1], {"regex": r"a*b?", "key": "k", "value": "v"}])
 
 
-def test_scope_path_rules_with_two_varying_repeats_ignored_at_load__ING_181__CFG_110(
-    data_home: Path,
+@pytest.mark.parametrize(
+    "probe",
+    [_written_out(r"[\w/.]{0,64}", 10), "(?:aa|a)" * 22 + "!"],
+    ids=["two-varying-repeats", "over-the-alternation-cap"],
+)
+def test_scope_path_rules_over_a_limit_ignored_at_load__ING_181__CFG_110(
+    data_home: Path, probe: str
 ) -> None:
-    """A stored path rule over the limit (U15-R1's probe) is an invalid value at load, in the
-    user file and in the corpus layer (CFG-110): the layer's list is ignored, other keys load."""
-    probe = _written_out(r"[\w/.]{0,64}", 10)
+    """A stored path rule over a limit (U15-R1's and U15-R4's probes) is an invalid value at
+    load, in the user file and in the corpus layer (CFG-110): the layer's list is ignored, other
+    keys load."""
     write_config(
         data_home,
         f"[[ingest.scope.path_rules]]\nregex = '{probe}'\nkey = 'k'\nvalue = 'v'\n"
@@ -1140,33 +1205,46 @@ def test_scope_path_rules_with_two_varying_repeats_ignored_at_load__ING_181__CFG
             assert layer.values["ingest.scope.path_rules"] == json.loads(one)  # type: ignore[attr-defined]
 
 
-# The bound on one search of an accepted path-rule regex over a path (U15-R1's invariant). The
-# searches take milliseconds; the bound leaves room for a loaded runner and is not under 1 s.
+# The bound on one search of an accepted path-rule regex over a path (U15-R1's and U15-R4's
+# invariant). The slowest search, a worst case at the alternation cap, took about 0.17 s on the
+# development machine; the bound leaves room for a loaded runner and is not under 1 s.
 _SEARCH_BOUND_S = 1.0
 
 
+@pytest.mark.slow  # about 2 s: the worst cases at the alternation cap over four paths
 def test_accepted_path_rule_regexes_search_a_long_path_quickly__ING_181__SEC_065() -> None:
-    """Evidence of the invariant (U15-R1): each regex of the two lists above that the registry
-    accepts searches a 4,096-character adversarial path, a long run with no `!`, within
-    `_SEARCH_BOUND_S`. The path grows by a quarter at each step, so a regex of polynomial cost
-    that the check let through fails at a short path, not after minutes."""
+    """Evidence of the invariant (U15-R1, U15-R4): each regex of the lists above that the
+    registry accepts, the worst cases at the alternation cap among them, searches a
+    4,096-character adversarial path, a long run with no `!`, within `_SEARCH_BOUND_S`. The path
+    grows by a quarter at each step, so a regex of polynomial or exponential cost that the check
+    let through fails at a short path, not after minutes; a pattern of the accepted lists is
+    searched over the whole path at once."""
     import time
 
     registry = default_registry()
     accepted = []
-    for pattern in _AT_MOST_ONE_VARYING + _TWO_OR_MORE_VARYING:
+    candidates = (
+        _AT_MOST_ONE_VARYING
+        + _TWO_OR_MORE_VARYING
+        + _AT_THE_ALTERNATION_CAP
+        + _OVER_THE_ALTERNATION_CAP
+    )
+    for pattern in candidates:
         try:
             registry.validate("ingest.scope.path_rules", [{"regex": pattern}], "corpus")
         except RagError:
             continue
         accepted.append(pattern)
-    assert set(_AT_MOST_ONE_VARYING) <= set(accepted)
-    paths = ("docs/" + "a" * 4091, "a/" * 2048, "docs/" + "1." * 2045 + "x")
+    assert set(_AT_MOST_ONE_VARYING + _AT_THE_ALTERNATION_CAP) <= set(accepted)
+    paths = ("docs/" + "a" * 4091, "a/" * 2048, "docs/" + "1." * 2045 + "x", "ab" * 2048)
     assert {len(path) for path in paths} == {4096}
+    known = set(_AT_MOST_ONE_VARYING + _AT_THE_ALTERNATION_CAP)
     for pattern in accepted:
         compiled = re.compile(pattern)
         for path in paths:
-            length = 16
+            # A pattern of the refused lists is here only when the check let it through: it
+            # starts short, so its blow-up fails the test in seconds.
+            length = len(path) if pattern in known else 16
             while True:
                 start = time.perf_counter()
                 compiled.search(path[:length])

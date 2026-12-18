@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
+from typing import Any
 
 from retrellysrag import __version__
 from retrellysrag.config.keys import KeyType
@@ -167,6 +168,17 @@ _SCOPE_COUNT_EXPECTED = (
     "{n,m}; a fixed count {n} is not counted); use a glob rule instead, or match a path segment "
     "with one [^/]+"
 )
+# The ways the alternation groups of a path-rule regex allow together: the product of their
+# branch counts (U15-R4). [CAL] At 4, the worst accepted regex, one `.*` with groups whose
+# branches match the same text, searched a 4,096-character path in about 0.26 s on the
+# development machine (macOS, Python 3.13); at 8 it took 0.56 s and at 16 1.1 s, over the 1 s
+# bound of the timing test.
+_ALTERNATION_LIMIT = 4
+_SCOPE_BRANCH_EXPECTED = (
+    f"list of tables whose regex's alternation groups (a|b) allow at most {_ALTERNATION_LIMIT} "
+    "ways together (the product of their branch counts); use a glob rule or separate rules "
+    "instead"
+)
 _TAG_RULE_FIELDS = frozenset({"glob", "tags"})
 _TAG_FIELDS_EXPECTED = (
     "list of tables whose only fields are glob (text) and tags (a list of text or one text)"
@@ -179,18 +191,35 @@ def _varying_repeats(pattern: str) -> int:
     """The number of repeats in ``pattern`` whose count can vary (`*`, `+`, `?`, `{n,}`, `{n,m}`
     with m > n; greedy, lazy or possessive), wherever they sit: groups, alternations,
     lookarounds, conditionals, atomic groups. A fixed count `{n}` or `{n,n}` is not counted.
-    ``pattern`` compiles.
-
-    With at most one such repeat and SEC-065's check passed, a search over a path does work at
-    most linear in the path times the one repeat's span (U15-R1)."""
+    ``pattern`` compiles."""
     from re import _constants as constants  # type: ignore[attr-defined]
-    from re import _parser as parser  # type: ignore[attr-defined]
 
     repeats = {
         getattr(constants, name)
         for name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")
         if hasattr(constants, name)
     }
+    return sum(1 for op, av in _nodes(pattern) if op in repeats and av[0] != av[1])
+
+
+def _alternation_ways(pattern: str) -> int:
+    """The product of the branch counts of every alternation group in ``pattern``, wherever it
+    sits (U15-R4). An alternation the parser turns into a character class (single characters,
+    or what follows a shared first character) is no group; a conditional `(?(1)a|b)` chooses
+    by its group and is not counted. ``pattern`` compiles."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    ways = 1
+    for op, av in _nodes(pattern):
+        if op == constants.BRANCH:
+            ways *= len(av[1])
+    return ways
+
+
+def _nodes(pattern: str) -> list[tuple[object, Any]]:
+    """Every `(op, av)` node of ``pattern``'s parse, at every depth: groups, alternations,
+    lookarounds, conditionals, atomic groups, repeat bodies."""
+    from re import _parser as parser  # type: ignore[attr-defined]
 
     def subpatterns(av: object) -> list[object]:
         if isinstance(av, parser.SubPattern):
@@ -199,23 +228,30 @@ def _varying_repeats(pattern: str) -> int:
             return [sub for item in av for sub in subpatterns(item)]
         return []
 
-    def count(sub: object) -> int:
-        total = 0
-        for op, av in sub:  # type: ignore[attr-defined]
-            if op in repeats and av[0] != av[1]:
-                total += 1
-            total += sum(count(inner) for inner in subpatterns(av))
-        return total
+    found: list[tuple[object, Any]] = []
 
-    return count(parser.parse(pattern))
+    def walk(sub: object) -> None:
+        for op, av in sub:  # type: ignore[attr-defined]
+            found.append((op, av))
+            for inner in subpatterns(av):
+                walk(inner)
+
+    walk(parser.parse(pattern))
+    return found
 
 
 def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
     and `value` and no other field, each text; a `regex` compiles, passes SEC-065's check (no
     nested quantifier, no alternation under a repeat), the one `ingest.secrets.*` regexes pass,
-    and holds at most one repeat whose count can vary (U15-R1): the rules run in the worker
-    over every relative path, outside any parse timeout. Each refusal says what is wrong."""
+    holds at most one repeat whose count can vary (U15-R1), and its alternation groups allow at
+    most `_ALTERNATION_LIMIT` ways together (U15-R4): the rules run in the worker over every
+    relative path, outside any parse timeout. Each refusal says what is wrong.
+
+    The invariant these limits keep: a search of an accepted regex over a path does work at
+    most linear in the path length times the one varying repeat's span times the alternation
+    ways, so no regex an agent can write stalls the worker (the timing test of
+    `tests/config/test_keys_ingest.py` is its evidence)."""
     from retrellysrag.security.secrets import nested_quantifier, repeated_alternation
 
     assert isinstance(value, list)
@@ -233,6 +269,7 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 re.compile(pattern)
                 refused = nested_quantifier(pattern) or repeated_alternation(pattern)
                 varying = _varying_repeats(pattern)
+                ways = _alternation_ways(pattern)
             # RecursionError and OverflowError: a pattern nested or counted beyond what the
             # parser holds. Anything else is a defect and propagates.
             except (re.error, RecursionError, OverflowError):
@@ -241,6 +278,8 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 return _SCOPE_REGEX_EXPECTED
             if varying > _VARYING_LIMIT:
                 return _SCOPE_COUNT_EXPECTED
+            if ways > _ALTERNATION_LIMIT:
+                return _SCOPE_BRANCH_EXPECTED
     return None
 
 
