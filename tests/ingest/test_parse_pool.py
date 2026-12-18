@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -22,6 +23,7 @@ import threading
 import time
 import tracemalloc
 import types
+import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -365,6 +367,7 @@ CRASHES = [
     ("test:foreign_code", "malformed_answer"),  # an error code a parse child may not send
     ("test:deep", "malformed_answer"),  # nesting past the decoder's recursion limit
     ("test:bad_name", "malformed_answer"),  # an exception "name" that is free text
+    ("test:foreign_cause", "malformed_answer"),  # a cause that is not on the list (U16-F9)
     ("test:system_exit", "child_exited"),  # what no parse catches ends the child at once
     ("test:overflow", "malformed_answer"),  # a float field past the float range (U12-F6)
 ]
@@ -1504,3 +1507,149 @@ def test_inline_runner_matches_the_pool__ING_103(
     with pytest.raises(RagError) as info:
         inline.parse("text", tmp_path / "missing.txt", ParseOptions())
     assert (info.value.code, info.value.detail.get("cause")) == ("ING_PARSE_FAILED", "exception")
+
+
+# --- a parser's cause crosses the child boundary (U16-F9) -----------------------------------------
+
+
+def _zip_docx(tmp_path: Path, name: str, size: int) -> Path:
+    """A minimal Word package with a member of `size` zero bytes (zeros expand far past
+    SEC-092's default ratio of 100)."""
+    path = tmp_path / name
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types/>')
+        archive.writestr("word/document.xml", '<?xml version="1.0"?><w:document/>')
+        archive.writestr("word/bomb.bin", b"\0" * size)
+    return path
+
+
+def _far_sheet(tmp_path: Path) -> Path:
+    """A workbook whose used range runs from `A1` to the last cell of a sheet: more positions
+    than the Office parser's table limit (`table_too_large`)."""
+    from openpyxl import Workbook
+
+    book = Workbook()
+    sheet = book.active
+    assert sheet is not None
+    sheet["A1"] = "a"
+    sheet["XFD1048576"] = "far"
+    path = tmp_path / "far.xlsx"
+    book.save(path)
+    return path
+
+
+def _answer_for(fake: object, tmp_path: Path) -> dict[str, object]:
+    """The child's answer frame, decoded, for one request to a parser that raises `fake`."""
+
+    class Raising:
+        name = "raising"
+        version = "1"
+
+        def parse(self, data: bytes, options: ParseOptions) -> ParseResult:
+            raise fake  # type: ignore[misc]
+
+    path = tmp_path / "any.bin"
+    path.write_bytes(b"x")
+    body = parse_pool._encode_request("test:raising", path, ParseOptions())
+    return json.loads(parse_child._answer(body, {"test:raising": Raising()}))  # type: ignore[no-any-return]
+
+
+def test_child_answer_carries_only_a_listed_cause__ING_103(tmp_path: Path) -> None:
+    """The child answers a parser's `RagError` with its `detail["cause"]` only when the cause is
+    on the list; any other cause (free text, not text, absent) is `exception`, a code a child may
+    not send is `ING_PARSE_FAILED`, and any other exception keeps its type name."""
+    from retrellysrag.model.errors import make_error
+
+    def answer(exc: BaseException) -> tuple[object, object, object]:
+        got = _answer_for(exc, tmp_path)
+        assert set(got) == {"ok", "code", "exception", "cause"} and got["ok"] is False
+        return got["code"], got["exception"], got["cause"]
+
+    failed = "ING_PARSE_FAILED"
+    assert answer(make_error(failed, detail={"cause": "archive_ratio"})) == (
+        failed,
+        "RagError",
+        "archive_ratio",
+    )
+    assert answer(make_error("ING_FILE_ENCRYPTED", detail={"cause": "password_required"})) == (
+        "ING_FILE_ENCRYPTED",
+        "RagError",
+        "password_required",
+    )
+    for cause in ("free text: the words of a document", 7, None, ["archive_ratio"]):
+        assert answer(make_error(failed, detail={"cause": cause})) == (
+            failed,
+            "RagError",
+            "exception",
+        ), cause
+    assert answer(make_error(failed)) == (failed, "RagError", "exception")
+    # A code the child may not send becomes a parse failure; its cause does not cross either.
+    assert answer(make_error("ING_FILE_TOO_LARGE", detail={"cause": "archive_ratio"})) == (
+        failed,
+        "RagError",
+        "exception",
+    )
+    assert answer(KeyError("word/document.xml")) == (failed, "KeyError", "exception")
+    # Every listed cause is a short name, never text a document could supply.
+    assert all(re.fullmatch(r"[a-z][a-z0-9_]{0,39}", c) for c in parse_child.CHILD_CAUSES)
+    assert "exception" in parse_child.CHILD_CAUSES
+
+
+def test_parent_refuses_an_answer_with_an_unlisted_cause__ING_103() -> None:
+    """The parent checks the cause too: an answer whose cause is not on the list, or that has
+    none, is malformed (a compromised child cannot pass free text)."""
+    base = {"ok": False, "code": "ING_PARSE_FAILED", "exception": "RagError"}
+    good = json.dumps({**base, "cause": "archive_ratio"}).encode()
+    assert parse_pool._decode_answer(good) == ("ING_PARSE_FAILED", "RagError", "archive_ratio")
+    for bad in ({**base, "cause": "free text"}, {**base, "cause": 3}, base):
+        with pytest.raises(ValueError):
+            parse_pool._decode_answer(json.dumps(bad).encode())
+
+
+@pytest.mark.slow
+def test_parser_cause_crosses_the_child_boundary__ING_103__SEC_092(
+    make_pool: Callable[..., ParsePool], tmp_path: Path
+) -> None:
+    """Through a real child a parser's listed cause reaches the parent (a zip bomb is
+    `archive_ratio`, not `exception`), and `InlineParseRunner` gives the same code and detail;
+    an unlisted cause is `exception`."""
+    pool = make_pool()  # the fakes file: a scratch worktree's child runs that tree's code
+    inline = InlineParseRunner()
+    cases = [
+        ("docx", _zip_docx(tmp_path, "bomb.docx", 4 * MIB), "archive_ratio"),
+        ("docx", tmp_path / "plain.docx", "not_a_zip"),
+        ("xlsx", _far_sheet(tmp_path), "table_too_large"),  # FB-U16a's cell limit
+    ]
+    (tmp_path / "plain.docx").write_bytes(b"not a zip archive at all")
+    for format_id, path, cause in cases:
+        error = _parse_error(pool, format_id, path, ParseOptions())
+        assert error.code == "ING_PARSE_FAILED", path.name
+        assert error.detail == {"format_id": format_id, "cause": cause, "exception": "RagError"}
+        with pytest.raises(RagError) as info:
+            inline.parse(format_id, path, ParseOptions())
+        assert (info.value.code, info.value.detail) == (error.code, error.detail), path.name
+    plain = tmp_path / "plain.txt"
+    plain.write_text(PLAIN_TEXT, encoding="utf-8")
+    free = ParseOptions(settings={"test.cause": "free text: the words of a document"})
+    error = _parse_error(pool, "test:rag_cause", plain, free)
+    assert error.detail == {
+        "format_id": "test:rag_cause",
+        "cause": "exception",
+        "exception": "RagError",
+    }
+    listed = ParseOptions(settings={"test.cause": "malformed_xml"})
+    assert _parse_error(pool, "test:rag_cause", plain, listed).detail["cause"] == "malformed_xml"
+    # An exception that is not a `RagError`: the same detail inline and through the child.
+    missing = tmp_path / "missing.txt"
+    error = _parse_error(pool, "text", missing, ParseOptions())
+    with pytest.raises(RagError) as info:
+        inline.parse("text", missing, ParseOptions())
+    assert (
+        info.value.detail
+        == error.detail
+        == {
+            "format_id": "text",
+            "cause": "exception",
+            "exception": "FileNotFoundError",
+        }
+    )

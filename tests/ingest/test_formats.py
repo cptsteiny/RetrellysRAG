@@ -6,6 +6,7 @@ fixture is built from bytes by `tests/support/discover_fixtures.py`.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from retrellysrag.ingest.discover import discover
 from retrellysrag.ingest.formats import FORMATS, IngestSettings
 from retrellysrag.ingest.roots import Root
 from retrellysrag.ingest.sniff import (
+    SNIFF_VERSION,
     TEXT_SNIFF_BYTES,
     SkipReason,
     detect_format,
@@ -238,10 +240,19 @@ def test_pdf_encryption_the_check_cannot_read_is_encrypted__ING_022(tmp_path: Pa
         b"trailer", b"5 0 obj << /Filter /Adobe.PubSec /R 4 >> endobj\ntrailer"
     )
     assert detect(tmp_path / "pubsec.pdf", other) == SkipReason.ENCRYPTED
-    # Revision 6 (AES-256) needs AES to check, which the standard library lacks: such a file is
-    # skipped `encrypted` even when its user password is empty (a known limit, U11-F5).
+
+
+def test_pdf_revision_6_goes_to_the_parser__ING_022(tmp_path: Path) -> None:
+    """Revision 6 (AES-256) needs AES to check, which the standard library lacks: such a PDF is
+    detected as `pdf` whatever its user password, and the PDF parser raises `ING_FILE_ENCRYPTED`
+    when PDFium needs a password (the run records it skipped `encrypted`). The change gives files
+    another outcome, so the detection rules' version is past the one that skipped them."""
     pytest.importorskip("cryptography")
-    assert detect(tmp_path / "r6.pdf", _pypdf_encrypted("", "AES-256")) == SkipReason.ENCRYPTED
+    data = _pypdf_encrypted("", "AES-256")
+    assert re.search(rb"/R\s+6\b", data)
+    assert detect(tmp_path / "owner.pdf", data) == "pdf"
+    assert detect(tmp_path / "user.pdf", _pypdf_encrypted("user-secret", "AES-256")) == "pdf"
+    assert SNIFF_VERSION >= 2  # version 1 skipped every revision 6 file
 
 
 def test_pdf_encryption_dictionary_found_anywhere__ING_022(tmp_path: Path) -> None:

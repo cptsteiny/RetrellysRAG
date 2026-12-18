@@ -14,9 +14,11 @@ extension says:
    (U11-F4). It is `encrypted` instead when its trailer names `/Encrypt`
    (looked for in the head and in the last 64 KiB `[CAL]`) and an empty user password does not
    open it: the standard security handler's check (ISO 32000) is made for revisions 2 to 5
-   (MD5, RC4 and SHA-256, in the standard library). A revision 6 file, another handler, and an
-   encryption dictionary the check cannot read are `encrypted`: revision 6 needs AES, which the
-   standard library does not have (U11-F5).
+   (MD5, RC4 and SHA-256, in the standard library). A revision 6 file of the standard handler
+   is `pdf` whatever its password: its check needs AES, which the standard library does not
+   have, so the PDF parser decides, and raises `ING_FILE_ENCRYPTED` when PDFium needs a
+   password (U11-F5, CH-116). Another handler, and an encryption dictionary the check cannot
+   read, are `encrypted`.
 2. `{\\rtf` at the start: `rtf`.
 3. A compound file (OLE2): under `.doc`, `.xls` or `.ppt`, `legacy_office`. Otherwise by the
    names of the entries its root storage holds, read from the file's directory (never from a
@@ -86,7 +88,7 @@ __all__ = [
 
 # The version of the detection rules below. Raise it with every change that can give a file
 # another outcome: a format stored under another version is detected again (ING-031, U11-R4).
-SNIFF_VERSION = 1
+SNIFF_VERSION = 2  # 2: a revision 6 PDF is `pdf`, no longer `encrypted` (CH-116)
 TEXT_SNIFF_BYTES = 8 * 1024  # ING-023 [CAL]: the head that decides text or binary
 _PDF_MARK_WITHIN = 1024  # a PDF's header may follow up to 1 KiB of other bytes
 _PDF_TAIL_BYTES = 64 * 1024  # [CAL] where the last trailer's /Encrypt is looked for
@@ -430,6 +432,8 @@ def _pdf_encrypted(path: str, head: bytes) -> bool:
         encrypt, _ = _pdf_value(data, 0)
         if not isinstance(encrypt, dict):
             raise _Unreadable("encryption dictionary")
+        if encrypt.get(b"Filter") == ("name", b"Standard") and _number(encrypt.get(b"R"), 0) == 6:
+            return False  # the PDF parser decides (module docstring, check 1)
         id0 = b""
         for source in (tail, head):
             marks = list(_PDF_ID.finditer(source))

@@ -13,6 +13,13 @@ The document can carry an outline (`Outline` entries, nested, each with a page a
 top position), page labels (`/PageLabels` number tree entries), an Info dictionary and an XMP
 metadata stream (raw XML text). `truncated` and `broken_xref` give damaged files for the
 hostile-input tests.
+
+A page is described as it is displayed: `width` and `height`, and every position (text, image,
+rule, outline top), are in the displayed page's frame, origin bottom-left. `rotate` (`/Rotate`
+0, 90, 180 or 270, clockwise) and `origin` (the media box's lower-left corner in user space) only
+change how the file stores it: the media box is `width` x `height` (swapped for 90 and 270) from
+`origin`, and the content is drawn through a matrix that maps the displayed frame into user
+space, so the page reads upright in a viewer whatever the rotation (U16-F1).
 """
 
 from __future__ import annotations
@@ -21,6 +28,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 __all__ = [
+    "PAGE_HEIGHT",
+    "PAGE_WIDTH",
     "Outline",
     "Page",
     "Text",
@@ -48,8 +57,33 @@ class Page:
     texts: Sequence[Text] = ()
     images: int = 0
     rules: Sequence[tuple[float, float, float, float]] = ()
-    width: float = PAGE_WIDTH
+    width: float = PAGE_WIDTH  # displayed
     height: float = PAGE_HEIGHT
+    rotate: int = 0  # `/Rotate`, clockwise degrees
+    origin: tuple[float, float] = (0.0, 0.0)  # the media box's lower-left corner in user space
+
+    @property
+    def box_size(self) -> tuple[float, float]:
+        """The media box's width and height in user space (unrotated)."""
+        if self.rotate % 180:
+            return self.height, self.width
+        return self.width, self.height
+
+    def matrix(self) -> tuple[float, float, float, float, float, float]:
+        """The `cm` matrix from the displayed frame to user space."""
+        left, bottom = self.origin
+        w, h = self.box_size
+        return {
+            0: (1, 0, 0, 1, left, bottom),
+            90: (0, 1, -1, 0, left + w, bottom),
+            180: (-1, 0, 0, -1, left + w, bottom + h),
+            270: (0, -1, 1, 0, left, bottom + h),
+        }[self.rotate % 360]
+
+    def to_user(self, x: float, y: float) -> tuple[float, float]:
+        """A displayed point in user space."""
+        a, b, c, d, e, f = self.matrix()
+        return a * x + c * y + e, b * x + d * y + f
 
 
 @dataclass(frozen=True)
@@ -112,6 +146,9 @@ def _content(page: Page) -> bytes:
     for i in range(page.images):
         x = 72 + 110 * i
         ops.append(b"q 100 0 0 100 %d 400 cm /Im1 Do Q" % x)
+    if page.matrix() != (1, 0, 0, 1, 0, 0):
+        cm = b" ".join(_num(v).encode() for v in page.matrix())
+        ops = [b"q %s cm" % cm, *ops, b"Q"]
     return b"\n".join(ops)
 
 
@@ -136,22 +173,36 @@ def _stream(dictionary: bytes, data: bytes) -> bytes:
     return b"<< %s /Length %d >>\nstream\n%s\nendstream" % (dictionary, len(data), data)
 
 
+def _dest(item: Outline, page: Page, page_ref: int) -> bytes:
+    """The destination array of `item`, its displayed top written in user space."""
+    if item.top is None:
+        return b"[%d 0 R /Fit]" % page_ref
+    if item.view == "FitH":
+        if page.rotate % 180:
+            raise ValueError("a `/FitH` top on a page turned 90 or 270 degrees is a left edge")
+        _, top = page.to_user(0.0, item.top)
+        return b"[%d 0 R /FitH %s]" % (page_ref, _num(top).encode())
+    if item.view == "FitR":
+        corners = [page.to_user(x, y) for x in (0.0, 300.0) for y in (0.0, item.top)]
+        xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+        rect = (min(xs), min(ys), max(xs), max(ys))
+        return b"[%d 0 R /FitR %s]" % (page_ref, b" ".join(_num(v).encode() for v in rect))
+    x, y = page.to_user(0.0, item.top)
+    return b"[%d 0 R /XYZ %s %s 0]" % (page_ref, _num(x).encode(), _num(y).encode())
+
+
 def _outline_items(
-    objs: _Objects, items: Sequence[Outline], parent: int, page_ids: Sequence[int]
+    objs: _Objects,
+    items: Sequence[Outline],
+    parent: int,
+    page_ids: Sequence[int],
+    pages: Sequence[Page],
 ) -> tuple[int, int, int]:
     """Write `items` under `parent`; returns (first, last, visible count)."""
     numbers = [objs.reserve() for _ in items]
     total = 0
     for i, (item, number) in enumerate(zip(items, numbers, strict=True)):
-        page_ref = page_ids[item.page]
-        if item.top is None:
-            dest = b"[%d 0 R /Fit]" % page_ref
-        elif item.view == "FitH":
-            dest = b"[%d 0 R /FitH %s]" % (page_ref, _num(item.top).encode())
-        elif item.view == "FitR":
-            dest = b"[%d 0 R /FitR 0 0 300 %s]" % (page_ref, _num(item.top).encode())
-        else:
-            dest = b"[%d 0 R /XYZ 0 %s 0]" % (page_ref, _num(item.top).encode())
+        dest = _dest(item, pages[item.page], page_ids[item.page])
         target = b"/A << /S /GoTo /D %s >>" % dest if item.as_action else b"/Dest " + dest
         parts = [b"/Title " + _text_string(item.title), b"/Parent %d 0 R" % parent, target]
         if i > 0:
@@ -160,7 +211,7 @@ def _outline_items(
             parts.append(b"/Next %d 0 R" % numbers[i + 1])
         count = 0
         if item.children:
-            first, last, count = _outline_items(objs, item.children, number, page_ids)
+            first, last, count = _outline_items(objs, item.children, number, page_ids, pages)
             parts += [b"/First %d 0 R" % first, b"/Last %d 0 R" % last, b"/Count %d" % count]
         objs.set(number, b"<< " + b" ".join(parts) + b" >>")
         total += 1 + count
@@ -193,18 +244,15 @@ def build_pdf(
     page_ids: list[int] = []
     for page in pages:
         content = objs.add(_stream(b"", _content(page)))
+        left, bottom = page.origin
+        w, h = page.box_size
+        box = b" ".join(_num(v).encode() for v in (left, bottom, left + w, bottom + h))
+        rotate = b" /Rotate %d" % page.rotate if page.rotate else b""
         page_ids.append(
             objs.add(
-                b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Contents %d 0 R"
+                b"<< /Type /Page /Parent %d 0 R /MediaBox [%s]%s /Contents %d 0 R"
                 b" /Resources << /Font << /F1 %d 0 R >> /XObject << /Im1 %d 0 R >> >> >>"
-                % (
-                    pages_id,
-                    _num(page.width).encode(),
-                    _num(page.height).encode(),
-                    content,
-                    font,
-                    image,
-                )
+                % (pages_id, box, rotate, content, font, image)
             )
         )
     objs.set(
@@ -215,7 +263,7 @@ def build_pdf(
     extra: list[bytes] = []
     if outline:
         root = objs.reserve()
-        first, last, count = _outline_items(objs, outline, root, page_ids)
+        first, last, count = _outline_items(objs, outline, root, page_ids, pages)
         objs.set(
             root,
             b"<< /Type /Outlines /First %d 0 R /Last %d 0 R /Count %d >>" % (first, last, count),

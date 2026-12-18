@@ -10,8 +10,12 @@ frame: an 8-byte big-endian length, then that many bytes of UTF-8 JSON.
    temporary copy), chooses the parser through `parsers.choose_parser` (the pin of
    `ingest.parsers.<format_id>`, ING-102; parser modules load by static import, SEC-305) and
    answers `{"ok": true, "result": <blocks.to_json>}`, or `{"ok": false, "code": <code>,
-   "exception": <type name>}` when the parse raises: the error's code for a `RagError`, else
-   `ING_PARSE_FAILED`. No exception text crosses: it may hold document text.
+   "exception": <type name>, "cause": <cause>}` when the parse raises (`failure_of`): for a
+   `RagError` whose code a child may send (`CHILD_CODES`), that code, and its
+   `detail["cause"]` when the cause is on the list `CHILD_CAUSES`, else `exception`; for any
+   other exception (a `RagError` of another code included) `ING_PARSE_FAILED` with the cause
+   `exception`. No exception text crosses: it may hold document text, and so may a cause
+   that is not on the list (U16-F9).
 
 It never outlives its parent by more than its watchdog's bound:
 
@@ -72,6 +76,8 @@ from retrellysrag.model.errors import RagError
 
 __all__ = [
     "ALARM_LAG_S",
+    "CHILD_CAUSES",
+    "CHILD_CODES",
     "EXIT_ABORTED",
     "EXIT_PROTOCOL",
     "EXIT_STDIN_CLOSED",
@@ -79,6 +85,7 @@ __all__ = [
     "FRAME_HEADER",
     "REQUEST_LIMIT_BYTES",
     "WATCHDOG_GRACE_S",
+    "failure_of",
     "main",
     "read_exact",
     "read_frame",
@@ -99,6 +106,32 @@ EXIT_WATCHDOG = 75
 EXIT_PROTOCOL = 76
 EXIT_ABORTED = 77  # the loop ended by an exception no parse catches (`SystemExit`, an interrupt)
 _POSIX = os.name == "posix"
+
+# The codes a child may answer with; any other is a malformed answer.
+CHILD_CODES = frozenset({"ING_PARSE_FAILED", "ING_UNSUPPORTED_FORMAT", "ING_FILE_ENCRYPTED"})
+# The causes a parser's `RagError` may carry across (U16-F9): fixed names the parsers raise,
+# never text; any other cause crosses as `exception`. A parser that adds a cause adds it here.
+CHILD_CAUSES = frozenset(
+    {
+        "exception",
+        # Office (`parsers.office`) and SEC-092 (`security.zipcheck` reasons)
+        "archive_total_size",
+        "archive_ratio",
+        "archive_member_name",
+        "not_a_zip",
+        "malformed_xml",
+        "missing_part",
+        "table_too_large",
+        # PDF (`parsers.pdf`): PDFium needs a password (`ING_FILE_ENCRYPTED`)
+        "password_required",
+        # RTF, JSON and YAML (`parsers.rtf`, `parsers.structured`)
+        "not_rtf",
+        "malformed_rtf",
+        "malformed_json",
+        "malformed_yaml",
+        "too_deep",
+    }
+)
 
 _channel: BinaryIO | None = None
 
@@ -166,6 +199,15 @@ def run_request(
     return result
 
 
+def failure_of(exc: BaseException) -> tuple[str, str, str]:
+    """The (code, exception type name, cause) a child answers for `exc` (module docstring)."""
+    if isinstance(exc, RagError) and exc.code in CHILD_CODES:
+        cause = exc.detail.get("cause")
+        listed = cause if isinstance(cause, str) and cause in CHILD_CAUSES else "exception"
+        return exc.code, type(exc).__name__, listed
+    return "ING_PARSE_FAILED", type(exc).__name__, "exception"
+
+
 def _encode(payload: dict[str, object]) -> bytes:
     return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
@@ -182,10 +224,9 @@ def _answer(body: bytes, extra_parsers: Mapping[str, Parser]) -> bytes:
         options = ParseOptions.from_json(request["options"])
         result = run_request(format_id, Path(path).read_bytes(), options, extra_parsers)
         return _encode({"ok": True, "result": to_json(result)})
-    except RagError as exc:
-        return _encode({"ok": False, "code": exc.code, "exception": "RagError"})
     except Exception as exc:  # any failure of the parse is that document's (ING-103)
-        return _encode({"ok": False, "code": "ING_PARSE_FAILED", "exception": type(exc).__name__})
+        code, name, cause = failure_of(exc)
+        return _encode({"ok": False, "code": code, "exception": name, "cause": cause})
 
 
 # --- ending: the group, the alarm, the watchdog and the stdin reader -----------------------------

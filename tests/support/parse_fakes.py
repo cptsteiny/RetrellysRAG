@@ -36,6 +36,7 @@ if __name__ == "__main__":  # the child's script: this tree's code first (see th
 from retrellysrag.ingest import parse_child  # noqa: E402
 from retrellysrag.ingest.blocks import Block, ParseResult  # noqa: E402
 from retrellysrag.ingest.formats import ParseOptions  # noqa: E402
+from retrellysrag.model.errors import make_error  # noqa: E402
 
 THIS_FILE = Path(__file__).resolve()
 SLEEP_S = 3600  # a hang: far beyond any test
@@ -258,15 +259,38 @@ def _wrong_shape(data: bytes, options: ParseOptions) -> ParseResult:
 
 def _foreign_code(data: bytes, options: ParseOptions) -> ParseResult:
     # A well-formed error answer whose code a parse child may not send.
-    _forge(json.dumps({"ok": False, "code": "STO_DB_CORRUPT", "exception": "X"}).encode())
+    answer = {"ok": False, "code": "STO_DB_CORRUPT", "exception": "X", "cause": "exception"}
+    _forge(json.dumps(answer).encode())
     return _result(stale=True)
 
 
 def _bad_name(data: bytes, options: ParseOptions) -> ParseResult:
     # An allowed code with an exception "name" that is free text.
-    answer = {"ok": False, "code": "ING_PARSE_FAILED", "exception": "free text: a/b c"}
+    answer = {
+        "ok": False,
+        "code": "ING_PARSE_FAILED",
+        "exception": "free text: a/b c",
+        "cause": "exception",
+    }
     _forge(json.dumps(answer).encode())
     return _result(stale=True)
+
+
+def _foreign_cause(data: bytes, options: ParseOptions) -> ParseResult:
+    # An allowed code and name with a cause that is not on the list: free text.
+    answer = {
+        "ok": False,
+        "code": "ING_PARSE_FAILED",
+        "exception": "RagError",
+        "cause": "free text: the words of a document",
+    }
+    _forge(json.dumps(answer).encode())
+    return _result(stale=True)
+
+
+def _rag_cause(data: bytes, options: ParseOptions) -> ParseResult:
+    # A parser's own `RagError` with the cause `test.cause` names (U16-F9).
+    raise make_error("ING_PARSE_FAILED", detail={"cause": options.get("test.cause")})
 
 
 def _system_exit(data: bytes, options: ParseOptions) -> ParseResult:
@@ -347,6 +371,8 @@ FAKES = {
     "test:foreign_code": _Fake(_foreign_code),
     "test:deep": _Fake(_deep),
     "test:bad_name": _Fake(_bad_name),
+    "test:foreign_cause": _Fake(_foreign_cause),
+    "test:rag_cause": _Fake(_rag_cause),
     "test:system_exit": _Fake(_system_exit),
     "test:noisy": _Fake(_noisy),
     "test:claim": _Fake(_claim),

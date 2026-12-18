@@ -24,12 +24,14 @@ What a request can end in (plan, "Error boundaries"):
 - The child exits or its pipe breaks before answering: `ING_PARSE_FAILED`, cause
   `child_exited`. Fail, not retried.
 - The child reports an exception (`MemoryError` at the memory limit included):
-  `ING_PARSE_FAILED`, or the child's `ING_UNSUPPORTED_FORMAT`, cause `exception`. Fail, not
-  retried.
+  `ING_PARSE_FAILED`, or the child's `ING_UNSUPPORTED_FORMAT` or `ING_FILE_ENCRYPTED` (CH-116),
+  with the child's cause: a parser's own listed cause (`parse_child.CHILD_CAUSES`, for example
+  `archive_ratio`), else `exception` (U16-F9). Fail, not retried; `ING_FILE_ENCRYPTED` is
+  recorded as skipped `encrypted` (ING-022).
 - An answer that is not JSON, of the wrong shape, nested past the decoder's limit, with a number
-  past the float range, or with an error code a child may not send (`CHILD_CODES`); any failure
-  to decode or shape-check the child's bytes: `ING_PARSE_FAILED`, cause `malformed_answer`.
-  Fail, not retried.
+  past the float range, with an error code a child may not send (`CHILD_CODES`) or a cause that
+  is not on the list; any failure to decode or shape-check the child's bytes:
+  `ING_PARSE_FAILED`, cause `malformed_answer`. Fail, not retried.
 - An answer over the bound: `ING_PARSE_FAILED`, cause `answer_too_large`. Fail, not retried.
 - A child that cannot be started (`OSError` at spawn or job assignment), or that ends or stays
   silent before it reports ready within `START_TIMEOUT_S`: `ING_PARSE_FAILED`, cause
@@ -47,7 +49,8 @@ until the reap the child's pid still names its group, so the group kill cannot r
 that took that number since (U12-R3). A child found dead before a request (killed while idle) is
 found so without reaping it, for the same reason, and is retired and replaced first, since that
 is not the document's fault. Each error's `detail` holds `format_id`, `cause` and, for a child's
-exception, its type name; never a path or any document text.
+exception, its type name; never a path or any document text (a parser's other detail keys do not
+cross).
 
 `ParsePool` is thread-safe: `workers` children (the `ingest.parse_workers` value, `resolve_workers`)
 serve as many callers at once; children start when work arrives. `close` (and leaving a `with`
@@ -76,7 +79,8 @@ Its reader threads are not daemon threads (MST-020): each ends when its child an
 ends, or it is told to leave, and every wait on one is bounded.
 
 `InlineParseRunner` parses in the calling process through the same request code and JSON round
-trip; it is for unit tests of later tasks only and has no isolation.
+trip, and fails with the code and `detail` a child's answer gives (`parse_child.failure_of`); it
+is for unit tests of later tasks only and has no isolation.
 """
 
 from __future__ import annotations
@@ -129,8 +133,7 @@ START_TIMEOUT_S = 60.0  # [CAL] a child's start-up, before it reports ready
 KILL_WAIT_S = 10.0  # [CAL] how long a killed child, and its reader, are waited on
 READ_POLL_S = 0.05  # [CAL] how often a reader of a silent pipe checks its stop flag
 READ_CHUNK_BYTES = 1024 * 1024  # the most one read takes: a body is held once, plus this
-# The codes a child may answer with; any other is a malformed answer.
-CHILD_CODES = frozenset({"ING_PARSE_FAILED", "ING_UNSUPPORTED_FORMAT"})
+CHILD_CODES = parse_child.CHILD_CODES  # the codes a child may answer with
 _TYPE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,99}")
 _WINDOWS = sys.platform == "win32"
 _CREATE_NO_WINDOW = 0x08000000
@@ -182,8 +185,8 @@ def _encode_request(format_id: str, path: Path, options: ParseOptions) -> bytes:
 _DECODE_LOCK = threading.Lock()  # one answer decoded at a time in the process (CH-101)
 
 
-def _decode_answer(body: bytes | bytearray) -> ParseResult | tuple[str, str]:
-    """A child's answer: the result, or its error's (code, exception type name). Raises
+def _decode_answer(body: bytes | bytearray) -> ParseResult | tuple[str, str, str]:
+    """A child's answer: the result, or its error's (code, exception type name, cause). Raises
     `ValueError` for anything else: every failure to decode or shape-check the child's bytes
     (nesting past the decoder's limit, a number past the float range, ...) is the child's."""
     with _DECODE_LOCK:
@@ -195,7 +198,7 @@ def _decode_answer(body: bytes | bytearray) -> ParseResult | tuple[str, str]:
             raise ValueError(f"an answer that cannot be decoded ({type(exc).__name__})") from exc
 
 
-def _decode(body: bytes | bytearray) -> ParseResult | tuple[str, str]:
+def _decode(body: bytes | bytearray) -> ParseResult | tuple[str, str, str]:
     answer = json.loads(body)
     if not isinstance(answer, dict) or not isinstance(answer.get("ok"), bool):
         raise ValueError("an answer is an object with a boolean `ok`")
@@ -203,16 +206,23 @@ def _decode(body: bytes | bytearray) -> ParseResult | tuple[str, str]:
         if set(answer) != {"ok", "result"}:
             raise ValueError("a result answer holds `ok` and `result` only")
         return from_json(answer["result"])
-    code, name = answer.get("code"), answer.get("exception")
-    if set(answer) != {"ok", "code", "exception"} or code not in CHILD_CODES:
+    code, name, cause = answer.get("code"), answer.get("exception"), answer.get("cause")
+    if set(answer) != {"ok", "code", "exception", "cause"} or code not in CHILD_CODES:
         raise ValueError("an error answer with fields or a code a child may not send")
     if not isinstance(name, str) or not _TYPE_NAME.fullmatch(name):
         raise ValueError("an exception type name that is not a name")
-    return code, name
+    if not isinstance(cause, str) or cause not in parse_child.CHILD_CAUSES:
+        raise ValueError("a cause that is not on the list")
+    return code, name, cause
 
 
 def _failed(format_id: str, cause: str, **more: object) -> RagError:
     return make_error("ING_PARSE_FAILED", detail={"format_id": format_id, "cause": cause, **more})
+
+
+def _child_error(format_id: str, code: str, name: str, cause: str) -> RagError:
+    """The error of a child's (or `InlineParseRunner`'s) failure answer."""
+    return make_error(code, detail={"format_id": format_id, "cause": cause, "exception": name})
 
 
 # --- Windows: the job object ------------------------------------------------------------------
@@ -672,10 +682,7 @@ class ParsePool:
             raise _failed(format_id, "malformed_answer") from None
         if isinstance(answer, ParseResult):
             return answer
-        code, name = answer
-        raise make_error(
-            code, detail={"format_id": format_id, "cause": "exception", "exception": name}
-        )
+        raise _child_error(format_id, *answer)
 
     # -- children -------------------------------------------------------------------------------
 
@@ -843,9 +850,5 @@ class InlineParseRunner:
             data = Path(path).read_bytes()
             result = parse_child.run_request(format_id, data, options, {})
             return from_json(json.loads(json.dumps(to_json(result))))
-        except RagError as exc:
-            if exc.code in CHILD_CODES:
-                raise
-            raise _failed(format_id, "exception", exception="RagError") from exc
-        except Exception as exc:
-            raise _failed(format_id, "exception", exception=type(exc).__name__) from exc
+        except Exception as exc:  # the child's answer for it, so the detail is the pool's
+            raise _child_error(format_id, *parse_child.failure_of(exc)) from exc

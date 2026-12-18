@@ -1,5 +1,7 @@
 """Ingestion error and notice codes: ING-352 (spec 03 section 18), with the three codes of
-CH-044 (`ING_FILE_UNREADABLE`, `ING_SCAN_FAILED`, `ING_DOCUMENT_FAILED`).
+CH-044 (`ING_FILE_UNREADABLE`, `ING_SCAN_FAILED`, `ING_DOCUMENT_FAILED`) and `ING_FILE_ENCRYPTED`
+(CH-116: a parser's answer for a file it cannot read without a password, which the run records
+as skipped `encrypted`, ING-022).
 
 Retryable are `ING_FILE_UNSTABLE`, `ING_FILE_UNREADABLE` and `ING_URL_FETCH_FAILED`; the spec
 says "others are not retryable". `ING_CASE_COLLISION` (ING-019, a run-report warning),
@@ -99,6 +101,13 @@ CODES: tuple[ErrorDef, ...] = (
         False,
         "Split the file, or raise `ingest.limits.parse_timeout_s` with the `config` tool",
         "Parsing the file took longer than the limit.",
+    ),
+    ErrorDef(
+        "ING_FILE_ENCRYPTED",
+        "error",
+        False,
+        "Save a copy of the file without its password inside the source, then run `sync` again",
+        "The file is encrypted and its text cannot be read without a password.",
     ),
     ErrorDef(
         "ING_URL_CONTENT_TYPE",

@@ -9,6 +9,7 @@ box (PDFium's ascent and descent) is about 1.12 times the font size, so at 12 pt
 from __future__ import annotations
 
 import ast
+import importlib.metadata
 import io
 import re
 from pathlib import Path
@@ -23,6 +24,8 @@ from retrellysrag.ingest.parsers import parser_for
 from retrellysrag.ingest.parsers import pdf as pdf_module
 from retrellysrag.model.errors import RagError
 from tests.support.pdf_builder import (
+    PAGE_HEIGHT,
+    PAGE_WIDTH,
     Outline,
     Page,
     Text,
@@ -32,6 +35,7 @@ from tests.support.pdf_builder import (
     truncated,
     xmp_packet,
 )
+from tests.support.timing import PARSE_GENEROUS_TIMEOUT_S
 
 BODY = "The quarterly review covers revenue, costs and the outlook for the coming year in detail"
 
@@ -449,7 +453,9 @@ def test_parser_module_imports_its_libraries_only_inside_parse__ING_103() -> Non
     assert top, "the scan found no import at all"
     assert not top & {"pypdfium2", "pypdf", "ctypes"}, top
     parser = parser_for("pdf", ParseOptions())
-    assert (parser.name, parser.version) == ("pdf", "1")
+    # The library's version is part of the parser's (U16-F8): a PDFium update that reads text
+    # otherwise marks every PDF's version stale (ING-105, ING-045).
+    assert (parser.name, parser.version) == ("pdf", f"1+{importlib.metadata.version('pypdfium2')}")
 
 
 # --- ING-103: hostile input ----------------------------------------------------------------------
@@ -488,10 +494,246 @@ def test_malformed_pdf_fails_in_the_parse_child_and_the_next_parses__ING_103(
     (tmp_path / "good.pdf").write_bytes(good)
     work = tmp_path / "work"
     work.mkdir()
-    with ParsePool(workers=1, timeout_s=60.0, work_dir=work) as pool:
+    with ParsePool(workers=1, timeout_s=PARSE_GENEROUS_TIMEOUT_S, work_dir=work) as pool:
         with pytest.raises(RagError) as exc:
             pool.parse("pdf", tmp_path / "bad.pdf", ParseOptions())
         assert exc.value.code == "ING_PARSE_FAILED"
         assert exc.value.detail["exception"] == "PdfiumError"
         result = pool.parse("pdf", tmp_path / "good.pdf", ParseOptions())
     assert _texts(result) == [BODY] and result.blocks[0].regions
+
+
+# --- FB-U16b: rotated and offset pages (U16-F1) --------------------------------------------------
+
+# (rotation, the media box's lower-left corner): turned pages, boxes away from the origin, both.
+TURNED = [
+    (90, (0.0, 0.0)),
+    (180, (0.0, 0.0)),
+    (270, (0.0, 0.0)),
+    (0, (0.0, 792.0)),
+    (0, (-40.0, 25.0)),
+    (90, (-50.0, 300.0)),
+    (270, (100.0, -200.0)),
+]
+
+
+def _boxes(result: ParseResult) -> list[tuple[float, ...]]:
+    return [
+        (r.x0, r.y0, r.x1, r.y1, r.page_width, r.page_height)
+        for b in result.blocks
+        for r in b.regions
+    ]
+
+
+def _inside_its_page(result: ParseResult) -> None:
+    for block in result.blocks:
+        for r in block.regions:
+            assert r.page_width is not None and r.page_height is not None
+            assert 0 <= r.x0 <= r.x1 <= r.page_width, (block.text, r)
+            assert 0 <= r.y0 <= r.y1 <= r.page_height, (block.text, r)
+
+
+def test_rotated_and_offset_pages_read_as_upright__ING_114__ING_112() -> None:
+    """A page turned by `/Rotate`, or whose box does not start at `0 0`, reads as the upright
+    page a viewer shows: its lines join into the same paragraph, its regions are the same boxes
+    in the displayed page's frame (inside the stated page size), a repeated mid-page line is kept
+    and a running header is dropped (U16-F1)."""
+    runs = [
+        *text_lines(["first line here", "second line"], top=700),
+        Text(72, 400, 12, f"A later paragraph {BODY}"),
+    ]
+    upright = _parse(build_pdf([Page(texts=runs)]))
+    assert _texts(upright) == ["first line here second line", f"A later paragraph {BODY}"]
+    for rotate, origin in TURNED:
+        turned = _parse(build_pdf([Page(texts=runs, rotate=rotate, origin=origin)]))
+        case = (rotate, origin)
+        assert _texts(turned) == _texts(upright), case
+        assert [len(b.regions) for b in turned.blocks] == [2, 1], case
+        for got, want in zip(_boxes(turned), _boxes(upright), strict=True):
+            assert got == pytest.approx(want, abs=0.5), case
+        assert {(r.page_width, r.page_height) for b in turned.blocks for r in b.regions} == {
+            (PAGE_WIDTH, PAGE_HEIGHT)
+        }, case
+        _inside_its_page(turned)
+
+    # Running headers: the zones are the displayed page's top and bottom 8 %.
+    def page(i: int, rotate: int, origin: tuple[float, float]) -> Page:
+        texts = [
+            Text(72, 700, 12, f"Body text of page number {i} {BODY}"),
+            Text(72, 400, 12, "Repeated mid-page note"),
+        ]
+        if i < 6:  # 6 of 8 pages
+            texts += [Text(72, 760, 10, "Annual Report Header"), Text(72, 30, 10, "Confidential")]
+        return Page(texts=texts, rotate=rotate, origin=origin)
+
+    for rotate, origin in TURNED:
+        result = _parse(build_pdf([page(i, rotate, origin) for i in range(8)]))
+        text = "\n".join(_texts(result))
+        case = (rotate, origin)
+        assert text.count("Repeated mid-page note") == 8, case
+        assert "Annual Report Header" not in text and "Confidential" not in text, case
+        assert text.count("Body text of page number") == 8, case
+        _inside_its_page(result)
+
+
+def test_text_outside_the_page_box_keeps_its_region_on_the_page__ING_112() -> None:
+    """A line drawn partly outside the page box (the crop of a viewer) still gives a region inside
+    the stated page size."""
+    runs = [Text(560, 785, 12, "edge words run off the page"), Text(72, 400, 12, BODY)]
+    for rotate, origin in [(0, (0.0, 0.0)), *TURNED]:
+        result = _parse(build_pdf([Page(texts=runs, rotate=rotate, origin=origin)]))
+        assert "edge words run off the page" in "\n".join(_texts(result)), (rotate, origin)
+        _inside_its_page(result)
+
+
+def test_outline_positions_on_rotated_and_offset_pages__ING_114() -> None:
+    """An outline destination's position is read in the displayed page's frame too: a block
+    below an entry's top takes the entry's path, one above it the path before."""
+    for rotate, origin in [(0, (0.0, 0.0)), *TURNED]:
+        texts = [
+            Text(72, 600, 12, "Above the section destination"),
+            Text(72, 300, 12, "Below the section destination"),
+            Text(72, 120, 12, "Below the fit rectangle"),
+        ]
+        children = [Outline("Section", 0, 400.0), Outline("Part", 0, 200.0, view="FitR")]
+        want = {
+            "Above the section destination": ("Chapter",),
+            "Below the section destination": ("Chapter", "Section"),
+            "Below the fit rectangle": ("Chapter", "Part"),
+        }
+        if rotate % 180 == 0:  # `/FitH` gives a top only where the page's top is a user top
+            texts.append(Text(72, 500, 12, "Below the fit width"))
+            children.insert(0, Outline("Width", 0, 550.0, view="FitH"))
+            want["Below the fit width"] = ("Chapter", "Width")
+        pages = [Page(texts=texts, rotate=rotate, origin=origin)]
+        outline = [Outline("Chapter", 0, None, tuple(children))]
+        result = _parse(build_pdf(pages, outline=outline))
+        assert {b.text: b.heading_path for b in result.blocks} == want, (rotate, origin)
+
+
+# --- FB-U16b: columns and running headers in the body (U16-F5 (a), (b)) ---------------------------
+
+
+def test_a_line_that_moves_up_starts_a_new_paragraph__ING_114() -> None:
+    """ING-114 (1) joins a line only when it is lower on the page than the one before; the top
+    of a second column, above the first column's last line, starts a new paragraph (U16-F5 a)."""
+    left = text_lines(["left column one", "left column two", "left column three"], top=700)
+    right = [Text(320, t.y, t.size, t.text.replace("left", "right")) for t in left]
+    result = _parse(build_pdf([Page(texts=[*left, *right])]))
+    assert _texts(result) == [
+        "left column one left column two left column three",
+        "right column one right column two right column three",
+    ]
+
+
+def test_running_header_text_in_the_body_is_kept__ING_114() -> None:
+    """A running header's text is dropped only where it stands in a zone: the same words in the
+    body of the same pages stay (U16-F5 b)."""
+    pages = [
+        Page(
+            texts=[
+                Text(72, 760, 10, "Annual Report Header"),
+                Text(72, 700, 12, f"Body text of page number {i} {BODY}"),
+                Text(72, 400, 12, "Annual Report Header"),
+            ]
+        )
+        for i in range(8)
+    ]
+    text = "\n".join(_texts(_parse(build_pdf(pages))))
+    assert text.count("Annual Report Header") == 8
+    assert text.count("Body text of page number") == 8
+
+
+# --- FB-U16b: XMP with a filter pypdf cannot decode (U16-F7) ------------------------------------
+
+
+def test_xmp_with_unsupported_filter_is_unreadable__DAT_003() -> None:
+    page = Page(texts=[Text(72, 700, 12, "Readable body text")])
+    good = build_pdf([page], info={"Title": "Info Title"}, xmp=xmp_packet({}, title="X"))
+    assert good.count(b"/Subtype /XML") == 1
+    data = good.replace(b"/Subtype /XML", b"/Filter /XYZQ")  # same length: offsets hold
+    result = _parse(data)
+    assert _texts(result) == ["Readable body text"]
+    assert result.title == "Info Title"
+    assert "xmp_unreadable" in result.warnings
+    assert not any(k.startswith("xmp:") for k in result.properties)
+
+
+def test_unlisted_not_implemented_error_is_not_swallowed__DAT_003(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only `pypdf`'s own "not supported" errors mean an unreadable packet; another
+    `NotImplementedError` propagates."""
+    import pypdf
+
+    def fail(*args: object, **kwargs: object) -> object:
+        raise NotImplementedError("a method nobody wrote")
+
+    monkeypatch.setattr(pypdf, "PdfReader", fail)
+    data = build_pdf([Page(texts=[Text(72, 700, 12, BODY)])], xmp=xmp_packet({}, title="T"))
+    with pytest.raises(NotImplementedError):
+        _parse(data)
+
+
+# --- FB-U16b: a password PDFium needs (revision 6 included) --------------------------------------
+
+
+def _encrypted(plain: bytes, user: str, algorithm: str) -> bytes:
+    import pypdf
+
+    writer = pypdf.PdfWriter(clone_from=io.BytesIO(plain))
+    writer.encrypt(user_password=user, owner_password="owner-secret", algorithm=algorithm)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_user_password_pdf_is_file_encrypted__ING_022(tmp_path: Path) -> None:
+    """A PDF PDFium cannot open without a user password raises `ING_FILE_ENCRYPTED`, which the
+    run records as skipped `encrypted` (ING-022); revision 6 (AES-256) reaches the parser since
+    sniffing cannot check it. A damaged file is still a parse failure."""
+    pytest.importorskip("cryptography")  # pypdf needs it to write AES
+    plain = build_pdf([Page(texts=[Text(72, 700, 12, BODY)])])
+    for algorithm, revision in (("AES-256", 6), ("RC4-128", 3)):
+        data = _encrypted(plain, "user-secret", algorithm)
+        assert re.search(rb"/R\s+%d\b" % revision, data), algorithm
+        with pytest.raises(RagError) as caught:
+            parser_for("pdf", ParseOptions()).parse(data, ParseOptions())
+        assert caught.value.code == "ING_FILE_ENCRYPTED", algorithm
+        path = tmp_path / f"{revision}.pdf"
+        path.write_bytes(data)
+        with pytest.raises(RagError) as inline:
+            InlineParseRunner().parse("pdf", path, ParseOptions())
+        assert inline.value.code == "ING_FILE_ENCRYPTED", algorithm
+        assert inline.value.detail == {
+            "format_id": "pdf",
+            "cause": "password_required",
+            "exception": "RagError",
+        }
+    with pytest.raises(Exception) as damaged:
+        parser_for("pdf", ParseOptions()).parse(truncated(plain), ParseOptions())
+    assert not isinstance(damaged.value, RagError)
+
+
+@pytest.mark.slow
+def test_revision_6_pdfs_through_the_parse_child__ING_022__ING_103(tmp_path: Path) -> None:
+    """Through the real pool: a revision 6 PDF with a user password ends `ING_FILE_ENCRYPTED`
+    (the code crosses the child boundary with its cause); one with an owner password only
+    parses."""
+    pytest.importorskip("cryptography")
+    plain = build_pdf([Page(texts=[Text(72, 700, 12, BODY)])], info={"Title": "Locked Title"})
+    (tmp_path / "user.pdf").write_bytes(_encrypted(plain, "user-secret", "AES-256"))
+    (tmp_path / "owner.pdf").write_bytes(_encrypted(plain, "", "AES-256"))
+    work = tmp_path / "work"
+    work.mkdir()
+    with ParsePool(workers=1, timeout_s=PARSE_GENEROUS_TIMEOUT_S, work_dir=work) as pool:
+        with pytest.raises(RagError) as exc:
+            pool.parse("pdf", tmp_path / "user.pdf", ParseOptions())
+        assert exc.value.code == "ING_FILE_ENCRYPTED"
+        assert exc.value.detail == {
+            "format_id": "pdf",
+            "cause": "password_required",
+            "exception": "RagError",
+        }
+        result = pool.parse("pdf", tmp_path / "owner.pdf", ParseOptions())
+    assert _texts(result) == [BODY] and result.title == "Locked Title"

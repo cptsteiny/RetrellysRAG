@@ -4,13 +4,24 @@ text layer" row, DAT-003, DAT-102, DAT-122, DAT-123).
 
 Both libraries are imported inside `parse`, which runs only in a parse child (ING-103).
 
+**The page frame.** Every position is read in the page as a viewer displays it: PDFium's
+character boxes and outline destinations are in user space, so each is moved to the page box's
+lower-left corner (the crop box within the media box, `FPDF_GetPageBoundingBox`) and turned by
+the page's `/Rotate` (90, 180 or 270 degrees clockwise), origin bottom-left, unit `pt`, before
+the line, join, zone and outline rules read it (U16-F1). The page's `page_width` and
+`page_height` are the displayed page's (the box's, swapped for 90 and 270), and each region is
+a line box in that frame, cut to the page where text runs past its edge, so a region always lies
+within `[0, page_width] x [0, page_height]` (ING-112: the origin and unit are stored, a viewer
+scales the box to the page it shows). On an upright page whose box starts at `0 0` the frame is
+PDFium's own coordinates.
+
 **Lines.** Each page's characters are read from PDFium's text page in content order (ING-114
 (7)): a line ends at a line break PDFium generates, or where a character's box sits outside the
 current line's vertical range (PDFium joins a hyphenated line to the next without a break, and
 marks the hyphen; the hyphen is kept as `-` here so that rule (2) decides). A line's box is the
-union of its characters' loose boxes (font ascent to descent), in PDFium's page coordinates:
-origin bottom-left, unit `pt`, never converted (ING-112). Its font size is the largest of its
-characters'. Characters PDFium generates (spaces, breaks) have no box and no size.
+union of its characters' loose boxes (font ascent to descent) in the page frame. Its font size
+is the largest of its characters'. Characters PDFium generates (spaces, breaks) have no box and
+no size.
 
 **Pages without a text layer** (ING-115). A page with fewer than `ingest.ocr.min_chars_per_page`
 (20 `[CAL]`) characters, white space not counted, and at least one image object has no text
@@ -34,8 +45,10 @@ line is one region of its block, with the range of the block's text it covers.
 
 **Heading paths.** With an outline (ING-114 (4)), a block takes the path of the last outline
 entry at or before it: entries in page order, and on one page by their destination's top
-(`/XYZ` with a top, `/FitH`, `/FitBH`, `/FitR`), whether given as `/Dest` or by a `/GoTo`
-action; an entry with no top on its page comes before every block of that page. A block is
+in the page frame (`/XYZ` with a top, `/FitH`, `/FitBH`, `/FitR`; on a page turned 90 or 270
+degrees the displayed top is the destination's user-space left, so only an `/XYZ` with a left and
+a `/FitR` give one there), whether given as `/Dest` or by a `/GoTo` action; an entry with no top
+on its page comes before every block of that page. A block is
 after an entry on its page when its first line's bottom is not above the entry's top. The path
 is the entry's title after the titles of its ancestors.
 Outline paths are the format's structure: no `heading` blocks, and `heading_path_source` null.
@@ -64,16 +77,24 @@ every `rdf:Description`, each a property `xmp:<qualified name>` (a list for an `
 found and the key it was found in (spec 03 section 10.1). A value that is absent or blank is
 null; nothing is guessed.
 
-**Errors.** A file PDFium cannot open (truncated, a broken cross-reference table it cannot
-repair, a password it needs) raises its `PdfiumError`, which the parse boundary makes that
-document's `ING_PARSE_FAILED`, not retried (ING-103). An XMP packet `pypdf` cannot read
-(`pypdf.errors.PyPdfError`, or its `DependencyError` for a cipher it has no library for) leaves
-the XMP fields null with the warning `xmp_unreadable`; the text and the Info fields stand. Any
-other error propagates.
+**Errors.** A file PDFium cannot open without a user password (`FPDF_ERR_PASSWORD`: the empty
+password is tried first, so an owner password alone opens) raises `ING_FILE_ENCRYPTED` with the
+cause `password_required`; the run records it as skipped `encrypted` (ING-022, CH-116). Any other
+file PDFium cannot open (truncated, a broken cross-reference table it cannot repair) raises its
+`PdfiumError`, which the parse boundary makes that document's `ING_PARSE_FAILED`, not retried
+(ING-103). An XMP packet `pypdf` cannot read (`pypdf.errors.PyPdfError`; its `DependencyError`
+for a cipher it has no library for; its `NotImplementedError` for a stream filter, security
+handler or crypt filter it does not support, known by the message's start, `_PYPDF_UNSUPPORTED`)
+leaves the XMP fields null with the warning `xmp_unreadable`; the text and the Info fields stand.
+Any other error propagates.
+
+**Version.** `1+<pypdfium2 version>`: this module's revision and the installed library's, so an
+update of PDFium's text extraction marks the versions it read stale (ING-105).
 """
 
 from __future__ import annotations
 
+import importlib.metadata
 import io
 from bisect import bisect_right
 from collections import Counter
@@ -83,6 +104,7 @@ from typing import Any
 
 from retrellysrag.ingest.blocks import Block, ParseResult, RawDate, Region
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
+from retrellysrag.model.errors import make_error
 
 __all__ = ["PdfParser", "create_parser"]
 
@@ -99,7 +121,21 @@ RUNNING_MIN_PAGES = 5  # [CAL] ING-114 (3)
 HEADING_MAX_CHARS = 120  # [CAL] ING-114 (5)
 HEADING_LEVELS = 4  # [CAL] ING-114 (5)
 
+PARSER_REVISION = "1"  # the logic of this module; the library's version is added to it
+
 _HYPHENS = ("-", "‐", "­")
+# The starts of the `NotImplementedError` messages `pypdf` raises for what it does not support
+# (`filters.decode_stream_data`, `_encryption.Encryption.read`): an unreadable packet.
+_PYPDF_UNSUPPORTED = (
+    "Unsupported filter ",
+    "/Crypt filter with ",
+    "only Standard PDF encryption handler",
+    "/SubFilter NOT supported",
+    "Encryption V=",
+    "StmF Method ",
+    "StrF Method ",
+    "EFF Method ",
+)
 _INFO_DATES = {"CreationDate": "embedded_created", "ModDate": "embedded_modified"}
 _RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 _XMP_FIELDS = (  # (qualified name, namespace, local name)
@@ -131,6 +167,51 @@ def _number(options: ParseOptions, key: str, default: float) -> float:
     return float(value)
 
 
+# --- the page frame ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Frame:
+    """A page's box in user space and its `/Rotate`; maps user space to the displayed page."""
+
+    left: float
+    bottom: float
+    width: float  # the box's, unrotated
+    height: float
+    rotation: int  # 0, 90, 180 or 270, clockwise
+
+    @property
+    def size(self) -> tuple[float, float]:
+        """The displayed page's width and height."""
+        return (self.height, self.width) if self.rotation % 180 else (self.width, self.height)
+
+    def point(self, x: float, y: float) -> tuple[float, float]:
+        u, v = x - self.left, y - self.bottom
+        if self.rotation == 90:
+            return v, self.width - u
+        if self.rotation == 180:
+            return self.width - u, self.height - v
+        if self.rotation == 270:
+            return self.height - v, u
+        return u, v
+
+    def box(self, x0: float, y0: float, x1: float, y1: float) -> tuple[float, float, float, float]:
+        (ax, ay), (bx, by) = self.point(x0, y0), self.point(x1, y1)
+        return min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)
+
+    def top(self, x: float | None, y: float | None) -> float | None:
+        """The displayed height of a destination at user-space `x`, `y` (either may be
+        unknown), or None when the coordinate it needs is not given."""
+        if self.rotation % 180:
+            return None if x is None else self.point(x, self.bottom)[1]
+        return None if y is None else self.point(self.left, y)[1]
+
+
+def _frame(page: Any) -> _Frame:
+    left, bottom, right, top = page.get_bbox()
+    return _Frame(left, bottom, right - left, top - bottom, page.get_rotation() % 360)
+
+
 # --- reading the pages ---------------------------------------------------------------------------
 
 
@@ -153,7 +234,7 @@ class _Line:
 class _Page:
     number: int  # 1-based
     label: str | None
-    width: float
+    width: float  # displayed
     height: float
     lines: list[_Line]
     no_text_layer: bool = False  # ING-115
@@ -201,8 +282,9 @@ def _char(code: int) -> str | None:
     return chr(code)
 
 
-def _read_lines(textpage: Any, raw: Any, ctypes: Any) -> tuple[list[_Line], int]:
-    """The lines of one text page and its count of characters other than white space."""
+def _read_lines(textpage: Any, raw: Any, ctypes: Any, frame: _Frame) -> tuple[list[_Line], int]:
+    """The lines of one text page, in its page frame, and its count of characters other than
+    white space."""
     lines: list[_Line] = []
     building = _Building()
     chars = 0
@@ -229,7 +311,7 @@ def _read_lines(textpage: Any, raw: Any, ctypes: Any) -> tuple[list[_Line], int]
         if not raw.FPDFText_GetLooseCharBox(textpage, index, ctypes.byref(rect)):
             building.chars.append(ch)
             continue
-        box = (rect.left, rect.bottom, rect.right, rect.top)
+        box = frame.box(rect.left, rect.bottom, rect.right, rect.top)
         if building.boxes and not ch.isspace():
             middle = (box[1] + box[3]) / 2
             if not building.low <= middle <= building.high:  # a line PDFium did not break
@@ -245,15 +327,19 @@ def _has_image(page: Any, raw: Any) -> bool:
     return any(True for _ in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]))
 
 
-def _read_pages(doc: Any, raw: Any, ctypes: Any, min_chars: float) -> list[_Page]:
+def _read_pages(
+    doc: Any, raw: Any, ctypes: Any, min_chars: float
+) -> tuple[list[_Page], list[_Frame]]:
     pages: list[_Page] = []
+    frames: list[_Frame] = []
     for index in range(len(doc)):
         page = doc[index]
         try:
-            width, height = page.get_size()
+            frame = _frame(page)
+            width, height = frame.size
             textpage = page.get_textpage()
             try:
-                lines, chars = _read_lines(textpage, raw, ctypes)
+                lines, chars = _read_lines(textpage, raw, ctypes, frame)
             finally:
                 textpage.close()
             # ING-115: few characters and an image object (looked for only then).
@@ -262,7 +348,8 @@ def _read_pages(doc: Any, raw: Any, ctypes: Any, min_chars: float) -> list[_Page
             page.close()
         label = doc.get_page_label(index) or None
         pages.append(_Page(index + 1, label, width, height, lines, no_text_layer))
-    return pages
+        frames.append(frame)
+    return pages, frames
 
 
 # --- running headers and footers -----------------------------------------------------------------
@@ -304,8 +391,8 @@ class _Entry:
     top: float | None
 
 
-def _dest_top(dest: Any, raw: Any, ctypes: Any) -> float | None:
-    """The top a destination gives, when it gives one."""
+def _dest_top(dest: Any, raw: Any, ctypes: Any, frame: _Frame) -> float | None:
+    """The top a destination gives in the page frame, when it gives one."""
     has_x, has_y, has_zoom = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
     x, y, zoom = raw.FS_FLOAT(), raw.FS_FLOAT(), raw.FS_FLOAT()
     if raw.FPDFDest_GetLocationInPage(
@@ -317,18 +404,20 @@ def _dest_top(dest: Any, raw: Any, ctypes: Any) -> float | None:
         ctypes.byref(y),
         ctypes.byref(zoom),
     ):
-        return float(y.value) if has_y.value else None
+        return frame.top(
+            float(x.value) if has_x.value else None, float(y.value) if has_y.value else None
+        )
     count = ctypes.c_ulong()
     pos = (raw.FS_FLOAT * 4)()
     mode = raw.FPDFDest_GetView(dest, ctypes.byref(count), pos)
     if mode in (raw.PDFDEST_VIEW_FITH, raw.PDFDEST_VIEW_FITBH) and count.value >= 1:
-        return float(pos[0])
+        return frame.top(None, float(pos[0]))
     if mode == raw.PDFDEST_VIEW_FITR and count.value >= 4:
-        return float(pos[3])
+        return frame.box(float(pos[0]), float(pos[1]), float(pos[2]), float(pos[3]))[3]
     return None
 
 
-def _outline(doc: Any, raw: Any, ctypes: Any) -> list[_Entry]:
+def _outline(doc: Any, raw: Any, ctypes: Any, frames: Sequence[_Frame]) -> list[_Entry]:
     """The outline entries that point at a page of the document, in tree order."""
     entries: list[_Entry] = []
     stack: list[str] = []
@@ -341,7 +430,8 @@ def _outline(doc: Any, raw: Any, ctypes: Any) -> list[_Entry]:
         index = raw.FPDFDest_GetDestPageIndex(doc, dest)
         if not 0 <= index < len(doc):
             continue
-        entries.append(_Entry(tuple(stack), index + 1, _dest_top(dest, raw, ctypes)))
+        top = _dest_top(dest, raw, ctypes, frames[index])
+        entries.append(_Entry(tuple(stack), index + 1, top))
     return entries
 
 
@@ -416,13 +506,17 @@ def _block(
     heuristic: bool,
 ) -> Block:
     text, spans = joined
+
+    def across(value: float, size: float) -> float:  # cut to the page (module docstring)
+        return min(max(value, 0.0), size)
+
     regions = tuple(
         Region(
             page=page.number,
-            x0=line.x0,
-            y0=line.y0,
-            x1=line.x1,
-            y1=line.y1,
+            x0=across(line.x0, page.width),
+            y0=across(line.y0, page.height),
+            x1=across(line.x1, page.width),
+            y1=across(line.y1, page.height),
             coord_origin="bottom-left",
             unit="pt",
             page_width=float(page.width),
@@ -537,6 +631,10 @@ def _read_xmp(data: bytes) -> tuple[dict[str, str | list[str]], bool]:
                     found[qualified] = value
     except (PyPdfError, DependencyError):
         return {}, False
+    except NotImplementedError as exc:
+        if str(exc).startswith(_PYPDF_UNSUPPORTED):
+            return {}, False
+        raise
     return found, True
 
 
@@ -547,10 +645,27 @@ def _text(value: object) -> str | None:
 # --- the parser ----------------------------------------------------------------------------------
 
 
+def _library_version() -> str:
+    try:
+        return importlib.metadata.version("pypdfium2")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def _open(data: bytes, pdfium: Any, raw: Any) -> Any:
+    """The PDFium document of `data`; a password PDFium needs is `ING_FILE_ENCRYPTED`."""
+    try:
+        return pdfium.PdfDocument(data)
+    except pdfium.PdfiumError as exc:
+        if getattr(exc, "err_code", None) == raw.FPDF_ERR_PASSWORD:
+            raise make_error("ING_FILE_ENCRYPTED", detail={"cause": "password_required"}) from None
+        raise
+
+
 @dataclass(frozen=True)
 class PdfParser:
     name: str = "pdf"
-    version: str = "1"
+    version: str = field(default_factory=lambda: f"{PARSER_REVISION}+{_library_version()}")
 
     def parse(self, data: bytes, options: ParseOptions) -> ParseResult:
         import ctypes
@@ -559,10 +674,10 @@ class PdfParser:
         import pypdfium2.raw as raw
 
         min_chars = _number(options, MIN_CHARS_KEY, MIN_CHARS_DEFAULT)
-        doc = pdfium.PdfDocument(data)
+        doc = _open(data, pdfium, raw)
         try:
-            pages = _read_pages(doc, raw, ctypes, min_chars)
-            entries = _outline(doc, raw, ctypes)
+            pages, frames = _read_pages(doc, raw, ctypes, min_chars)
+            entries = _outline(doc, raw, ctypes, frames)
             info = {k: v for k, v in doc.get_metadata_dict().items() if v and v.strip()}
         finally:
             doc.close()
