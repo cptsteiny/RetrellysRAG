@@ -17,6 +17,7 @@ each with `heading_path` (the enclosing headings; on a heading, its own text):
   collapsed; `<br>` is a line break (`\\n`);
 * `li`: `list_item`, one per item, a nested list's items after its parent's own text; a `p` or
   loose text in an item is its `list_item` first, then a `paragraph` for each further block;
+  text standing in a list outside its items is a `paragraph` in its place (U17-F10);
 * `pre`: `code`, its text as written (leading blank lines and trailing white space trimmed),
   `code_language` from a `language-<x>` or `lang-<x>` class on the `pre` or its first `code`;
 * `figcaption`: `caption`; a picture is not ingested (no `figure` block, ING-334);
@@ -27,22 +28,29 @@ each with `heading_path` (the enclosing headings; on a heading, its own text):
   row's non-empty cells joined by a tab, no `table_id` and no grid, and the parser drops
   `has_tables` from the capabilities it used. A table with no text takes no number. A nested
   table is the text of its cell.
-  Header rows are the leading rows that are in a `thead` or hold only `th` cells.
+  Header rows are the leading rows that are in a `thead` or hold only `th` cells. Text and
+  elements standing in a table, a table section or a row outside its cells are read before the
+  table, in document order, where a browser shows them (foster parenting, U17-F10).
 
 `nav`, `header`, `footer` and `aside` are dropped with what they hold (spec 03 8.3; not counted:
 they are page furniture, not hidden). So are `head` (read for metadata only) and what a viewer
-does not show as text: `svg`, `canvas`, `iframe`, `object`, `embed`, `template`, form controls
-(`select`, `datalist`, `button`, `input`) and media. Everything else is content, a `noscript` and
-unknown elements included.
+does not show as text: `svg`, `canvas`, `iframe`, `object`, `embed`, form controls (`select`,
+`datalist`, `button`, `input`) and media. Everything else is content, a `noscript`, an element
+hidden only by a CSS class rule and unknown elements included (ING-333 names these limits).
 
-**Hidden content** (ING-095): `script`, `style`, comments, and an element with a `hidden`
-attribute or an inline `style` whose last `display` is `none` or last `visibility` is `hidden`
-(`!important` and comments in the style are read). The element is dropped with its descendants.
-Each dropped place that held text is counted once in the warning `hidden_dropped=<n>`: an empty
-`script src=...` holds none. Hidden content in `head` is neither read, counted nor flagged. A block
-that lost text inside it carries `native.flags = ["hidden_text_dropped"]`; where a whole region
-vanished between blocks (or a block's only text was hidden), the block before and the block after
-carry it, as Task 18 does for Word.
+**Hidden content** (ING-095): `script`, `style`, `template`, comments, and an element with a
+`hidden` attribute, an `aria-hidden="true"`, or an inline `style` whose last `display` is `none`,
+last `visibility` `hidden`, last `font-size` or `opacity` zero, or whose last `position` is
+`absolute`, `fixed` or `relative` with a `left`, `top`, `right` or `bottom` of `OFFSCREEN_PX` CSS
+pixels or more to the negative side (`px`, `pt`, `em` and `rem` at 16 px, a bare number as pixels;
+owner, U17-F12). `!important` and comments in the style are read. The element is dropped with its
+descendants; a hidden `<body>` or `<html>` hides the whole page (U17-F11). Each dropped place that
+held text is counted once in the warning `hidden_dropped=<n>`: an empty `script src=...` holds none.
+A comment or hidden element standing directly in a table, a table section or a row counts too, and
+flags the table block (U17-F9). Hidden content in `head` is neither read, counted nor flagged. A
+block that lost text inside it carries `native.flags = ["hidden_text_dropped"]`; where a whole
+region vanished between blocks (or a block's only text was hidden), the block before and the block
+after carry it, as Task 18 does for Word.
 
 **`native`** holds `dom_path`, the element's XPath in the page as parsed (local names in lower
 case, every step with its 1-based index among the siblings of the same name, dropped and hidden
@@ -55,16 +63,22 @@ siblings counted: `/html[1]/body[1]/main[1]/p[2]`); loose text takes its contain
 `application/ld+json` script, in document order, `found_in` `meta:<key>` or `json-ld:<key>`. A
 JSON-LD script that is not JSON is counted in the warning `json_ld_unreadable=<n>`.
 
+**Bounded work** (ING-103, U17-F2, as U16-R1 for Office). Every block's characters count
+against `MAX_DOCUMENT_CHARS` as it is added, a table's before its text is built: each cell's
+text once for every position it fills, plus the separators and, in the wide form, the column
+names `serialize_rows` writes in every row; a table's positions (rows x columns) count against
+`MAX_DOCUMENT_POSITIONS`. The budget is the document's (an EPUB's, across its pages).
+
 **Errors.** `ING_PARSE_FAILED` with `detail.cause` from an allow-list: `resource_limit`,
 `too_many_attributes` (`safe_lxml`), `table_too_large` (a table of more than `MAX_TABLE_CELLS`
-positions, or whose spans cover more) and `too_deep` (`RecursionError`). Any other exception
+positions, or whose spans cover more), `document_too_large` (over the document budget) and
+`too_deep` (`RecursionError`). Any other exception
 keeps its own type, and the parse child then answers `ING_PARSE_FAILED` without its text
 (ING-103).
 """
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -91,12 +105,22 @@ __all__ = [
     "read_page",
 ]
 
-PARSER_REVISION = "1"  # the logic of this module (`epub` builds on it); lxml's version is added
+PARSER_REVISION = "2"  # the logic of this module (`epub` builds on it); lxml's version is added
 FLAG_HIDDEN = "hidden_text_dropped"  # ING-095
 # [CAL] ING-103: the most positions (rows x columns) one table may have, and the most its cells'
 # spans may cover (counted with repeats). A table that size is a data dump; the cost of the
 # serialized text and of the grid is linear in it.
 MAX_TABLE_CELLS = 2**20
+# [CAL] ING-103 (U17-F2, as U16-R1 for Office): the most characters one document may give, a
+# table's counted before its text is built (a spanned cell's text once for every position it
+# fills), and the most table positions. The parse answer is capped at 64 MiB and holds a
+# table's text twice (block text and grid), so a quarter of the cap keeps a document under it;
+# the positions are four tables at the table limit. Shared by every page of an EPUB.
+MAX_DOCUMENT_CHARS = 2**24
+MAX_DOCUMENT_POSITIONS = 2**22
+# [CAL] ING-095 (owner, U17-F12): an element positioned (`absolute`, `fixed` or `relative`) at
+# least this many CSS pixels past the left, top, right or bottom edge is off-screen, hidden.
+OFFSCREEN_PX = 1000
 _MAX_COLSPAN = 1000  # the HTML limits on `colspan` and `rowspan`
 _MAX_ROWSPAN = 65534
 _BREAK = ""  # stands for `<br>` while a run is collected
@@ -106,11 +130,11 @@ _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _IMPORTANT = re.compile(r"!\s*important", re.IGNORECASE)
 
 _REGIONS = frozenset({"nav", "header", "footer", "aside"})
-_HIDDEN_TAGS = frozenset({"script", "style"})
+_HIDDEN_TAGS = frozenset({"script", "style", "template"})
 _SKIPPED = frozenset(
     {
         "head", "title", "meta", "link", "base", "svg", "canvas", "iframe", "object", "embed",
-        "template", "select", "datalist", "option", "optgroup", "button", "input", "img",
+        "select", "datalist", "option", "optgroup", "button", "input", "img",
         "picture", "source", "track", "audio", "video", "map", "area", "param", "hr", "wbr",
     }
 )  # fmt: skip
@@ -125,6 +149,13 @@ _INLINE = frozenset(
 _TEXT_BLOCKS = frozenset({"p", "dt", "summary", "address", "legend"})
 _HEADINGS = {f"h{n}": n for n in range(1, 7)}
 _LISTS = frozenset({"ul", "ol", "menu", "dir"})
+_SECTIONS = frozenset({"thead", "tbody", "tfoot"})
+_COLUMNS = frozenset({"colgroup", "col"})
+_ZERO = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-z]+|%)?")
+_LENGTH = re.compile(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))(px|em|rem|pt)?")
+_PX_PER = {"px": 1.0, "em": 16.0, "rem": 16.0, "pt": 4 / 3}
+_POSITIONED = frozenset({"absolute", "fixed", "relative"})
+_OFFSETS = ("left", "top", "right", "bottom")
 
 
 def _failed(cause: str) -> RagError:
@@ -142,24 +173,36 @@ def local_name(element: Element) -> str | None:
     return tag.lower()
 
 
+def _offscreen(value: str) -> bool:
+    """True for a length of `OFFSCREEN_PX` CSS pixels or more to the negative side."""
+    match = _LENGTH.fullmatch(value)
+    if match is None:
+        return False
+    return float(match.group(1)) * _PX_PER[match.group(2) or "px"] <= -OFFSCREEN_PX
+
+
 def _style_hides(style: str) -> bool:
-    """True when the last `display` of the style is `none` or the last `visibility` is `hidden`."""
-    display = visibility = ""
+    """True when the style's last declarations hide the element (ING-095): `display` `none`,
+    `visibility` `hidden`, a zero `font-size` or `opacity`, or an `absolute`, `fixed` or
+    `relative` position with an offset off the screen (owner, U17-F12)."""
+    last: dict[str, str] = {}
     for declaration in _CSS_COMMENT.sub("", style).split(";"):
         name, sep, value = declaration.partition(":")
-        if not sep:
-            continue
-        value = _IMPORTANT.sub("", value).strip().lower()
-        match name.strip().lower():
-            case "display":
-                display = value
-            case "visibility":
-                visibility = value
-    return display == "none" or visibility == "hidden"
+        if sep:
+            last[name.strip().lower()] = _IMPORTANT.sub("", value).strip().lower()
+    if last.get("display") == "none" or last.get("visibility") == "hidden":
+        return True
+    if any(_ZERO.fullmatch(last.get(key, "")) for key in ("font-size", "opacity")):
+        return True
+    return last.get("position") in _POSITIONED and any(
+        _offscreen(last.get(key, "")) for key in _OFFSETS
+    )
 
 
 def _hidden(element: Element, name: str) -> bool:
     if name in _HIDDEN_TAGS or element.get("hidden") is not None:
+        return True
+    if (element.get("aria-hidden") or "").strip().lower() == "true":
         return True
     style = element.get("style")
     return style is not None and _style_hides(style)
@@ -181,6 +224,23 @@ def _span(value: str | None, limit: int) -> int:
     return min(max(int(match.group(1)), 1), limit) if match else 1
 
 
+def _serial_overhead(grid: TableGrid, *, wide: int) -> int:
+    """The characters `serialize_rows` writes for `grid` beyond its cells' texts (counted with
+    their escapes as the cells are read): `| ` and ` |` around each position and each row; in
+    the wide form (more than `wide` columns) each column's name with `: ` and `; ` in every row.
+    An upper bound, computed from the cells alone."""
+    positions = grid.rows * grid.columns
+    if grid.columns <= wide:
+        return 3 * positions + 2 * grid.rows
+    names = [len(str(c + 1)) for c in range(grid.columns)]
+    last = grid.header_rows - 1
+    for cell in grid.cells:
+        if last >= 0 and cell.row <= last < cell.row + cell.row_span and cell.text:
+            for c in range(cell.column, min(grid.columns, cell.column + cell.col_span)):
+                names[c] = len(cell.text) + cell.text.count("|")
+    return grid.rows * sum(n + 4 for n in names) + grid.rows
+
+
 class Builder:
     """Collects the blocks of one or more pages: the heading path, the table numbers, the count of
     dropped places and the flags. `extra` is added to every block's `native` (EPUB's spine
@@ -195,6 +255,8 @@ class Builder:
         self.blocks: list[Block] = []
         self.tables = 0
         self.dropped = 0
+        self.chars = 0  # the document budget's running totals (U17-F2)
+        self.positions = 0
         self.extra: Mapping[str, object] = {}
         self._stack: list[tuple[int, str]] = []
         self._flag_next = False  # a region vanished: the next block carries the flag too
@@ -207,7 +269,19 @@ class Builder:
     def path(self) -> tuple[str, ...]:
         return tuple(text for _, text in self._stack)
 
-    def add(self, block: Block, dom_path: str, dropped: int = 0) -> None:
+    def charge(self, positions: int, chars: int) -> None:
+        """Count work against the document's budget; over it, the document fails
+        `document_too_large` (U17-F2)."""
+        self.positions += positions
+        self.chars += chars
+        if self.positions > MAX_DOCUMENT_POSITIONS or self.chars > MAX_DOCUMENT_CHARS:
+            raise _failed("document_too_large")
+
+    def add(self, block: Block, dom_path: str, dropped: int = 0, *, charged: bool = False) -> None:
+        """Append `block`, its text counted against the budget unless the caller `charged` it
+        already (a table, before its text was built)."""
+        if not charged:
+            self.charge(0, len(block.text))
         native: dict[str, object] = {"dom_path": dom_path, **self.extra}
         if dropped or self._flag_next:
             native["flags"] = [FLAG_HIDDEN]
@@ -231,8 +305,22 @@ class Builder:
             Block(kind="heading", text=text, level=level, heading_path=self.path), dom_path, dropped
         )
 
-    def text(self, kind: Any, text: str, dom_path: str, dropped: int, **fields: Any) -> None:
-        self.add(Block(kind=kind, text=text, heading_path=self.path, **fields), dom_path, dropped)
+    def text(
+        self,
+        kind: Any,
+        text: str,
+        dom_path: str,
+        dropped: int,
+        *,
+        charged: bool = False,
+        **fields: Any,
+    ) -> None:
+        self.add(
+            Block(kind=kind, text=text, heading_path=self.path, **fields),
+            dom_path,
+            dropped,
+            charged=charged,
+        )
 
 
 @dataclass
@@ -313,8 +401,12 @@ class _Reader:
     def document(self, root: Element) -> None:
         name = local_name(root) or ""
         if name != "html":
-            self._flow(root, f"/{name}[1]", "paragraph")
+            if _hidden(root, name):
+                self._hidden_page(root)
+            else:
+                self._flow(root, f"/{name}[1]", "paragraph")
             return
+        page_hidden = _hidden(root, name)  # ING-095: a hidden `<html>` hides its body (U17-F11)
         counters: dict[str, int] = {}
         for child in root:
             child_name = local_name(child)
@@ -322,7 +414,15 @@ class _Reader:
                 continue
             counters[child_name] = counters.get(child_name, 0) + 1
             if child_name == "body":
-                self._flow(child, f"/html[1]/body[{counters[child_name]}]", "paragraph")
+                if page_hidden or _hidden(child, child_name):
+                    self._hidden_page(child)
+                else:
+                    self._flow(child, f"/html[1]/body[{counters[child_name]}]", "paragraph")
+
+    def _hidden_page(self, body: Element) -> None:
+        """A hidden body: nothing is read, and it counts once when it held text."""
+        if _holds_text(body):
+            self.b.vanished(1)
 
     def _flush(self, run: _Run, kind: str, path: str) -> str:
         """The run as a block, or as the neighbours' flags when it holds only hidden content.
@@ -393,32 +493,12 @@ class _Reader:
             self._code(element, step)
         elif name == "table":
             self._table(element, step)
-        elif name in _LISTS:
-            self._list(element, step)
+        elif name in _LISTS:  # items, and text standing loose between them (U17-F10)
+            self._flow(element, step, "paragraph")
         elif name == "li":
             self._flow(element, step, "list_item")
         else:
             self._flow(element, step, "paragraph" if name == "dd" else kind)
-
-    def _list(self, element: Element, path: str) -> None:
-        counters: dict[str, int] = {}
-        for child in element:
-            name = local_name(child)
-            if name is None:
-                if child.tag is self.etree.Comment and (child.text or "").strip():
-                    self.b.vanished(1)
-                continue
-            counters[name] = counters.get(name, 0) + 1
-            step = f"{path}/{name}[{counters[name]}]"
-            if _hidden(child, name):
-                if _holds_text(child):
-                    self.b.vanished(1)
-            elif name in _SKIPPED or name in _REGIONS:
-                continue
-            elif name == "li":
-                self._flow(child, step, "list_item")
-            else:
-                self._block(child, name, step, "paragraph")
 
     def _code(self, element: Element, step: str) -> None:
         pieces, dropped = self._collect(element)
@@ -435,51 +515,130 @@ class _Reader:
         elif dropped:
             self.b.vanished(dropped)
 
+    def _loose(self, run: _Run, child: Element, name: str, step: str, path: str) -> None:
+        """A child of a table, a table section or a row that is not part of the table's
+        structure: read before the table, where a browser shows it (foster parenting, U17-F10)."""
+        if name in _SKIPPED or name in _REGIONS:
+            return
+        if name == "br":
+            run.pieces.append(_BREAK)
+        elif name in _INLINE:
+            pieces, dropped = self._collect(child)
+            run.pieces.extend(pieces)
+            run.dropped += dropped
+        else:
+            self._flush(run, "paragraph", path)
+            self._block(child, name, step, "paragraph")
+
     def _table(self, element: Element, step: str) -> None:
-        rows: list[tuple[Element, bool]] = []
+        """A table: its rows, header rows and caption, then its block. A comment or a hidden
+        element anywhere in its structure counts in the table's `dropped` (U17-F9); text and
+        other elements standing in it outside its cells are read first, in document order
+        (U17-F10). Two passes: the rows are found first (a row span is clipped to the rows
+        that follow), then the table is read in order."""
+        etree = self.etree
+        rows: list[tuple[Element, bool, str]] = []
         caption: str | None = None
         dropped = 0
+        # In document order: loose text, a loose element (with its step and container), a row.
+        events: list[tuple[Any, ...]] = []
 
-        def group(parent: Element, in_head: bool) -> None:
+        def loose_text(text: str | None) -> None:
+            if text:
+                events.append(("text", " ", text))
+
+        def other(child: Element) -> int:
+            """A comment or an entity reference: the places it drops."""
+            if child.tag is etree.Comment:
+                return 1 if (child.text or "").strip() else 0
+            if child.tag is etree.Entity:
+                events.append(("text", self._entity(child)))
+            return 0
+
+        def group(parent: Element, in_head: bool, path: str) -> None:
             nonlocal dropped
-            for tr in parent:
-                name = local_name(tr)
-                if name == "tr":
-                    if _hidden(tr, name):
-                        dropped += 1 if _holds_text(tr) else 0
+            loose_text(parent.text)
+            counters: dict[str, int] = {}
+            for child in parent:
+                name = local_name(child)
+                if name is None:
+                    dropped += other(child)
+                else:
+                    counters[name] = counters.get(name, 0) + 1
+                    child_step = f"{path}/{name}[{counters[name]}]"
+                    if _hidden(child, name):
+                        dropped += 1 if _holds_text(child) else 0
+                    elif name == "tr":
+                        events.append(("row", len(rows)))
+                        rows.append((child, in_head, child_step))
                     else:
-                        rows.append((tr, in_head))
+                        events.append(("loose", child, name, child_step))
+                loose_text(child.tail)
 
+        loose_text(element.text)
+        counters: dict[str, int] = {}
         for child in element:
             name = local_name(child)
             if name is None:
+                dropped += other(child)
+                loose_text(child.tail)
                 continue
+            counters[name] = counters.get(name, 0) + 1
+            child_step = f"{step}/{name}[{counters[name]}]"
             if _hidden(child, name):
                 dropped += 1 if _holds_text(child) else 0
             elif name == "caption" and caption is None:
                 text, lost = self._text_of(child)
                 caption, dropped = (text or None), dropped + lost
-            elif name in {"thead", "tbody", "tfoot"}:
-                group(child, name == "thead")
+            elif name in _SECTIONS:
+                group(child, name == "thead", child_step)
             elif name == "tr":
-                rows.append((child, False))
+                events.append(("row", len(rows)))
+                rows.append((child, False, child_step))
+            elif name not in _COLUMNS:
+                events.append(("loose", child, name, child_step))
+            loose_text(child.tail)
+
+        run = _Run([])  # the table's loose content, read before the table
         occupied: dict[int, set[int]] = {}
         cells: list[TableCell] = []
         covered = columns = 0
         header_rows = 0
         header_open = True
-        for r, (tr, in_head) in enumerate(rows):
+        for event in events:
+            if event[0] == "text":
+                run.pieces.extend(event[1:])
+                continue
+            if event[0] == "loose":
+                run.pieces.append(" ")
+                self._loose(run, *event[1:], step)
+                continue
+            r = event[1]
+            tr, in_head, tr_step = rows[r]
             col = 0
             taken = occupied.pop(r, set())
             only_th = True
             count = 0
+            run.pieces.append(" ")
+            self._piece(run.pieces, tr.text)
+            cell_counters: dict[str, int] = {}
             for cell in tr:
+                run.pieces.append(" ")
                 name = local_name(cell)
-                if name not in {"td", "th"}:
+                if name is None:
+                    dropped += 1 if cell.tag is etree.Comment and (cell.text or "").strip() else 0
+                    if cell.tag is etree.Entity:
+                        self._piece(run.pieces, self._entity(cell))
+                    self._piece(run.pieces, cell.tail)
                     continue
-                assert name is not None
+                cell_counters[name] = cell_counters.get(name, 0) + 1
                 if _hidden(cell, name):
                     dropped += 1 if _holds_text(cell) else 0
+                    self._piece(run.pieces, cell.tail)
+                    continue
+                if name not in {"td", "th"}:
+                    self._loose(run, cell, name, f"{tr_step}/{name}[{cell_counters[name]}]", step)
+                    self._piece(run.pieces, cell.tail)
                     continue
                 while col in taken:
                     col += 1
@@ -491,6 +650,8 @@ class _Reader:
                 pieces, lost = self._collect(cell)
                 dropped += lost
                 text = _normalize(pieces).replace("\n", " ")
+                if self.b.tables_on:  # its text once for every position it fills (U17-F2)
+                    self.b.charge(width * height, width * height * (len(text) + text.count("|")))
                 cells.append(TableCell(r, col, text, height, width, is_header=name == "th"))
                 for below in range(1, height):
                     occupied.setdefault(r + below, set()).update(range(col, col + width))
@@ -498,12 +659,14 @@ class _Reader:
                 columns = max(columns, col)
                 only_th = only_th and name == "th"
                 count += 1
+                self._piece(run.pieces, cell.tail)
             if header_open and (in_head or (count and only_th)):
                 header_rows += 1
             else:
                 header_open = False
         if len(rows) * columns > MAX_TABLE_CELLS:
             raise _failed("table_too_large")
+        self._flush(run, "paragraph", step)
         if not any(cell.text for cell in cells):
             if dropped:
                 self.b.vanished(dropped)
@@ -511,7 +674,6 @@ class _Reader:
         if not self.b.tables_on:  # ING-131: the table's text is read as ordinary paragraphs
             self._table_as_paragraphs(cells, caption, step, dropped)
             return
-        self.b.tables += 1
         grid = TableGrid(
             rows=len(rows),
             columns=columns,
@@ -519,11 +681,18 @@ class _Reader:
             cells=tuple(cells),
             caption=caption,
         )
+        # The rest of the serialized text's cost: positions no cell covers, the separators of
+        # every position, and in the wide form each column's name in every row (ING-141).
+        self.b.charge(
+            max(0, len(rows) * columns - covered), _serial_overhead(grid, wide=self.b.wide)
+        )
+        self.b.tables += 1
         self.b.text(
             "table",
             "\n".join(serialize_rows(grid, wide_columns=self.b.wide)),
             step,
             dropped,
+            charged=True,
             table_id=f"t{self.b.tables}",
             table=grid,
         )
@@ -671,4 +840,4 @@ class HtmlParser:
 def create_parser(format_id: str) -> HtmlParser:
     if format_id != "html":
         raise LookupError(f"the html module has no parser for {format_id!r}")
-    return HtmlParser("lxml", f"{PARSER_REVISION}+{importlib.metadata.version('lxml')}")
+    return HtmlParser("lxml", f"{PARSER_REVISION}+{safe_lxml.lxml_version()}")

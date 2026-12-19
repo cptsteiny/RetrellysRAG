@@ -7,6 +7,16 @@ endings, and a `paragraph` block covers each run of non-blank lines, with offset
 nothing else (the format has no page, region, heading or table). The format's title and author
 are not among ING-170's sources, so none is given (DAT-003).
 
+**Hidden text** (ING-095; owner, U17-F12): text formatted hidden (`\\v`, ended by `\\v0`,
+`\\plain` or the end of its group) is removed before the library reads the file, as Word's
+hidden runs are. Each hidden run that held text counts once in the warning `hidden_dropped=<n>`,
+and the paragraph that lost it carries `native.flags = ["hidden_text_dropped"]` (for a
+paragraph that vanished whole, the paragraphs before and after it do). The file is read as the
+library reads it (the same tokens; a group that starts a destination the library drops, such as
+the style sheet, or a `\\*` group, is left alone and not counted). A file with no `\\v`
+control word is passed to the library unchanged. A control word's parameter is at most 10
+digits, as the library reads it (U17-F14).
+
 **Errors.** A file whose first characters are not `{\\rtf` is `ING_PARSE_FAILED` with
 `detail.cause` `not_rtf`; `ValueError`, which `striprtf` raises for a code point outside Unicode,
 is `malformed_rtf`. Any other exception keeps its own type, and the parse child then answers
@@ -21,9 +31,10 @@ from __future__ import annotations
 
 import importlib.metadata
 import re
-from dataclasses import dataclass
+from bisect import bisect_right
+from dataclasses import dataclass, replace
 
-from retrellysrag.ingest.blocks import ParseResult
+from retrellysrag.ingest.blocks import Block, ParseResult
 from retrellysrag.ingest.decode import decode
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
 from retrellysrag.ingest.parsers.text import _paragraphs
@@ -31,9 +42,27 @@ from retrellysrag.model.errors import RagError, make_error
 
 __all__ = ["RtfParser", "create_parser"]
 
-PARSER_REVISION = "1"
+PARSER_REVISION = "2"
+FLAG_HIDDEN = "hidden_text_dropped"  # ING-095
 _HEADER = re.compile(r"\{\\rtf")
-_WORD = re.compile(r"([A-Za-z]+)(-?\d+)?")
+_WORD = re.compile(r"([A-Za-z]+)(-?\d{1,10})?")
+# The library's own tokens (`striprtf.striprtf.PATTERN`): a control word with its parameter and
+# delimiter, a hex escape, a control symbol, a brace, line breaks (ignored), any other character.
+_TOKEN = re.compile(
+    r"\\([a-z]{1,32})(-?\d{1,10})?[ ]?|\\'([0-9a-f]{2})|\\([^a-z])|([{}])|([\r\n]+)|(.)",
+    re.IGNORECASE,
+)
+_HIDDEN_ON = re.compile(r"\\v(?![A-Za-z])")
+# Control words and symbols that write a character the reader sees (dropped inside hidden text);
+# the paragraph, line, row and cell breaks are kept, so the paragraphs keep their shape.
+_TEXT_WORDS = frozenset(
+    {
+        "tab", "emdash", "endash", "emspace", "enspace", "qmspace", "bullet", "lquote", "rquote",
+        "ldblquote", "rdblquote", "u",
+    }
+)  # fmt: skip
+_TEXT_SYMBOLS = frozenset("~{}\\-_")
+_BLANK_WORDS = frozenset({"tab", "emspace", "enspace", "qmspace"})
 
 
 def _failed(cause: str) -> RagError:
@@ -70,6 +99,92 @@ def _balanced(text: str) -> bool:
     return depth == 0
 
 
+def _sentinel(text: str) -> str:
+    """A private-use character the text does not hold, which marks where hidden text was; ""
+    when the text holds every one (the runs are then dropped and counted, never flagged)."""
+    held = set(text)
+    for first, last in ((0xE000, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)):
+        for code in range(first, last + 1):
+            if chr(code) not in held:
+                return chr(code)
+    return ""
+
+
+def _drop_hidden(text: str, sentinel: str) -> tuple[str, int]:
+    """`text` with its hidden runs removed, a `sentinel` where each run that held text was, and
+    the number of those runs. Read with the library's tokens and its destination rule."""
+    from striprtf.striprtf import destinations
+
+    out: list[str] = []
+    stack: list[tuple[bool, bool]] = []
+    hidden = ignorable = False
+    run_at: int | None = None  # the index in `out` reserved for the open run's sentinel
+    run_text = False
+    count = 0
+
+    def close() -> None:
+        nonlocal run_at, run_text, count
+        if run_at is not None and run_text:
+            out[run_at] = sentinel
+            count += 1
+        run_at, run_text = None, False
+
+    for token in _TOKEN.finditer(text):
+        word, arg, hex_, symbol, brace, _, char = token.groups()
+        drop = False
+        visible = False
+        if brace == "{":
+            stack.append((hidden, ignorable))
+        elif brace == "}":
+            if stack:
+                hidden, ignorable = stack.pop()
+        elif word is not None:
+            if word in destinations:
+                ignorable = True
+            elif not ignorable and word == "v":
+                hidden = arg is None or int(arg) != 0
+            elif not ignorable and word == "plain":
+                hidden = False
+            elif hidden and not ignorable and word in _TEXT_WORDS:
+                drop, visible = True, word not in _BLANK_WORDS
+        elif symbol is not None:
+            if symbol == "*":
+                ignorable = True
+            elif hidden and not ignorable and symbol in _TEXT_SYMBOLS:
+                drop, visible = True, True
+        elif hex_ is not None or char is not None:
+            if hidden and not ignorable:
+                drop, visible = True, hex_ is not None or not char.isspace()
+        if drop:
+            if run_at is None:
+                run_at = len(out)
+                out.append("")
+            run_text = run_text or visible
+        else:
+            out.append(token.group())
+        if not hidden:
+            close()
+    close()
+    return "".join(out), count
+
+
+def _flagged(blocks: list[Block], marks: list[int]) -> list[Block]:
+    """`blocks` with the flag of ING-095 on each block a mark falls in; a mark between blocks
+    flags the block before and the block after it. `marks` are in order; the blocks too."""
+    starts = [b.char_start or 0 for b in blocks]
+    hit: set[int] = set()
+    for mark in marks:
+        at = bisect_right(starts, mark) - 1  # the last block starting at or before the mark
+        if at >= 0 and mark <= (blocks[at].char_end or 0):
+            hit.add(at)
+        else:
+            hit.update(i for i in (at, at + 1) if 0 <= i < len(blocks))
+    return [
+        replace(b, native={**b.native, "flags": [FLAG_HIDDEN]}) if i in hit else b
+        for i, b in enumerate(blocks)
+    ]
+
+
 def _library_version() -> str:
     try:
         return importlib.metadata.version("striprtf")
@@ -88,17 +203,29 @@ class RtfParser:
         decoded, replaced = decode(data)
         if _HEADER.match(decoded.lstrip(" \t\r\n\f\v")) is None:
             raise _failed("not_rtf")
+        source, hidden, sentinel = decoded, 0, ""
+        if _HIDDEN_ON.search(decoded):  # ING-095: hidden text is removed first
+            sentinel = _sentinel(decoded)
+            source, hidden = _drop_hidden(decoded, sentinel)
         try:
-            plain = rtf_to_text(decoded, errors="replace")
+            plain = rtf_to_text(source, errors="replace")
         except ValueError:
             raise _failed("malformed_rtf") from None
-        replaced += max(plain.count("�") - decoded.count("�"), 0)
+        replaced += max(plain.count("\ufffd") - decoded.count("\ufffd"), 0)
         text = plain.replace("\r\n", "\n").replace("\r", "\n")
+        marks: list[int] = []
+        if sentinel:
+            parts = text.split(sentinel)
+            for part in parts[:-1]:
+                marks.append((marks[-1] if marks else 0) + len(part))
+            text = "".join(parts)
         warnings = [f"decode_replaced={replaced}"] if replaced else []
         if not _balanced(decoded):
             warnings.append("rtf_unbalanced_groups")
+        if hidden:
+            warnings.append(f"hidden_dropped={hidden}")
         return ParseResult(
-            blocks=tuple(_paragraphs(text)),
+            blocks=tuple(_flagged(_paragraphs(text), marks)),
             text=text,
             capabilities=FORMATS["rtf"].capabilities,
             warnings=tuple(warnings),

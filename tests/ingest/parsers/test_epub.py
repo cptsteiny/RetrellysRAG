@@ -259,6 +259,76 @@ def test_epub_hidden_content_dropped_and_counted_across_items__ING_095() -> None
     assert flagged == {"A-BEFORE", "A-AFTER", "B-CLEAN"}
 
 
+# --- ING-103, SEC-092: bounded work -----------------------------------------------------------
+
+
+def _count_xml_parses(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from retrellysrag.ingest.parsers import safe_lxml
+
+    calls: list[int] = []
+    real = safe_lxml.parse_xml
+
+    def spy(*args: object, **kwargs: object) -> object:
+        calls.append(1)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(safe_lxml, "parse_xml", spy)
+    return calls
+
+
+def test_epub_repeated_spine_entries_are_read_once__ING_103__SEC_092(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each archive member is read at most once: a spine entry, or a manifest item, naming a
+    member already read is skipped and counted in `spine_items_skipped` (U17-F1). The proof is a
+    count of member parses, not a clock."""
+    chapter = xhtml("".join(f"<p>para {i}</p>" for i in range(50)))
+    repeated = epub_bytes([Item("c", "c.xhtml", chapter)], spine=["c"] * 1000)
+    assert len(repeated) < 30_000  # a few kilobytes name the member a thousand times
+    calls = _count_xml_parses(monkeypatch)
+    result = _parse(repeated)
+    assert [b.text for b in result.blocks] == [f"para {i}" for i in range(50)]
+    assert "spine_items_skipped=999" in result.warnings
+    assert len(calls) == 3  # the container, the package and the chapter, once
+    # Many manifest items naming one member.
+    items = [Item(f"i{n}", "c.xhtml", None) for n in range(100)]
+    opf = opf_xml(items)
+    aliased = epub_bytes([Item("c", "c.xhtml", chapter)], opf=opf)
+    calls.clear()
+    again = _parse(aliased)
+    assert [b.text for b in again.blocks] == [f"para {i}" for i in range(50)]
+    assert "spine_items_skipped=99" in again.warnings
+    assert len(calls) == 3
+
+
+def test_epub_document_budget_spans_items__ING_103() -> None:
+    """The document budget of the HTML reader (`MAX_DOCUMENT_POSITIONS`,
+    `MAX_DOCUMENT_CHARS`) is the whole book's, not one item's (U17-F1, U17-F2)."""
+    table = xhtml("<table>" + '<tr><td colspan="1000">x</td></tr>' * 1048 + "</table>")
+    items = [Item(f"c{n}", f"c{n}.xhtml", table) for n in range(6)]
+    ratio = {"ingest.limits.max_archive_ratio": 1_000_000}  # the repeated rows compress well
+    assert _cause(_fails(epub_bytes(items), **ratio)) == "document_too_large"
+    assert _parse(epub_bytes(items[:1]), **ratio).blocks[0].table_id == "t1"
+
+
+def test_epub_capabilities_follow_the_tables_toggle__ING_131__ING_130() -> None:
+    """EPUB gives tables through the HTML reader, so its capabilities hold `has_tables` with the
+    toggle on and not with it off, and the table options enter its fingerprint (U17-F7)."""
+    from retrellysrag.ingest.fingerprint import options_for
+    from retrellysrag.ingest.formats import IngestSettings
+
+    assert "has_tables" in FORMATS["epub"].capabilities
+    on = _parse(_book())
+    assert "has_tables" in on.capabilities
+    off = _parse(_book(), **{"ingest.special.tables": False})
+    assert off.capabilities == on.capabilities - {"has_tables"}
+    used = options_for("epub", on.capabilities, IngestSettings(values={}))
+    assert {"ingest.tables.wide_columns", "ingest.tables.summary_rows"} <= set(used)
+    assert "ingest.tables.wide_columns" not in options_for(
+        "epub", off.capabilities, IngestSettings(values={})
+    )
+
+
 # --- SEC-092: the archive -------------------------------------------------------------------------
 
 

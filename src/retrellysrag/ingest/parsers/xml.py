@@ -28,7 +28,6 @@ Entities are never expanded: `text` is the file's, so an entity reference stands
 
 from __future__ import annotations
 
-import importlib.metadata
 import re
 from bisect import bisect_left
 from dataclasses import dataclass
@@ -220,4 +219,4 @@ class XmlParser:
 def create_parser(format_id: str) -> XmlParser:
     if format_id != "xml":
         raise LookupError(f"the xml module has no parser for {format_id!r}")
-    return XmlParser("lxml", f"{PARSER_REVISION}+{importlib.metadata.version('lxml')}")
+    return XmlParser("lxml", f"{PARSER_REVISION}+{safe_lxml.lxml_version()}")

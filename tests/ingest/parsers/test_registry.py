@@ -144,7 +144,6 @@ PARSER_LIBRARIES = (
     "docx",
     "pptx",
     "openpyxl",
-    "bs4",
     "lxml",
     "markdown_it",
     "frontmatter",
@@ -215,7 +214,7 @@ def test_import_scan_forms_and_limits__ING_101(tmp_path: Path) -> None:
     forms = {
         "a.py": "import pypdf\n",
         "b.py": "import docx.shared as shared\n",
-        "c.py": "from bs4 import BeautifulSoup\n",
+        "c.py": "from markdown_it import MarkdownIt\n",
         "d.py": "from lxml.etree import XMLParser\n",
         "e.py": "def f():\n    import tree_sitter_python\n",
         "f.py": "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import openpyxl\n",
@@ -228,7 +227,7 @@ def test_import_scan_forms_and_limits__ING_101(tmp_path: Path) -> None:
     assert parser_library_imports(tmp_path) == [
         ("a.py", "pypdf"),
         ("b.py", "docx"),
-        ("c.py", "bs4"),
+        ("c.py", "markdown_it"),
         ("d.py", "lxml"),
         ("e.py", "tree_sitter"),
         ("f.py", "openpyxl"),

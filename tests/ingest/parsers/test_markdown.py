@@ -143,6 +143,34 @@ def test_markdown_pipe_table_is_a_table_with_a_cell_grid__ING_140() -> None:
     assert all(c.row_span == 1 and c.col_span == 1 for c in grid.cells)
 
 
+def test_markdown_tables_off_reads_rows_as_paragraphs__ING_131() -> None:
+    """With `ingest.special.tables` off, each row line of a pipe table is a `paragraph` block at
+    its file offsets (the delimiter row is in the text and in no block): no `table_id`, no grid,
+    and `has_tables` is not among the capabilities used (U17-F6). The text is the file's."""
+    from retrellysrag.ingest.parsers.markdown import parse_text
+
+    text = "# T\n\n| a | b |\n|---|---|\n| 1 | 2 |\n|  3 |\n\nafter\n"
+    on = _parse(text)
+    assert [b.kind for b in on.blocks] == ["heading", "table", "paragraph"]
+    off = _parse(text, **{"ingest.special.tables": False})
+    assert off.text == text == on.text
+    assert [(b.kind, b.text) for b in off.blocks] == [
+        ("heading", "T"),
+        ("paragraph", "| a | b |"),
+        ("paragraph", "| 1 | 2 |"),
+        ("paragraph", "|  3 |"),
+        ("paragraph", "after"),
+    ]
+    assert all(b.table_id is None and b.table is None for b in off.blocks)
+    assert all(b.heading_path == ("T",) for b in off.blocks)
+    assert "has_tables" not in off.capabilities
+    assert off.capabilities == on.capabilities - {"has_tables"}
+    assert _parse(text, **{"ingest.special.tables": True}).blocks == on.blocks
+    # The notebook parser's entry takes the flag too.
+    assert parse_text(text, tables=False).blocks == off.blocks
+    assert parse_text(text).blocks == on.blocks
+
+
 def test_markdown_tables_number_in_reading_order_and_rows_pad__ING_112__ING_140() -> None:
     text = "| a | b |\n|---|---|\n| 1 |\n\ntext\n\n| c |\n|---|\n| 3 |\n"
     result = _parse(text)
@@ -291,6 +319,37 @@ def test_front_matter_dates_keep_their_source_text__ING_160() -> None:
         ("frontmatter", "updated", "12 Mar 2021"),
         ("frontmatter", "modified", "2022-01-02"),
     ]
+
+
+def test_front_matter_date_raw_text_is_linear_and_from_the_kept_key__ING_160__ING_103() -> None:
+    """The raw text of a front matter date is the YAML scalar the kept key holds, read from
+    the library's own marks (U17-F4): a long run of blanks inside a timestamp costs linear time,
+    and of two `date:` keys the later one (the value YAML keeps) gives the text."""
+    blanks = " " * 40_000
+    long_line = f"---\ndate: 2024-01-02{blanks}10:00:00\n---\nx\n"
+    started = time.monotonic()
+    result = _parse(long_line)
+    assert time.monotonic() - started < 2.0  # quadratic before: 11.6 s on a laptop
+    (candidate,) = result.date_candidates
+    assert candidate.raw_text == f"2024-01-02{blanks}10:00:00"
+    duplicated = f"---\ndate: a{' ' * 20_000}b\ndate: 2024-01-02  # kept\n---\nx\n"
+    started = time.monotonic()
+    again = _parse(duplicated)
+    assert time.monotonic() - started < 2.0
+    assert [(d.found_in, d.raw_text) for d in again.date_candidates] == [("date", "2024-01-02")]
+    quoted_first = "---\ncreated: 2020-05-06\ncreated: '2021-07-08'\n---\nx\n"
+    assert [d.raw_text for d in _parse(quoted_first).date_candidates] == ["2021-07-08"]
+
+
+def test_front_matter_nesting_past_the_depth_limit_is_dropped__ING_103() -> None:
+    """A front matter value nested deeper than `_MAX_DEPTH` (8) is dropped and counted; one at
+    the limit is kept (U17-F5 g)."""
+    at_limit = "[" * 8 + "1" + "]" * 8  # the scalar at depth 8
+    too_deep = "[" * 9 + "1" + "]" * 9
+    result = _parse(f"---\nkept: {at_limit}\ndeep: {too_deep}\ntitle: T\n---\nx\n")
+    props = dict(result.properties)
+    assert "kept" in props and "deep" not in props and props["title"] == "T"
+    assert "front_matter_dropped=1" in result.warnings
 
 
 # --- malformed and hostile front matter: a documented fallback, never a failure (ING-103) ----

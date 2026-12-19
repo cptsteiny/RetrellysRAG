@@ -19,9 +19,9 @@ from retrellysrag.ingest.formats import ParseOptions
 from retrellysrag.ingest.parsers import parser_for
 
 
-def _parse(data: str | bytes) -> ParseResult:
+def _parse(data: str | bytes, **settings: object) -> ParseResult:
     raw = data.encode() if isinstance(data, str) else data
-    options = ParseOptions()
+    options = ParseOptions(settings=settings)
     result = parser_for("csv", options).parse(raw, options)
     assert from_json(to_json(result)) == result
     # The parse child writes UTF-8 without escapes (`parse_child._encode`): every text encodes.
@@ -184,3 +184,61 @@ def test_csv_records_in_document_order_with_offsets__ING_110() -> None:
     result = _parse(CSV)
     starts = [b.char_start for b in result.blocks]
     assert starts == sorted(starts) and len(set(starts)) == len(starts)
+
+
+def test_csv_delimiter_tie_goes_to_the_earlier_candidate__ING_140() -> None:
+    """When two delimiters split the sample into equally many equal records of equally many
+    fields, the earlier in `DELIMITERS` wins: `,` before `;` (U17-F5 i)."""
+    result = _parse("a,b;c\nd,e;f\n")
+    assert _rows(_grid(result)) == [["a", "b;c"], ["d", "e;f"]]
+    semi_first = _parse("a;b|c\nd;e|f\n")  # `;` before `|`
+    assert _rows(_grid(semi_first)) == [["a", "b|c"], ["d", "e|f"]]
+
+
+def test_ragged_csv_grid_is_bounded__ING_103__ING_144(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ragged file whose grid (records x widest record) would hold more than
+    `MAX_EMPTY_POSITIONS` positions beyond the fields the file has is not a table: it is read as
+    plain-text paragraphs with the warnings `csv_grid_too_sparse` and `csv_not_parsed`
+    (U17-F3). A dense file of any size keeps its grid."""
+    from retrellysrag.ingest.parsers import csv as csv_parser
+
+    # 12 KB: a header of one field, one record of 4,000 commas, then 4,000 one-field records:
+    # 4,002 x 4,001 positions for about 8,000 fields.
+    data = "h\n" + "," * 4000 + "\n" + "x\n" * 4000
+    assert len(data) < 13_000
+    result = _parse(data)
+    assert result.warnings == ("csv_ragged_rows=1", "csv_grid_too_sparse", "csv_not_parsed")
+    assert all(b.table is None and b.table_id is None for b in result.blocks)
+    assert {b.kind for b in result.blocks} == {"paragraph"}
+    assert "has_tables" not in result.capabilities
+    assert result.text == data
+    assert csv_parser.MAX_EMPTY_POSITIONS == 2**20  # [CAL]
+    # At the boundary, with a small limit: a dense grid (no empty position) keeps its table
+    # however large; one empty position over the limit does not.
+    monkeypatch.setattr(csv_parser, "MAX_EMPTY_POSITIONS", 2)
+    dense = _parse("a,b,c\n" + "1,2,3\n" * 50)
+    assert _grid(dense).rows == 51
+    at = _parse("a,b,c\n1\n2,3,4\n")  # 3 x 3 positions, 7 fields: 2 empty
+    assert _grid(at).rows == 3
+    over = _parse("a,b,c\n1\n2\n")  # 3 x 3 positions, 5 fields: 4 empty
+    assert over.warnings == ("csv_ragged_rows=2", "csv_grid_too_sparse", "csv_not_parsed")
+
+
+def test_csv_tables_off_reads_records_as_paragraphs__ING_131() -> None:
+    """With `ingest.special.tables` off each record is a `paragraph` block with the same offsets
+    and `native`, no `table_id` and no grid, and `has_tables` is not among the capabilities used
+    (U17-F6). The text is the file's (DAT-126)."""
+    on = _parse(CSV)
+    off = _parse(CSV, **{"ingest.special.tables": False})
+    assert off.text == CSV == on.text
+    assert [b.kind for b in off.blocks] == ["paragraph"] * len(on.blocks)
+    for mine, table in zip(off.blocks, on.blocks, strict=True):
+        assert (mine.text, mine.char_start, mine.char_end) == (
+            table.text,
+            table.char_start,
+            table.char_end,
+        )
+        assert mine.native == table.native
+        assert mine.table_id is None and mine.table is None
+    assert off.capabilities == on.capabilities - {"has_tables"}
+    assert _parse(CSV, **{"ingest.special.tables": True}).blocks == on.blocks

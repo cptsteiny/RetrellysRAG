@@ -13,7 +13,15 @@ the one with more fields, then to the order given); a file with none is comma-se
 
 A record with more or fewer fields than the header is kept as it is (the grid is as wide as the
 widest record and holds only the fields that exist) and counted in the warning
-`csv_ragged_rows=<n>`. A file the `csv` library refuses (`csv.Error`: an unterminated quote, text
+`csv_ragged_rows=<n>`. A ragged file whose grid (records x widest record) would have more than
+`MAX_EMPTY_POSITIONS` positions beyond the fields the file holds is not read as a table (a few
+kilobytes could make a grid of millions of empty positions for the table summary and chunker
+to walk, U17-F3): it is read as plain-text paragraphs with the warnings `csv_grid_too_sparse`
+and `csv_not_parsed`. A dense file keeps its grid whatever its size.
+
+With `ingest.special.tables` off (ING-131, U17-F6) each record is a `paragraph` block with the
+same text, offsets and `native`, no `table_id` and no grid, and `has_tables` is not among the
+capabilities used. A file the `csv` library refuses (`csv.Error`: an unterminated quote, text
 after a closing quote, a field over the library's size limit, which this module reads and never
 changes) is still text: it is read as plain-text paragraphs with the warning `csv_not_parsed`
 and without a table (ING-103). Any other exception keeps its own type.
@@ -22,16 +30,22 @@ and without a table (ING-103). Any other exception keeps its own type.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from retrellysrag.ingest.blocks import Block, ParseResult, TableCell, TableGrid
 from retrellysrag.ingest.decode import decode
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
 from retrellysrag.ingest.parsers.text import _paragraphs
+from retrellysrag.ingest.tables import tables_enabled
 
 __all__ = ["CsvParser", "create_parser"]
 
-PARSER_REVISION = "1"
+PARSER_REVISION = "2"
 DELIMITERS = (",", "\t", ";", "|")
+# [CAL] ING-103 (U17-F3): the most positions a CSV grid may have beyond the fields the file
+# holds (the cost of the table summary and chunker is in positions; a dense grid costs what its
+# file does). The table limit of the HTML and Office parsers.
+MAX_EMPTY_POSITIONS = 2**20
 _SAMPLE_LINES = 30
 
 
@@ -63,7 +77,33 @@ def _fallback(text: str, warnings: list[str]) -> ParseResult:
     )
 
 
-def _parse_text(text: str, warnings: list[str]) -> ParseResult:
+def _record_block(
+    text: str,
+    starts: list[int],
+    pieces: list[str],
+    first: int,
+    last: int,
+    number: int,
+    header: list[str],
+    kind: Literal["table", "paragraph"],
+    grid: TableGrid | None = None,
+) -> Block:
+    """The block of record `number` (lines `first` to `last`): a `table` block of `t1` (the first
+    carries `grid`), or a `paragraph` with tables off."""
+    start = starts[first]
+    end = starts[last] + len(pieces[last])
+    return Block(
+        kind=kind,
+        text=text[start:end],
+        char_start=start,
+        char_end=end,
+        table_id="t1" if kind == "table" else None,
+        table=grid if number == 1 else None,
+        native={"row_range": [number, number], "columns": list(header)},
+    )
+
+
+def _parse_text(text: str, warnings: list[str], *, tables: bool = True) -> ParseResult:
     import csv
 
     pieces = text.split("\n")
@@ -89,39 +129,37 @@ def _parse_text(text: str, warnings: list[str]) -> ParseResult:
         return ParseResult(
             blocks=(),
             text=text,
-            capabilities=FORMATS["csv"].capabilities,
+            capabilities=FORMATS["csv"].capabilities - (frozenset() if tables else {"has_tables"}),
             warnings=tuple(warnings),
         )
     header = records[0][0]
     ragged = sum(1 for row, _, _ in records if len(row) != len(header))
     if ragged:
         warnings = [*warnings, f"csv_ragged_rows={ragged}"]
+    if not tables:  # ING-131: each record is a paragraph
+        return ParseResult(
+            blocks=tuple(
+                _record_block(text, starts, pieces, first, last, number, header, "paragraph")
+                for number, (_, first, last) in enumerate(records, start=1)
+            ),
+            text=text,
+            capabilities=FORMATS["csv"].capabilities - {"has_tables"},
+            warnings=tuple(warnings),
+        )
+    columns = max(len(row) for row, _, _ in records)
+    fields = sum(len(row) for row, _, _ in records)
+    if len(records) * columns - fields > MAX_EMPTY_POSITIONS:
+        return _fallback(text, [*warnings, "csv_grid_too_sparse"])
     cells = tuple(
         TableCell(row=r, column=c, text=value, is_header=r == 0)
         for r, (row, _, _) in enumerate(records)
         for c, value in enumerate(row)
     )
-    grid = TableGrid(
-        rows=len(records),
-        columns=max(len(row) for row, _, _ in records),
-        header_rows=1,
-        cells=cells,
-    )
-    blocks: list[Block] = []
-    for number, (_, first, last) in enumerate(records, start=1):
-        start = starts[first]
-        end = starts[last] + len(pieces[last])
-        blocks.append(
-            Block(
-                kind="table",
-                text=text[start:end],
-                char_start=start,
-                char_end=end,
-                table_id="t1",
-                table=grid if number == 1 else None,
-                native={"row_range": [number, number], "columns": list(header)},
-            )
-        )
+    grid = TableGrid(rows=len(records), columns=columns, header_rows=1, cells=cells)
+    blocks = [
+        _record_block(text, starts, pieces, first, last, number, header, "table", grid)
+        for number, (_, first, last) in enumerate(records, start=1)
+    ]
     return ParseResult(
         blocks=tuple(blocks),
         text=text,
@@ -138,7 +176,11 @@ class CsvParser:
     def parse(self, data: bytes, options: ParseOptions) -> ParseResult:
         decoded, replaced = decode(data)
         text = decoded.replace("\r\n", "\n").replace("\r", "\n")
-        return _parse_text(text, [f"decode_replaced={replaced}"] if replaced else [])
+        return _parse_text(
+            text,
+            [f"decode_replaced={replaced}"] if replaced else [],
+            tables=tables_enabled(options),
+        )
 
 
 def create_parser(format_id: str) -> CsvParser:

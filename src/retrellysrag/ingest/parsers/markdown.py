@@ -20,7 +20,10 @@ text):
   block and a block quote's paragraphs are `paragraph`s;
 * `table`: a pipe table. The block text is the file's lines of the table (never a rendering);
   `table_id` is `t<n>` in reading order, and `table` is the cell grid (ING-140), with the header
-  row first. A link reference definition and a thematic break are not blocks.
+  row first. With `ingest.special.tables` off (ING-131, U17-F6) each row line of the table is a
+  `paragraph` at its file offsets instead (the delimiter row stays in the text and is in no
+  block), with no `table_id` and no grid, and `has_tables` is not among the capabilities used.
+  A link reference definition and a thematic break are not blocks.
 
 **Front matter** is read with `python-frontmatter`'s YAML handler. Its keys become
 `ParseResult.properties` by their exact names (`version`, `project`, `tags`, `keywords`, and the
@@ -31,12 +34,17 @@ bomb: aliases are shared, so copying expands them) is dropped and counted in the
 `front_matter_dropped=<n>`. `title` is the front matter's `title` when it is text or a number,
 `author` its `author` (text, or a list of text joined with `, `); the dates are the `date`,
 `created`, `updated` and `modified` keys whose value is text or a date (`RawDate` kind
-`frontmatter`, `found_in` the key, `raw_text` as written). Front matter that is not a mapping or
+`frontmatter`, `found_in` the key, `raw_text` as written: for a value YAML reads as a date, the
+scalar's text between the marks PyYAML's composer gives the node of the key it keeps, the last
+of a repeated key; U17-F4). Front matter that is not a mapping or
 that the YAML library refuses is still a flagged block, with the warning
 `front_matter_unreadable` and no property: the document is never failed for it.
 
 `parse_text` is the parse of text already decoded and normalized (the notebook parser feeds a
-cell to it).
+cell to it, with the corpus's `tables` toggle).
+
+**Version.** `<revision>+<markdown-it-py>+<python-frontmatter>+<PyYAML>`: PyYAML reads the front
+matter for python-frontmatter, so its version moves the fingerprint too (U17-F15).
 """
 
 from __future__ import annotations
@@ -52,6 +60,7 @@ from typing import Any
 from retrellysrag.ingest.blocks import Block, ParseResult, RawDate, TableCell, TableGrid
 from retrellysrag.ingest.decode import decode
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
+from retrellysrag.ingest.tables import tables_enabled
 
 __all__ = [
     "MAX_TOTAL_NODES",
@@ -61,14 +70,13 @@ __all__ = [
     "parse_text",
 ]
 
-PARSER_REVISION = "1"
+PARSER_REVISION = "2"
 MAX_VALUE_NODES = 10_000  # [CAL] nodes copied for one front matter value
 MAX_TOTAL_NODES = 100_000  # [CAL] nodes copied for the whole front matter
 _MAX_DEPTH = 8
 _DATE_KEYS = ("date", "created", "updated", "modified")  # spec 03 section 10.1
 _FENCE = re.compile(r"-{3,}[ \t]*")
 _ATX_MARK = re.compile(r"[ \t>\-+*0-9.)]*#{1,6}[ \t]*")
-_SOURCE_VALUE = r"([^\s#&*!|>\[\{'\"][^#\n]*?)[ \t]*(?:[ \t]#.*)?$"
 
 
 class _Dropped(Exception):
@@ -149,10 +157,20 @@ def _load_front(inner: str) -> Mapping[Any, Any] | None:
     return data
 
 
-def _source_text(inner: str, key: str) -> str | None:
-    """The value of a top-level `key: value` line as written, without quotes or comment."""
-    found = re.search(rf"(?m)^{re.escape(key)}[ \t]*:[ \t]*{_SOURCE_VALUE}", inner)
-    return found.group(1) if found else None
+def _source_texts(inner: str) -> dict[str, str]:
+    """The text of each top-level plain scalar value as written, by its key's text: the slice
+    between the marks PyYAML's composer gives the value node (linear, U17-F4). A repeated key
+    gives its last value, as the loader keeps. Only called on text the loader has read."""
+    import yaml
+    from yaml.nodes import MappingNode, ScalarNode
+
+    root = yaml.compose(inner, Loader=yaml.SafeLoader)
+    out: dict[str, str] = {}
+    if isinstance(root, MappingNode):
+        for key, value in root.value:
+            if isinstance(key, ScalarNode) and isinstance(value, ScalarNode) and not value.style:
+                out[key.value] = inner[value.start_mark.index : value.end_mark.index]
+    return out
 
 
 def _read_front(inner: str) -> _Front:
@@ -196,13 +214,16 @@ def _author(value: object) -> str | None:
 
 def _dates(inner: str, data: Mapping[Any, Any]) -> tuple[RawDate, ...]:
     out: list[RawDate] = []
+    sources: dict[str, str] | None = None
     for key, value in data.items():
         if key not in _DATE_KEYS:
             continue
         if isinstance(value, str) and value.strip():
             raw = value.strip()
         elif isinstance(value, datetime | date):
-            raw = _source_text(inner, key) or value.isoformat()
+            if sources is None:
+                sources = _source_texts(inner)
+            raw = sources.get(key) or value.isoformat()
         else:
             continue
         out.append(RawDate(kind="frontmatter", raw_text=raw, found_in=key))
@@ -243,8 +264,9 @@ class _Body:
 
 
 class _Builder:
-    def __init__(self, body: _Body) -> None:
+    def __init__(self, body: _Body, *, tables: bool = True) -> None:
         self.body = body
+        self.tables_on = tables  # ING-131
         self.blocks: list[Block] = []
         self.tables = 0
         self._stack: list[tuple[int, str]] = []
@@ -298,6 +320,7 @@ class _Builder:
         """The table whose `table_open` is `tokens[open_at]`; the index after its close."""
         first, end_line = tokens[open_at].map
         rows: list[list[tuple[str, bool]]] = []
+        row_lines: list[tuple[int, int]] = []
         header = True
         header_rows = 0
         i = open_at + 1
@@ -309,6 +332,8 @@ class _Builder:
                 header = False
             elif kind == "tr_open":
                 rows.append([])
+                if tokens[i].map is not None:
+                    row_lines.append(tuple(tokens[i].map))
                 header_rows += 1 if header else 0
             elif kind in ("th_open", "td_open"):
                 rows[-1].append((tokens[i + 1].content, kind == "th_open"))
@@ -319,6 +344,10 @@ class _Builder:
             for r, row in enumerate(rows)
             for c, (text, is_header) in enumerate(row)
         )
+        if not self.tables_on:  # ING-131: each row line is a paragraph (U17-F6)
+            for row_first, row_end in row_lines:
+                self.lines("paragraph", row_first, row_end - 1)
+            return i + 1
         span = self.body.span(first, end_line - 1)
         if span is not None and cells:
             self.tables += 1
@@ -363,9 +392,10 @@ def _walk(tokens: Sequence[Any], builder: _Builder) -> None:
             i += 1
 
 
-def parse_text(text: str, *, warnings: Sequence[str] = ()) -> ParseResult:
+def parse_text(text: str, *, warnings: Sequence[str] = (), tables: bool = True) -> ParseResult:
     """The parse of `text`, already decoded with `\\n` endings only; `warnings` come first in the
-    result's."""
+    result's. `tables` is the corpus's `ingest.special.tables` (ING-131): off, a pipe table's
+    rows are paragraphs."""
     from markdown_it import MarkdownIt
 
     front = _front_matter(text)
@@ -397,7 +427,7 @@ def parse_text(text: str, *, warnings: Sequence[str] = ()) -> ParseResult:
             if read.dropped:
                 notes.append(f"front_matter_dropped={read.dropped}")
     body = _Body(text, base)
-    builder = _Builder(body)
+    builder = _Builder(body, tables=tables)
     md = MarkdownIt("commonmark").enable("table")
     _walk(md.parse(text[base:]), builder)
     return ParseResult(
@@ -407,7 +437,7 @@ def parse_text(text: str, *, warnings: Sequence[str] = ()) -> ParseResult:
         author=author,
         date_candidates=dates,
         properties=properties,
-        capabilities=FORMATS["markdown"].capabilities,
+        capabilities=FORMATS["markdown"].capabilities - (frozenset() if tables else {"has_tables"}),
         warnings=tuple(notes),
     )
 
@@ -422,18 +452,23 @@ def _library_version(dist: str) -> str:
 @dataclass(frozen=True)
 class MarkdownParser:
     """The base parser of `markdown`: `name` is the Markdown library's, `version` this module's
-    revision with the installed versions of it and of the front matter library."""
+    revision with the installed versions of it, of the front matter library and of the YAML
+    library that reads the front matter (U17-F15)."""
 
     name: str = "markdown-it-py"
     version: str = (
         f"{PARSER_REVISION}+{_library_version('markdown-it-py')}"
-        f"+{_library_version('python-frontmatter')}"
+        f"+{_library_version('python-frontmatter')}+{_library_version('pyyaml')}"
     )
 
     def parse(self, data: bytes, options: ParseOptions) -> ParseResult:
         decoded, replaced = decode(data)
         text = decoded.replace("\r\n", "\n").replace("\r", "\n")
-        return parse_text(text, warnings=(f"decode_replaced={replaced}",) if replaced else ())
+        return parse_text(
+            text,
+            warnings=(f"decode_replaced={replaced}",) if replaced else (),
+            tables=tables_enabled(options),
+        )
 
 
 def create_parser(format_id: str) -> MarkdownParser:

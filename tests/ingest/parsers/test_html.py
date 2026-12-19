@@ -469,6 +469,187 @@ def test_html_head_content_is_neither_counted_nor_flagged__ING_095() -> None:
     assert not any(w.startswith("hidden_dropped") for w in result.warnings)
 
 
+def _kinds_texts_flags(result: ParseResult) -> list[tuple[str, str, list[str]]]:
+    return [(b.kind, b.text, _flags(b)) for b in result.blocks]
+
+
+def test_html_hidden_rows_items_comments_and_captions_are_counted__ING_095() -> None:
+    """Hidden content inside a table or a list is dropped, counted and flagged like hidden
+    content in the flow (U17-F5 a to d)."""
+    rows = (
+        "<p>A</p><table><tr><td>c</td></tr><tr hidden><td>ROW-HIDDEN</td></tr></table><p>B</p>",
+        "<p>A</p><table><tbody><tr><td>c</td></tr><tr style='display:none'><td>ROW-HIDDEN</td>"
+        "</tr></tbody></table><p>B</p>",
+    )
+    for body in rows:
+        assert _holds(body, "ROW-HIDDEN")
+        result = _parse(_page(body))
+        assert _kinds_texts_flags(result) == [
+            ("paragraph", "A", []),
+            ("table", "| c |", [FLAG]),
+            ("paragraph", "B", []),
+        ], body
+        assert "hidden_dropped=1" in result.warnings, body
+    item = _parse(
+        _page("<p>A</p><ul><li>one</li><li style='display:none'>LI-HIDDEN</li><li>two</li></ul>")
+    )
+    assert _kinds_texts_flags(item) == [
+        ("paragraph", "A", []),
+        ("list_item", "one", [FLAG]),  # the item before and the item after the hidden one
+        ("list_item", "two", [FLAG]),
+    ]
+    assert "hidden_dropped=1" in item.warnings
+    comment = _parse(_page("<p>A</p><ul><!-- LIST-COMMENT --><li>one</li></ul><p>B</p>"))
+    assert _kinds_texts_flags(comment) == [
+        ("paragraph", "A", [FLAG]),
+        ("list_item", "one", [FLAG]),
+        ("paragraph", "B", []),
+    ]
+    assert "hidden_dropped=1" in comment.warnings
+    for part in (
+        "<caption hidden>CAP-HIDDEN</caption>",
+        "<thead hidden><tr><th>H</th></tr></thead>",
+    ):
+        result = _parse(_page(f"<p>A</p><table>{part}<tr><td>c</td></tr></table>"))
+        assert _kinds_texts_flags(result) == [("paragraph", "A", []), ("table", "| c |", [FLAG])]
+        assert result.blocks[1].table is not None and result.blocks[1].table.caption is None
+        assert "hidden_dropped=1" in result.warnings, part
+
+
+def test_html_hidden_content_inside_table_structure_is_counted__ING_095() -> None:
+    """A comment or a hidden element standing directly in a table, a table section or a row is
+    counted, and the table carries the flag (U17-F9)."""
+    body = (
+        "<p>A</p><table><!-- INJECT --><tbody><!-- SECTION --><tr><!-- gap --><td>c</td>"
+        "<script>ROW-SCRIPT()</script></tr><style>.x{} /* SEC-STYLE */</style></tbody></table>"
+        "<p>B</p>"
+    )
+    for marker in ("INJECT", "SECTION", "gap", "ROW-SCRIPT", "SEC-STYLE"):
+        assert _holds(body, marker)
+    result = _parse(_page(body))
+    assert _kinds_texts_flags(result) == [
+        ("paragraph", "A", []),
+        ("table", "| c |", [FLAG]),
+        ("paragraph", "B", []),
+    ]
+    assert "hidden_dropped=5" in result.warnings
+
+
+def test_html_loose_text_in_lists_and_tables_is_kept__ING_110() -> None:
+    """Text standing in a list outside its items is read in place; text and elements standing in
+    a table outside its cells are read before the table, where a browser shows them (foster
+    parenting) (U17-F10)."""
+    listed = _parse(_page("<ul>LOOSE<li>i</li>TAIL <b>bold</b></ul>"))
+    assert [(b.kind, b.text) for b in listed.blocks] == [
+        ("paragraph", "LOOSE"),
+        ("list_item", "i"),
+        ("paragraph", "TAIL bold"),
+    ]
+    tabled = _parse(
+        _page(
+            "<table>TT<tbody>SEC<tr>ROW<td>c</td>MID<div>IN-ROW</div></tr></tbody>"
+            "<div>DIVINTABLE</div>END</table><p>after</p>"
+        )
+    )
+    shape = [(b.kind, b.text) for b in tabled.blocks]
+    assert shape[-2:] == [("table", "| c |"), ("paragraph", "after")]
+    fostered = [text for kind, text in shape[:-2]]
+    assert all(kind == "paragraph" for kind, _ in shape[:-2])
+    assert " ".join(fostered).split() == ["TT", "SEC", "ROW", "MID", "IN-ROW", "DIVINTABLE", "END"]
+    assert not any(w.startswith("hidden_dropped") for w in tabled.warnings)
+
+
+def test_html_hidden_body_is_dropped_and_counted__ING_095() -> None:
+    """`hidden`, `display:none` or `visibility:hidden` on `<body>` or `<html>` hides the page:
+    nothing is read and the hidden place is counted (owner, U17-F11)."""
+    for page in (
+        "<html><head><title>t</title></head><body hidden><p>BODYHIDDEN</p></body></html>",
+        "<html><body style='display:none'><p>BODYHIDDEN</p></body></html>",
+        "<html style='visibility:hidden'><body><p>BODYHIDDEN</p></body></html>",
+        "<html hidden><head><title>t</title></head><body><p>BODYHIDDEN</p></body></html>",
+    ):
+        assert _holds(page, "BODYHIDDEN")
+        result = _parse(page)
+        assert result.blocks == (), page
+        assert "hidden_dropped=1" in result.warnings, page
+    empty = _parse("<html><body hidden></body></html>")
+    assert empty.blocks == () and not any(w.startswith("hidden_dropped") for w in empty.warnings)
+
+
+EXTRA_HIDING = """
+<p>K0 BEFORE</p>
+<div aria-hidden="true"><p>ARIA-HIDDEN</p></div>
+<p aria-hidden=" TRUE ">ARIA-UPPER</p>
+<p style="font-size:0">ZERO-SIZE</p>
+<p style="font-size: 0px">ZERO-PX</p>
+<p style="font-size:.0em !important">ZERO-EM</p>
+<p style="opacity:0">OPA-ZERO</p>
+<p style="opacity: 0.0">OPA-DOT</p>
+<p style="opacity:0%">OPA-PCT</p>
+<p style="position:absolute;left:-9999px">OFF-LEFT</p>
+<p style="position: fixed; top: -5000px">OFF-TOP</p>
+<p style="position:relative;right:-2000px">OFF-RIGHT</p>
+<template><p>TEMPLATE-TEXT</p></template>
+<p>K1 AFTER</p>
+<p aria-hidden="false">KEEP-ARIA-FALSE</p>
+<p style="font-size:0.5em">KEEP-HALF</p>
+<p style="font-size:10px">KEEP-TEN</p>
+<p style="opacity:0.5">KEEP-OPA</p>
+<p style="position:absolute;left:-10px">KEEP-NEAR</p>
+<p style="left:-9999px">KEEP-STATIC</p>
+<p style="position:absolute;left:-9999px;position:static">KEEP-LAST-STATIC</p>
+<style>.h { display: none }</style>
+<p class="h">KEEP-CLASS-RULE</p>
+<noscript><p>KEEP-NOSCRIPT</p></noscript>
+"""
+EXTRA_HIDDEN = [
+    "ARIA-HIDDEN", "ARIA-UPPER", "ZERO-SIZE", "ZERO-PX", "ZERO-EM", "OPA-ZERO", "OPA-DOT",
+    "OPA-PCT", "OFF-LEFT", "OFF-TOP", "OFF-RIGHT", "TEMPLATE-TEXT",
+]  # fmt: skip
+
+
+def test_html_extra_hiding_routes_dropped_and_counted__ING_095() -> None:
+    """Owner, U17-F12 option A: an `aria-hidden="true"` subtree, an inline `font-size` or
+    `opacity` of zero and off-screen positioning (`absolute`, `fixed` or `relative` with an
+    offset of `OFFSCREEN_PX` or more to the left, top, right or bottom) are hidden content, and
+    so is a `<template>`. A CSS class rule and `<noscript>` are read (ING-333 names them)."""
+    from retrellysrag.ingest.parsers import html
+
+    for marker in EXTRA_HIDDEN:
+        assert _holds(EXTRA_HIDING, marker)
+    result = _parse(_page(EXTRA_HIDING))
+    text = _all_text(result)
+    for marker in EXTRA_HIDDEN:
+        assert marker not in text, marker
+    # Each hidden place counts once; the `<style>` element counts too.
+    assert f"hidden_dropped={len(EXTRA_HIDDEN) + 1}" in result.warnings
+    assert [b.text for b in result.blocks] == [
+        "K0 BEFORE",
+        "K1 AFTER",
+        "KEEP-ARIA-FALSE",
+        "KEEP-HALF",
+        "KEEP-TEN",
+        "KEEP-OPA",
+        "KEEP-NEAR",
+        "KEEP-STATIC",
+        "KEEP-LAST-STATIC",
+        "KEEP-CLASS-RULE",
+        "KEEP-NOSCRIPT",
+    ]
+    assert _flags(result.blocks[0]) == [FLAG] and _flags(result.blocks[1]) == [FLAG]
+    assert html.OFFSCREEN_PX == 1000  # [CAL]
+
+
+def test_html_title_is_read_from_head_only__DAT_003() -> None:
+    """`title` is the head's `<title>`: an `<svg><title>` in the body is not the page's title
+    (U17-F5 f)."""
+    page = "<html><head></head><body><svg><title>SVG-TITLE</title></svg><p>x</p></body></html>"
+    assert _holds(page, "SVG-TITLE")
+    assert _parse(page).title is None
+    with_og = page.replace("<head>", '<head><meta property="og:title" content="OG">')
+    assert _parse(with_og).title == "OG"
+
+
 # --- SEC-091: entities and the network -----------------------------------------------------------
 
 
@@ -657,6 +838,22 @@ def test_html_attribute_bomb_is_refused_before_the_parser__ING_103(
         "single quotes and newlines": "<div\n"
         + "\n".join(f"c{i}='x y'" for i in range(limit + 1))
         + ">ATTR-TEXT</div>",
+        # libxml2 2.14 reads each of these as a separate attribute, as HTML5 does (U17-F8).
+        "separated by /": "<div "
+        + "/".join(f"s{i}" for i in range(limit + 1))
+        + ">ATTR-TEXT</div>",
+        "/ and space mixed": "<div "
+        + "".join(f"m{i}/ " if i % 2 else f"m{i} /" for i in range(limit + 1))
+        + ">ATTR-TEXT</div>",
+        "a < inside each name": "<div "
+        + " ".join(f"l{i}<" for i in range(limit + 1))
+        + ">ATTR-TEXT</div>",
+        "a quote inside each name": "<div "
+        + " ".join(f'q"{i}' for i in range(limit + 1))
+        + ">ATTR-TEXT</div>",
+        "names that start with =": "<div "
+        + " ".join(f"==e{i}" for i in range(limit + 1))
+        + ">ATTR-TEXT</div>",
     }
     for name, tag in forms.items():
         called.clear()
@@ -667,6 +864,41 @@ def test_html_attribute_bomb_is_refused_before_the_parser__ING_103(
     # attribute bomb.
     assert _parse(_page("<p a=1 b=2>x</p>" * 3000)).blocks
     assert _parse(_page(f'<p title="{"y " * 200_000}">x</p>')).blocks
+    # A quote left open runs to the end of the page as one value (libxml2 keeps nothing after
+    # it): its words are not attributes.
+    open_quote = _page('<p>kept</p><p title="' + " ".join(f"w{i}" for i in range(5000)))
+    assert [b.text for b in _parse(open_quote).blocks] == ["kept"]
+
+
+def test_html_long_start_tag_is_refused_as_a_backstop__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever separates a tag's attributes, a start tag with more than `MAX_START_TAG_CHARS`
+    characters outside its quoted values is refused before `lxml` sees the page (U17-F8): no
+    unforeseen separator lets more than that reach the parser's quadratic attribute check."""
+    from lxml import etree
+
+    from retrellysrag.ingest.parsers import safe_lxml
+
+    limit = 16_384
+    called: list[int] = []
+    real = etree.fromstring
+
+    def spy(*args: object, **kwargs: object) -> object:
+        called.append(1)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(etree, "fromstring", spy)
+    # One name of `limit` characters: few attributes, so only the size backstop sees it.
+    over = "<p " + "n" * limit + ">TAG-TEXT</p>"
+    assert _cause(_fails(_page(over))) == "too_many_attributes"
+    assert called == []
+    at = "<p " + "n" * (limit - 2) + ">TAG-TEXT</p>"  # `p `, the name: `limit` characters
+    assert [b.text for b in _parse(_page(at)).blocks] == ["TAG-TEXT"]
+    # Quoted values do not count, however long.
+    quoted = '<p data-x="' + "v" * (4 * limit) + "\" title='" + "w" * (4 * limit) + "'>TAG-TEXT</p>"
+    assert [b.text for b in _parse(_page(quoted)).blocks] == ["TAG-TEXT"]
+    assert safe_lxml.MAX_START_TAG_CHARS == limit  # [CAL]
 
 
 def test_html_table_over_the_position_limit_fails__ING_103(
@@ -700,6 +932,82 @@ def test_html_table_over_the_position_limit_fails__ING_103(
     assert _cause(_fails(_page(sparse))) == "table_too_large"
     small = '<table><tr><td rowspan="65534" colspan="3">x</td></tr><tr><td>y</td></tr></table>'
     assert _parse(_page(small)).blocks[0].table is not None
+
+
+def _serialize_spy(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from retrellysrag.ingest.parsers import html
+
+    built: list[int] = []
+    real = html.serialize_rows
+
+    def spy(grid: object, **kwargs: object) -> list[str]:
+        built.append(1)
+        return real(grid, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(html, "serialize_rows", spy)
+    return built
+
+
+def test_html_spanned_cell_and_many_tables_are_bounded__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A spanned cell's text counts once for every position it fills, and every table's
+    positions count, against a budget for the whole document (`MAX_DOCUMENT_CHARS`,
+    `MAX_DOCUMENT_POSITIONS`); over it the document fails `document_too_large` before the
+    table's text is built (U17-F2, as U16-R1 for Office)."""
+    from retrellysrag.ingest.parsers import html
+
+    built = _serialize_spy(monkeypatch)
+    # 9 KB: one cell of 2,000 characters over 1,000 x 1,000 positions (under the table limit)
+    # would be 2 x 10**9 characters of table text.
+    spanned = (
+        '<table><tr><td colspan="1000" rowspan="1000">'
+        + "x" * 2000
+        + "</td></tr>"
+        + "<tr></tr>" * 999
+        + "</table>"
+    )
+    assert _cause(_fails(_page(spanned))) == "document_too_large"
+    assert built == []
+    # Fifty tables, each just under the table limit in positions: the document's budget stops
+    # them within the first five.
+    one = "<table>" + '<tr><td colspan="1000">x</td></tr>' * 1048
+    assert 1000 * 1048 <= html.MAX_TABLE_CELLS
+    assert _cause(_fails(_page((one + "</table>") * 50))) == "document_too_large"
+    assert len(built) <= 4
+    # Under both: read.
+    built.clear()
+    small = "<table>" + '<tr><td colspan="1000">x</td></tr>' * 100 + "</table>"
+    assert _parse(_page(small * 2)).blocks[1].table_id == "t2"
+    assert len(built) == 2
+    assert (html.MAX_DOCUMENT_CHARS, html.MAX_DOCUMENT_POSITIONS) == (2**24, 2**22)  # [CAL]
+
+
+def test_html_document_characters_are_budgeted__ING_103(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every block's characters count against the document's budget, text blocks included."""
+    from retrellysrag.ingest.parsers import html
+
+    page = _page("<p>" + "a" * 30 + "</p><p>" + "b" * 30 + "</p>")
+    monkeypatch.setattr(html, "MAX_DOCUMENT_CHARS", 60)
+    assert len(_parse(page).blocks) == 2
+    monkeypatch.setattr(html, "MAX_DOCUMENT_CHARS", 59)
+    assert _cause(_fails(page)) == "document_too_large"
+    monkeypatch.setattr(html, "MAX_DOCUMENT_CHARS", 2**24)
+    monkeypatch.setattr(html, "MAX_DOCUMENT_POSITIONS", 5)
+    table = _page("<table><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td></tr></table>")
+    assert _cause(_fails(table)) == "document_too_large"  # 2 rows x 3 columns
+    monkeypatch.setattr(html, "MAX_DOCUMENT_POSITIONS", 6)
+    assert _parse(table).blocks[0].table is not None
+    # A table's cost, counted before its text is built, is at least the text it gives: a
+    # spanned cell counts once for every position, the separators count too.
+    monkeypatch.setattr(html, "MAX_DOCUMENT_POSITIONS", 2**22)
+    spanned = _page('<table><tr><td colspan="4">abcdefghij</td></tr></table>')
+    serialized = _parse(spanned).blocks[0].text
+    assert serialized.count("abcdefghij") == 4
+    monkeypatch.setattr(html, "MAX_DOCUMENT_CHARS", len(serialized) - 1)
+    assert _cause(_fails(spanned)) == "document_too_large"
+    monkeypatch.setattr(html, "MAX_DOCUMENT_CHARS", 2 * len(serialized))
+    assert _parse(spanned).blocks[0].text == serialized
 
 
 def test_html_bytes_decode_as_ingestion_decodes__ING_104() -> None:
@@ -747,10 +1055,31 @@ def test_html_xml_epub_declare_name_and_version_from_lxml__ING_100() -> None:
         assert parser.version.split("+")[0].isdigit() or "." in parser.version.split("+")[0]
 
 
+def test_html_xml_epub_version_falls_back_to_unknown__ING_105(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing package record for `lxml` gives the version `<revision>+unknown`, as for every
+    other parser, never an exception (ING-105; spec 03 review F11)."""
+    from retrellysrag.ingest.parsers import epub, html, xml
+
+    real = importlib.metadata.version
+
+    def missing(dist: str) -> str:
+        if dist == "lxml":
+            raise importlib.metadata.PackageNotFoundError(dist)
+        return real(dist)
+
+    monkeypatch.setattr(importlib.metadata, "version", missing)
+    for module, format_id in ((html, "html"), (xml, "xml"), (epub, "epub")):
+        parser = module.create_parser(format_id)
+        assert parser.version.endswith("+unknown"), format_id
+        assert parser.version.split("+")[0] == module.PARSER_REVISION, format_id
+
+
 @pytest.mark.slow
 def test_parser_modules_import_no_lxml_at_load__ING_103() -> None:
-    """The parent reads a parser's name and version without loading `lxml` (or `bs4`): only
-    `parse` imports it (the kickoff note on Task 15)."""
+    """The parent reads a parser's name and version without loading `lxml`: only `parse`
+    imports it (the kickoff note on Task 15)."""
     from retrellysrag.ingest.parsers import html
 
     src = Path(html.__file__).resolve().parents[3]  # the tree under test (a scratch tree's too)
@@ -760,7 +1089,7 @@ def test_parser_modules_import_no_lxml_at_load__ING_103() -> None:
         "o = f.ParseOptions()\n"
         "for fid in ('html', 'xml', 'epub'):\n"
         "    p.parser_for(fid, o)\n"
-        "loaded = [m for m in ('lxml', 'bs4') if m in sys.modules]\n"
+        "loaded = [m for m in ('lxml',) if m in sys.modules]\n"
         "print(loaded)\n"
     )
     done = subprocess.run(

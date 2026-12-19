@@ -12,7 +12,9 @@ and the 0-based document of a multi-document file. No title, author or date is g
 the data names one (DAT-003).
 
 **JSON** is scanned with `json.JSONDecoder.raw_decode`, which builds each value of the document
-once; the top level is walked here, so the offsets are exact. **YAML** is *composed*, never
+once; the top level is walked here, so the offsets are exact. Numbers and the constants `NaN`
+and `Infinity` are kept as their text, never built: JSON allows any number of digits, and
+Python refuses an integer string past 4,300 digits (U17-F14). **YAML** is *composed*, never
 constructed: `ruamel.yaml` (pure Python, the safe loader) yields nodes with marks, and no value
 is built, so a tag is never run and an alias bomb (nine levels of nine aliases hold 387 million
 values) costs the size of the file. A value that is an alias has the marks of the node it names,
@@ -41,7 +43,7 @@ from retrellysrag.model.errors import RagError, make_error
 
 __all__ = ["StructuredParser", "create_parser"]
 
-PARSER_REVISION = "1"
+PARSER_REVISION = "2"
 _JSON_WS = " \t\n\r"
 _SURROGATES = re.compile("[\ud800-\udfff]")
 _BLANK_OR_COMMENT = re.compile(r"(?:[ \t\n]|#[^\n]*)*")
@@ -72,7 +74,8 @@ def _block(text: str, start: int, end: int, path: tuple[str, ...], native: dict[
 def _json_blocks(text: str) -> list[Block]:
     import json
 
-    decoder = json.JSONDecoder()
+    # Only the offsets are needed: a number is never built (U17-F14).
+    decoder = json.JSONDecoder(parse_int=str, parse_float=str, parse_constant=str)
 
     def bad(pos: int) -> RagError:
         error = json.JSONDecodeError("invalid JSON", text, min(pos, len(text)))

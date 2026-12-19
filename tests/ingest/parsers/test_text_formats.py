@@ -270,3 +270,7 @@ def test_every_text_format_declares_parser_name_and_version__ING_100() -> None:
     # Markdown and its front matter: both libraries' versions mark a document stale when they move.
     md = parser_for("markdown", ParseOptions()).version
     assert importlib.metadata.version("python-frontmatter") in md
+    # PyYAML reads the front matter for python-frontmatter, so its version is in it too (U17-F15).
+    assert md.endswith(
+        f"+{importlib.metadata.version('python-frontmatter')}+{importlib.metadata.version('pyyaml')}"
+    )

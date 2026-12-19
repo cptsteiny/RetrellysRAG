@@ -123,6 +123,79 @@ def test_rtf_binary_run_does_not_count_braces__ING_103() -> None:
     assert result.text is not None and "before" in result.text
 
 
+def test_rtf_negative_binary_length_does_not_hang__ING_103() -> None:
+    """`\\bin-20` asks to step back over the text: the group check never steps back, so it ends
+    (U17-F5 e). Run in a thread so a hang fails the test instead of holding the run."""
+    import threading
+
+    from retrellysrag.ingest.parsers import rtf
+
+    answer: list[bool] = []
+    worker = threading.Thread(
+        target=lambda: answer.append(rtf._balanced("{\\rtf1 \\bin-20 x}")), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=10)
+    assert answer == [True]
+    assert _parse(b"{\\rtf1 \\bin-20 x\\par}").text is not None
+
+
+def test_rtf_long_control_word_parameter_is_read__ING_103() -> None:
+    """A control word's parameter is at most 10 digits, as `striprtf` reads it: a `\\bin` with
+    5,000 digits is read, never a `ValueError` past Python's integer-string limit (U17-F14)."""
+    result = _parse(("{\\rtf1 a\\bin" + "9" * 5000 + " b}").encode())
+    assert result.text is not None and result.text.startswith("a")
+
+
+FLAG = "hidden_text_dropped"
+
+
+def test_rtf_hidden_text_is_dropped_and_counted__ING_095() -> None:
+    """Owner, U17-F12 option A: text formatted hidden (`\\v`, ended by `\\v0`, `\\plain` or the
+    end of its group) is dropped, each hidden run that held text counted once in
+    `hidden_dropped=<n>`, and the paragraph that lost it (or, for a paragraph that vanished
+    whole, the paragraphs before and after) flagged `native.flags`. Hidden formatting inside a
+    destination the library drops (a style sheet, `\\*`) is not counted."""
+    data = _doc(
+        "{\\stylesheet{\\cs15\\v STYLE-NAME;}}",
+        "Para one {\\v HIDE-A} tail\\par\\par ",
+        "{\\v HIDE-B}\\par\\par ",
+        "Para three {\\vertalc VERT-SHOWN}\\par\\par ",
+        "Para four \\v HIDE-C\\v0  shown {\\v\\plain PLAIN-SHOWN}\\par\\par ",
+        "{\\*\\v DEST-HIDDEN}Clean end\\par",
+    )
+    result = _parse(data)
+    assert result.text is not None
+    for marker in ("HIDE-A", "HIDE-B", "HIDE-C", "STYLE-NAME", "DEST-HIDDEN"):
+        assert marker not in result.text, marker
+    assert "VERT-SHOWN" in result.text and "PLAIN-SHOWN" in result.text
+    assert "hidden_dropped=3" in result.warnings
+    flags = [(b.text.split()[1], b.native.get("flags")) for b in result.blocks]
+    assert flags == [
+        ("one", [FLAG]),
+        ("three", [FLAG]),  # after the paragraph that vanished
+        ("four", [FLAG]),
+        ("end", None),
+    ]
+    done = assemble(result)
+    assert done.text == result.text
+    plain = _parse(_doc("Nothing hidden\\par"))
+    assert not any(w.startswith("hidden_dropped") for w in plain.warnings)
+    assert all("flags" not in b.native for b in plain.blocks)
+
+
+def test_rtf_hidden_text_marks_survive_a_file_holding_private_use_characters__ING_095() -> None:
+    """The mark of a hidden run is a private-use character the file does not hold: a file that
+    holds every one of the Basic Multilingual Plane's still has its paragraphs flagged, and its
+    own characters are kept."""
+    held = "".join(chr(c) for c in range(0xE000, 0xF900))
+    data = ("{\\rtf1 " + held + "\\par\\par Shown {\\v HIDE} end\\par}").encode()
+    result = _parse(data)
+    assert result.text is not None and held in result.text and "HIDE" not in result.text
+    assert "hidden_dropped=1" in result.warnings
+    assert [b.native.get("flags") for b in result.blocks] == [None, [FLAG]]
+
+
 def test_rtf_decoding_counts_replaced_sequences__ING_104() -> None:
     # A double-byte code page given an incomplete lead byte: the library replaces it.
     result = _parse(b"{\\rtf1\\ansi\\ansicpg932 a\\'81 b\\par}")

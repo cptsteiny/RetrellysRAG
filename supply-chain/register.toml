@@ -186,15 +186,6 @@ size_bytes = 250910
 reviewed = 2026-12-12
 note = "3.1.5 (uploaded 2024-06-28); no attestation; no release in 29 months. Needs et-xmlfile (MIT)."
 
-[beautifulsoup4]
-licence = "MIT"
-maintainer = "Leonard Richardson (one individual PyPI owner)"
-release_history_checked = true
-runs_code_at_install = false
-size_bytes = 109924
-reviewed = 2026-12-12
-note = "4.15.0 (uploaded 2026-06-07); no attestation. Needs soupsieve (MIT, one owner, attested) and typing-extensions."
-
 [lxml]
 licence = "BSD-3-Clause"
 maintainer = "lxml project"

@@ -10,18 +10,22 @@ expansion ratio, member names; the limits are `ingest.limits.max_archive_bytes` 
 file system paths. Nothing is executed and nothing is fetched: a stylesheet, an image or a script
 the XHTML names is never opened.
 
-**Reading.** `META-INF/container.xml` names the package document (OPF); its spine lists the
-content items, and each XHTML item (`application/xhtml+xml`, `text/html`) is read in spine order,
-`linear="no"` items included, through the HTML parser's block reader (`parsers.html.read_page`):
-the same blocks, the same `native.dom_path`, the same hidden-content rule (ING-095, counted in
+**Reading.** `META-INF/container.xml` names the package document (OPF); its spine lists the content
+items, and each XHTML item (`application/xhtml+xml`, `text/html`) is read in spine order,
+`linear="no"` items included, through the HTML parser's block reader (`parsers.html.read_page`): the
+same blocks, the same `native.dom_path`, the same hidden-content rule (ING-095, counted in
 `hidden_dropped=<n>`, flagged `native.flags`), the same tables (with `ingest.special.tables` off
-they read as paragraphs, ING-131). The XHTML is parsed as XML with
-the safe options, so a member that is not well-formed is a parse failure; an entity reference
-the document type declares (`&nbsp;`) reads as its character, any other is left out. Each item
-is its own document: the heading path starts over, and `native.spine_item` is the item's archive
-path (DAT-121: no page). `table_id` runs on across the book (ING-112). An item that is not XHTML
-(an image, a stylesheet), a spine entry the manifest does not list and an item whose member is
-missing are not read; their number is the warning `spine_items_skipped=<n>`.
+they read as paragraphs and `has_tables` is not among the capabilities used, ING-131, U17-F7), and
+one document budget for the whole book (`html.MAX_DOCUMENT_CHARS` and `.MAX_DOCUMENT_POSITIONS`:
+over it the book fails `document_too_large`, U17-F2). The XHTML is parsed as XML with the safe
+options, so a member that is not well-formed is a parse failure; an entity reference the document
+type declares (`&nbsp;`) reads as its character, any other is left out. Each item is its own
+document: the heading path starts over, and `native.spine_item` is the item's archive path (DAT-121:
+no page). `table_id` runs on across the book (ING-112). An item that is not XHTML (an image, a
+stylesheet), a spine entry the manifest does not list, an item whose member is missing, and a spine
+entry or manifest item naming a member already read (each member is read at most once: a few
+kilobytes of spine could otherwise name one chapter thousands of times, U17-F1) are not read; their
+number is the warning `spine_items_skipped=<n>`.
 
 **Metadata** (DAT-003) from the package document: `title` is the first `dc:title`; `author` the
 `dc:creator`s joined with `, `; each `dc:date` is `embedded_created` (`embedded_modified` when its
@@ -33,13 +37,13 @@ missing are not read; their number is the warning `spine_items_skipped=<n>`.
 `archive_ratio`, `archive_member_name` (SEC-092), `not_a_zip` (`zipfile.BadZipFile`, and a member
 whose compressed data is damaged: `zlib.error`), `malformed_xml` (the container, the package or
 an item), `missing_part` (no container, no package named by it, or no rootfile) and the causes of
-`html` for an item's tables. Any other exception keeps its own type, and the parse child then
+`html` for an item's tables and for the document budget (`table_too_large`,
+`document_too_large`). Any other exception keeps its own type, and the parse child then
 answers `ING_PARSE_FAILED` without its text (ING-103).
 """
 
 from __future__ import annotations
 
-import importlib.metadata
 import posixpath
 import zipfile
 import zlib
@@ -221,13 +225,15 @@ class EpubParser:
         package = _package(archive)
         builder = html.Builder(options)
         skipped = 0
+        read: set[str] = set()  # each member is read at most once (U17-F1)
         try:
             for idref in package.spine:
                 href, media = package.manifest.get(idref, ("", ""))
                 member = _member_of(archive, package, href) if media in _CONTENT_TYPES else None
-                if member is None:
+                if member is None or member in read:
                     skipped += 1
                     continue
+                read.add(member)
                 page = safe_lxml.parse_xml(archive.read(member))
                 builder.reset_path()
                 builder.extra = {"spine_item": member}
@@ -245,7 +251,8 @@ class EpubParser:
             author=", ".join(package.creators) or None,
             date_candidates=tuple(package.dates),
             properties={"keywords": package.subjects} if package.subjects else {},
-            capabilities=FORMATS["epub"].capabilities,
+            capabilities=FORMATS["epub"].capabilities
+            - (frozenset() if builder.tables_on else {"has_tables"}),
             warnings=tuple(warnings),
         )
 
@@ -253,4 +260,4 @@ class EpubParser:
 def create_parser(format_id: str) -> EpubParser:
     if format_id != "epub":
         raise LookupError(f"the epub module has no parser for {format_id!r}")
-    return EpubParser("lxml", f"{PARSER_REVISION}+{importlib.metadata.version('lxml')}")
+    return EpubParser("lxml", f"{PARSER_REVISION}+{safe_lxml.lxml_version()}")

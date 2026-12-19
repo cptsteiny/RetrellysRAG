@@ -118,7 +118,7 @@ _TABLE: tuple[FormatEntry, ...] = (
     _entry("xlsx", ".xlsx .xlsm", "zip_members", "office", "has_headings has_tables"),
     _entry("html", ".html .htm .xhtml", "text", "html", "has_headings has_tables"),
     _entry("markdown", ".md .markdown", "text", "markdown", f"{_OFFSETS} has_headings has_tables"),
-    _entry("epub", ".epub", "zip_members", "epub", "has_headings"),
+    _entry("epub", ".epub", "zip_members", "epub", "has_headings has_tables"),
     _entry("rtf", ".rtf", "magic", "rtf", _OFFSETS),
     _entry("eml", ".eml", "text", "email"),
     _entry("msg", ".msg", "magic", "email"),

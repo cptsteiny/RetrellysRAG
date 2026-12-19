@@ -263,6 +263,33 @@ def test_yaml_alias_items_and_keys_keep_exact_offsets__DAT_126() -> None:
     ]
 
 
+def test_yaml_alias_after_a_comment_starts_at_the_alias__DAT_126() -> None:
+    """A comment line between the previous block and an alias item or key is not part of the
+    alias's block: the block starts at the alias (U17-F5 h)."""
+    seq = _parse("yaml", "- &b one\n# a note\n  # another\n- *b\n")
+    assert [b.text for b in seq.blocks] == ["&b one", "- *b"]
+    assert seq.blocks[1].native["yaml_mark"] == {"line": 4, "column": 1}
+    keyed = _parse("yaml", "&k key: 1\n# about the alias key\n*k : 2\n")
+    assert [(b.text, b.heading_path) for b in keyed.blocks] == [
+        ("&k key: 1", ("key",)),
+        ("*k : 2", ()),
+    ]
+
+
+def test_json_huge_number_is_read__ING_103() -> None:
+    """JSON allows any number of digits: a number past Python's integer-string limit is read
+    (no number is built), never a `ValueError` (U17-F14)."""
+    digits = "7" * 5000
+    for data, pointer in (
+        (f'{{"a": {digits}, "b": [-{digits}.5e{digits}]}}', ["/a", "/b"]),
+        (f"[{digits}, 1]", ["/0", "/1"]),
+        (digits, [""]),
+    ):
+        result = _parse("json", data)
+        assert [b.native["json_pointer"] for b in result.blocks] == pointer
+    assert _parse("json", f'{{"a": {digits}}}').blocks[0].text == f'"a": {digits}'
+
+
 def test_yaml_tags_are_never_constructed__SEC_305() -> None:
     """A tag that would run code in a loader that builds objects is only text here."""
     text = "x: !!python/object/apply:os.system [echo hi]\ny: !!python/name:os.getcwd ''\nz: 1\n"

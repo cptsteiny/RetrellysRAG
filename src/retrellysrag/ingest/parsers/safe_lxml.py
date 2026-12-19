@@ -21,15 +21,20 @@ refuse are refused here:
   holds `ERR_RESOURCE_LIMIT` is `ING_PARSE_FAILED`, `detail.cause` `resource_limit`.
 - libxml2's HTML parser takes time quadratic in the attributes of one tag (measured: 10,000
   attributes 0.07 s, 100,000 attributes 14 s, so a megabyte-sized tag would outlast the parse
-  limit). A start tag with more than `MAX_ATTRIBUTES` attributes is refused before `lxml` sees the
-  page: `detail.cause` `too_many_attributes`. The check is a linear scan with possessive
-  quantifiers, one attempt per `<` that opens a tag. It reads attributes as HTML does (a name, then
-  an optional `=` value in quotes or bare, with or without white space between them); a form it
-  counts differently from libxml2 only lets a hostile tag through to the parse limit
-  (`ING_PARSE_TIMEOUT`), never past it.
+  limit). Before `lxml` sees the page, one linear scan reads its start tags as libxml2 2.14
+  reads them (the HTML5 tokenizer): an attribute name runs to white space, `/`, `>` or `=` (a
+  quote or a `<` is part of a name, and a name may start with `=`); `/` and white space
+  separate attributes; a value follows `=` in quotes (a quote left open runs to the end of the
+  page) or bare up to white space or `>`. A start tag with more than `MAX_ATTRIBUTES`
+  attributes is refused (`detail.cause` `too_many_attributes`), and so, as a backstop that no
+  unforeseen separator escapes, is a start tag with more than `MAX_START_TAG_CHARS` characters
+  after its `<` outside its quoted values. Every quantifier is possessive and the scan never
+  enters a tag twice, so its cost is linear in the page.
 
 `MAX_ATTRIBUTES` (1,000 `[CAL]`) is far above any page (a tag with 100 attributes is already
-unusual) and costs the HTML parser under a millisecond.
+unusual) and costs the HTML parser under a millisecond. `MAX_START_TAG_CHARS` (16,384 `[CAL]`)
+holds about 8,000 one-letter attributes at most (about 0.04 s in the parser); a bare (unquoted)
+value longer than that, such as an unquoted `data:` URI, is refused with it (U17-F8).
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MAX_ATTRIBUTES",
+    "MAX_START_TAG_CHARS",
     "html_parser",
     "lxml_version",
     "parse_html",
@@ -52,13 +58,26 @@ __all__ = [
 ]
 
 MAX_ATTRIBUTES = 1000  # [CAL] ING-103: the most attributes one start tag may have
+# [CAL] ING-103 (U17-F8): the most characters a start tag may have after its `<`, outside its
+# quoted values (the backstop of the attribute count).
+MAX_START_TAG_CHARS = 16_384
 
-# `<name` then at least MAX_ATTRIBUTES+1 attribute-like items. Every quantifier is possessive, so
-# the match never backtracks into an item and one attempt costs the length of its tag.
-_ATTRIBUTE_BOMB = re.compile(
-    r"""<[A-Za-z][^\s/>]*+(?:\s*+[^\s"'<>/=]++(?:\s*+=\s*+(?:"[^"]*+"|'[^']*+'|[^\s"'<>]*+))?+)"""
-    + f"{{{MAX_ATTRIBUTES + 1}}}"
-)
+# A start tag as libxml2 2.14's HTML5 tokenizer reads it (module docstring).
+_OPEN = r"<[A-Za-z][^\s/>]*+"
+_NAME = r"(?:=[^\s/>=]*+|[^\s/>=]++)"
+_VALUE = r"""(?:\s*+=\s*+(?:"[^"]*+(?:"|\Z)|'[^']*+(?:'|\Z)|[^\s>]*+))?+"""
+_ITEM = rf"[\s/]*+{_NAME}{_VALUE}"
+_TAG = rf"{_OPEN}(?:{_ITEM})*+[\s/]*+>?"
+# More than MAX_ATTRIBUTES items.
+_TOO_MANY = rf"{_OPEN}(?:{_ITEM}){{{MAX_ATTRIBUTES + 1}}}"
+# More than MAX_START_TAG_CHARS characters outside quoted values: each unit is one character,
+# after any quoted values (`="..."`, which count nothing).
+_UNIT = r"""(?:=\s*+(?:"[^"]*+"|'[^']*+'))*+(?:[^>=]|=(?!\s*+["']))"""
+_TOO_LONG = rf"<[A-Za-z]{_UNIT}{{{MAX_START_TAG_CHARS}}}"
+# The page up to the first start tag that breaks a limit: text, a `<` that opens no tag, or a
+# whole start tag within the limits. The match ends before the end of the page only at a tag
+# that breaks one.
+_WITHIN_LIMITS = re.compile(rf"(?:[^<]++|<(?![A-Za-z])|(?!{_TOO_MANY})(?!{_TOO_LONG}){_TAG})*+")
 
 
 def _failed(cause: str) -> RagError:
@@ -66,10 +85,14 @@ def _failed(cause: str) -> RagError:
 
 
 def lxml_version() -> str:
-    """The installed `lxml`'s version, which enters the parsers' versions (ING-045)."""
+    """The installed `lxml`'s version, which enters the parsers' versions (ING-045), or
+    `unknown` when its package record cannot be read (ING-105)."""
     import importlib.metadata
 
-    return importlib.metadata.version("lxml")
+    try:
+        return importlib.metadata.version("lxml")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
 
 
 def xml_parser(encoding: str | None = None) -> object:
@@ -110,7 +133,8 @@ def parse_html(text: str) -> Element | None:
     module docstring for the two refusals."""
     from lxml import etree
 
-    if _ATTRIBUTE_BOMB.search(text) is not None:
+    within = _WITHIN_LIMITS.match(text)
+    if within is None or within.end() != len(text):
         raise _failed("too_many_attributes")
     parser = html_parser()
     try:

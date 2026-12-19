@@ -880,7 +880,7 @@ def test_register_planned_entry_needs_no_size_until_it_is_a_dependency__SEC_302(
 
 # Every package Task 5 adds that every CI system installs (direct, grammar wheel, transitive).
 DIRECT_PARSER_PACKAGES = (
-    "pypdfium2", "pypdf", "python-docx", "python-pptx", "openpyxl", "beautifulsoup4", "lxml",
+    "pypdfium2", "pypdf", "python-docx", "python-pptx", "openpyxl", "lxml",
     "markdown-it-py", "python-frontmatter", "striprtf", "python-oxmsg", "nbformat",
     "ruamel.yaml", "tree-sitter", "charset-normalizer", "puremagic", "py3langid", "dateparser",
     "tokenizers",
@@ -892,7 +892,7 @@ GRAMMAR_PACKAGES = (
     "tree-sitter-sql", "tree-sitter-kotlin",
 )  # fmt: skip
 TRANSITIVE_PARSER_PACKAGES = (
-    "pillow", "xlsxwriter", "et-xmlfile", "soupsieve", "mdurl", "pyyaml", "olefile",
+    "pillow", "xlsxwriter", "et-xmlfile", "mdurl", "pyyaml", "olefile",
     "fastjsonschema", "jupyter-core", "traitlets", "platformdirs", "regex", "python-dateutil",
     "pytz", "tzlocal", "tzdata", "huggingface-hub", "fsspec", "tqdm",
 )  # fmt: skip
@@ -904,7 +904,7 @@ def test_parser_packages_pass_licence_scan__ING_121(environment_findings):
         licence_scan.normalize_name(n)
         for n in (*DIRECT_PARSER_PACKAGES, *GRAMMAR_PACKAGES, *TRANSITIVE_PARSER_PACKAGES)
     ]
-    assert len(expected) == len(set(expected)) == 19 + 14 + 19
+    assert len(expected) == len(set(expected)) == 18 + 14 + 18
     assert [n for n in expected if n not in findings] == [], "installed and scanned"
     assert [(n, findings[n].reason) for n in expected if not findings[n].ok] == []
     assert [f.name for f in environment_findings if not f.ok] == []
