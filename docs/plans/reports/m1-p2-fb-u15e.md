@@ -416,3 +416,157 @@ repeat that can run past 3 `[CAL]` characters; classes 4 `[CAL]`); refusal text;
 Nothing in the brief. Open for the coordinator: deviation 1 (threshold 3 instead of 64) and the
 anchor option of deviation 4.
 
+
+## Follow-up: the start-anchor exemption
+
+The owner's choice (2026-12-19): keep the threshold at 3, and exempt from the work limit a regex
+anchored with `^` at its very start, outside any group or alternation, unless it enables
+MULTILINE (`(?m)` or a scoped `(?m:...)`). The other four limits still apply. Built on
+`f024a08`; nothing committed.
+
+**Result.** The invariant holds with the exemption. The worst anchored forms I could build that
+pass the other four limits took at most **0.18 s** over eight 4,096-character paths: the four
+adversarial paths and four with newlines (`a\n` repeated, `\n` then a run of `a`, `docs/` then
+`a\n` repeated then `x`, all newlines). The bound is 1 s.
+
+### What changed
+
+- `src/retrellysrag/config/keys_ingest.py`: `_start_anchored(pattern)`. It is true when the
+  parse's first node is `AT` `AT_BEGINNING` (`^`) or `AT_BEGINNING_STRING` (`\A`). It is false
+  when the global flags hold MULTILINE or any group anywhere adds it. `_scope_rules_problem`
+  computes `work = 0` for such a regex. Its docstring names the exemption. The refusal text
+  gains the remedy (below).
+- `tests/config/test_keys_ingest.py`:
+  - three new lists: `_ANCHORED_EXEMPT` (8 forms, accepted), `_TIMED_ANCHORED` (12, accepted
+    and timed) and `_ANCHORED_NOT_EXEMPT` (10, refused with the work text);
+  - a new test, `test_scope_path_rules_start_anchored_regex_has_no_work_limit__ING_181__SEC_065`;
+  - the timing test also times `_TIMED_ANCHORED` over the eight paths, and times any
+    `_ANCHORED_NOT_EXEMPT` form the check lets through, from 16 characters, over the eight
+    paths. It now takes about 13 s and is marked `slow`;
+  - the work test's docstring now names the exemption.
+
+Refusal text of the work limit, now:
+
+`list of tables whose regex has at most 16 work after a repeat that can run past 3 characters: the characters each way of its alternation groups tests after that repeat, added up, a character class, \b, \B or a letter under (?i) counting 4, a counted repeat {n} one more and each pass of a counted group 4 more; use a glob rule instead, start the regex with ^ outside any group and without (?m) (it is then tried at one start only), or drop a leading .* (a search tries every start)`
+
+I changed the text because it should name every remedy. Without the anchor, a refused user is
+not told that `^` would cure `docs/.*/\d{4}-\d{2}-\d{2}\.md$`. The test asserts the new clause.
+
+### Assumptions (owner's text read)
+
+1. **`\A` counts as a start anchor**, like `^`. The brief says "nor to `\A`-free forms you
+   cannot prove start-anchored". `\A` matches only at the start, whatever the flags. It is still
+   not exempt under a multiline flag (`(?m)\A.*\w{30}!` is refused), to keep the owner's
+   condition literal. `\A[^/]*(?:(?i:[a-z]){2048}|...)!` took 0.07 s. Fault A6 shows the
+   tests notice if `\A` is dropped.
+2. **A plain non-capturing group is no group to the check.** `(?:^.*)\w{30}!` is exempt.
+   Python's parser drops such a group, so this parses exactly as `^.*\w{30}!`, and the engine
+   tries it at one start (0.000 s). The brief says "outside any group". The check sees no group
+   here, and seeing one would mean reading the regex text. I took the brief's reason ("a search
+   tries it at one start only"), which holds, and listed the form under `_ANCHORED_EXEMPT` with
+   a comment. A capturing group `(^.*)`, a flag group `(?i:^)`, a group holding a branch
+   `(?:^|x)`, a top-level branch `^a|...`, and `^` after another node (`x^`, `\b^`) are not
+   exempt. Each is in `_ANCHORED_NOT_EXEMPT`.
+3. **Any MULTILINE anywhere** disables the exemption, even a scoped `(?m:!)` that does not
+   contain the leading `^` (`^.*\w{30}(?m:!)`, refused). That reads the owner's condition
+   literally.
+
+### Red run (on `f024a08`'s code)
+
+`keys_ingest.py` at HEAD is unchanged from `f024a08` (`git diff --quiet f024a08 HEAD` on both
+files). New tests only:
+
+```
+timeout 900 uv run pytest -n 0 -p no:cacheprovider -q --tb=line tests/config/test_keys_ingest.py -k "anchored or within_the_bound"
+E   AssertionError: assert ['^.*(?:(?i:[...{997})!', ...] == []        (anchored timed forms refused)
+E   retrellysrag.model.errors.RagError: CFG_VALUE_INVALID: ...           (an exempt form refused)
+FAILED ...test_plain_path_rule_regexes_search_a_long_path_within_the_bound__ING_181__SEC_065
+FAILED ...test_scope_path_rules_start_anchored_regex_has_no_work_limit__ING_181__SEC_065
+2 failed, 39 deselected
+```
+
+Both failures show behaviour: anchored rules were refused. The first green run then failed on
+`(?:^.*)\w{30}!` (DID NOT RAISE), which led to assumption 2.
+
+### Anchored forms tried, with times
+
+Each time is the longest search over the eight paths (development machine, Python 3.13).
+
+| Form | Time | Now |
+|---|---|---|
+| `^(?i:[^\d\s])*(?:((?i:[^\d\s])){2048}\|...{2047}\|...{2046}\|...{2045})!` | **0.179 s** | accepted, timed |
+| `(?i)^([^\d\s])*?(?:([^\d\s]){2048}\|...)!` | 0.170 | accepted, timed |
+| `^(?i:[^\d\s])*(?:(?:((?i:[^\d\s]))\B){1365}\|((?i:[^\d\s])){2047}\|...)!` | 0.163 | accepted |
+| `^(.)*?(?:((?i:[a-z])){2048}\|...)!` | 0.144 | accepted |
+| `^(?s:.)*(?:((?s:.)){4000}\|((?s:.)){3000}\|((?s:.)){2000}\|((?s:.)){1000})!` | 0.105 | accepted |
+| `^[^/]*(?:(.){2048}\|(.){2047}\|(.){2046}\|(.){2045})!` | 0.098 to 0.104 | accepted, timed |
+| `^[^/]*?(?:(.){2048}\|...)!`, `^(?s:.)*(?:(.){2048}\|...)!` | 0.097, 0.098 | accepted, timed (the first) |
+| `^(?:ab\|a)[^/]*(?:(.){2048}\|(.){2047})!` | 0.097 | accepted, timed |
+| `^[^/]*(?:(?:(?i:[a-z]){64}){32}\|(?:(?i:[a-z]){64}){31}\|(?:(?i:[a-z]){63}){32}\|(?i:[a-z]){2000})!` | 0.094 to 0.096 | accepted, timed |
+| `^(?s:.)*(?:(?:.{2}){1000}\|...{999}\|...{998}\|...{997})!` | 0.092 | accepted, timed |
+| `^[^/]*(?:(?:a{2}){1000}\|...)!` | 0.090 | accepted, timed |
+| `(?s)^(.)*(?:(?:(.)\B){1365}\|(?:(.)\b){1364}\|(?:(.)(.)){1023}\|(.){2045})!` | 0.072 | accepted |
+| `^.*(?:(?i:[a-z]){2048}\|...)!`, `^[^/]*(...)!`, `^(.)*(...)!`, `^([^/])*?(...)!` | 0.067 to 0.069 | accepted, timed (the first) |
+| `\A[^/]*(?:(?i:[a-z]){2048}\|...)!` | 0.067 to 0.069 | accepted, timed |
+| `^[^/]*(?:(?:..){1024}\|...)!`, `^[^/]*(?:(?:(?i:a)(?i:[a-z])){1024}\|(?:.\B){1023}\|(?:\b.){1022}\|(?:..){1021})!` | 0.040, 0.041 | accepted |
+| `^[^/]*(?:(?:(.)){1365}\|(?:(.)){1364})(?:(.){3}\|(.){2})!` | 0.036 | accepted |
+| `^.*(?:.{1000}\|.{999}\|.{998}\|.{997})!`, `(?i)^.*(?:A{62}\|...)!` | 0.002, 0.001 | accepted |
+| `^docs/.*/\d{4}-\d{2}-\d{2}\.md$`, `^[^/]+/objects/[0-9a-f]{64}/`, `^(?:docs\|notes\|guides\|api)/[^/]+/index\.html$`, `^.*\w{30}!`, `(?x) ^ .* \w{30} !`, `(?:^.*)\w{30}!`, `\A.*\w{30}!`, `^[^/]*\w{30}!`, `^[^/]*(?:[^/]{62}\|...)!`, `^(?:a{2}\|a)(?:a{2}\|a)[^/]*(?i:[a-z]){2048}!` | 0.000 | accepted |
+| `(?m)^[^/]*(?:[^/]{62}\|[^/]{61}\|[^/]{60}\|[^/]{59})!` | **0.408 to 0.422** | refused (multiline: `^` after every newline) |
+| `(?m)^[^/]*(?:(?i:[a-z]){2048}\|...)!` | 0.133 | refused |
+| `(?m)^[^/]*\w{30}!` | 0.038 | refused |
+| `^a\|.*\w{30}!` | 0.256 | refused (top-level branch) |
+| `(?m)^.*\w{30}!`, `^.*\w{30}(?m:!)`, `(?m)\A.*\w{30}!`, `(^.*)\w{30}!`, `(?i:^).*\w{30}!`, `(?:^\|x).*\w{30}!`, `x^.*\w{30}!`, `\b^.*\w{30}!` | 0.000 | refused (outside the exemption as stated) |
+| `[^/]*\w{30}!` (unanchored, for comparison) | 0.255 | refused |
+
+The unanchored forms of `_OVER_THE_WORK_LIMIT` all stay refused. Several refused anchored-looking
+forms are cheap: the engine anchors a capturing group's `^` too. Only the owner's narrower
+condition keeps them out.
+
+### Guards and planted faults
+
+Each fault was planted in a scratch worktree at HEAD with this batch's two files copied in, one
+change to `src/` at a time, restored after its run. Command per fault:
+`timeout 600 uv run pytest -n 0 -p no:cacheprovider -q --tb=no tests/config/test_keys_ingest.py`.
+The worktree was removed afterwards.
+
+| Fault | Guard | Change | Result |
+|---|---|---|---|
+| A1 | global MULTILINE disables the exemption | `if parsed.state.flags & re.MULTILINE:` to `if False:` | 1 failed (anchored test), 40 passed |
+| A2 | scoped `(?m:...)` disables it | the scoped-flag `if any(...)` to `if False:` | 1 failed (anchored test), 40 passed |
+| A3 | `^` inside a group is not exempt | the first node looked through when it is a group | 1 failed (anchored test), 40 passed |
+| A4 | `^` must be the first node | `^` or `\A` anywhere exempts | 1 failed (anchored test), 40 passed |
+| A5 | the exemption itself | `work = _work_after_repeat(pattern)` | 2 failed (timing, anchored test), 39 passed |
+| A6 | `\A` counts | `starts = {constants.AT_BEGINNING}` | 2 failed (timing, anchored test), 39 passed |
+| A7 | the other limits still apply to an anchored regex | SEC-065's refusal skipped when anchored | 2 failed (`test_scope_path_rules_refuse_unknown_fields_and_nested_quantifiers__ING_181__SEC_065`, anchored test), 39 passed |
+
+The timing test does not catch A1: the slowest multiline form is 0.42 s. The anchored test's
+refusal list catches it.
+
+### Commands and results
+
+| Command | Result |
+|---|---|
+| `uv run pytest -n 0 -q --durations=2 tests/config/test_keys_ingest.py` | 41 passed in 15.99 s; timing test 13.04 s (`slow`) |
+| `uv run --isolated --python 3.12 pytest -n 0 -q tests/config/test_keys_ingest.py` | 41 passed in 16.33 s |
+| `uv run pytest --suite config -q` | 254 passed in 16.13 s, exit 0 |
+| `uv run ruff check src/retrellysrag/config/keys_ingest.py tests/config/test_keys_ingest.py` | All checks passed! |
+| `uv run ruff format --check` (same two files) | 2 files already formatted |
+| `uv run ruff check` (whole tree) | 1 error, E501 in `tests/ingest/test_table_masking.py:433`, an untracked file of another batch in flight; not mine |
+| `uv run ruff format --check` (whole tree) | 1 file would be reformatted (the same file), 377 already formatted |
+| `uv run pytest tests/docs/test_publishable.py -n 0` | 167 passed, run after this section was written |
+
+I did not run the full parallel run or the serial pass for this follow-up. The coordinator's
+brief named the config suite, and other batches have files in flight.
+
+### Draft spec 03 wording (addition to limit 5)
+
+> A regex whose first element is `^` or `\A`, outside any group or alternation, with no
+> multiline flag (`(?m)` or `(?m:...)`) anywhere, has no work limit: a search tries it at the
+> start of the path only, so its time is at most linear in the path times the work (the
+> slowest such regex found took 0.18 s at 4,096 characters). The other limits still apply. So
+> `^docs/.*/\d{4}-\d{2}-\d{2}\.md$` is accepted and `docs/.*/\d{4}-\d{2}-\d{2}\.md$` (work 44)
+> is refused.
+
+Proposed CH row (spec pass): "spec 03 ING-181 limit 5: start-anchored regexes exempt from the
+work limit; refusal text names the anchor (owner, 2026-12-19; FB-U15e follow-up)".

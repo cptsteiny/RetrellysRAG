@@ -267,8 +267,9 @@ _SCOPE_WORK_EXPECTED = (
     f"{_WORK_SPAN} characters: the characters each way of its alternation groups tests after "
     f"that repeat, added up, a character class, \\b, \\B or a letter under (?i) counting "
     f"{_CLASS_WEIGHT}, a counted repeat {{n}} one more and each pass of a counted group "
-    f"{_CLASS_WEIGHT} more; use a glob rule instead, or drop a leading .* (a search tries every "
-    "start)"
+    f"{_CLASS_WEIGHT} more; use a glob rule instead, start the regex with ^ outside any group "
+    "and without (?m) (it is then tried at one start only), or drop a leading .* (a search "
+    "tries every start)"
 )
 
 
@@ -285,6 +286,25 @@ def _work_after_repeat(pattern: str) -> int:
     found: list[int] = []
     _visit(list(parsed), 1, 0, parsed.state.flags, found)
     return max(found, default=0)
+
+
+def _start_anchored(pattern: str) -> bool:
+    """Whether a search tries ``pattern`` at one start only, so that it needs no work limit
+    (the owner's choice, 2026-12-19): its first node is `^` or `\\A`, outside any group or
+    alternation, and no multiline flag is set, globally (`(?m)`) or in a scoped group
+    (`(?m:...)`) anywhere, since `^` then matches after every newline. The other limits still
+    apply. ``pattern`` compiles."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+    from re import _parser as parser  # type: ignore[attr-defined]
+
+    parsed = parser.parse(pattern)
+    if parsed.state.flags & re.MULTILINE:
+        return False
+    if any(op == constants.SUBPATTERN and av[1] & re.MULTILINE for op, av in _nodes(pattern)):
+        return False
+    items = list(parsed)
+    starts = {constants.AT_BEGINNING, constants.AT_BEGINNING_STRING}
+    return bool(items) and items[0][0] == constants.AT and items[0][1] in starts
 
 
 def _visit(items: list[Any], before: int, after: int, flags: int, found: list[int]) -> None:
@@ -466,13 +486,13 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
     and `value` and no other field, each text; a `regex` compiles, passes SEC-065's check (no
     nested quantifier, no alternation under a repeat), the one `ingest.secrets.*` regexes pass,
-    holds at most one repeat whose count can vary (U15-R1), its alternation groups allow at
-    most `_ALTERNATION_LIMIT` ways together (U15-R4), it holds only the plain features of
+    holds at most one repeat whose count can vary (U15-R1), its alternation groups allow at most
+    `_ALTERNATION_LIMIT` ways together (U15-R4), it holds only the plain features of
     `_PATH_REGEX_OPS` (the owner's allow-list), and after a repeat that can run past
     `_WORK_SPAN` characters it has at most `_WORK_LIMIT` work (`_work_after_repeat`, the owner's
-    work limit): the rules run in the worker over every relative path, outside any parse
-    timeout. The limits are checked in that order and the first broken one is named. Each
-    refusal says what is wrong.
+    work limit) unless it is anchored at its start (`_start_anchored`): the rules run in the
+    worker over every relative path, outside any parse timeout. The limits are checked in that
+    order and the first broken one is named. Each refusal says what is wrong.
 
     The invariant these limits keep: a search of an accepted regex over a 4,096-character path
     takes at most the per-path bound of the timing tests of `tests/config/test_keys_ingest.py`
@@ -498,7 +518,7 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 varying = _varying_repeats(pattern)
                 ways = _alternation_ways(pattern)
                 feature = _refused_feature(pattern)
-                work = _work_after_repeat(pattern)
+                work = 0 if _start_anchored(pattern) else _work_after_repeat(pattern)
             # RecursionError and OverflowError: a pattern nested or counted beyond what the
             # parser holds. Anything else is a defect and propagates.
             except (re.error, RecursionError, OverflowError):

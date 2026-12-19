@@ -1381,12 +1381,14 @@ _TIMED_ACCEPTED = [
 ]
 
 
-@pytest.mark.slow  # about 10 s: the worst accepted forms over four paths, refused ones from 16
+@pytest.mark.slow  # about 12 s: the worst accepted forms over four or eight paths
 def test_plain_path_rule_regexes_search_a_long_path_within_the_bound__ING_181__SEC_065() -> None:
     """Evidence of the invariant of the four limits (the owner's allow-list and work limit,
     2026-12-18): the accepted forms of `_TIMED_ACCEPTED` each search a 4,096-character
-    adversarial path within `_SEARCH_BOUND_S`, and a form of `_REFUSED_FEATURES` or
-    `_OVER_THE_WORK_LIMIT` is timed too whenever the check accepts it, from a 16-character path
+    adversarial path within `_SEARCH_BOUND_S`, and the start-anchored forms of `_TIMED_ANCHORED`,
+    which have no work limit, do so on paths with newlines too. A form of `_REFUSED_FEATURES`,
+    `_OVER_THE_WORK_LIMIT` or `_ANCHORED_NOT_EXEMPT` is timed too whenever the check accepts
+    it, from a 16-character path
     that grows by a quarter, so that F8's backreference `(.+)\\1x` (1.6 s at 4,096 characters)
     and the wide tails after a long repeat (`.*(?:\\w{62}|\\w{61}|\\w{60}|\\w{59})!`, 2.3 s) fail
     here once let through."""
@@ -1401,15 +1403,19 @@ def test_plain_path_rule_regexes_search_a_long_path_within_the_bound__ING_181__S
             return False
         return True
 
-    assert [p for p in _TIMED_ACCEPTED if not accepted(p)] == []
-    refused = [p for p, _ in _REFUSED_FEATURES] + _OVER_THE_WORK_LIMIT
+    timed = _TIMED_ACCEPTED + _TIMED_ANCHORED
+    assert [p for p in timed if not accepted(p)] == []
+    refused = [p for p, _ in _REFUSED_FEATURES] + _OVER_THE_WORK_LIMIT + _ANCHORED_NOT_EXEMPT
     let_through = [p for p in refused if accepted(p)]
     paths = ("docs/" + "a" * 4091, "a/" * 2048, "docs/" + "1." * 2045 + "x", "ab" * 2048)
-    assert {len(path) for path in paths} == {4096}
-    for pattern in _TIMED_ACCEPTED + let_through:
+    # Paths with newlines, where `^` under (?m) matches after each one.
+    lines = ("a\n" * 2048, "\n" + "a" * 4095, "docs/" + "a\n" * 2045 + "x", "\n" * 4096)
+    assert {len(path) for path in paths + lines} == {4096}
+    for pattern in timed + let_through:
         compiled = re.compile(pattern)
-        for path in paths:
-            length = len(path) if pattern in _TIMED_ACCEPTED else 16
+        anchored = pattern in _TIMED_ANCHORED or pattern in _ANCHORED_NOT_EXEMPT
+        for path in paths + lines if anchored else paths:
+            length = len(path) if pattern in timed else 16
             while True:
                 start = time.perf_counter()
                 compiled.search(path[:length])
@@ -1498,12 +1504,12 @@ def test_scope_path_rules_refuse_work_over_the_limit_after_a_long_repeat__ING_18
     after it: the characters each way of the alternation groups tests after that repeat, added
     up, a character class, `\\b`, `\\B` or a cased letter under `(?i)` counting 4, a counted
     repeat `{n}` one more and each pass of a counted group 4 more, and the ways before the
-    repeat multiplying it (the owner's choice A, 2026-12-18; FB-U15d's open
-    invariant). The repeat may sit in a group, nested groups or a branch, greedy or lazy. A
-    repeat that can run at most 3 characters, and a regex with no varying repeat, have no work
-    limit. The refusal names the limit and suggests a glob rule, never echoes the regex
-    (CFG-123), and is the same on the user and the corpus layer. The earlier limits are checked
-    first: a regex over two limits is refused with the earlier one's text."""
+    repeat multiplying it (the owner's choice A, 2026-12-18; FB-U15d's open invariant). The
+    repeat may sit in a group, nested groups or a branch, greedy or lazy. A repeat that can run
+    at most 3 characters, a regex with no varying repeat and a start-anchored regex (the next
+    test) have no work limit. The refusal names the limit and suggests a glob rule, never echoes
+    the regex (CFG-123), and is the same on the user and the corpus layer. The earlier limits
+    are checked first: a regex over two limits is refused with the earlier one's text."""
     registry = default_registry()
     scope = "ingest.scope.path_rules"
     rules = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_WORK_LIMIT]
@@ -1528,6 +1534,85 @@ def test_scope_path_rules_refuse_work_over_the_limit_after_a_long_repeat__ING_18
             _refused(scope, [{"regex": bad, "key": "k", "value": "v"}]).detail["expected"]
         )
         assert says in expected and _WORK_SAYS not in expected, (bad, expected)
+
+
+# Start-anchored path-rule regexes: `^` (or `\A`) as the first node, outside any group or
+# alternation, and no multiline flag anywhere. A search tries them at one start only, so they
+# have no work limit (the owner's choice, 2026-12-19); the other four limits still apply.
+_ANCHORED_EXEMPT = [
+    r"^docs/.*/\d{4}-\d{2}-\d{2}\.md$",  # work 44 unanchored
+    r"^[^/]+/objects/[0-9a-f]{64}/",
+    r"^(?:docs|notes|guides|api)/[^/]+/index\.html$",
+    r"^.*\w{30}!",
+    r"^.*(?:.{1000}|.{999}|.{998}|.{997})!",
+    r"(?x) ^ .* \w{30} !",  # verbose: flags are no node
+    r"(?:^.*)\w{30}!",  # `re` reads a plain non-capturing group as its contents
+    r"\A.*\w{30}!",
+]
+# The worst start-anchored forms built (FB-U15e's report): wide case-folded and captured tails,
+# counted groups of 1,000 passes, lazy, `(?s:.)`, ways before the repeat. The slowest took 0.18 s
+# on the eight paths of the timing test (development machine).
+_TIMED_ANCHORED = [
+    r"^.*(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
+    r"^[^/]*(?:(?:(?i:[a-z]){64}){32}|(?:(?i:[a-z]){64}){31}|(?:(?i:[a-z]){63}){32}|(?i:[a-z]){2000})!",
+    r"^[^/]*(?:(.){2048}|(.){2047}|(.){2046}|(.){2045})!",  # 0.10 s
+    r"^[^/]*?(?:(.){2048}|(.){2047}|(.){2046}|(.){2045})!",
+    r"^(?s:.)*(?:(?:.{2}){1000}|(?:.{2}){999}|(?:.{2}){998}|(?:.{2}){997})!",
+    r"^[^/]*(?:(?:a{2}){1000}|(?:a{2}){999}|(?:a{2}){998}|(?:a{2}){997})!",
+    r"^(?:ab|a)[^/]*(?:(.){2048}|(.){2047})!",
+    r"\A[^/]*(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
+    r"^[^/]*(?:[^/]{62}|[^/]{61}|[^/]{60}|[^/]{59})!",
+    r"(?i)^.*(?:A{62}|A{61}|A{60}|A{59})!",
+    # 0.18 s
+    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){2048}|((?i:[^\d\s])){2047}|((?i:[^\d\s])){2046}|((?i:[^\d\s])){2045})!",
+    # 0.17 s
+    r"(?i)^([^\d\s])*?(?:([^\d\s]){2048}|([^\d\s]){2047}|([^\d\s]){2046}|([^\d\s]){2045})!",
+]
+# Anchored-looking forms the exemption does not cover, each over the work limit: a multiline
+# flag, global or scoped, anywhere (`^` then matches after every newline); `^` inside a
+# capturing or flag group, a branch or after another node.
+_ANCHORED_NOT_EXEMPT = [
+    r"(?m)^[^/]*(?:[^/]{62}|[^/]{61}|[^/]{60}|[^/]{59})!",  # 0.42 s on `a\n` repeated
+    r"(?m)^.*\w{30}!",
+    r"^.*\w{30}(?m:!)",
+    r"(?m)\A.*\w{30}!",
+    r"(^.*)\w{30}!",
+    r"(?i:^).*\w{30}!",
+    r"(?:^|x).*\w{30}!",
+    r"^a|.*\w{30}!",
+    r"x^.*\w{30}!",
+    r"\b^.*\w{30}!",
+]
+
+
+def test_scope_path_rules_start_anchored_regex_has_no_work_limit__ING_181__SEC_065() -> None:
+    """A path-rule regex whose first node is `^` or `\\A`, outside any group or alternation,
+    with no multiline flag, global `(?m)` or scoped `(?m:...)`, has no work limit: a search
+    tries it at one start only (the owner's choice, 2026-12-19). `^` inside a group or a branch,
+    after another node, or under a multiline flag gets the work limit, refused with its text.
+    The other four limits still apply to an anchored regex, each with its own text."""
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    rules = [{"regex": p, "key": "k", "value": "v"} for p in _ANCHORED_EXEMPT + _TIMED_ANCHORED]
+    for layer in ("user", "corpus"):
+        assert registry.validate(scope, rules, layer) == rules
+    for bad in _ANCHORED_NOT_EXEMPT:
+        for layer in ("user", "corpus"):
+            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+            expected = str(err.detail["expected"])
+            assert _WORK_SAYS in expected and "glob rule" in expected, (bad, expected)
+            assert "start the regex with ^ outside any group and without (?m)" in expected
+    for bad, says in (
+        (r"^(a+)+$", "no repeat of varying count inside a repeat"),
+        (r"^.*.*\w{30}!", _COUNT_LIMIT_SAYS),
+        (r"^.*(?:ab|cd)(?:ef|gh)(?:ij|kl)!", _CAP_SAYS),
+        (r"^(?=x).*\w{30}!", "no lookahead or lookbehind"),
+        (r"^(.+)\1x", "no backreference"),
+    ):
+        expected = str(
+            _refused(scope, [{"regex": bad, "key": "k", "value": "v"}]).detail["expected"]
+        )
+        assert says in expected, (bad, expected)
 
 
 def test_tag_path_rules_refuse_other_fields_and_non_text__ING_183__CFG_121() -> None:
