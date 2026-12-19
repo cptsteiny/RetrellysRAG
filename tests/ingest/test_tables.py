@@ -752,9 +752,10 @@ def _context_case(case: str) -> tuple[TableGrid, str, dict[tuple[int, int], str]
 def test_cell_secrets_masked_in_their_row_context__ING_144__SEC_071(case: str) -> None:
     """A secret the real rules (`security.secrets.scan` and `mask`) find in a row's text, but
     not in its cell alone, is in clear in no chunk text, index header, summary, stored cell or
-    caption (U18-R1; ING-090, SEC-071, ING-140, ING-144): each cell is masked in its row's pipe
-    form and its `name: value` form, the caption as its summary line, and the finished summary
-    is masked again. Only the secret's own characters are starred."""
+    caption (U18-R1; ING-090, SEC-071, ING-140, ING-144): each cell takes its mask from the
+    masked text where it sits (a header cell also as its column's name on every wide row), the
+    caption is masked alone and as its summary line, and the finished summary is masked again.
+    Only the secret's own characters are starred."""
     grid, secret, starred = _context_case(case)
     assert _real_mask(secret) == secret  # alone, it is no finding
     for cell in grid.cells:
@@ -800,12 +801,11 @@ def _csv_table(lines: list[str], grid: TableGrid) -> tuple[str, list[Block]]:
 
 
 def test_cell_secrets_masked_in_a_sparse_csv_grid__ING_144__SEC_071() -> None:
-    """A CSV record's text is `api_key,<token>`; its grid has thousands of empty positions, so
-    the row's exact forms would cost far more than the table's text (U17-F3). The cells are
-    masked in the pipe form of each row's own cells, so the token is in no stored cell, summary
-    or chunk text. The `name: value` form is no record's text: a value the rules find only
-    beside its column name stays as the record's text has it, and the summary, which writes
-    that form, is masked as a whole (U18-R1)."""
+    """A CSV record's text is `api_key,<token>`; its grid has thousands of empty positions. The
+    record's cells take their mask from the record's masked text, so the token is in no stored
+    cell, summary or chunk text. The `name: value` form is no record's text: a value the rules
+    find only beside its column name stays as the record's text has it, and the summary, which
+    writes that form, is masked as a whole (U18-R1, U18-S1)."""
     width, records = 3000, 40
     lines = ["password,v", "," * width, "api_key," + TOKEN, PASSWORD + ",x"]
     lines += [f"r{i},x" for i in range(records)]
@@ -829,9 +829,9 @@ def test_cell_secrets_masked_in_a_sparse_csv_grid__ING_144__SEC_071() -> None:
 
 
 def test_cell_secrets_masked_in_the_exact_row_form__ING_144__SEC_063() -> None:
-    """A table whose text is its serialized rows (an Office table) is masked in each row's exact
-    form, every empty position written: an extra rule (SEC-063) that reads two empty cells
-    between a name and its value finds the value in the text, and so in the cell (U18-R1)."""
+    """A table whose text is its serialized rows (an Office table), every empty position written:
+    an extra rule (SEC-063) that reads two empty cells between a name and its value finds the
+    value in the text, and so the cell, which takes its mask from there (U18-R1, U18-S1)."""
     rule = {"id": "x.gap", "regex": r"KEYNAME \|  \|  \| (?P<value>[a-z]{6,})", "group": "value"}
     settings: dict[str, object] = {"ingest.secrets.rules.extra": [rule]}
 
@@ -850,7 +850,8 @@ def test_cell_secrets_masked_in_the_exact_row_form__ING_144__SEC_063() -> None:
 def test_a_cell_secret_on_a_long_row_is_masked_alone__ING_144__SEC_071() -> None:
     """A record of 80,000 characters holds a 45-character token the rules find with no keyword;
     its pipe form passes 100,000 characters, the longest line the entropy rule reads (SEC-065),
-    so only the cell masked alone finds it, as the record's text did (U18-R1)."""
+    so a rebuilt row would miss it; the cell takes its mask from the record's text, which has
+    it masked (U18-R1, U18-S1)."""
     token = "Zq8Xw3Nv7Lm2Kp9Rt4Hs6Jd1Fg5Cb0Yy3Uu8Ee2Ii7Oo4Aa"[:45]
     fields = ["abc"] * 20_000 + [token]
     grid = TableGrid(
@@ -872,8 +873,8 @@ def test_a_cell_secret_on_a_long_row_is_masked_alone__ING_144__SEC_071() -> None
 
 def test_a_mask_that_changes_the_length_is_refused__ING_144() -> None:
     """The mask stars a secret one `*` per code point (SEC-070), so a starred character maps
-    back to its cell; a mask that changes a context's length is a caller's bug (`ValueError`),
-    never a grid stored with its cells unmapped."""
+    back to its text; a mask that changes a length (here the summary's) is a caller's bug
+    (`ValueError`), never a summary or grid stored unmapped."""
     grid, _, _ = _context_case("narrow_key_value")
     done = _version(grid)
     blocks = [b for b in done.blocks if b.table_id == "t1"]
