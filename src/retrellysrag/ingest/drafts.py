@@ -459,7 +459,14 @@ class PlacementIndex:
 
     `encoding` is the source's encoding (a codec with no byte-order mark, such as `utf-8` or
     `utf-16-le`), used to map a character inside a block to its byte (ING-242); None when it is
-    unknown, and then only a block's edges have a byte (U18-F2)."""
+    unknown, and then only a block's edges have a byte (U18-F2).
+
+    Build it from the version's assembled text and blocks **before masking**. A byte inside a
+    block is counted over `assembled.text`, and masking (SEC-070: one `*` a code point, every
+    `\\n` kept) keeps every character offset and line break but not the bytes: a masked `ä` is
+    one UTF-8 byte, not two, and a shrink equal to a block's line breaks would pass for folded
+    `\\r\\n`. Lines and character offsets are the same in the masked text, so the chunkers cut
+    the masked text with this index (U18-R3)."""
 
     def __init__(self, assembled: Assembled, *, encoding: str | None = "utf-8") -> None:
         text = assembled.text

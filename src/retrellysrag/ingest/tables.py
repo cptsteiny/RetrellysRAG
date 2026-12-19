@@ -17,9 +17,10 @@ extracted text. This module owns three things:
   oversize rule and flagged `row_split`. A chunk's `cell_range` names the rows it covers: an
   Excel table's in the sheet's own cells, from the table's origin in `native.cell_range`
   (`sheet_origin`), every other table's relative to the table, row 1 its first row (U18-F4).
-  The caller's `mask` is applied to every cell text and the caption before the summary and the
-  plan's grid are built (U18-F5). `support_indexes` names the drafts a table's summary links to
-  (DAT-148).
+  The caller's `mask` stars every secret it finds in a cell's context (the cell alone, its
+  row's pipe and `name: value` forms, the caption alone and as its summary line) before the
+  summary and the plan's grid are built, and the finished summary is masked again (U18-F5,
+  U18-R1; `_masked`). `support_indexes` names the drafts a table's summary links to (DAT-148).
 
 Which text a row has. A chunk's `text` is an exact span of the version's extracted text
 (DAT-010), so rows are found in the text the parsers produced, not rebuilt from the grid:
@@ -280,13 +281,240 @@ def _rows(blocks: Sequence[Block], text: str, grid: TableGrid) -> list[_Row]:
     return rows
 
 
-def _masked(grid: TableGrid, mask: Callable[[str], str]) -> TableGrid:
-    """`grid` with `mask` applied to every cell text and to the caption."""
+# --- the secret mask in a row's context (U18-F5, U18-R1) ----------------------------------------
+
+_BREAK_OR_PIPE = re.compile(_LINE_BREAKS.pattern + "|\\|")
+_MASK_BATCH: Final = 1 << 20  # characters of context handed to the mask at once
+_CONTEXT_SLACK: Final = 1 << 16  # [CAL] exact row forms are built up to twice the text plus this
+
+
+def _line_form(text: str, *, pipes: bool) -> tuple[str, list[int] | None]:
+    """`text` as it stands in a serialized row (`_cell_line`; `|` kept when not `pipes`), and
+    for each character of it the offset in `text` it comes from, -1 for the space a run of line
+    breaks became; None when the two are the same."""
+    pattern = _BREAK_OR_PIPE if pipes else _LINE_BREAKS
+    if pattern.search(text) is None:
+        return text, None
+    parts: list[str] = []
+    origin: list[int] = []
+    at = 0
+    for m in pattern.finditer(text):
+        parts.append(text[at : m.start()])
+        origin.extend(range(at, m.start()))
+        if m.group() == "|":
+            parts.append("\\|")
+            origin.extend((m.start(), m.start()))
+        else:
+            parts.append(" ")
+            origin.append(-1)
+        at = m.end()
+    parts.append(text[at:])
+    origin.extend(range(at, len(text)))
+    return "".join(parts), origin
+
+
+class _Starrer:
+    """Collects context lines, hands them to the mask in batches, and records which characters
+    of which text (a cell, or the caption as the last one) the mask starred.
+
+    A context is a line of segments, each a text in its line form or as it is, between
+    separators. The mask stars a secret one `*` a code point and keeps every `\\n` (SEC-070), so
+    a starred character of a segment maps back to its text through the segment's origins; a
+    mask that changes a batch's length is a caller's bug (`ValueError`)."""
+
+    def __init__(self, texts: Sequence[str], mask: Callable[[str], str]) -> None:
+        self.texts = texts
+        self.mask = mask
+        self.starred: dict[int, set[int]] = {}
+        self._forms: dict[tuple[int, bool], tuple[str, list[int] | None]] = {}
+        self._parts: list[str] = []
+        self._segments: list[tuple[int, int, int, list[int] | None]] = []
+        self._size = 0
+
+    def form(self, i: int, *, pipes: bool = True) -> tuple[str, list[int] | None]:
+        """Text `i` in its line form and its origins (`_line_form`), built once."""
+        found = self._forms.get((i, pipes))
+        if found is None:
+            found = self._forms[(i, pipes)] = _line_form(self.texts[i], pipes=pipes)
+        return found
+
+    def literal(self, text: str) -> None:
+        self._parts.append(text)
+        self._size += len(text)
+
+    def segment(self, i: int, *, pipes: bool = True, alone: bool = False) -> None:
+        """Text `i` in its line form, or as it is when `alone` (its line breaks kept)."""
+        line, origin = (self.texts[i], None) if alone else self.form(i, pipes=pipes)
+        self._segments.append((self._size, i, len(line), origin))
+        self.literal(line)
+
+    def end_line(self) -> None:
+        self.literal("\n")
+        if self._size >= _MASK_BATCH:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self._parts:
+            return
+        batch = "".join(self._parts)
+        masked = self.mask(batch)
+        if len(masked) != len(batch):
+            raise ValueError("chunk_table: the mask changed the length of a text (SEC-070)")
+        for offset, i, length, origin in self._segments:
+            got = masked[offset : offset + length]
+            line = batch[offset : offset + length]
+            if got == line:
+                continue
+            stars = self.starred.setdefault(i, set())
+            for k in range(length):
+                if got[k] != line[k]:
+                    j = k if origin is None else origin[k]
+                    if j >= 0:
+                        stars.add(j)
+        self._parts, self._segments, self._size = [], [], 0
+
+    def text(self, i: int) -> str:
+        """Text `i` with every character starred in any context a `*` (`\\n` kept)."""
+        stars = self.starred.get(i)
+        if not stars:
+            return self.texts[i]
+        chars = list(self.texts[i])
+        for j in stars:
+            if chars[j] != "\n":
+                chars[j] = "*"
+        return "".join(chars)
+
+
+def _row_cells(grid: TableGrid) -> dict[int, list[int]]:
+    """For each grid row that has one, the indexes of the cells with text that cover it, by
+    column (clipped to the grid). Costs the cells' clipped row spans, never rows x columns."""
+    rows, columns = max(0, grid.rows), max(0, grid.columns)
+    out: dict[int, list[int]] = {}
+    for i, cell in enumerate(grid.cells):
+        if not cell.text or max(0, cell.column) >= min(columns, cell.column + cell.col_span):
+            continue
+        for r in range(max(0, cell.row), min(rows, cell.row + cell.row_span)):
+            out.setdefault(r, []).append(i)
+    for found in out.values():
+        found.sort(key=lambda i: grid.cells[i].column)
+    return out
+
+
+def _exact_rows(grid: TableGrid, starrer: _Starrer, names: list[int | str] | None) -> None:
+    """Every row in its exact serialized form (`_serialized`): the pipe form when `names` is
+    None, else `name: value; ...` with each name a header cell's index or its number."""
+    rows, columns = max(0, grid.rows), max(0, grid.columns)
+    by_row = _row_cells(grid)
+    for r in range(rows):
+        positions: list[int] = [-1] * columns
+        for i in by_row.get(r, ()):
+            cell = grid.cells[i]
+            for c in range(max(0, cell.column), min(columns, cell.column + cell.col_span)):
+                positions[c] = i
+        if names is None:
+            starrer.literal("| ")
+        for c, i in enumerate(positions):
+            if c:
+                starrer.literal("; " if names is not None else " | ")
+            if names is not None:
+                name = names[c]
+                if isinstance(name, str):
+                    starrer.literal(name)
+                else:
+                    starrer.segment(name)
+                starrer.literal(": ")
+            if i >= 0:
+                starrer.segment(i)
+        if names is None:
+            starrer.literal(" |")
+        starrer.end_line()
+
+
+def _compact_rows(grid: TableGrid, starrer: _Starrer) -> None:
+    """Every row in the pipe form of its own cells only, in column order, a run of empty
+    positions before a cell written as one empty cell: the context of a record whose grid is
+    far wider than its text (a ragged CSV), at the cost of the cells (U17-F3)."""
+    columns = max(0, grid.columns)
+    for _, found in sorted(_row_cells(grid).items()):
+        items: list[int] = []  # cell indexes, -1 for a run of empty positions
+        at = 0
+        for i in found:
+            cell = grid.cells[i]
+            if max(0, cell.column) > at:
+                items.append(-1)
+            items.append(i)
+            at = max(at, min(columns, cell.column + cell.col_span))
+        starrer.literal("| ")
+        for n, i in enumerate(items):
+            if n:
+                starrer.literal(" | ")
+            if i >= 0:
+                starrer.segment(i)
+        starrer.literal(" |")
+        starrer.end_line()
+
+
+def _masked(grid: TableGrid, mask: Callable[[str], str], *, text_size: int) -> TableGrid:
+    """`grid` with every secret `mask` finds in a cell's context starred (U18-F5, U18-R1).
+
+    The bundled rules depend on the line around a value (`secret.entropy` takes a shorter token
+    beside a keyword, `secret.assigned` needs `password: value` on one line), so a cell alone is
+    not its context. Each cell is masked alone, in its row's pipe form and in its row's
+    `name: value` form (the name its header cell), and the caption alone and as its summary
+    line; a character starred in any of them is starred in the cell. A row form is built
+    exactly while all rows of it cost at most twice `text_size` (the table's text) plus a slack:
+    a table whose text is that form (the Office and HTML tables) always is. Beyond that the
+    table's text is not that form: the pipe form is then built from each row's own cells (the
+    context of a CSV or Markdown record), and the `name: value` form, which no record's text
+    holds, is left to the summary's own mask."""
+    cells = grid.cells
+    caption = len(cells)
+    texts = [c.text for c in cells] + [grid.caption or ""]
+    starrer = _Starrer(texts, mask)
+    for i, t in enumerate(texts):
+        if t:
+            starrer.segment(i, alone=True)
+            starrer.end_line()
+    if grid.caption:
+        starrer.segment(caption, pipes=False)
+        starrer.end_line()
+    rows, columns = max(0, grid.rows), max(0, grid.columns)
+    covered = 0
+    for c in cells:
+        r_span = min(rows, c.row + c.row_span) - max(0, c.row)
+        c_span = min(columns, c.column + c.col_span) - max(0, c.column)
+        if r_span > 0 and c_span > 0:
+            covered += r_span * c_span * len(c.text)
+    budget = 2 * text_size + _CONTEXT_SLACK
+    if rows * (3 * columns + 1) + covered <= budget:
+        _exact_rows(grid, starrer, None)
+    else:
+        _compact_rows(grid, starrer)
+    names = _name_sources(grid)
+    width = sum(len(n) if isinstance(n, str) else len(starrer.form(n)[0]) for n in names)
+    if rows * (width + 4 * columns) + covered <= budget:
+        _exact_rows(grid, starrer, names)
+    starrer.flush()
     return replace(
         grid,
-        cells=tuple(replace(c, text=mask(c.text)) for c in grid.cells),
-        caption=None if grid.caption is None else mask(grid.caption),
+        cells=tuple(replace(c, text=starrer.text(i)) for i, c in enumerate(cells)),
+        caption=None if grid.caption is None else starrer.text(caption),
     )
+
+
+def _name_sources(grid: TableGrid) -> list[int | str]:
+    """Each column's name as `column_names` gives it: the index of the last header row's cell
+    that holds it, or the number written for a column with no header text."""
+    columns = max(0, grid.columns)
+    header = min(grid.header_rows, max(0, grid.rows))
+    out: list[int | str] = [str(c + 1) for c in range(columns)]
+    if header <= 0:
+        return out
+    for i, cell in enumerate(grid.cells):
+        if cell.text and cell.row <= header - 1 < cell.row + cell.row_span:
+            for c in range(max(0, cell.column), min(columns, cell.column + cell.col_span)):
+                out[c] = i
+    return out
 
 
 def chunk_table(
@@ -305,9 +533,12 @@ def chunk_table(
     `blocks` are the table's blocks in order: one block, or a CSV table's records (the grid is
     on the first block that has one). `text` is the version's (masked) extracted text, `index`
     its `PlacementIndex` (built from `blocks` alone when None), `section` the chunking section
-    the table lies in. `mask` is the version's secret mask (ING-090, SEC-071): it is applied to
-    every cell text and to the caption before the summary and the plan's grid are built, so
-    neither holds a secret the masked text does not (U18-F5).
+    the table lies in. `mask` is the version's secret mask (ING-090, SEC-071), which stars a
+    secret one `*` a code point (SEC-070): every secret it finds in a cell's row context, as
+    `_masked` builds it, is starred in the cell before the summary and the plan's grid are
+    built, and the finished summary is masked again, so neither holds a secret the rules find
+    in a row's text (U18-F5, U18-R1). A mask that changes a text's length raises
+    `ValueError`.
 
     Rows pack to `settings.target` (ING-142); the first chunk starts at the table's first row,
     so the header rows are in its text, and every later chunk has the header rows' text as its
@@ -324,19 +555,20 @@ def chunk_table(
     grid = next((b.table for b in blocks if b.table is not None), None)
     if grid is None or first.table_id is None:
         raise ValueError("a table block carries its cell grid and its table id")
-    grid = _masked(grid, mask)
     for b in blocks:
         if b.char_start is None or b.char_end is None or not 0 <= b.char_start <= b.char_end:
             raise ValueError("chunk_table takes table blocks with a range inside the text")
         if b.char_end > len(text):
             raise ValueError("chunk_table takes table blocks with a range inside the text")
+    text_size = sum((b.char_end or 0) - (b.char_start or 0) for b in blocks)
+    grid = _masked(grid, mask, text_size=text_size)
     if index is None:
         index = PlacementIndex(Assembled(text, tuple(blocks)))
     origin = sheet_origin(first) or (1, 1)
     plan = TablePlan(
         first.table_id,
         grid,
-        summary_text(grid, summary_rows=summary_rows, wide_columns=settings.wide_columns),
+        mask(summary_text(grid, summary_rows=summary_rows, wide_columns=settings.wide_columns)),
     )
     rows = _rows(blocks, text, grid)
     header = [r for r in rows if r.index < grid.header_rows]

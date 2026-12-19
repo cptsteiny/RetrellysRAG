@@ -33,6 +33,9 @@ from retrellysrag.ingest.tables import (
     support_indexes,
     tables_enabled,
 )
+from retrellysrag.security.secrets import load_rules
+from retrellysrag.security.secrets import mask as mask_secrets
+from retrellysrag.security.secrets import scan as scan_secrets
 from tests.support import office_builder as ob
 
 
@@ -697,6 +700,185 @@ def test_secrets_in_cells_and_caption_are_masked_in_summary_and_grid__ING_144() 
     # The mask is required: a call that forgets it fails instead of storing clear text.
     with pytest.raises(TypeError):
         chunk_table(blocks, masked, WORDS, _settings())  # type: ignore[call-arg]
+
+
+def _real_mask(text: str, settings: dict[str, object] | None = None) -> str:
+    """The version's mask as Task 27 builds it: the rules in force, scanned on the whole text."""
+    return mask_secrets(text, scan_secrets(text, load_rules(settings)))
+
+
+TOKEN = "Qz7vK2mX9pL4wR8tY3nB6cF1"  # 24 random characters: a finding only beside a keyword
+PASSWORD = "hunter2hunter2"  # a finding only as `password: <value>` on one line
+
+
+def _context_case(case: str) -> tuple[TableGrid, str, dict[tuple[int, int], str]]:
+    """A grid whose secret the real rules find only in its row's context, not in a cell alone;
+    the secret; and the masked text of the cells that hold it, by (row, column)."""
+    names = ["password", *(f"c{i}" for i in range(12))]
+    if case == "narrow_key_value":  # `| api_key | <token> |`: the keyword is the next cell
+        grid = _grid([["name", "value"], ["api_key", TOKEN], ["user", "ann"]])
+        return grid, TOKEN, {(1, 1): "*" * 24}
+    if case == "wide_assigned":  # `password: <value>; c0: v; ...`: the name is the header's
+        grid = _grid([names, [PASSWORD, *("v" * 12)], ["x", *("w" * 12)]])
+        return grid, PASSWORD, {(1, 0): "*" * 14}
+    if case == "wide_header_keyword":  # `api_key: <token>; ...`: the keyword is the header cell
+        grid = _grid([["api_key", *names[1:]], [TOKEN, *("v" * 12)], ["x", *("w" * 12)]])
+        return grid, TOKEN, {(1, 0): "*" * 24}
+    if case == "wide_name_is_the_secret":  # the header cell is the token, a body cell the key
+        grid = _grid([[TOKEN, *names[1:]], ["x", "api_key", *("v" * 11)]])
+        return grid, TOKEN, {(0, 0): "*" * 24}
+    if case == "break_in_cell":  # `password:\r\n<value>` is one line once the break is a space
+        grid = _grid([["k", "v"], ["a", f"password:\r\n{PASSWORD}"], ["b", "c"]])
+        return grid, PASSWORD, {(1, 1): "password:\r\n" + "*" * 14}
+    if case == "pipe_in_cell":  # `x\|y <token>`: the escaped pipe shifts the cell's offsets
+        grid = _grid([["k", "v"], ["api_key", f"x|y {TOKEN}"], ["b", "c"]])
+        return grid, TOKEN, {(1, 1): "x|y " + "*" * 24}
+    assert case == "caption_break"  # the caption's summary line joins its two lines
+    return _grid([["k", "v"], ["a", "b"]], caption=f"api_key:\n{TOKEN}"), TOKEN, {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "narrow_key_value",
+        "wide_assigned",
+        "wide_header_keyword",
+        "wide_name_is_the_secret",
+        "break_in_cell",
+        "pipe_in_cell",
+        "caption_break",
+    ],
+)
+def test_cell_secrets_masked_in_their_row_context__ING_144__SEC_071(case: str) -> None:
+    """A secret the real rules (`security.secrets.scan` and `mask`) find in a row's text, but
+    not in its cell alone, is in clear in no chunk text, index header, summary, stored cell or
+    caption (U18-R1; ING-090, SEC-071, ING-140, ING-144): each cell is masked in its row's pipe
+    form and its `name: value` form, the caption as its summary line, and the finished summary
+    is masked again. Only the secret's own characters are starred."""
+    grid, secret, starred = _context_case(case)
+    assert _real_mask(secret) == secret  # alone, it is no finding
+    for cell in grid.cells:
+        assert _real_mask(cell.text) == cell.text
+    done = _version(grid)
+    masked = _real_mask(done.text)
+    if case != "caption_break":  # the Office block holds the rows; the text mask finds it there
+        assert masked.count(secret) < done.text.count(secret)
+    blocks = [b for b in done.blocks if b.table_id == "t1"]
+    result = chunk_table(
+        blocks, masked, WORDS, _settings(target=8, maximum=40, minimum=0), mask=_real_mask
+    )
+    for d in result.drafts:
+        assert d.text == masked[d.char_start : d.char_end]
+    assert secret not in result.plan.summary, result.plan.summary
+    assert all(secret not in c.text for c in result.plan.grid.cells), result.plan.grid.cells
+    assert secret not in (result.plan.grid.caption or "")
+    got = {(c.row, c.column): c.text for c in result.plan.grid.cells}
+    want = {(c.row, c.column): starred.get((c.row, c.column), c.text) for c in grid.cells}
+    assert got == want
+    if case == "caption_break":
+        assert result.plan.grid.caption == "api_key:\n" + "*" * 24
+
+
+def _csv_table(lines: list[str], grid: TableGrid) -> tuple[str, list[Block]]:
+    """The text and blocks the CSV parser gives a table: one block per record."""
+    blocks = []
+    at = 0
+    for n, line in enumerate(lines):
+        blocks.append(
+            Block(
+                kind="table",
+                text=line,
+                char_start=at,
+                char_end=at + len(line),
+                table_id="t1",
+                table=grid if n == 0 else None,
+                native={"row_range": [n + 1, n + 1]},
+            )
+        )
+        at += len(line) + 1
+    return "\n".join(lines) + "\n", blocks
+
+
+def test_cell_secrets_masked_in_a_sparse_csv_grid__ING_144__SEC_071() -> None:
+    """A CSV record's text is `api_key,<token>`; its grid has thousands of empty positions, so
+    the row's exact forms would cost far more than the table's text (U17-F3). The cells are
+    masked in the pipe form of each row's own cells, so the token is in no stored cell, summary
+    or chunk text. The `name: value` form is no record's text: a value the rules find only
+    beside its column name stays as the record's text has it, and the summary, which writes
+    that form, is masked as a whole (U18-R1)."""
+    width, records = 3000, 40
+    lines = ["password,v", "," * width, "api_key," + TOKEN, PASSWORD + ",x"]
+    lines += [f"r{i},x" for i in range(records)]
+    cells = [TableCell(0, 0, "password", is_header=True), TableCell(0, 1, "v", is_header=True)]
+    cells += [TableCell(1, c, "") for c in range(width + 1)]
+    cells += [TableCell(2, 0, "api_key"), TableCell(2, 1, TOKEN)]
+    cells += [TableCell(3, 0, PASSWORD), TableCell(3, 1, "x")]
+    cells += [TableCell(4 + i, c, t) for i in range(records) for c, t in enumerate([f"r{i}", "x"])]
+    grid = TableGrid(rows=len(lines), columns=width + 1, header_rows=1, cells=tuple(cells))
+    text, blocks = _csv_table(lines, grid)
+    masked = _real_mask(text)
+    assert TOKEN in text and TOKEN not in masked and PASSWORD in masked
+    result = chunk_table(blocks, masked, WORDS, _settings(target=200, maximum=400), mask=_real_mask)
+    assert all(TOKEN not in d.text for d in result.drafts)
+    assert TOKEN not in result.plan.summary
+    assert all(TOKEN not in c.text for c in result.plan.grid.cells)
+    assert [c.text for c in result.plan.grid.cells if c.row == 2] == ["api_key", "*" * 24]
+    summary = result.plan.summary.splitlines()
+    assert summary[4].startswith("password: " + "*" * 14 + "; v: x; 3: ; "), summary[4][:60]
+    assert [c.text for c in result.plan.grid.cells if c.row == 3] == [PASSWORD, "x"]
+
+
+def test_cell_secrets_masked_in_the_exact_row_form__ING_144__SEC_063() -> None:
+    """A table whose text is its serialized rows (an Office table) is masked in each row's exact
+    form, every empty position written: an extra rule (SEC-063) that reads two empty cells
+    between a name and its value finds the value in the text, and so in the cell (U18-R1)."""
+    rule = {"id": "x.gap", "regex": r"KEYNAME \|  \|  \| (?P<value>[a-z]{6,})", "group": "value"}
+    settings: dict[str, object] = {"ingest.secrets.rules.extra": [rule]}
+
+    def masker(text: str) -> str:
+        return _real_mask(text, settings)
+
+    grid = _grid([["a", "b", "c", "d"], ["KEYNAME", "", "", "qwertyuiop"], ["e", "f", "g", "h"]])
+    done = _version(grid)
+    masked = masker(done.text)
+    assert "| KEYNAME |  |  | qwertyuiop |" in done.text and "qwertyuiop" not in masked
+    blocks = [b for b in done.blocks if b.table_id == "t1"]
+    result = chunk_table(blocks, masked, WORDS, _settings(target=40, maximum=60), mask=masker)
+    assert [c.text for c in result.plan.grid.cells if c.row == 1] == ["KEYNAME", "", "", "*" * 10]
+
+
+def test_a_cell_secret_on_a_long_row_is_masked_alone__ING_144__SEC_071() -> None:
+    """A record of 80,000 characters holds a 45-character token the rules find with no keyword;
+    its pipe form passes 100,000 characters, the longest line the entropy rule reads (SEC-065),
+    so only the cell masked alone finds it, as the record's text did (U18-R1)."""
+    token = "Zq8Xw3Nv7Lm2Kp9Rt4Hs6Jd1Fg5Cb0Yy3Uu8Ee2Ii7Oo4Aa"[:45]
+    fields = ["abc"] * 20_000 + [token]
+    grid = TableGrid(
+        rows=1,
+        columns=len(fields),
+        header_rows=0,
+        cells=tuple(TableCell(0, c, t) for c, t in enumerate(fields)),
+    )
+    text, blocks = _csv_table([",".join(fields)], grid)
+    masked = _real_mask(text)
+    assert token in text and token not in masked
+    pipe = "| " + " | ".join(fields) + " |"
+    assert len(pipe) > 100_000 and token in _real_mask(pipe)  # the pipe form alone misses it
+    result = chunk_table(
+        blocks, masked, WORDS, _settings(target=50_000, maximum=60_000), mask=_real_mask
+    )
+    assert result.plan.grid.cells[-1].text == "*" * 45
+
+
+def test_a_mask_that_changes_the_length_is_refused__ING_144() -> None:
+    """The mask stars a secret one `*` per code point (SEC-070), so a starred character maps
+    back to its cell; a mask that changes a context's length is a caller's bug (`ValueError`),
+    never a grid stored with its cells unmapped."""
+    grid, _, _ = _context_case("narrow_key_value")
+    done = _version(grid)
+    blocks = [b for b in done.blocks if b.table_id == "t1"]
+    with pytest.raises(ValueError, match="length"):
+        chunk_table(blocks, done.text, WORDS, _settings(), mask=lambda t: t.replace(TOKEN, "*"))
 
 
 # --- DAT-148: the summary's support ---------------------------------------------------------------

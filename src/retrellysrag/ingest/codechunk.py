@@ -13,7 +13,10 @@ parse child, with the packing helpers and the sentence splitter of `ingest.draft
 * `source_encoding` is the codec the caller builds the version's `PlacementIndex` with, so a
   piece cut inside a unit maps to the bytes of the original file (ING-242, DAT-103); None when
   the parser found no codec whose bytes round-trip, and then nothing inside a block is mapped
-  (a byte range is exact or None, never wrong; U18-F2).
+  (a byte range is exact or None, never wrong; U18-F2). The index is built from the version's
+  assembled text **before masking**, since bytes are counted over the unmasked text
+  (`PlacementIndex`, U18-R3); the chunks cut the masked text, whose offsets and lines are the
+  same.
 
 * **The wire form** (U18-F1). In the parse child a unit block would carry its own copy of its
   text, and nested units repeat it at every level, so the answer grew to 4 to 12 times the file.
@@ -21,7 +24,11 @@ parse child, with the packing helpers and the sentence splitter of `ingest.draft
   (`unit_table`) holds each unit's offsets, kind, symbol, signature and byte range, packed as
   columns of small integers, and the parent rebuilds the unit blocks from it and the result's
   text (`expand_units`, called by `ingest.parse_pool` on every answer). After `expand_units` the
-  blocks are as described above and the table is gone from `native`.
+  blocks are as described above and the table is gone from `native`. The units must form a
+  forest, as the parser writes them: siblings in order and not overlapping, each unit inside
+  its parent, at most `MAX_NESTING` + 1 deep. That is checked on the offsets before any unit
+  text is copied, so whatever a child sends, the texts rebuilt are at most `MAX_NESTING` + 1
+  times the file and `chunk_code`'s walk of the tree is bounded likewise (U18-R2).
 
 `chunk_code(block, text, tokens, settings, *, index, rel_path, section)` chunks one code block
 of the version; `index` is the version's `PlacementIndex`, which holds the unit blocks:
@@ -78,6 +85,7 @@ from retrellysrag.models.sizing import SizingTokenizer
 __all__ = [
     "GENERATED_LINE_CHARS",
     "GRAMMAR_EXTRA",
+    "MAX_NESTING",
     "SKIP_GENERATED",
     "UnitRow",
     "chunk_code",
@@ -92,6 +100,10 @@ __all__ = [
 ]
 
 GENERATED_LINE_CHARS: Final = 10_000  # ING-245 [CAL]: a longer line marks a generated file
+# Definitions nested deeper than this are statements (the parser's bound on the recursion of a
+# hostile file); so units nest at most `MAX_NESTING` + 1 deep, which `expand_units` holds a
+# child's table to (U18-R2).
+MAX_NESTING: Final = 32  # [CAL]
 SKIP_GENERATED: Final = "generated"  # ING-245's skip reason
 GRAMMAR_EXTRA: Final = "codepack"  # the extra that adds grammars (spec 03 section 8.4)
 
@@ -236,9 +248,27 @@ def _ints(value: object, size: int, what: str) -> list[int]:
     return value
 
 
+def _check_forest(ranges: Sequence[tuple[int, int]]) -> None:
+    """Refuse (`ValueError`) unit ranges, in document order, that are not a forest at most
+    `MAX_NESTING` + 1 deep: a unit inside the one before is its child (as `_tree` reads it);
+    any other unit must start at or after the end of every open unit it leaves, so siblings
+    are in order and do not overlap. One pass with a stack, no text touched (U18-R2)."""
+    stack: list[tuple[int, int]] = []
+    for start, end in ranges:
+        while stack and not (stack[-1][0] <= start and end <= stack[-1][1]):
+            if start < stack[-1][1]:
+                raise ValueError("unit_table: units that overlap without nesting")
+            stack.pop()
+        stack.append((start, end))
+        if len(stack) > MAX_NESTING + 1:
+            raise ValueError(f"unit_table: units nested deeper than {MAX_NESTING + 1}")
+
+
 def _unit_blocks(file_block: Block, table: object, text: str | None) -> list[Block]:
     """The unit blocks `table` describes, checked against the file block and the text; raises
-    `ValueError` for a table of the wrong shape or with a range outside the file block."""
+    `ValueError` for a table of the wrong shape, with a range outside the file block, or whose
+    units do not nest (`_check_forest`). Every check runs before the first unit text is
+    copied."""
     if not isinstance(table, dict) or set(table) != _TABLE_KEYS:
         raise ValueError(f"unit_table: expected exactly the fields {sorted(_TABLE_KEYS)}")
     cs, ce = file_block.char_start, file_block.char_end
@@ -263,8 +293,11 @@ def _unit_blocks(file_block: Block, table: object, text: str | None) -> list[Blo
         extras = _ints(extras, n, "byte_extra")
         if bs is None or be is None:
             raise ValueError("unit_table: byte ranges in a file block that has none")
+    units = file_block.native.get(NATIVE_UNITS)
+    if units is not None and units != n:
+        raise ValueError("unit_table: not the file block's number of units")
     language = file_block.native.get(NATIVE_LANGUAGE)
-    out: list[Block] = []
+    rows: list[tuple[int, int, dict[str, object], int | None, int | None]] = []
     start = shift = 0
     defs = 0
     for i, code in enumerate(kinds):
@@ -290,23 +323,22 @@ def _unit_blocks(file_block: Block, table: object, text: str | None) -> list[Blo
             byte_end = byte_start + (end - start) + extras[i]
             if not bs <= byte_start <= byte_end <= be:  # type: ignore[operator]
                 raise ValueError("unit_table: a byte range outside the file block's")
-        out.append(
-            Block(
-                "code",
-                text[start:end],
-                char_start=start,
-                char_end=end,
-                symbol_path=symbols[symbol_ids[i] - 1] if symbol_ids[i] else None,
-                byte_start=byte_start,
-                byte_end=byte_end,
-                code_language=file_block.code_language,
-                native=native,
-            )
+        rows.append((start, end, native, byte_start, byte_end))
+    _check_forest([(r[0], r[1]) for r in rows])
+    return [
+        Block(
+            "code",
+            text[start:end],
+            char_start=start,
+            char_end=end,
+            symbol_path=symbols[symbol_ids[i] - 1] if symbol_ids[i] else None,
+            byte_start=byte_start,
+            byte_end=byte_end,
+            code_language=file_block.code_language,
+            native=native,
         )
-    units = file_block.native.get(NATIVE_UNITS)
-    if units is not None and units != n:
-        raise ValueError("unit_table: not the file block's number of units")
-    return out
+        for i, (start, end, native, byte_start, byte_end) in enumerate(rows)
+    ]
 
 
 def expand_units(result: ParseResult) -> ParseResult:
@@ -475,20 +507,20 @@ def chunk_code(
     section: int = 0,
 ) -> list[ChunkDraft]:
     """The chunks of one code block of the version (see the module docstring). `text` is the
-    version's (masked) extracted text; `index` its `PlacementIndex` in the source encoding
-    (built from `block` alone when None, which serves a block with no unit blocks); `rel_path`
-    the first line of each index header; `section` the chunking section the block lies in."""
+    version's masked extracted text; `index` its `PlacementIndex` in the source encoding, built
+    from the unmasked assembled text (bytes are counted over it, U18-R3). With no `index` one is
+    built from `block` alone, which serves a block with no unit blocks; having only the masked
+    text, it maps a byte at the block's edges and none inside it (exact or None, never wrong).
+    `rel_path` is the first line of each index header; `section` the chunking section the block
+    lies in."""
     start, end = block.char_start, block.char_end
     if block.kind != "code" or start is None or end is None or not 0 <= start <= end <= len(text):
         raise ValueError("chunk_code takes a code block with a range inside the text")
     native = block.native
     if native.get(NATIVE_GENERATED) is True:
         raise ValueError("a generated file is skipped (ING-245), never chunked")
-    if index is None:
-        encoding = native.get(NATIVE_ENCODING)
-        index = PlacementIndex(
-            Assembled(text, (block,)), encoding=encoding if isinstance(encoding, str) else None
-        )
+    if index is None:  # the masked text alone: no byte is counted over it (U18-R3)
+        index = PlacementIndex(Assembled(text, (block,)), encoding=None)
     language = block.code_language or native.get(NATIVE_LANGUAGE)
     expected = native.get(NATIVE_UNITS)
     units = [

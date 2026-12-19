@@ -13,7 +13,9 @@ import codecs
 import json
 import socket
 import sys
+import tracemalloc
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -23,6 +25,8 @@ from retrellysrag.ingest.codechunk import (
     GENERATED_LINE_CHARS,
     GRAMMAR_EXTRA,
     SKIP_GENERATED,
+    UNIT_STATEMENT,
+    UnitRow,
     chunk_code,
     expand_units,
     grammar_notice_message,
@@ -30,6 +34,7 @@ from retrellysrag.ingest.codechunk import (
     nested_unit,
     skip_reason,
     source_encoding,
+    unit_table,
 )
 from retrellysrag.ingest.drafts import ChunkDraft, ChunkSettings, PlacementIndex
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
@@ -778,3 +783,217 @@ def test_a_broken_unit_table_is_a_malformed_answer__ING_103() -> None:
     assert len([b for b in got.blocks if nested_unit(b)]) == got.blocks[0].native["units"]
     with pytest.raises(ValueError, match="unit_table"):
         parse_pool._decode_answer(body(_broken("outside_file")))
+
+
+def _shifted_wire(prefix: str = "ab\n") -> ParseResult:
+    """`_wire()` with a paragraph before the code file, so the file block starts at
+    `len(prefix)`, not 0, and no byte ranges (the offsets alone are checked)."""
+    wire = _wire()
+    (root,) = wire.blocks
+    shift = len(prefix)
+    table = dict(root.native["unit_table"])  # type: ignore[arg-type]
+    table["start"] = [table["start"][0] + shift, *table["start"][1:]]
+    table["byte_shift"] = table["byte_extra"] = None
+    native = {**root.native, "unit_table": table}
+    paragraph = Block("paragraph", prefix.strip(), char_start=0, char_end=len(prefix.strip()))
+    code = replace(
+        root,
+        char_start=(root.char_start or 0) + shift,
+        char_end=(root.char_end or 0) + shift,
+        native=native,
+    )
+    return replace(wire, text=prefix + (wire.text or ""), blocks=(paragraph, code))
+
+
+def test_unit_and_byte_starts_before_the_file_block_are_refused__ING_103() -> None:
+    """A unit that starts before its file block (the file block not at 0), and a unit whose
+    byte range starts before the file block's, are refused as `ValueError` (U18-R4 faults (a)
+    and (p))."""
+    good = expand_units(_shifted_wire())
+    units = [b for b in good.blocks if nested_unit(b)]
+    assert units and min(b.char_start or 0 for b in units) >= 3
+    for b in units:
+        assert b.text == (good.text or "")[b.char_start : b.char_end]
+    early = _shifted_wire()
+    code = early.blocks[1]
+    table = dict(code.native["unit_table"])  # type: ignore[arg-type]
+    table["start"] = [table["start"][0] - 1, *table["start"][1:]]  # every unit one earlier
+    early = replace(
+        early, blocks=(early.blocks[0], replace(code, native={**code.native, "unit_table": table}))
+    )
+    with pytest.raises(ValueError, match="outside the file block"):
+        expand_units(early)
+    wire = _wire()
+    (root,) = wire.blocks
+    assert root.byte_start == 0
+    table = dict(root.native["unit_table"])  # type: ignore[arg-type]
+    table["byte_shift"] = [table["byte_shift"][0] - 1, *table["byte_shift"][1:]]
+    bytes_early = replace(
+        wire, blocks=(replace(root, native={**root.native, "unit_table": table}),)
+    )
+    with pytest.raises(ValueError, match="byte range outside"):
+        expand_units(bytes_early)
+
+
+def test_inline_runner_rebuilds_the_unit_blocks_as_the_pool_does__ING_103(tmp_path: Path) -> None:
+    """`InlineParseRunner` gives a parsed code file its unit blocks, the same result the pool's
+    decoding of the child's answer gives (U18-R4 fault (s))."""
+    from retrellysrag.ingest import parse_pool
+
+    path = tmp_path / "m.py"
+    path.write_bytes(PY.encode("utf-8"))
+    inline = parse_pool.InlineParseRunner().parse("code:python", path, ParseOptions())
+    units = [b for b in inline.blocks if nested_unit(b)]
+    assert units and len(units) == inline.blocks[0].native["units"]
+    assert all("unit_table" not in b.native for b in inline.blocks)
+    body = json.dumps({"ok": True, "result": to_json(_wire())}).encode("utf-8")
+    assert inline == parse_pool._decode_answer(body)
+
+
+# --- ING-103: a unit table that does not nest is refused (U18-R2) ----------------------------
+
+
+def _synthetic(text: str, rows: list[UnitRow]) -> ParseResult:
+    """A code file block over `text` whose `unit_table` holds `rows`, no byte ranges."""
+    native = {
+        "language": "python",
+        "encoding": None,
+        "units": len(rows),
+        "error_fraction": 0.0,
+        "grammar": "ok",
+        "generated": False,
+        "unit_table": unit_table(rows),
+    }
+    block = Block(
+        "code", text, char_start=0, char_end=len(text), code_language="python", native=native
+    )
+    return ParseResult(blocks=(block,), text=text)
+
+
+def _statement(start: int, end: int) -> UnitRow:
+    return UnitRow(UNIT_STATEMENT, start, end, None, None, None, None)
+
+
+def _nested(depth: int, size: int = 4) -> tuple[str, list[UnitRow]]:
+    """`depth` units each inside the one before, every one `size` characters shorter."""
+    text = "x" * (2 * size * depth + 2)
+    return text, [_statement(size * i, len(text) - size * i) for i in range(depth)]
+
+
+@pytest.mark.parametrize("change", ["crossing", "out_of_order", "too_deep", "whole_file_repeated"])
+def test_unit_table_that_does_not_nest_is_refused__ING_103(change: str) -> None:
+    """The units must form a forest, as the parser writes them: siblings in order and not
+    overlapping, each unit inside its parent, at most `MAX_NESTING` + 1 deep. Any other table
+    is refused as `ValueError` (the pool's `malformed_answer`), so the unit texts rebuilt are
+    at most `MAX_NESTING` + 1 times the file (U18-R2)."""
+    text = "a" * 100
+    if change == "crossing":  # the second starts inside the first and ends after it
+        rows = [_statement(0, 50), _statement(40, 60)]
+    elif change == "out_of_order":  # a sibling before the one already placed
+        rows = [_statement(50, 60), _statement(10, 20)]
+    elif change == "too_deep":
+        text, rows = _nested(code_parser.MAX_NESTING + 2)
+    else:  # the same whole-file unit again and again
+        rows = [_statement(0, len(text))] * (code_parser.MAX_NESTING + 2)
+    with pytest.raises(ValueError, match="unit_table"):
+        expand_units(_synthetic(text, rows))
+
+
+def test_units_that_nest_within_the_bound_are_accepted__ING_103() -> None:
+    """The bound is the parser's own: `MAX_NESTING` + 1 levels nest (siblings that touch, a
+    child equal to its parent), and the rebuilt blocks are the table's ranges."""
+    text, rows = _nested(code_parser.MAX_NESTING + 1)
+    text += "zz"
+    rows = [*rows, _statement(len(text) - 2, len(text))]  # a root sibling after the first
+    rows[1] = replace(rows[1], start=rows[0].start, end=rows[0].end)  # a child equal to it
+    got = expand_units(_synthetic(text, rows))
+    units = [b for b in got.blocks if nested_unit(b)]
+    assert [(b.char_start, b.char_end) for b in units] == [(r.start, r.end) for r in rows]
+    touching = [_statement(0, 10), _statement(10, 20), _statement(20, 20)]
+    assert len(expand_units(_synthetic("b" * 20, touching)).blocks) == 4
+
+
+def test_a_table_of_repeated_whole_file_units_fails_before_any_text_is_built__ING_103() -> None:
+    """The review's probe: a 100 KB file and 2,000 units each the whole file but one character
+    (about 30 KB of table) is refused before any unit text is copied, with a traced peak of a
+    few times the answer, not 2,000 copies of the file; 3,000 nested units (60 KB of text)
+    likewise, before `chunk_code` could spend quadratic time on them (U18-R2)."""
+    from retrellysrag.ingest import parse_pool
+
+    text = ("y = 1\n" * 17_000)[:100_000]
+    wide = _synthetic(text, [_statement(0, len(text) - 1)] * 2000)
+    deep_text, deep_rows = _nested(3000, size=10)
+    deep = _synthetic(deep_text, deep_rows)
+    for probe in (wide, deep):
+        body = json.dumps({"ok": True, "result": to_json(probe)}).encode("utf-8")
+        tracemalloc.start()
+        try:
+            with pytest.raises(ValueError, match="unit_table"):
+                parse_pool._decode_answer(body)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 20 * len(body), (peak, len(body))
+
+
+# --- ING-113: byte ranges are counted over the unmasked text (U18-R3) ------------------------
+
+# Seven line breaks inside `CONF` and seven non-ASCII characters in the masked password: the
+# masked text is as many UTF-8 bytes shorter as a CRLF file of the statement would be longer.
+MASKED_PY = (
+    "import os\n\n\nCONF = {\n    'password': 'äöüßéàç12',\n"
+    + "".join(f"    'k{i}': {i},\n" for i in range(5))
+    + "}\n\n\ndef g():\n    return 2\n"
+)
+MASKED_COBOL = (
+    "IDENTIFICATION DIVISION.\nPASSWORD: äöüßéàç12\n"
+    + "".join(f"MOVE {i} TO X{i}.\n" for i in range(5))
+    + "STOP RUN."
+)
+
+
+def _secret_mask(text: str) -> str:
+    from retrellysrag.security.secrets import load_rules, mask, scan
+
+    return mask(text, scan(text, load_rules()))
+
+
+def test_byte_ranges_exact_after_masking__ING_113() -> None:
+    """The version's `PlacementIndex` is built from the unmasked assembled text and the chunks
+    cut the masked text: every byte range is exact or None and slices the original bytes to the
+    unmasked text at the chunk's span (U18-R3). With no index, `chunk_code` has only the masked
+    text and maps no byte inside the block, never a wrong one."""
+    data = MASKED_PY.encode("utf-8")
+    result = _parse("python", data)
+    assembled = assemble(result)
+    masked = _secret_mask(assembled.text)
+    assert "äöüßéàç12" in assembled.text and "äöüßéàç12" not in masked
+    assert len(masked) == len(assembled.text)
+    conf = next(b for b in assembled.blocks if nested_unit(b) and b.text.startswith("CONF"))
+    shrink = len(assembled.text.encode()) - len(masked.encode())
+    assert shrink == conf.text.count("\n") == 7  # the probe's premise
+    index = PlacementIndex(assembled, encoding=source_encoding(assembled.blocks))
+    settings = ChunkSettings(target=2, maximum=3, minimum=0, overlap=0)
+    drafts = chunk_code(_file_block(assembled), masked, WORDS, settings, index=index)
+    assert len(drafts) > 6
+    for d in drafts:
+        p = d.placement
+        assert p.byte_start is not None and p.byte_end is not None, d.text
+        original = assembled.text[d.char_start : d.char_end]
+        assert data[p.byte_start : p.byte_end].decode("utf-8") == original, d.text
+    # No grammar, so no unit and no version index needed: the masked text alone.
+    data = MASKED_COBOL.encode("utf-8")
+    assembled = assemble(_parse("cobol", data))
+    root = _file_block(assembled)
+    masked = _secret_mask(assembled.text)
+    assert len(assembled.text.encode()) - len(masked.encode()) == root.text.count("\n") == 7
+    small = ChunkSettings(target=2, maximum=4, minimum=0, overlap=0)
+    drafts = chunk_code(root, masked, WORDS, small)
+    assert len(drafts) > 4
+    for d in drafts:
+        p = d.placement
+        if p.byte_start is None or p.byte_end is None:
+            assert p.byte_start is None and p.byte_end is None
+            continue
+        original = assembled.text[d.char_start : d.char_end]
+        assert data[p.byte_start : p.byte_end].decode("utf-8") == original, d.text

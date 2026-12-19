@@ -24,7 +24,9 @@ by a static import per bundled grammar (SEC-305). It returns:
     member takes; Ruby's `__END__` and its data, under no node) is a statement of its own
     (U18-F6). A unit's edges are never whitespace;
   - inside a definition, the members of its body (a class's methods, a function's statements)
-    by the same rule, without a prelude, down to `MAX_NESTING` definitions deep.
+    by the same rule, without a prelude, down to `MAX_NESTING` definitions deep
+    (`codechunk.MAX_NESTING`, so the units nest at most `MAX_NESTING` + 1 deep, the bound
+    `expand_units` holds the table to; U18-R2).
 
   Comments and decorators directly above a definition belong to it: a run of comment,
   decorator or attribute nodes, each starting its own line, the last ending on the line before
@@ -76,6 +78,7 @@ from typing import Any, Final
 from retrellysrag.ingest.blocks import Block, ParseResult
 from retrellysrag.ingest.codechunk import (
     GENERATED_LINE_CHARS,
+    MAX_NESTING,
     NATIVE_ENCODING,
     NATIVE_ERROR_FRACTION,
     NATIVE_GENERATED,
@@ -102,8 +105,6 @@ BUNDLED_LANGUAGES: Final = (
     "python", "javascript", "typescript", "tsx", "java", "c", "cpp", "csharp", "go", "rust",
     "ruby", "php", "bash", "sql", "kotlin",
 )  # fmt: skip
-# Definitions nested deeper than this are statements: bounds the recursion of a hostile file.
-MAX_NESTING: Final = 32  # [CAL]
 
 _JS: Final = frozenset(
     {"function_declaration", "generator_function_declaration", "class_declaration",
