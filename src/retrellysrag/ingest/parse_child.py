@@ -16,6 +16,11 @@ frame: an 8-byte big-endian length, then that many bytes of UTF-8 JSON.
    other exception (a `RagError` of another code included) `ING_PARSE_FAILED` with the cause
    `exception`. No exception text crosses: it may hold document text, and so may a cause
    that is not on the list (U16-F9).
+3. The answer is encoded a piece at a time (`JSONEncoder.iterencode`) and its UTF-8 bytes counted
+   as they are made: past `ANSWER_LIMIT_BYTES` (the pool's bound, 64 MiB `[CAL]`) the child stops
+   and answers `ING_PARSE_FAILED`, cause `answer_too_large`, before the whole answer exists, so a
+   small document whose blocks repeat a long heading cannot make it build hundreds of megabytes
+   (U17-R1). The pool refuses a larger frame at its header too.
 
 It never outlives its parent by more than its watchdog's bound:
 
@@ -57,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import io
 import json
 import os
 import queue
@@ -72,10 +78,11 @@ from typing import BinaryIO, NoReturn
 from retrellysrag.ingest.blocks import ParseResult, to_json
 from retrellysrag.ingest.formats import ParseOptions
 from retrellysrag.ingest.parsers import Parser, choose_parser
-from retrellysrag.model.errors import RagError
+from retrellysrag.model.errors import RagError, make_error
 
 __all__ = [
     "ALARM_LAG_S",
+    "ANSWER_LIMIT_BYTES",
     "CHILD_CAUSES",
     "CHILD_CODES",
     "EXIT_ABORTED",
@@ -96,6 +103,10 @@ __all__ = [
 
 FRAME_HEADER = struct.Struct(">Q")
 REQUEST_LIMIT_BYTES = 1024 * 1024  # a request is a format id, a path and the parse options
+# [CAL] plan choice 4 (CH-101): the most bytes of an answer frame's body. The pool reads the same
+# value (`parse_pool.ANSWER_LIMIT_BYTES`); it cannot be imported from there, since the pool
+# imports this module.
+ANSWER_LIMIT_BYTES = 64 * 1024**2
 # [CAL] plan choice 4: the child ends parse_timeout_s plus this into a request
 WATCHDOG_GRACE_S = 10.0
 # [CAL] the POSIX alarm comes this long after the watchdog's bound: while the GIL is free the
@@ -135,6 +146,8 @@ CHILD_CAUSES = frozenset(
         # HTML, EPUB and XML through `parsers.safe_lxml` (libxml2's limits, attribute count)
         "resource_limit",
         "too_many_attributes",
+        # this module: an answer past ANSWER_LIMIT_BYTES (U17-R1)
+        "answer_too_large",
     }
 )
 
@@ -217,6 +230,23 @@ def _encode(payload: dict[str, object]) -> bytes:
     return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
+def _encode_answer(payload: dict[str, object]) -> bytes:
+    """`payload` as the answer's bytes, the same as `_encode` gives, built a piece at a time;
+    raises `RagError` `answer_too_large` as soon as the bytes pass `ANSWER_LIMIT_BYTES`, before
+    the rest is encoded (module docstring)."""
+    limit = ANSWER_LIMIT_BYTES
+    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False)
+    out = io.BytesIO()
+    size = 0
+    for piece in encoder.iterencode(payload):
+        data = piece.encode("utf-8")
+        size += len(data)
+        if size > limit:
+            raise make_error("ING_PARSE_FAILED", detail={"cause": "answer_too_large"})
+        out.write(data)
+    return out.getvalue()
+
+
 def _answer(body: bytes, extra_parsers: Mapping[str, Parser]) -> bytes:
     """The answer frame's body for one request frame's body."""
     try:
@@ -228,7 +258,7 @@ def _answer(body: bytes, extra_parsers: Mapping[str, Parser]) -> bytes:
             raise ValueError("format_id and path must be text")
         options = ParseOptions.from_json(request["options"])
         result = run_request(format_id, Path(path).read_bytes(), options, extra_parsers)
-        return _encode({"ok": True, "result": to_json(result)})
+        return _encode_answer({"ok": True, "result": to_json(result)})
     except Exception as exc:  # any failure of the parse is that document's (ING-103)
         code, name, cause = failure_of(exc)
         return _encode({"ok": False, "code": code, "exception": name, "cause": cause})

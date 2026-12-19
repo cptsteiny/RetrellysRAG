@@ -184,6 +184,24 @@ def test_rtf_hidden_text_is_dropped_and_counted__ING_095() -> None:
     assert all("flags" not in b.native for b in plain.blocks)
 
 
+def test_rtf_bin_data_is_skipped_in_hidden_and_visible_text__ING_095() -> None:
+    """U17-R8: the N bytes after `\\binN` are data, not groups, in the hidden-text walk as in
+    the balance check: a brace among them neither ends a hidden group early nor leaves a
+    picture group open, so hidden text after a picture stays hidden."""
+    in_hidden = b"{\\rtf1 A {\\v {\\pict\\bin1 }} SECRET-ONE} B\\par}"
+    result = _parse(in_hidden)
+    assert result.text is not None and "SECRET-ONE" not in result.text
+    assert "hidden_dropped=1" in result.warnings
+    after_visible = b"{\\rtf1 A {\\pict\\bin1 {}{\\v SECRET-TWO} B\\par}"
+    result = _parse(after_visible)
+    assert result.text is not None and "SECRET-TWO" not in result.text
+    assert "hidden_dropped=1" in result.warnings
+    data_in_hidden = b"{\\rtf1 A {\\v \\bin1 } SECRET-THREE} B\\par}"
+    result = _parse(data_in_hidden)
+    assert result.text is not None and "SECRET-THREE" not in result.text
+    assert "hidden_dropped=1" in result.warnings
+
+
 def test_rtf_hidden_text_marks_survive_a_file_holding_private_use_characters__ING_095() -> None:
     """The mark of a hidden run is a private-use character the file does not hold: a file that
     holds every one of the Basic Multilingual Plane's still has its paragraphs flagged, and its

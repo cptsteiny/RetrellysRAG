@@ -413,9 +413,9 @@ def test_answer_size_bound__ING_103(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An answer is at most 64 MiB, whatever the input's size (plan choice 4, CH-101): a larger
-    one is refused at its header, before any body is read or decoded, and one within the bound is
-    held once while it is read."""
+    """An answer is at most 64 MiB, whatever the input's size (plan choice 4, CH-101): the child
+    stops encoding one past the bound (U17-R1); a larger frame is refused at its header, before
+    any body is read or decoded, and one within the bound is held once while it is read."""
     decoded: list[int] = []
     read_peaks: list[int] = []  # the memory traced when decoding starts: the read's peak
     real = parse_pool._decode_answer
@@ -429,11 +429,13 @@ def test_answer_size_bound__ING_103(
     monkeypatch.setattr(parse_pool, "_decode_answer", spy)
     pool = make_pool()
 
-    # A real answer over 64 MiB for a small input is refused before it is decoded.
+    # A real answer over 64 MiB for a small input is refused by the child before it is built
+    # (U17-R1): the pool decodes only the child's short failure answer.
     big = ParseOptions(settings={"test.size": 64 * MIB})
     error = _parse_error(pool, "test:big", plain, big)
     assert (error.code, error.detail.get("cause")) == ("ING_PARSE_FAILED", "answer_too_large")
-    assert decoded == []
+    assert len(decoded) == 1 and decoded[0] < 1024
+    decoded.clear()
     # A header one byte over the bound is refused at the header: the child sends no body and
     # hangs, so a pool that read on would wait for its timeout.
     claim = {"test.claim_bytes": 64 * MIB + 1}

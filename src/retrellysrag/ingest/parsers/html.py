@@ -3,9 +3,8 @@ ING-140, ING-141; spec 01 DAT-003, DAT-121, section 7.2; spec 15 SEC-091; M1 P2 
 
 `lxml` reads the page through `ingest.parsers.safe_lxml` (the options of SEC-091, the limits that
 fail a hostile page); it is imported inside functions, never at module level. The page is decoded
-as ING-104 says, then parsed as UTF-8. The tree is read directly: Beautiful Soup, which spec 03
-names beside `lxml`, would only wrap the same parser and could not carry its options (reading,
-reported in the task report). No script runs and nothing is fetched (ING-074): an `img`, `link`,
+as ING-104 says, then parsed as UTF-8. The tree is read directly, with no wrapper library
+(CH-128). No script runs and nothing is fetched (ING-074): an `img`, `link`,
 `script src`, `iframe` or `base` is read as markup, never opened.
 
 **Blocks.** The parser supplies no `text`: the assembler builds it (ING-110). In document order,
@@ -40,10 +39,13 @@ hidden only by a CSS class rule and unknown elements included (ING-333 names the
 
 **Hidden content** (ING-095): `script`, `style`, `template`, comments, and an element with a
 `hidden` attribute, an `aria-hidden="true"`, or an inline `style` whose last `display` is `none`,
-last `visibility` `hidden`, last `font-size` or `opacity` zero, or whose last `position` is
-`absolute`, `fixed` or `relative` with a `left`, `top`, `right` or `bottom` of `OFFSCREEN_PX` CSS
-pixels or more to the negative side (`px`, `pt`, `em` and `rem` at 16 px, a bare number as pixels;
-owner, U17-F12). `!important` and comments in the style are read. The element is dropped with its
+last `visibility` `hidden`, last `font-size` or `opacity` zero, whose last `position` is
+`absolute` or `fixed` with a last `left` or `top` at or below -`OFFSCREEN_PX` CSS pixels, or whose
+last `text-indent` is at or below it (`px`, `pt` at 4/3, `em` and `rem` at 16 px, a bare number as
+pixels; owner, U17-F12, narrowed by the coordinator, U17-R5). A negative `bottom` or `right`, and
+any offset on a `relative` box, are read: that box can stand on the page (ING-333 names the
+limit). `!important` is read; comments are taken out by a linear scan, one left open running to
+the end of the style as CSS reads it (U17-R2). The element is dropped with its
 descendants; a hidden `<body>` or `<html>` hides the whole page (U17-F11). Each dropped place that
 held text is counted once in the warning `hidden_dropped=<n>`: an empty `script src=...` holds none.
 A comment or hidden element standing directly in a table, a table section or a row counts too, and
@@ -66,8 +68,10 @@ JSON-LD script that is not JSON is counted in the warning `json_ld_unreadable=<n
 **Bounded work** (ING-103, U17-F2, as U16-R1 for Office). Every block's characters count
 against `MAX_DOCUMENT_CHARS` as it is added, a table's before its text is built: each cell's
 text once for every position it fills, plus the separators and, in the wide form, the column
-names `serialize_rows` writes in every row; a table's positions (rows x columns) count against
-`MAX_DOCUMENT_POSITIONS`. The budget is the document's (an EPUB's, across its pages).
+names `serialize_rows` writes in every row; a table's positions count against
+`MAX_DOCUMENT_POSITIONS`, each cell's spanned positions as it is read whether tables are on or
+off (U17-R7), and with tables on the positions no cell covers. The budget is the document's (an
+EPUB's, across its pages).
 
 **Errors.** `ING_PARSE_FAILED` with `detail.cause` from an allow-list: `resource_limit`,
 `too_many_attributes` (`safe_lxml`), `table_too_large` (a table of more than `MAX_TABLE_CELLS`
@@ -105,7 +109,7 @@ __all__ = [
     "read_page",
 ]
 
-PARSER_REVISION = "2"  # the logic of this module (`epub` builds on it); lxml's version is added
+PARSER_REVISION = "3"  # the logic of this module (`epub` builds on it); lxml's version is added
 FLAG_HIDDEN = "hidden_text_dropped"  # ING-095
 # [CAL] ING-103: the most positions (rows x columns) one table may have, and the most its cells'
 # spans may cover (counted with repeats). A table that size is a data dump; the cost of the
@@ -118,15 +122,15 @@ MAX_TABLE_CELLS = 2**20
 # the positions are four tables at the table limit. Shared by every page of an EPUB.
 MAX_DOCUMENT_CHARS = 2**24
 MAX_DOCUMENT_POSITIONS = 2**22
-# [CAL] ING-095 (owner, U17-F12): an element positioned (`absolute`, `fixed` or `relative`) at
-# least this many CSS pixels past the left, top, right or bottom edge is off-screen, hidden.
+# [CAL] ING-095 (owner, U17-F12; U17-R5): an `absolute` or `fixed` element whose `left` or `top`
+# is this many CSS pixels or more to the negative side, or any element whose `text-indent` is, is
+# off-screen, hidden.
 OFFSCREEN_PX = 1000
 _MAX_COLSPAN = 1000  # the HTML limits on `colspan` and `rowspan`
 _MAX_ROWSPAN = 65534
 _BREAK = ""  # stands for `<br>` while a run is collected
 _SURROGATES = re.compile("[\ud800-\udfff]")
 _LANGUAGE = re.compile(r"^(?:language|lang)-(.+)$")
-_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _IMPORTANT = re.compile(r"!\s*important", re.IGNORECASE)
 
 _REGIONS = frozenset({"nav", "header", "footer", "aside"})
@@ -154,8 +158,8 @@ _COLUMNS = frozenset({"colgroup", "col"})
 _ZERO = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-z]+|%)?")
 _LENGTH = re.compile(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))(px|em|rem|pt)?")
 _PX_PER = {"px": 1.0, "em": 16.0, "rem": 16.0, "pt": 4 / 3}
-_POSITIONED = frozenset({"absolute", "fixed", "relative"})
-_OFFSETS = ("left", "top", "right", "bottom")
+_POSITIONED = frozenset({"absolute", "fixed"})
+_OFFSETS = ("left", "top")
 
 
 def _failed(cause: str) -> RagError:
@@ -181,18 +185,37 @@ def _offscreen(value: str) -> bool:
     return float(match.group(1)) * _PX_PER[match.group(2) or "px"] <= -OFFSCREEN_PX
 
 
+def _without_comments(style: str) -> str:
+    """`style` with its CSS comments taken out, by a linear scan (U17-R2): a comment runs from
+    `/*` to the next `*/`, or to the end when none follows."""
+    kept: list[str] = []
+    pos = 0
+    while True:
+        start = style.find("/*", pos)
+        if start < 0:
+            kept.append(style[pos:])
+            return "".join(kept)
+        kept.append(style[pos:start])
+        end = style.find("*/", start + 2)
+        if end < 0:
+            return "".join(kept)
+        pos = end + 2
+
+
 def _style_hides(style: str) -> bool:
     """True when the style's last declarations hide the element (ING-095): `display` `none`,
-    `visibility` `hidden`, a zero `font-size` or `opacity`, or an `absolute`, `fixed` or
-    `relative` position with an offset off the screen (owner, U17-F12)."""
+    `visibility` `hidden`, a zero `font-size` or `opacity`, an `absolute` or `fixed` position
+    with `left` or `top` off the screen, or a `text-indent` off it (owner, U17-F12; U17-R5)."""
     last: dict[str, str] = {}
-    for declaration in _CSS_COMMENT.sub("", style).split(";"):
+    for declaration in _without_comments(style).split(";"):
         name, sep, value = declaration.partition(":")
         if sep:
             last[name.strip().lower()] = _IMPORTANT.sub("", value).strip().lower()
     if last.get("display") == "none" or last.get("visibility") == "hidden":
         return True
     if any(_ZERO.fullmatch(last.get(key, "")) for key in ("font-size", "opacity")):
+        return True
+    if _offscreen(last.get("text-indent", "")):
         return True
     return last.get("position") in _POSITIONED and any(
         _offscreen(last.get(key, "")) for key in _OFFSETS
@@ -650,8 +673,10 @@ class _Reader:
                 pieces, lost = self._collect(cell)
                 dropped += lost
                 text = _normalize(pieces).replace("\n", " ")
-                if self.b.tables_on:  # its text once for every position it fills (U17-F2)
-                    self.b.charge(width * height, width * height * (len(text) + text.count("|")))
+                # Its positions whether tables are on or off (U17-R7); with tables on, its text
+                # once for every position it fills (U17-F2).
+                chars = width * height * (len(text) + text.count("|")) if self.b.tables_on else 0
+                self.b.charge(width * height, chars)
                 cells.append(TableCell(r, col, text, height, width, is_header=name == "th"))
                 for below in range(1, height):
                     occupied.setdefault(r + below, set()).update(range(col, col + width))

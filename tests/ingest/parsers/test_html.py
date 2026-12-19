@@ -588,7 +588,6 @@ EXTRA_HIDING = """
 <p style="opacity:0%">OPA-PCT</p>
 <p style="position:absolute;left:-9999px">OFF-LEFT</p>
 <p style="position: fixed; top: -5000px">OFF-TOP</p>
-<p style="position:relative;right:-2000px">OFF-RIGHT</p>
 <template><p>TEMPLATE-TEXT</p></template>
 <p>K1 AFTER</p>
 <p aria-hidden="false">KEEP-ARIA-FALSE</p>
@@ -596,6 +595,7 @@ EXTRA_HIDING = """
 <p style="font-size:10px">KEEP-TEN</p>
 <p style="opacity:0.5">KEEP-OPA</p>
 <p style="position:absolute;left:-10px">KEEP-NEAR</p>
+<p style="position:relative;right:-2000px">KEEP-REL-RIGHT</p>
 <p style="left:-9999px">KEEP-STATIC</p>
 <p style="position:absolute;left:-9999px;position:static">KEEP-LAST-STATIC</p>
 <style>.h { display: none }</style>
@@ -604,15 +604,15 @@ EXTRA_HIDING = """
 """
 EXTRA_HIDDEN = [
     "ARIA-HIDDEN", "ARIA-UPPER", "ZERO-SIZE", "ZERO-PX", "ZERO-EM", "OPA-ZERO", "OPA-DOT",
-    "OPA-PCT", "OFF-LEFT", "OFF-TOP", "OFF-RIGHT", "TEMPLATE-TEXT",
+    "OPA-PCT", "OFF-LEFT", "OFF-TOP", "TEMPLATE-TEXT",
 ]  # fmt: skip
 
 
 def test_html_extra_hiding_routes_dropped_and_counted__ING_095() -> None:
     """Owner, U17-F12 option A: an `aria-hidden="true"` subtree, an inline `font-size` or
-    `opacity` of zero and off-screen positioning (`absolute`, `fixed` or `relative` with an
-    offset of `OFFSCREEN_PX` or more to the left, top, right or bottom) are hidden content, and
-    so is a `<template>`. A CSS class rule and `<noscript>` are read (ING-333 names them)."""
+    `opacity` of zero and off-screen positioning (`absolute` or `fixed` with `left` or `top` at
+    -`OFFSCREEN_PX` or past; a `relative` box is read, U17-R5) are hidden content, and so is a
+    `<template>`. A CSS class rule and `<noscript>` are read (ING-333 names them)."""
     from retrellysrag.ingest.parsers import html
 
     for marker in EXTRA_HIDDEN:
@@ -631,6 +631,7 @@ def test_html_extra_hiding_routes_dropped_and_counted__ING_095() -> None:
         "KEEP-TEN",
         "KEEP-OPA",
         "KEEP-NEAR",
+        "KEEP-REL-RIGHT",
         "KEEP-STATIC",
         "KEEP-LAST-STATIC",
         "KEEP-CLASS-RULE",
@@ -638,6 +639,82 @@ def test_html_extra_hiding_routes_dropped_and_counted__ING_095() -> None:
     ]
     assert _flags(result.blocks[0]) == [FLAG] and _flags(result.blocks[1]) == [FLAG]
     assert html.OFFSCREEN_PX == 1000  # [CAL]
+
+
+# The off-screen rule (U17-R5): `absolute` or `fixed` with `left` or `top` at or below
+# -OFFSCREEN_PX CSS pixels, or a `text-indent` at or below it; each style and whether it hides.
+OFFSCREEN_CASES = [
+    ("position:absolute;left:-1000px", True),  # exactly the limit (U17-R6 R-a)
+    ("position:absolute;left:-999px", False),
+    ("position:absolute;top:-2000px", True),
+    ("position:fixed;left:-1000px", True),
+    ("position:fixed;top:-5000px", True),
+    ("position:absolute;left:-70em", True),  # 1,120 px (R-b)
+    ("position:absolute;left:-60em", False),  # 960 px
+    ("position:absolute;top:-63rem", True),  # 1,008 px
+    ("position:absolute;left:-800pt", True),  # 1,067 px (R-d)
+    ("position:absolute;left:-700pt", False),  # 933 px
+    ("position:absolute;left:-1000", True),  # a bare number as pixels
+    ("text-indent:-1000px", True),
+    ("text-indent: -9999px; position: static", True),
+    ("text-indent:-70em", True),
+    ("text-indent:-999px", False),
+    ("text-indent:-50%", False),
+    ("position:absolute;bottom:-1200px", False),  # moved down, into the page
+    ("position:absolute;right:-5000px", False),
+    ("position:fixed;bottom:-5000px", False),  # R-c: a negative bottom is read
+    ("position:fixed;right:-5000px", False),
+    ("position:relative;top:-1000px", False),  # moved from where it stands
+    ("position:relative;left:-5000px", False),
+    ("position:relative;bottom:-1000px", False),
+    ("left:-5000px;top:-5000px", False),  # no position
+    ("position:absolute;left:5000px", False),
+    ("position:absolute;left:-50%", False),
+]
+
+
+def test_html_offscreen_is_left_or_top_of_an_absolute_or_fixed_box__ING_095() -> None:
+    """Coordinator decision on U17-R5 (narrowing owner option A, U17-F12): off-screen means
+    `position` `absolute` or `fixed` with `left` or `top` at or below -`OFFSCREEN_PX` CSS pixels
+    (`px`, `pt` at 4/3, `em` and `rem` at 16, a bare number as pixels), or a `text-indent` at or
+    below it. A negative `bottom` or `right`, any offset on a `relative` box, an offset without a
+    position, a positive offset and a percentage are read: that text can be on the page."""
+    body = "".join(
+        f'<p style="{style}">M{n}</p><p>SEP{n}</p>' for n, (style, _) in enumerate(OFFSCREEN_CASES)
+    )
+    result = _parse(_page(body))
+    texts = [b.text for b in result.blocks]
+    hidden = [f"M{n}" for n, (_, hides) in enumerate(OFFSCREEN_CASES) if hides]
+    kept = [f"M{n}" for n, (_, hides) in enumerate(OFFSCREEN_CASES) if not hides]
+    assert [t for t in texts if t.startswith("M")] == kept
+    for marker in hidden:
+        assert marker not in texts, (marker, OFFSCREEN_CASES[int(marker[1:])][0])
+    assert f"hidden_dropped={len(hidden)}" in result.warnings
+
+
+def test_html_unterminated_css_comment_is_linear__ING_103__ING_095() -> None:
+    """U17-R2: comments leave an inline style by a linear scan. A 210 KB `style` of `/* ` with
+    no `*/` (the backtracking expression took about 25 s) is read at once and its paragraph kept;
+    an unterminated comment runs to the end of the value, as CSS reads it."""
+    import time
+
+    style = "/* " * 70_000
+    start = time.perf_counter()
+    result = _parse(_page(f'<p style="{style}">KEPT</p>'))
+    assert time.perf_counter() - start < 2.0
+    assert [b.text for b in result.blocks] == ["KEPT"]
+    hides = {
+        "display:/* a comment */none": True,
+        "display:none /* open to the end": True,
+        "display:none; /* open: display:block": True,  # the rest is comment
+        "/* display:none */ color:red": False,
+        "color:red; /* display:none */": False,
+        "display:none; /* a */ display:block": False,
+        "display:none; /* a */ display:block; /* b": False,
+    }
+    body = "".join(f'<p style="{s}">S{n}</p>' for n, s in enumerate(hides))
+    texts = [b.text for b in _parse(_page(body)).blocks]
+    assert texts == [f"S{n}" for n, s in enumerate(hides) if not hides[s]]
 
 
 def test_html_title_is_read_from_head_only__DAT_003() -> None:
@@ -901,6 +978,172 @@ def test_html_long_start_tag_is_refused_as_a_backstop__ING_103(
     assert safe_lxml.MAX_START_TAG_CHARS == limit  # [CAL]
 
 
+RAW_TEXT_ELEMENTS = ("script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title")
+
+
+def _spy_parser(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Counts the calls of `lxml`'s parse entry point."""
+    from lxml import etree
+
+    called: list[int] = []
+    real = etree.fromstring
+
+    def spy(*args: object, **kwargs: object) -> object:
+        called.append(1)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(etree, "fromstring", spy)
+    return called
+
+
+def _libxml2_reads_a_bomb(page: str) -> bool:
+    """True when libxml2 itself builds an element with more than `MAX_ATTRIBUTES` attributes
+    from `page`: the bomb is a real start tag, not text."""
+    from lxml import etree
+
+    from retrellysrag.ingest.parsers import safe_lxml
+
+    root = etree.fromstring(page.encode("utf-8"), safe_lxml.html_parser())  # type: ignore[arg-type]
+    return root is not None and any(
+        len(e.attrib) > safe_lxml.MAX_ATTRIBUTES for e in root.iter() if isinstance(e.tag, str)
+    )
+
+
+def _bomb() -> str:
+    from retrellysrag.ingest.parsers import safe_lxml
+
+    words = " ".join(f"w{i}" for i in range(safe_lxml.MAX_ATTRIBUTES + 1))
+    return f"<div {words}>BOMB</div>"
+
+
+def test_html_prescan_skips_raw_text_bodies__ING_103(monkeypatch: pytest.MonkeyPatch) -> None:
+    """U17-R3: libxml2 reads the body of `script`, `style`, `xmp`, `iframe`, `noembed`,
+    `noframes`, `textarea` and `title` as text, so a `<` and a letter there is no start tag and a
+    valid page is read; a bomb after the body, or after such a tag closed by `/>` (libxml2 then
+    reads no body), is still refused before `lxml` sees the page."""
+    array = ", ".join(str(i) for i in range(2000))
+    probe = (
+        "<p>Visible text</p><script>for(var i=0;i<n;i++){} var d=["
+        + array
+        + "];</script><p>after</p>"
+    )
+    assert [b.text for b in _parse(probe).blocks] == ["Visible text", "after"]
+    rules = " ".join(f".c{i} {{ color: red }}" for i in range(1500))
+    assert [
+        b.text for b in _parse(_page(f"<style>/* a<b */ {rules}</style><p>styled</p>")).blocks
+    ] == ["styled"]
+    bomb = _bomb()
+    for name in RAW_TEXT_ELEMENTS:
+        for close in (f"</{name}>", f"</{name.upper()} >", f"</{name}/>", f"</{name}\tx='>'>"):
+            page = _page(f"<p>before</p><{name}>x{bomb}{close}<p>after</p>")
+            assert not _libxml2_reads_a_bomb(page), (name, close)
+            texts = [b.text for b in _parse(page).blocks]
+            assert texts[0] == "before" and texts[-1] == "after", (name, close)
+    called = _spy_parser(monkeypatch)
+    refused = [f"<{name}>i<n</{name}>{bomb}" for name in RAW_TEXT_ELEMENTS]
+    refused += [f"<{name}/>{bomb}</{name}>" for name in (*RAW_TEXT_ELEMENTS, "plaintext")]
+    refused += [f"<{name} a='1'/>{bomb}</{name}>" for name in RAW_TEXT_ELEMENTS]
+    refused += [f"<SCRIPT>x</Script\n>{bomb}", f"<style>a</style a='<b'>{bomb}"]
+    monkeypatch.undo()
+    for page in refused:
+        assert _libxml2_reads_a_bomb(_page(page)), page
+    called = _spy_parser(monkeypatch)
+    for page in refused:
+        assert _cause(_fails(_page(page))) == "too_many_attributes", page
+    assert called == []
+
+
+# Pages where the pre-scan must follow libxml2's tokenizer (HTML5, libxml2 2.14) to see the bomb
+# as the start tag libxml2 reads: before FB-U17b a quote in a comment, a raw-text body, a doctype,
+# a bogus comment or a tag name with a character Python counts as white space (libxml2 does not)
+# opened a "quoted value" that hid the bomb from the count.
+TOKENIZER_REFUSED = {
+    "a quote in a comment": '<!-- <a b=" -->{bomb}"',
+    "a quote in a script": '<script>x<a b="</script>{bomb}"',
+    "a quote in a doctype": '<!DOCTYPE html <a b=">{bomb}"',
+    "a quote in an instruction": '<?x <a b=">{bomb}"',
+    "a quote in a CDATA section": '<![CDATA[ <a b=" ]]>{bomb}"',
+    "a quote in a bogus end tag": '</1 <a b=">{bomb}"',
+    "an end tag whose value holds a comment opener": '<p>t</p a="<!--">{bomb}-->',
+    "a comment ended by --!>": "<!-- x --!>{bomb}-->",
+    "a quote in a comment holding >": '<!-- a > b <a c=" -->{bomb}"',
+    "a comment ended at once": "<!-->{bomb}-->",
+    "a comment ended at once by a dash": "<!--->{bomb}-->",
+    "a vertical tab in a tag name": '<p\x0ba="x>{bomb}"',
+    "a no-break space in a tag name": '<p\xa0a="x>{bomb}"',
+    "a script that leaves its double escape": '<script><!--<script></script><a b="</script>{bomb}"',
+    "a script whose escape ends": "<script><!-- x -->y</script>{bomb}",
+    "a script with an unknown inner tag": "<script><!--<scripts>x</script>{bomb}",
+}
+# Pages where libxml2 reads the bomb as text, and so does the pre-scan.
+TOKENIZER_READ = {
+    "in a comment": "<p>kept</p><!-- {bomb} -->",
+    "in a comment with a dash run": "<p>kept</p><!-- a - b -- c ---{bomb}--->",
+    "in a script": "<p>kept</p><script>{bomb}</script>",
+    "in a double-escaped script": "<p>kept</p><script><!--<script>{bomb}</script>--></script>",
+    "after a double-escaped end": "<p>kept</p><script><!--<script></script>{bomb}</script>",
+    "after one dash and >": "<p>kept</p><script><!-- -><script></script>{bomb}</script>",
+    "in a quoted value": '<p title="{bomb}">kept</p>',
+    "in an end tag's value": '<p>kept</p a="{bomb}">',
+    "in an unclosed script": "<p>kept</p><script>x</scriptx>{bomb}",
+}
+
+
+def test_html_prescan_follows_the_tokenizer_states__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pre-scan reads comments (`-->`, `--!>`, `<!-->`), doctypes and bogus comments (to the
+    first `>`), end tags with their attributes, raw-text bodies, the script escape states and
+    HTML5's white space (tab, line feed, form feed, carriage return, space) as libxml2 2.14 does:
+    a bomb libxml2 reads as a start tag is refused before `lxml` sees it, one it reads as text is
+    read."""
+    bomb = _bomb()
+    for name, form in TOKENIZER_REFUSED.items():
+        assert _libxml2_reads_a_bomb(_page(form.format(bomb=bomb))), name
+    for name, form in TOKENIZER_READ.items():
+        assert not _libxml2_reads_a_bomb(_page(form.format(bomb=bomb))), name
+    for name, form in TOKENIZER_READ.items():
+        assert "kept" in _all_text(_parse(_page(form.format(bomb=bomb)))), name
+    called = _spy_parser(monkeypatch)
+    for name, form in TOKENIZER_REFUSED.items():
+        assert _cause(_fails(_page(form.format(bomb=bomb)))) == "too_many_attributes", name
+    assert called == []
+
+
+# Pieces the differential check below joins at random around a bomb.
+TOKEN_PIECES = (
+    "<script>", "</script>", "<style>", "</style>", "<title>", "</title>", "<textarea>",
+    "</textarea>", "<script/>", "<!--", "-->", "--!>", "<!-->", "<!", ">", "<?", "</", "</p ",
+    '"', "'", "<a b=", "<p\x0b", "<p ", "-", "--", "<", "/", "x", " ", "\n", "=", "<!DOCTYPE ",
+    "<![CDATA[", "]]>", "</scriptx>", "<xmp>", "</xmp>", "<iframe>", "</iframe>",
+)  # fmt: skip
+
+
+def test_html_prescan_agrees_with_libxml2_on_random_pages__ING_103() -> None:
+    """A seeded differential check: on 400 random pages built from comment, script, quote and
+    tag pieces around one bomb, the pre-scan refuses exactly the pages in which libxml2 builds an
+    element with more than `MAX_ATTRIBUTES` attributes."""
+    import random
+
+    from retrellysrag.ingest.parsers import safe_lxml
+
+    rng = random.Random(20261218)
+    bomb = _bomb()
+    disagreements = []
+    for _ in range(400):
+        before = "".join(rng.choice(TOKEN_PIECES) for _ in range(rng.randint(0, 8)))
+        after = "".join(rng.choice(TOKEN_PIECES) for _ in range(rng.randint(0, 4)))
+        page = f"<body><p>t</p>{before}{bomb}{after}</body>"
+        try:
+            safe_lxml.parse_html(page)
+            refused = False
+        except RagError as error:
+            refused = _cause(error) == "too_many_attributes"
+        if refused != _libxml2_reads_a_bomb(page):
+            disagreements.append(page[:200])
+    assert disagreements == []
+
+
 def test_html_table_over_the_position_limit_fails__ING_103(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1008,6 +1251,51 @@ def test_html_document_characters_are_budgeted__ING_103(monkeypatch: pytest.Monk
     assert _cause(_fails(spanned)) == "document_too_large"
     monkeypatch.setattr(html, "MAX_DOCUMENT_CHARS", 2 * len(serialized))
     assert _parse(spanned).blocks[0].text == serialized
+
+
+def test_html_skipped_and_region_elements_standing_in_a_table_are_not_read__ING_110() -> None:
+    """U17-R6 R-i: a `nav` or an `svg` standing in a table or a row outside its cells is dropped
+    as it is elsewhere (spec 03 8.3), not read as the table's loose content."""
+    page = _page(
+        "<table><nav>NAV-IN-TABLE</nav><svg><text>SVG-IN-TABLE</text></svg>"
+        "<tr><aside>ASIDE-IN-ROW</aside><td>c</td></tr></table>"
+    )
+    for marker in ("NAV-IN-TABLE", "SVG-IN-TABLE", "ASIDE-IN-ROW"):
+        assert _holds(page, marker)
+    result = _parse(page)
+    text = _all_text(result)
+    for marker in ("NAV-IN-TABLE", "SVG-IN-TABLE", "ASIDE-IN-ROW"):
+        assert marker not in text, marker
+    assert [b.kind for b in result.blocks] == ["table"]
+
+
+def test_html_table_budget_counts_the_escapes_of_its_cells__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """U17-R6 R-m: a cell's `|` is written escaped (`\\|`), so a table of cells full of `|`
+    serializes to more than its cells hold; with the budget one character under its serialized
+    text, the document fails `document_too_large`."""
+    from retrellysrag.ingest.parsers import html
+
+    cells = "".join(f"<td>{'|' * 50}</td>" for _ in range(4))
+    page = _page(f"<table><tr>{cells}</tr><tr>{cells}</tr></table>")
+    (table,) = [b for b in _parse(page).blocks if b.kind == "table"]
+    assert len(table.text) > 2 * 8 * 50  # every `|` written as two characters
+    monkeypatch.setattr(html, "MAX_DOCUMENT_CHARS", len(table.text) - 1)
+    assert _cause(_fails(page)) == "document_too_large"
+
+
+def test_html_table_positions_count_with_tables_off__ING_103() -> None:
+    """U17-R7: a table's positions count against the document whether tables are on or off, so
+    ten tables of one cell spanning 1,000 x 1,000 positions (about 4 KB each) fail
+    `document_too_large` with tables off too; four such tables (4,000,000 positions, under
+    `MAX_DOCUMENT_POSITIONS`) are read as paragraphs."""
+    table = "<table><tr><td colspan=1000 rowspan=1000>x</td></tr>" + "<tr></tr>" * 999 + "</table>"
+    off = {"ingest.special.tables": False}
+    assert _cause(_fails(_page(table * 10), **off)) == "document_too_large"
+    assert _cause(_fails(_page(table * 10))) == "document_too_large"
+    result = _parse(_page(table * 4), **off)
+    assert [(b.kind, b.text) for b in result.blocks] == [("paragraph", "x")] * 4
 
 
 def test_html_bytes_decode_as_ingestion_decodes__ING_104() -> None:

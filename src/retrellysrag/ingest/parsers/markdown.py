@@ -35,8 +35,9 @@ bomb: aliases are shared, so copying expands them) is dropped and counted in the
 `author` its `author` (text, or a list of text joined with `, `); the dates are the `date`,
 `created`, `updated` and `modified` keys whose value is text or a date (`RawDate` kind
 `frontmatter`, `found_in` the key, `raw_text` as written: for a value YAML reads as a date, the
-scalar's text between the marks PyYAML's composer gives the node of the key it keeps, the last
-of a repeated key; U17-F4). Front matter that is not a mapping or
+plain scalar's own text, after any anchor or tag, in the node PyYAML's composer gives the key it
+keeps, the last of a repeated key (an alias gives the text of the value it names; a quoted or
+block value gives its ISO text); U17-F4, U17-R4). Front matter that is not a mapping or
 that the YAML library refuses is still a flagged block, with the warning
 `front_matter_unreadable` and no property: the document is never failed for it.
 
@@ -70,7 +71,7 @@ __all__ = [
     "parse_text",
 ]
 
-PARSER_REVISION = "2"
+PARSER_REVISION = "3"
 MAX_VALUE_NODES = 10_000  # [CAL] nodes copied for one front matter value
 MAX_TOTAL_NODES = 100_000  # [CAL] nodes copied for the whole front matter
 _MAX_DEPTH = 8
@@ -159,17 +160,37 @@ def _load_front(inner: str) -> Mapping[Any, Any] | None:
 
 def _source_texts(inner: str) -> dict[str, str]:
     """The text of each top-level plain scalar value as written, by its key's text: the slice
-    between the marks PyYAML's composer gives the value node (linear, U17-F4). A repeated key
-    gives its last value, as the loader keeps. Only called on text the loader has read."""
+    from the start of the scalar's own token (after any anchor or tag, U17-R4) to the end of the
+    value node PyYAML's composer gives (linear, U17-F4). A repeated key gives the value the
+    loader keeps, its last, whatever its style: a later quoted value gives no text. An alias gives
+    the text of the value it names. Only called on text the loader has read."""
     import yaml
     from yaml.nodes import MappingNode, ScalarNode
+    from yaml.tokens import ScalarToken
 
     root = yaml.compose(inner, Loader=yaml.SafeLoader)
-    out: dict[str, str] = {}
+    kept: dict[str, object] = {}
     if isinstance(root, MappingNode):
         for key, value in root.value:
-            if isinstance(key, ScalarNode) and isinstance(value, ScalarNode) and not value.style:
-                out[key.value] = inner[value.start_mark.index : value.end_mark.index]
+            if isinstance(key, ScalarNode):
+                kept[key.value] = value
+    plain = [
+        v for v in kept.values() if isinstance(v, ScalarNode) and not v.style
+    ]  # the values that may give a text
+    if not plain:
+        return {}
+    starts = {
+        token.end_mark.index: token.start_mark.index
+        for token in yaml.scan(inner, Loader=yaml.SafeLoader)
+        if isinstance(token, ScalarToken) and token.plain
+    }
+    out: dict[str, str] = {}
+    for name, value in kept.items():
+        if isinstance(value, ScalarNode) and not value.style:
+            end = value.end_mark.index
+            start = starts.get(end)
+            if start is not None:
+                out[name] = inner[start:end]
     return out
 
 

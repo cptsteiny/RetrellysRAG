@@ -19,17 +19,31 @@ refuse are refused here:
 - libxml2 answers a limit (nesting past 255 levels, a text node past 10 MB) by stopping the parse
   and keeping the tree so far, which would be a silently cut document. A parse whose error log
   holds `ERR_RESOURCE_LIMIT` is `ING_PARSE_FAILED`, `detail.cause` `resource_limit`.
-- libxml2's HTML parser takes time quadratic in the attributes of one tag (measured: 10,000
+- libxml2's HTML parser takes time quadratic in the attributes of one start tag (measured: 10,000
   attributes 0.07 s, 100,000 attributes 14 s, so a megabyte-sized tag would outlast the parse
-  limit). Before `lxml` sees the page, one linear scan reads its start tags as libxml2 2.14
-  reads them (the HTML5 tokenizer): an attribute name runs to white space, `/`, `>` or `=` (a
-  quote or a `<` is part of a name, and a name may start with `=`); `/` and white space
-  separate attributes; a value follows `=` in quotes (a quote left open runs to the end of the
-  page) or bare up to white space or `>`. A start tag with more than `MAX_ATTRIBUTES`
-  attributes is refused (`detail.cause` `too_many_attributes`), and so, as a backstop that no
-  unforeseen separator escapes, is a start tag with more than `MAX_START_TAG_CHARS` characters
-  after its `<` outside its quoted values. Every quantifier is possessive and the scan never
-  enters a tag twice, so its cost is linear in the page.
+  limit; an end tag's attributes cost nothing). Before `lxml` sees the page, one linear scan
+  (`check_start_tags`) reads it as libxml2 2.14's tokenizer does (HTML5's, with libxml2's choice
+  of raw-text elements), and refuses a start tag with more than `MAX_ATTRIBUTES` attributes
+  (`detail.cause` `too_many_attributes`), and, as a backstop that no unforeseen separator
+  escapes, one with more than `MAX_START_TAG_CHARS` characters after its `<` outside its quoted
+  values. The scan must never read text as a tag nor a tag as text, or a quote in that text
+  would hide a real tag (U17-R3). It reads:
+
+  * a start or end tag: a name runs to HTML5 white space (tab, line feed, form feed, carriage
+    return, space; not a vertical tab or a no-break space), `/` or `>`; an attribute name runs to
+    white space, `/`, `>` or `=` (a quote or a `<` is part of a name, and a name may start with
+    `=`); `/` and white space separate attributes; a value follows `=` in quotes (a quote left
+    open runs to the end of the page) or bare up to white space or `>`. End tags are read the
+    same way (their quoted values hide what they hold) and not counted;
+  * a comment from `<!--` to `-->` or `--!>`, or `<!-->` and `<!--->` at once; a doctype, a
+    CDATA section, `<?...` and `</` followed by neither a letter nor `>` to the first `>`;
+  * after a start tag not closed by `/>`, the body of `script`, `style`, `xmp`, `iframe`,
+    `noembed`, `noframes`, `textarea` and `title` as text up to `</name` (any case) and white
+    space, `/` or `>`; a `script` body by HTML5's escape states (`<!--`, an inner `<script>`
+    and `-->`); everything after `plaintext` as text.
+
+  Every quantifier is possessive and the scan never enters a tag twice, so its cost is linear
+  in the page.
 
 `MAX_ATTRIBUTES` (1,000 `[CAL]`) is far above any page (a tag with 100 attributes is already
 unusual) and costs the HTML parser under a millisecond. `MAX_START_TAG_CHARS` (16,384 `[CAL]`)
@@ -50,6 +64,7 @@ if TYPE_CHECKING:
 __all__ = [
     "MAX_ATTRIBUTES",
     "MAX_START_TAG_CHARS",
+    "check_start_tags",
     "html_parser",
     "lxml_version",
     "parse_html",
@@ -62,22 +77,48 @@ MAX_ATTRIBUTES = 1000  # [CAL] ING-103: the most attributes one start tag may ha
 # quoted values (the backstop of the attribute count).
 MAX_START_TAG_CHARS = 16_384
 
-# A start tag as libxml2 2.14's HTML5 tokenizer reads it (module docstring).
-_OPEN = r"<[A-Za-z][^\s/>]*+"
-_NAME = r"(?:=[^\s/>=]*+|[^\s/>=]++)"
-_VALUE = r"""(?:\s*+=\s*+(?:"[^"]*+(?:"|\Z)|'[^']*+(?:'|\Z)|[^\s>]*+))?+"""
-_ITEM = rf"[\s/]*+{_NAME}{_VALUE}"
-_TAG = rf"{_OPEN}(?:{_ITEM})*+[\s/]*+>?"
+_WS = "\t\n\f\r "  # HTML5's white space; Python's `\s` holds more
+_SEP = rf"[{_WS}/]"
+# A start tag as libxml2 2.14's tokenizer reads it (module docstring).
+_OPEN = rf"<[A-Za-z][^{_WS}/>]*+"
+_NAME = rf"(?:=[^{_WS}/>=]*+|[^{_WS}/>=]++)"
+_VALUE = rf"""(?:[{_WS}]*+=[{_WS}]*+(?:"[^"]*+(?:"|\Z)|'[^']*+(?:'|\Z)|[^{_WS}>]*+))?+"""
+_ITEM = rf"{_SEP}*+{_NAME}{_VALUE}"
+_ITEMS = rf"(?:{_ITEM})*+"
 # More than MAX_ATTRIBUTES items.
 _TOO_MANY = rf"{_OPEN}(?:{_ITEM}){{{MAX_ATTRIBUTES + 1}}}"
 # More than MAX_START_TAG_CHARS characters outside quoted values: each unit is one character,
 # after any quoted values (`="..."`, which count nothing).
-_UNIT = r"""(?:=\s*+(?:"[^"]*+"|'[^']*+'))*+(?:[^>=]|=(?!\s*+["']))"""
+_UNIT = rf"""(?:=[{_WS}]*+(?:"[^"]*+"|'[^']*+'))*+(?:[^>=]|=(?![{_WS}]*+["']))"""
 _TOO_LONG = rf"<[A-Za-z]{_UNIT}{{{MAX_START_TAG_CHARS}}}"
-# The page up to the first start tag that breaks a limit: text, a `<` that opens no tag, or a
-# whole start tag within the limits. The match ends before the end of the page only at a tag
-# that breaks one.
-_WITHIN_LIMITS = re.compile(rf"(?:[^<]++|<(?![A-Za-z])|(?!{_TOO_MANY})(?!{_TOO_LONG}){_TAG})*+")
+_OVER_LIMITS = re.compile(rf"{_TOO_MANY}|{_TOO_LONG}")
+
+
+def _ascii_any_case(word: str) -> str:
+    """`word` matched in any ASCII case (`re.IGNORECASE` would also match `ſ` for `s`)."""
+    return "".join(f"[{c.lower()}{c.upper()}]" for c in word)
+
+
+# The elements whose body libxml2 2.14 reads as text (checked in every context, foreign content
+# included); `plaintext` has no end.
+_RAW_TEXT = ("script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title")
+_RAW_NAME = "|".join(_ascii_any_case(name) for name in (*_RAW_TEXT, "plaintext"))
+_RAW_OPEN = rf"<(?:{_RAW_NAME})(?![^{_WS}/>])"
+_RAW_START = re.compile(_RAW_OPEN)
+_RAW_TAG = re.compile(rf"{_OPEN}{_ITEMS}(?P<tail>{_SEP}*+)(?P<close>>?)")
+_RAW_END = {name: re.compile(rf"</{_ascii_any_case(name)}(?=[{_WS}/>])") for name in _RAW_TEXT}
+# The page up to the first start tag that breaks a limit or opens a raw-text element: text, a
+# `<` that opens nothing, a comment, a doctype or bogus comment, an end tag, or a start tag
+# within the limits.
+_COMMENT = r"<!--(?:>|->|(?:[^-]++|-(?!-!?>))*+(?:--!?>)?+)"
+_BOGUS = r"<(?:!(?!--)|\?|/(?![A-Za-z>]))[^>]*+>?"
+_END_TAG = rf"</(?:>|[A-Za-z][^{_WS}/>]*+{_ITEMS}{_SEP}*+>?)"
+_START_TAG = rf"(?!{_RAW_OPEN})(?!{_TOO_MANY})(?!{_TOO_LONG}){_OPEN}{_ITEMS}{_SEP}*+>?"
+_PLAIN = re.compile(rf"(?:[^<]++|<(?![A-Za-z!/?])|{_COMMENT}|{_BOGUS}|{_END_TAG}|{_START_TAG})*+")
+_DELIMITERS = frozenset(_WS + "/>")
+_SCRIPT_STEP = re.compile(r"[-<]")
+_DASHES = re.compile(r"-++")
+_LETTERS = re.compile(r"[A-Za-z]*+")
 
 
 def _failed(cause: str) -> RagError:
@@ -128,14 +169,94 @@ def parse_xml(data: bytes, encoding: str | None = None) -> Element:
         raise _failed("malformed_xml") from None
 
 
+def _letters(text: str, at: int) -> tuple[str, bool, int]:
+    """The ASCII letters from `at` in lower case, whether a delimiter (white space, `/`, `>`)
+    follows them, and where they end."""
+    end = _LETTERS.match(text, at).end()  # type: ignore[union-attr]
+    return text[at:end].lower(), end < len(text) and text[end] in _DELIMITERS, end
+
+
+def _script_end(text: str, pos: int) -> int:
+    """Where the `script` body that starts at `pos` ends (the `<` of its `</script`), or the
+    end of the page: HTML5's script data states, the escaped and double-escaped ones included."""
+    n = len(text)
+    escaped = double = False
+    while True:
+        if not escaped:  # script data: `</script` ends it, `<!--` escapes it
+            at = text.find("<", pos)
+            if at < 0:
+                return n
+            if text.startswith("</", at):
+                name, delimited, _ = _letters(text, at + 2)
+                if name == "script" and delimited:
+                    return at
+                pos = at + 2
+            elif text.startswith("<!--", at):
+                escaped, pos = True, at + 2  # at the dashes: `-->` returns to script data
+            else:
+                pos = at + 1
+            continue
+        step = _SCRIPT_STEP.search(text, pos)
+        if step is None:
+            return n
+        at = step.start()
+        if text[at] == "-":  # two dashes or more, then `>`: back to script data
+            end = _DASHES.match(text, at).end()  # type: ignore[union-attr]
+            if end - at >= 2 and end < n and text[end] == ">":
+                escaped = double = False
+                end += 1
+            pos = end
+            continue
+        if text.startswith("</", at):
+            name, delimited, end = _letters(text, at + 2)
+            if name == "script" and delimited and not double:
+                return at  # the escaped body's end tag
+            if name == "script" and delimited:
+                double = False  # the inner script's end tag: escaped again
+            pos = end + 1 if delimited else max(end, at + 2)
+            continue
+        name, delimited, end = _letters(text, at + 1)
+        if not double and name and delimited:
+            double = name == "script"  # an inner `<script>` double-escapes the body
+            pos = end + 1
+        else:
+            pos = max(end, at + 1)
+
+
+def check_start_tags(text: str) -> None:
+    """Refuse a page with a start tag past `MAX_ATTRIBUTES` attributes or `MAX_START_TAG_CHARS`
+    characters, reading the page as libxml2's tokenizer does (module docstring); linear in the
+    page. Raises `RagError` `ING_PARSE_FAILED`, `too_many_attributes`."""
+    n = len(text)
+    pos = 0
+    while True:
+        pos = _PLAIN.match(text, pos).end()  # type: ignore[union-attr]
+        if pos >= n:
+            return
+        # A start tag the plain pass did not take: over a limit, or a raw-text element.
+        if _OVER_LIMITS.match(text, pos) or not _RAW_START.match(text, pos):
+            raise _failed("too_many_attributes")
+        tag = _RAW_TAG.match(text, pos)
+        assert tag is not None  # `<` and a letter always open a tag
+        name = _letters(text, pos + 1)[0]
+        pos = tag.end()
+        if not tag["close"] or tag["tail"].endswith("/"):
+            continue  # no body: the tag runs to the end of the page, or `/>` closed it
+        if name == "plaintext":
+            return
+        if name == "script":
+            pos = _script_end(text, pos)
+        else:
+            end = _RAW_END[name].search(text, pos)
+            pos = n if end is None else end.start()
+
+
 def parse_html(text: str) -> Element | None:
     """The root of the HTML in `text`, or None when it holds no markup or text at all. See the
     module docstring for the two refusals."""
     from lxml import etree
 
-    within = _WITHIN_LIMITS.match(text)
-    if within is None or within.end() != len(text):
-        raise _failed("too_many_attributes")
+    check_start_tags(text)
     parser = html_parser()
     try:
         root = etree.fromstring(text.encode("utf-8", "replace"), parser)  # type: ignore[arg-type]

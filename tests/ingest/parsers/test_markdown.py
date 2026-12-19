@@ -341,6 +341,29 @@ def test_front_matter_date_raw_text_is_linear_and_from_the_kept_key__ING_160__IN
     assert [d.raw_text for d in _parse(quoted_first).date_candidates] == ["2021-07-08"]
 
 
+def test_front_matter_date_raw_text_leaves_out_anchor_and_tag__ING_160__DAT_003() -> None:
+    """U17-R4: the raw text of a front matter date is the scalar as written, without the
+    anchor or tag that may stand before it (the metadata step reads neither), and an alias gives
+    the text of the value it names. Of two `date:` keys the text is the one YAML keeps, a later
+    quoted or tagged value included (U17-R6 R-e)."""
+    forms = {
+        "date: &d 2024-01-02": "2024-01-02",
+        "date: !!timestamp 2024-01-02": "2024-01-02",
+        "date: &d !!timestamp 2024-01-02": "2024-01-02",
+        "date: !!timestamp &d 2024-01-02": "2024-01-02",
+        "base: &d 2023-05-06\ndate: *d": "2023-05-06",
+        "date: &d\n  2024-01-02": "2024-01-02",
+        "date: 1999-12-31\ndate: !!timestamp '2024-01-02'": "2024-01-02",
+        'date: 1999-12-31\ndate: !!timestamp "2024-01-02"': "2024-01-02",
+        "date: 1999-12-31\ndate: !!timestamp 2024-01-02 10:00:00": "2024-01-02 10:00:00",
+    }
+    for front, raw in forms.items():
+        found = [
+            (d.found_in, d.raw_text) for d in _parse(f"---\n{front}\n---\nx\n").date_candidates
+        ]
+        assert found == [("date", raw)], front
+
+
 def test_front_matter_nesting_past_the_depth_limit_is_dropped__ING_103() -> None:
     """A front matter value nested deeper than `_MAX_DEPTH` (8) is dropped and counted; one at
     the limit is kept (U17-F5 g)."""

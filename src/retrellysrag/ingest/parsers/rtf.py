@@ -23,8 +23,8 @@ is `malformed_rtf`. Any other exception keeps its own type, and the parse child 
 `ING_PARSE_FAILED` without its text (ING-103). A file whose groups do not balance (the usual
 sign of a truncated file) is read as far as the library reads it, with the warning
 `rtf_unbalanced_groups`. Escaped braces, hex escapes and the raw bytes of `\\binN` are not
-groups. Bytes the library's code page cannot decode become U+FFFD and join the count of
-`decode_replaced=<n>` (ING-104).
+groups, in the balance check and in the hidden-text walk (U17-R8). Bytes the library's code page
+cannot decode become U+FFFD and join the count of `decode_replaced=<n>` (ING-104).
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from retrellysrag.model.errors import RagError, make_error
 
 __all__ = ["RtfParser", "create_parser"]
 
-PARSER_REVISION = "2"
+PARSER_REVISION = "3"
 FLAG_HIDDEN = "hidden_text_dropped"  # ING-095
 _HEADER = re.compile(r"\{\\rtf")
 _WORD = re.compile(r"([A-Za-z]+)(-?\d{1,10})?")
@@ -112,7 +112,8 @@ def _sentinel(text: str) -> str:
 
 def _drop_hidden(text: str, sentinel: str) -> tuple[str, int]:
     """`text` with its hidden runs removed, a `sentinel` where each run that held text was, and
-    the number of those runs. Read with the library's tokens and its destination rule."""
+    the number of those runs. Read with the library's tokens and its destination rule; the data
+    of `\\binN` is skipped (U17-R8)."""
     from striprtf.striprtf import destinations
 
     out: list[str] = []
@@ -129,8 +130,23 @@ def _drop_hidden(text: str, sentinel: str) -> tuple[str, int]:
             count += 1
         run_at, run_text = None, False
 
-    for token in _TOKEN.finditer(text):
+    pos, n = 0, len(text)
+    while pos < n:
+        token = _TOKEN.match(text, pos)
+        assert (
+            token is not None
+        )  # `(.)` takes any character but a line break, which `[\r\n]+` takes
+        pos = token.end()
         word, arg, hex_, symbol, brace, _, char = token.groups()
+        if word is not None and word.lower() == "bin" and arg is not None:
+            # `\binN`: the N characters after it are data, kept as they are and never groups
+            # or text, in hidden text as elsewhere (as `_balanced` reads them; U17-R8).
+            data_end = min(pos + max(int(arg), 0), n)
+            out.append(text[token.start() : data_end])
+            pos = data_end
+            if not hidden:
+                close()
+            continue
         drop = False
         visible = False
         if brace == "{":
