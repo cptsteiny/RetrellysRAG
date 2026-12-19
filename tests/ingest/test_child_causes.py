@@ -19,8 +19,11 @@ the list fails here.
 
 **Known limits** (each has a test showing the scan does not see it): a cause held in a variable or
 built at run time in any other way (a name passed to `_failed`, a concatenation, an f-string of
-another form), a cause raised through `getattr` or another dynamic call, a cause merged in with
-`**detail`, and a cause raised outside `ingest/parsers/` (a parser's helper in another package).
+another form), a literal chosen by a conditional expression (`_failed("a" if x else "b")`), a
+literal read from a mapping (`_failed(_CAUSES[kind])`), a cause raised through `getattr` or
+another dynamic call, a cause merged in with `**detail`, and a cause raised outside
+`ingest/parsers/` (a parser's helper in another package). No parser uses the conditional or the
+mapping form (U16-S9); a parser that starts to must widen the scan with a planted test.
 """
 
 from __future__ import annotations
@@ -166,6 +169,10 @@ PLANTED_UNSEEN = {
     "variable": 'cause = "planted_variable_cause"\nraise _failed(cause)\n',
     "concatenation": 'raise _failed("planted_" + "joined_cause")\n',
     "other_f_string": 'raise _failed(f"planted_{kind}_cause")\n',
+    "conditional": 'raise _failed("planted_one_cause" if nested else "planted_two_cause")\n',
+    "mapping": (
+        '_CAUSES = {KeyError: "planted_mapped_cause"}\nraise _failed(_CAUSES[type(exc)])\n'
+    ),
     "dynamic_call": 'raise getattr(module, "_failed")("planted_dynamic_cause")\n',
     "merged_detail": (
         'extra = {"cause": name}\nraise make_error("ING_PARSE_FAILED", detail={**extra})\n'

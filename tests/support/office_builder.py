@@ -7,9 +7,10 @@ document object), and what a library cannot write is added as a raw XML part of 
 PowerPoint comment part, a text box in an Excel drawing, and a cached formula value
 (`set_cached_value`). `bomb_zip` and `truncate_part` build the hostile and the damaged file;
 `replace_all_in_part` widens a range in a part (a huge merge, table or hyperlink reference),
-`move_core_part` moves the core properties to another part name (FB-U16a), and
+`move_core_part` moves the core properties to another part name (FB-U16a),
 `repeat_sheet_entries` and `repeat_table_parts` list one worksheet or table part many times
-(FB-U16c).
+(FB-U16c), and `pad_to_ratio` keeps a probe of repeated elements under SEC-092's expansion ratio
+(FB-U16d).
 
 The libraries are imported inside the functions, as the parsers import them (a test module that
 only reads bytes never loads them).
@@ -419,6 +420,7 @@ def core_dates() -> dict[str, datetime]:
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 REL_WORKSHEET = f"{REL_NS}/worksheet"
 REL_TABLE = f"{REL_NS}/table"
+SHEET_PART = "xl/worksheets/sheet1.xml"
 
 
 def _add_relationships(text: str, ids: list[str], rel_type: str, target: str) -> str:
@@ -470,5 +472,67 @@ def repeat_table_parts(data: bytes, copies: int) -> bytes:
         members[rels_part] = _add_relationships(
             rels, ids, REL_TABLE, "/xl/tables/table1.xml"
         ).encode()
+
+    return edit_zip(data, edit)
+
+
+def pad_to_ratio(data: bytes, max_ratio: float = 80.0) -> bytes:
+    """`data` with XML comments of incompressible text appended to each XML member whose
+    expansion ratio is above `max_ratio`, so the file passes SEC-092's per-member ratio check (a
+    probe built of one element repeated compresses far better than a real document; FB-U16d). The
+    comments follow the root element, where XML allows them, and are the same on every run."""
+    import random
+    import zlib
+
+    rng = random.Random(0)
+
+    def deflated(content: bytes) -> int:
+        packer = zlib.compressobj(6, zlib.DEFLATED, -15)
+        return len(packer.compress(content) + packer.flush())
+
+    def edit(members: dict[str, bytes]) -> None:
+        for name in list(members):
+            if not name.endswith((".xml", ".rels")):
+                continue
+            content = members[name]
+            while len(content) / max(1, deflated(content)) > max_ratio:
+                need = int(len(content) / max_ratio) - deflated(content) + 64
+                noise = "".join(rng.choice("0123456789abcdef") for _ in range(2 * need))
+                content += f"<!--{noise}-->".encode()
+            members[name] = content
+
+    return edit_zip(data, edit)
+
+
+SML_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+REL_SHARED_STRINGS = f"{REL_NS}/sharedStrings"
+CT_SHARED_STRINGS = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
+
+
+def shared_string_row(data: bytes, text: str, cells: int, sheet_part: str = SHEET_PART) -> bytes:
+    """`data` with a part `xl/sharedStrings.xml` holding the one string `text`, and row 1 of
+    `sheet_part` replaced by `cells` cells that all name it (`t="s"`, index 0). `openpyxl` writes
+    inline strings, so a row of shared-string references is written here (FB-U16d, U16-S3)."""
+    import re
+
+    from openpyxl.utils import get_column_letter
+
+    strings = f'<sst xmlns="{SML_NS}" count="{cells}" uniqueCount="1"><si><t>{text}</t></si></sst>'
+    data = add_part(
+        data,
+        "xl/sharedStrings.xml",
+        strings,
+        content_type=CT_SHARED_STRINGS,
+        relationship_type=REL_SHARED_STRINGS,
+        relationships_part="xl/_rels/workbook.xml.rels",
+        target="sharedStrings.xml",
+    )
+    row = "".join(f'<c r="{get_column_letter(c)}1" t="s"><v>0</v></c>' for c in range(1, cells + 1))
+
+    def edit(members: dict[str, bytes]) -> None:
+        sheet = members[sheet_part].decode("utf-8")
+        new, count = re.subn(r'<row r="1"[^>]*>.*?</row>', f'<row r="1">{row}</row>', sheet)
+        assert count == 1, "the sheet has no row 1"
+        members[sheet_part] = new.encode("utf-8")
 
     return edit_zip(data, edit)

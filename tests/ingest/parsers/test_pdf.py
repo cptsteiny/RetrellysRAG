@@ -976,3 +976,49 @@ def test_a_change_of_direction_ends_the_line__ING_114() -> None:
     )
     assert [(line.text, line.frame.rotation) for line in lines] == [("ab", 0), ("c", 90)]
     assert chars == 3 and reading.rotation == 0
+
+
+def _fake_lines(
+    stream: list[tuple[int, tuple[float, float, float, float], float]], rotation: int
+) -> tuple[list[Any], int, Any]:
+    """`_read_lines` over a fake of the PDFium calls it makes, for a page displayed turned by
+    `rotation`: each entry is (code, user-space loose box, PDFium angle)."""
+    from types import SimpleNamespace
+
+    def box(_page: object, index: int, rect: SimpleNamespace) -> int:
+        rect.left, rect.bottom, rect.right, rect.top = stream[index][1]
+        return 1
+
+    raw = SimpleNamespace(
+        FS_RECTF=SimpleNamespace,
+        FPDFText_GetUnicode=lambda _p, i: stream[i][0],
+        FPDFText_IsGenerated=lambda _p, i: 0,
+        FPDFText_IsHyphen=lambda _p, i: 0,
+        FPDFText_GetLooseCharBox=box,
+        FPDFText_GetCharAngle=lambda _p, i: stream[i][2],
+        FPDFText_GetFontSize=lambda _p, i: 12.0,
+    )
+    textpage = SimpleNamespace(count_chars=lambda: len(stream))
+    frame = pdf_module._Frame(0.0, 0.0, PAGE_WIDTH, PAGE_HEIGHT, rotation)
+    return pdf_module._read_lines(textpage, raw, SimpleNamespace(byref=lambda x: x), frame)
+
+
+def test_reading_frame_ties_and_missing_angles_take_the_displayed_frame__ING_114() -> None:
+    """Two rules of the reading frame (module docstring, U16-S6 faults Fo and Fp): when two
+    directions carry equally many of a page's characters, the page's reading frame is the
+    displayed frame's when it is one of them, not the smaller turn; and a character whose angle
+    PDFium cannot give (a negative angle) is read in the displayed frame, not the unturned page."""
+    import math
+
+    # On a page displayed turned 90 degrees: one upright character, one turned 90 degrees.
+    tie = [
+        (ord("a"), (72.0, 397.0, 79.0, 411.0), 0.0),
+        (ord("b"), (300.0, 100.0, 314.0, 107.0), 1.5 * math.pi),
+    ]
+    _, chars, reading = _fake_lines(tie, 90)
+    assert chars == 2 and reading.rotation == 90
+    # The same page, one character with no angle: its line is in the displayed frame.
+    unknown = [(ord("c"), (72.0, 397.0, 79.0, 411.0), -1.0)]
+    lines, chars, reading = _fake_lines(unknown, 90)
+    assert [(line.text, line.frame.rotation) for line in lines] == [("c", 90)]
+    assert chars == 1 and reading.rotation == 90

@@ -667,8 +667,8 @@ def test_office_parsers_declare_name_and_version_from_the_library__ING_100() -> 
         parser = parser_for(format_id, ParseOptions())
         assert parser.name == dist
         # The library's version enters the fingerprint, so an upgrade marks documents stale; so
-        # does the module's revision, 4 since FB-U16c changed what Office files give (ING-105).
-        assert parser.version == f"4+{importlib.metadata.version(dist)}"
+        # does the module's revision, 5 since FB-U16d changed what Office files give (ING-105).
+        assert parser.version == f"5+{importlib.metadata.version(dist)}"
     assert parser_for("xlsx", ParseOptions()).name == parser_for("xlsx", ParseOptions()).name
 
 
@@ -1197,7 +1197,7 @@ HUGE_SPAN = 20_000_000  # far above the cell limit; HEAD allocated 8 bytes for e
 # (format, builder, expected): a text the parse gives, the `detail.cause` it fails with, or the
 # warning of a table dropped above the cell limit (U16-R6: the rest of the document is kept).
 BOUNDED_CASES = {
-    "xlsx_far_value": ("xlsx", _far_value, ("warning", "table_too_large=S")),
+    "xlsx_far_value": ("xlsx", _far_value, ("warning", "table_too_large=sheet:0/table:0")),
     "xlsx_far_styled_cell": ("xlsx", _far_styled_cell, ("text", "| a | b |")),
     "xlsx_huge_named_table_ref": (
         "xlsx",
@@ -1207,7 +1207,7 @@ BOUNDED_CASES = {
     "xlsx_named_table_far_value": (
         "xlsx",
         lambda: _named_table(True),
-        ("warning", "table_too_large=S"),
+        ("warning", "table_too_large=sheet:0/table:0"),
     ),
     "xlsx_huge_merge": ("xlsx", _huge_merge, ("text", "| x |  |\n|  | m |\n| end | m |")),
     "xlsx_huge_hyperlink_ref": ("xlsx", _huge_hyperlink, ("text", "| linked |")),
@@ -1220,7 +1220,7 @@ BOUNDED_CASES = {
     "docx_grid_span_without_grid": (
         "docx",
         lambda: _grid_span(HUGE_SPAN, False),
-        ("warning", "table_too_large=0"),
+        ("warning", "table_too_large=table:0"),
     ),
 }
 
@@ -1318,12 +1318,12 @@ def test_overlapping_spans_and_merges_count_against_the_limit__ING_103(
     assert len(tables(kept)) == 1 and kept.warnings == ()
     # 4 positions; clipped to the grid the spans cover 4 + 2 + 2 + 1 = 9: the table is dropped.
     dropped = _parse("pptx", deck(True))
-    assert tables(dropped) == [] and dropped.warnings == ("table_too_large=0",)
+    assert tables(dropped) == [] and dropped.warnings == ("table_too_large=table:0",)
     monkeypatch.setattr(office, "MAX_TABLE_CELLS", 12)
     kept = _parse("xlsx", sheet(3))  # 9 positions (A1:C3), 12 covered by merges
     assert len(tables(kept)) == 1 and kept.warnings == ()
     dropped = _parse("xlsx", sheet(4))  # 16 covered
-    assert tables(dropped) == [] and dropped.warnings == ("table_too_large=S",)
+    assert tables(dropped) == [] and dropped.warnings == ("table_too_large=sheet:0/table:0",)
 
 
 # --- FB-U16a: content controls in tables (U16-F3) ---------------------------------------------
@@ -1928,8 +1928,11 @@ def test_document_budget_is_never_below_the_table_text__ING_103(
 
 def test_table_over_the_cell_limit_is_dropped_and_the_rest_kept__ING_103() -> None:
     """A table above `MAX_TABLE_CELLS` positions is dropped with the warning
-    `table_too_large=<sheet name or table index>`; every other sheet, table and paragraph of the
-    document is read (U16-R6). Only the document budget fails a whole document."""
+    `table_too_large=<position>`; every other sheet, table and paragraph of the document is read
+    (U16-R6). The label is a position, never a sheet name, which is document text (U16-S7): Excel
+    `sheet:<i>/table:<j>` (the sheet's place in the workbook and the table's among the sheet's
+    tables, each from 0), Word `table:<n>` (`native.table`). Only the document budget fails a
+    whole document."""
     from docx.oxml import parse_xml
     from docx.oxml.ns import qn
 
@@ -1950,7 +1953,8 @@ def test_table_over_the_cell_limit_is_dropped_and_the_rest_kept__ING_103() -> No
         ("heading", "Notes"),
         ("table", "| note text |"),
     ]
-    assert result.warnings == ("table_too_large=Data",)
+    assert result.warnings == ("table_too_large=sheet:1/table:0",)
+    assert not any("Data" in warning for warning in result.warnings)
 
     def doc(document: Any) -> None:
         document.add_paragraph("Before")
@@ -1971,7 +1975,24 @@ def test_table_over_the_cell_limit_is_dropped_and_the_rest_kept__ING_103() -> No
         ("table", "| kept two |", "t2", {"table": 3}),
         ("paragraph", "After", None, {"paragraph": 1}),
     ]
-    assert result.warnings == ("table_too_large=0", "table_too_large=2")
+    assert result.warnings == ("table_too_large=table:0", "table_too_large=table:2")
+
+    # Two named tables of one sheet, both over the limit: two warnings, told apart by position.
+    from openpyxl.worksheet.table import Table
+
+    def two_tables(ws: Any) -> None:
+        ws.add_table(Table(displayName="First", ref="A1:A2"))
+        ws.add_table(Table(displayName="Second", ref="C1:C2"))
+
+    data = _xlsx_cells({"A1": "h1", "A2": "v1", "C1": "h2", "C2": "v2", FAR: "far"}, two_tables)
+    data = ob.replace_all_in_part(data, "xl/tables/table1.xml", '"A1:A2"', f'"A1:{FAR}"')
+    data = ob.replace_all_in_part(data, "xl/tables/table2.xml", '"C1:C2"', f'"C1:{FAR}"')
+    result = _parse("xlsx", data)
+    assert [b.kind for b in result.blocks] == ["heading"]
+    assert result.warnings == (
+        "table_too_large=sheet:0/table:0",
+        "table_too_large=sheet:0/table:1",
+    )
 
 
 # --- FB-U16c: hidden text by table-style conditional formatting and the toggle rule (U16-R3) ----
@@ -1984,11 +2005,12 @@ def _table_style_doc(
     *,
     style_extra: str = "",
     base: str = "",
+    base_extra: str = "",
 ) -> bytes:
     """`Before`, a table of `rows` in the table style `Cond` (whose conditional formats are the
     raw `w:tblStylePr` elements `conditions`, after `style_extra`, based on a style `Base` holding
-    `base` when given), with the table's `w:tblLook` attributes `look` (none when None), then
-    `After`."""
+    `base_extra` and then `base` when either is given), with the table's `w:tblLook` attributes
+    `look` (none when None), then `After`."""
     from docx.enum.style import WD_STYLE_TYPE
     from docx.oxml import parse_xml
     from docx.oxml.ns import qn
@@ -1997,8 +2019,10 @@ def _table_style_doc(
 
     def fill(doc: Any) -> None:
         style = doc.styles.add_style("Cond", WD_STYLE_TYPE.TABLE)
-        if base:
+        if base or base_extra:
             parent = doc.styles.add_style("Base", WD_STYLE_TYPE.TABLE)
+            if base_extra:
+                parent.element.append(parse_xml(base_extra.replace("<w:tblPr>", f"<w:tblPr {ns}>")))
             for xml in re.findall(r"<w:tblStylePr .*?</w:tblStylePr>", base):
                 parent.element.append(
                     parse_xml(xml.replace("<w:tblStylePr ", f"<w:tblStylePr {ns} "))
@@ -2135,6 +2159,60 @@ CONDITIONAL_CASES: dict[str, tuple[tuple[Any, ...], str | None, int]] = {
         "|  |\n| body |",
         1,
     ),
+    # FB-U16d (U16-S6): each case below kills one fault the re-review planted.
+    "column_bands_after_the_first_column": (  # Fa: bands counted from the column after it
+        ([["c0", "c1", "c2", "c3"]], _cond("band1Vert"), 'w:firstColumn="1" w:noVBand="0"'),
+        "| c0 |  | c2 |  |",
+        2,
+    ),
+    "top_right_corner": (
+        (
+            TWO_BY_TWO,
+            _cond("neCell"),
+            'w:firstRow="1" w:lastColumn="1" w:noHBand="1" w:noVBand="1"',
+        ),
+        "| a |  |\n| c | d |",
+        1,
+    ),
+    "top_right_corner_needs_the_last_column": (  # Fb: `neCell` needs `lastColumn` too
+        (
+            TWO_BY_TWO,
+            _cond("neCell"),
+            'w:firstRow="1" w:lastColumn="0" w:noHBand="1" w:noVBand="1"',
+        ),
+        "| a | b |\n| c | d |",
+        0,
+    ),
+    "bottom_left_corner": (
+        (
+            TWO_BY_TWO,
+            _cond("swCell"),
+            'w:lastRow="1" w:firstColumn="1" w:noHBand="1" w:noVBand="1"',
+        ),
+        "| a | b |\n|  | d |",
+        1,
+    ),
+    "last_row_not_banded": (  # Fj: a last row the look formats is not banded
+        (
+            [["r0"], ["r1"], ["r2"]],
+            _cond("band1Horz"),
+            'w:firstRow="0" w:lastRow="1" w:noHBand="0"',
+        ),
+        "|  |\n| r1 |\n| r2 |",
+        1,
+    ),
+    "band_size_from_the_base_style": (  # Fl: the band size, too, is read along `basedOn`
+        (
+            [["r0"], ["r1"], ["r2"], ["r3"]],
+            _cond("band2Horz"),
+            'w:firstRow="0" w:noHBand="0"',
+            "",
+            "",
+            '<w:tblPr><w:tblStyleRowBandSize w:val="2"/></w:tblPr>',
+        ),
+        "| r0 |\n| r1 |\n|  |\n|  |",
+        2,
+    ),
 }
 
 
@@ -2148,7 +2226,10 @@ def test_docx_hidden_by_conditional_table_style__ING_095(case: str) -> None:
     (rows, conditions, look, *extra), text, hidden = CONDITIONAL_CASES[case]
     style_extra = extra[0] if extra else ""
     base = extra[1] if len(extra) > 1 else ""
-    data = _table_style_doc(rows, conditions, look, style_extra=style_extra, base=base)
+    base_extra = extra[2] if len(extra) > 2 else ""
+    data = _table_style_doc(
+        rows, conditions, look, style_extra=style_extra, base=base, base_extra=base_extra
+    )
     result = _parse("docx", data)
     blocks = [(b.kind, b.text, _flags(b)) for b in result.blocks]
     if text is None:
@@ -2163,16 +2244,20 @@ def test_docx_hidden_by_conditional_table_style__ING_095(case: str) -> None:
 
 
 def test_docx_vanish_is_a_toggle_across_style_levels__ING_095() -> None:
-    """ECMA-376 Part 1, 17.7.3 (toggle properties): `w:vanish` set in direct formatting is
-    absolute; true in the document defaults is true; otherwise each style level (table,
-    paragraph, character) takes the first value its `basedOn` chain states, and the levels
-    combine by XOR. So a character style's `w:val="0"` under a hidden paragraph style leaves the
-    text hidden, and two levels that each hide cancel and show it."""
+    """ECMA-376 Part 1, 17.7.3 (toggle properties) as Word applies it: `w:vanish` set in direct
+    formatting is absolute; true in the document defaults is true; otherwise each style level
+    takes the first value its `basedOn` chain states. A paragraph style that states a value sets
+    the level to it, replacing the table style's level instead of toggling it ([MS-OI29500]
+    2.1.258: "Word resets the value of the toggle property to the value specified by the
+    paragraph style if a value is present"); the character style then toggles. So a character
+    style's `w:val="0"` under a hidden paragraph style leaves the text hidden, a hidden paragraph
+    and character style cancel, and in a hidden table a paragraph style's value decides."""
     from docx.enum.style import WD_STYLE_TYPE
 
     def fill(doc: Any) -> None:
         styles = doc.styles
         styles.add_style("HidePara", WD_STYLE_TYPE.PARAGRAPH).font.hidden = True
+        styles.add_style("ShowPara", WD_STYLE_TYPE.PARAGRAPH).font.hidden = False
         child = styles.add_style("ChildPara", WD_STYLE_TYPE.PARAGRAPH)
         child.base_style = styles["HidePara"]
         child.font.hidden = False  # the first value on the chain: this level is off
@@ -2186,32 +2271,46 @@ def test_docx_vanish_is_a_toggle_across_style_levels__ING_095() -> None:
         doc.add_paragraph(style="ChildPara").add_run("child-zero-shown")
         direct = doc.add_paragraph(style="HidePara").add_run("DIRECT-ON", style="HideChar")
         direct.font.hidden = True
-        table = doc.add_table(rows=1, cols=3)
+        table = doc.add_table(rows=1, cols=5)
         table.style = "HideTable"
-        table.cell(0, 0).paragraphs[0].style = "HidePara"
-        table.cell(0, 0).paragraphs[0].add_run("table-and-para-cancel")
-        table.cell(0, 1).paragraphs[0].style = "HidePara"
-        table.cell(0, 1).paragraphs[0].add_run("TABLE-PARA-CHAR-ODD", style="HideChar")
-        table.cell(0, 2).paragraphs[0].add_run("TABLE-ONLY")
+        cells = [table.cell(0, c).paragraphs[0] for c in range(5)]
+        cells[0].style = "HidePara"  # (a) reset to on: hidden
+        cells[0].add_run("TABLE-ON-PARA-ON-RESET")
+        cells[1].style = "HidePara"  # (b) reset to on, the character style toggles: shown
+        cells[1].add_run("table-para-reset-char-toggles", style="HideChar")
+        cells[2].style = "ShowPara"  # (c) reset to off: shown
+        cells[2].add_run("table-on-para-zero-shown")
+        cells[3].style = "ShowPara"  # reset to off, the character style toggles: hidden
+        cells[3].add_run("TABLE-PARA-ZERO-CHAR-ON", style="HideChar")
+        cells[4].add_run("TABLE-ONLY")  # no paragraph style value: the table level stands
         doc.add_paragraph("Visible end")
 
     data = ob.docx_bytes(fill)
-    for marker in ("PARA-ON-CHAR-ZERO", "CHILD-ZERO-CHAR-ON", "DIRECT-ON", "TABLE-PARA-CHAR-ODD"):
+    for marker in (
+        "PARA-ON-CHAR-ZERO",
+        "CHILD-ZERO-CHAR-ON",
+        "DIRECT-ON",
+        "TABLE-ON-PARA-ON-RESET",
+        "TABLE-PARA-ZERO-CHAR-ON",
+        "TABLE-ONLY",
+    ):
         assert _holds(data, marker)
     result = _parse("docx", data)
     assert [b.text for b in result.blocks] == [
         "Visible start",
         "para-and-char-cancel",
         "child-zero-shown",
-        "| table-and-para-cancel |  |  |",
+        "|  | table-para-reset-char-toggles | table-on-para-zero-shown |  |  |",
         "Visible end",
     ]
-    assert result.warnings == ("hidden_dropped=5",)
+    assert result.warnings == ("hidden_dropped=6",)
 
 
 def test_docx_document_defaults_on_hide_whatever_the_styles__ING_095() -> None:
     """ECMA-376 Part 1, 17.7.3: when the document defaults set `w:vanish` on, the effective value
-    is on unless direct formatting says otherwise; a style's `w:val="0"` does not show the text."""
+    is on unless direct formatting says otherwise; a style's `w:val="0"` does not show the text,
+    and a style level that is on does not toggle it off (the defaults are absolute, not the base
+    of the toggle)."""
     from docx.enum.style import WD_STYLE_TYPE
     from docx.oxml import parse_xml
     from docx.oxml.ns import qn
@@ -2221,15 +2320,17 @@ def test_docx_document_defaults_on_hide_whatever_the_styles__ING_095() -> None:
         rpr = defaults.find(f"{qn('w:rPrDefault')}/{qn('w:rPr')}")
         rpr.append(parse_xml(f'<w:vanish xmlns:w="{ob.W_NS}"/>'))
         doc.styles.add_style("ShowChar", WD_STYLE_TYPE.CHARACTER).font.hidden = False
+        doc.styles.add_style("HidePara", WD_STYLE_TYPE.PARAGRAPH).font.hidden = True
         doc.add_paragraph().add_run("Before").font.hidden = False
         doc.add_paragraph().add_run("STYLE-ZERO-UNDER-DEFAULTS", style="ShowChar")
+        doc.add_paragraph(style="HidePara").add_run("DEFAULTS-AND-PARA-ON")
         doc.add_paragraph().add_run("After").font.hidden = False
 
     data = ob.docx_bytes(fill)
-    assert _holds(data, "STYLE-ZERO-UNDER-DEFAULTS")
+    assert _holds(data, "STYLE-ZERO-UNDER-DEFAULTS") and _holds(data, "DEFAULTS-AND-PARA-ON")
     result = _parse("docx", data)
     assert [b.text for b in result.blocks] == ["Before", "After"]
-    assert result.warnings == ("hidden_dropped=1",)
+    assert result.warnings == ("hidden_dropped=2",)
 
 
 # --- FB-U16c: the default table style and content controls in nested tables (U16-R4) ----------
@@ -2292,3 +2393,393 @@ def test_docx_content_controls_around_rows_of_a_nested_table__ING_110() -> None:
     assert _holds(data, "NESTED-ROW-IN-SDT") and _holds(data, "NESTED-CELL-IN-XML")
     (block,) = _parse("docx", data).blocks
     assert block.text == "| outer | inner-plain NESTED-ROW-IN-SDT NESTED-CELL-IN-XML |"
+
+
+# --- FB-U16d: the work counter (U16-S1 to S4; owner, 2026-12-18) --------------------------------
+
+
+def _style_with_many_parts(parts: int = 20_000, tables: int = 4_000) -> bytes:
+    """U16-S1: one table style holding `parts` conditional formats (none states `w:vanish`) and
+    `tables` empty tables in that style. Before FB-U16d every table re-read every part 13 times."""
+    from docx.enum.style import WD_STYLE_TYPE
+
+    def fill(doc: Any) -> None:
+        doc.styles.add_style("Big", WD_STYLE_TYPE.TABLE)
+
+    def edit(members: dict[str, bytes]) -> None:
+        styles = members["word/styles.xml"].decode()
+        at = styles.index('w:styleId="Big"')
+        end = styles.index("</w:style>", at)
+        many = '<w:tblStylePr w:type="seCell"/>' * parts
+        members["word/styles.xml"] = (styles[:end] + many + styles[end:]).encode()
+        body = members["word/document.xml"].decode()
+        table = '<w:tbl><w:tblPr><w:tblStyle w:val="Big"/></w:tblPr></w:tbl>'
+        at = body.rindex("<w:sectPr")
+        members["word/document.xml"] = (body[:at] + table * tables + body[at:]).encode()
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.docx_bytes(fill), edit))
+
+
+def _many_dropped_sheets(count: int = 110) -> bytes:
+    """U16-S2: `count` sheets, each holding `A1`, `B1048576` and the merge `A1:A1048576` (2**20
+    positions, so the merge alone is within the cell limit); each used range (2**21 positions) is
+    dropped. Before FB-U16d each merge was walked row by row before its table was dropped."""
+
+    def fill(wb: Any) -> None:
+        for i in range(count):
+            ws = wb.active if i == 0 else wb.create_sheet()
+            ws.title = f"S{i}"
+            ws["A1"] = "a"
+            ws["B1048576"] = "b"
+            ws.merge_cells("A1:A2")
+
+    def edit(members: dict[str, bytes]) -> None:
+        for name in list(members):
+            if name.startswith("xl/worksheets/sheet"):
+                text = members[name].decode()
+                assert text.count('ref="A1:A2"') == 1
+                members[name] = text.replace('ref="A1:A2"', 'ref="A1:A1048576"').encode()
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.xlsx_bytes(fill), edit))
+
+
+def _shared_string_row(beside_table: bool, length: int = 100_000, count: int = 2_000) -> bytes:
+    """U16-S3: one shared string of `length` characters named by `count` cells of row 1, read as
+    a paragraph row (tables off, or beside a named table). Before FB-U16d the row's text was
+    joined, `count` x `length` characters, before the budget saw it."""
+    from openpyxl.worksheet.table import Table
+
+    def fill(wb: Any) -> None:
+        ws = wb.active
+        ws.title = "S"
+        ws["A1"] = "row one"
+        if beside_table:
+            ws["A3"] = "head"
+            ws["A4"] = "value"
+            ws.add_table(Table(displayName="T", ref="A3:A4"))
+
+    text = "L" * length
+    data = ob.pad_to_ratio(ob.shared_string_row(ob.xlsx_bytes(fill), text, count))
+    assert ob.members_of(data)["xl/sharedStrings.xml"].count(text.encode()) == 1
+    return data
+
+
+P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+
+
+def _slide_listed_many_times(shapes: int = 1_500, listings: int = 1_500) -> bytes:
+    """U16-S4: one slide with one text box and `shapes` empty ones, listed `listings` times in
+    `p:sldIdLst`. Before FB-U16d each listing read the slide again."""
+    from pptx.util import Inches
+
+    def fill(prs: Any) -> None:
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1)).text = "ONLY-TEXT"
+
+    def edit(members: dict[str, bytes]) -> None:
+        empty = (
+            '<p:sp><p:nvSpPr><p:cNvPr id="{}" name="e"/><p:cNvSpPr txBox="1"/><p:nvPr/>'
+            "</p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p/></p:txBody></p:sp>"
+        )
+        slide = members["ppt/slides/slide1.xml"].decode()
+        extra = "".join(empty.format(1000 + i) for i in range(shapes))
+        members["ppt/slides/slide1.xml"] = slide.replace(
+            "</p:spTree>", extra + "</p:spTree>"
+        ).encode()
+        deck = members["ppt/presentation.xml"].decode()
+        (entry,) = re.findall(r"<p:sldId [^>]*/>", deck)
+        rel = re.search(r'r:id="([^"]+)"', entry)
+        assert rel is not None
+        copies = "".join(
+            f'<p:sldId id="{300 + i}" r:id="{rel.group(1)}"/>' for i in range(listings - 1)
+        )
+        members["ppt/presentation.xml"] = deck.replace(entry, entry + copies).encode()
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.pptx_bytes(fill), edit))
+
+
+def _wide_pptx_row(columns: int = 10_000) -> bytes:
+    """A PowerPoint table of one row and `columns` cells (within the cell limit). Before FB-U16d
+    each cell was fetched by index, and the library lists the row's cells again for each index:
+    `columns` squared steps (found in FB-U16d: 27 s from a 47 KB file)."""
+    from pptx.util import Inches
+
+    def fill(prs: Any) -> None:
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        table = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(2), Inches(1)).table
+        table.cell(0, 0).text = "x"
+
+    def edit(members: dict[str, bytes]) -> None:
+        slide = members["ppt/slides/slide1.xml"].decode()
+        grid = re.search(r"<a:tblGrid>.*?</a:tblGrid>", slide)
+        row = re.search(r"(<a:tr [^>]*>)(.*?)(</a:tr>)", slide)
+        assert grid is not None and row is not None
+        cell = (
+            "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>c</a:t></a:r></a:p>"
+            "</a:txBody><a:tcPr/></a:tc>"
+        )
+        slide = slide.replace(
+            grid.group(0), f"<a:tblGrid>{'<a:gridCol w="10"/>' * columns}</a:tblGrid>"
+        )
+        slide = slide.replace(row.group(0), row.group(1) + cell * columns + row.group(3))
+        members["ppt/slides/slide1.xml"] = slide.encode()
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.pptx_bytes(fill), edit))
+
+
+def _many_styles_and_paragraphs(styles: int = 4_000, paragraphs: int = 4_000) -> bytes:
+    """`styles` paragraph styles and `paragraphs` one-run paragraphs that name none. Before
+    FB-U16d each paragraph's and each run's style was looked up through `python-docx`, which
+    walks every style to find a type's default: `styles` x `paragraphs` steps (found in FB-U16d:
+    over 150 s from a 96 KB file at 10,000 each)."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        sheet = members["word/styles.xml"].decode()
+        extra = "".join(
+            f'<w:style w:type="paragraph" w:styleId="X{i}"><w:name w:val="x{i}"/></w:style>'
+            for i in range(styles)
+        )
+        members["word/styles.xml"] = sheet.replace("</w:styles>", extra + "</w:styles>").encode()
+        body = members["word/document.xml"].decode()
+        at = body.rindex("<w:sectPr")
+        many = "<w:p><w:r><w:t>p</w:t></w:r></w:p>" * paragraphs
+        members["word/document.xml"] = (body[:at] + many + body[at:]).encode()
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.docx_bytes(lambda doc: None), edit))
+
+
+def _expect_wide_row(outcome: object) -> None:
+    assert isinstance(outcome, ParseResult), outcome
+    (table,) = outcome.blocks
+    assert table.table is not None and table.table.columns == 10_000
+
+
+def _expect_paragraphs(outcome: object) -> None:
+    assert isinstance(outcome, ParseResult), outcome
+    assert [b.text for b in outcome.blocks] == ["p"] * 4_000
+
+
+def _expect_document_too_large(outcome: object) -> None:
+    assert isinstance(outcome, RagError), outcome
+    assert outcome.code == "ING_PARSE_FAILED" and _cause(outcome) == "document_too_large"
+
+
+def _expect_style_parts(outcome: object) -> None:
+    assert isinstance(outcome, ParseResult), outcome
+    assert [b for b in outcome.blocks if b.kind == "table"] == []
+
+
+def _expect_dropped_sheets(outcome: object) -> None:
+    assert isinstance(outcome, ParseResult), outcome
+    assert [b.text for b in outcome.blocks] == [f"S{i}" for i in range(110)]
+    assert outcome.warnings == tuple(f"table_too_large=sheet:{i}/table:0" for i in range(110))
+
+
+def _expect_slide_once(outcome: object) -> None:
+    assert isinstance(outcome, ParseResult), outcome
+    assert [(b.text, b.native["slide"]) for b in outcome.blocks] == [("ONLY-TEXT", 1)]
+
+
+# (format, builder, settings, check of the outcome): the four probes of the re-review of FB-U16c.
+WORK_CASES: dict[
+    str, tuple[str, Callable[[], bytes], dict[str, object], Callable[[object], None]]
+] = {
+    "docx_table_style_with_many_parts": ("docx", _style_with_many_parts, {}, _expect_style_parts),
+    "xlsx_many_dropped_sheets": ("xlsx", _many_dropped_sheets, {}, _expect_dropped_sheets),
+    "xlsx_shared_string_row_tables_off": (
+        "xlsx",
+        lambda: _shared_string_row(False),
+        {"ingest.special.tables": False},
+        _expect_document_too_large,
+    ),
+    "xlsx_shared_string_row_beside_named_table": (
+        "xlsx",
+        lambda: _shared_string_row(True),
+        {},
+        _expect_document_too_large,
+    ),
+    "pptx_slide_listed_many_times": ("pptx", _slide_listed_many_times, {}, _expect_slide_once),
+    # Two routes FB-U16d found in the libraries' own lookups.
+    "pptx_wide_table_row": ("pptx", _wide_pptx_row, {}, _expect_wide_row),
+    "docx_many_styles_many_paragraphs": (
+        "docx",
+        _many_styles_and_paragraphs,
+        {},
+        _expect_paragraphs,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(WORK_CASES))
+def test_office_work_is_bounded_whatever_the_file_repeats__ING_103__SEC_092(case: str) -> None:
+    """The time and memory of an Office parse are bounded by a constant times the file's size
+    plus the document's work limit (owner, 2026-12-18): a table style's conditional formats are
+    read once per style, a table over the cell limit is dropped before its merges are walked, a
+    row's text is counted before it is joined, and a slide part listed many times is read once.
+    Each probe, a file under 64 KB that SEC-092 allows, finishes or fails `document_too_large`
+    inside the 2 s and 100 MB watchdog."""
+    from retrellysrag.security.zipcheck import check_zip
+
+    format_id, build, settings, check = WORK_CASES[case]
+    data = build()
+    assert len(data) < SMALL_FILE
+    check_zip(data, max_total_bytes=1024**3, max_ratio=100).close()  # not refused as a bomb
+    outcome, peak, elapsed = _bounded(lambda: _parse(format_id, data, **settings))
+    assert peak < PEAK_BYTES and elapsed < CASE_SECONDS
+    check(outcome)
+
+
+# (format, builder with fewer repeats, settings, limit): the work each probe's loop is charged
+# goes past `limit`, which the rest of the document stays well under.
+WORK_LIMIT_CASES: dict[str, tuple[str, Callable[[], bytes], dict[str, object], int]] = {
+    "style_parts": ("docx", lambda: _style_with_many_parts(4_000, 2), {}, 3_000),
+    "sheet_cells": ("xlsx", lambda: _shared_string_row(False, 10, 3_000), {}, 2_000),
+    "slide_shapes": ("pptx", lambda: _slide_listed_many_times(3_000, 1), {}, 2_000),
+    "slide_listings": ("pptx", lambda: _slide_listed_many_times(1, 3_000), {}, 2_000),
+}
+
+
+@pytest.mark.parametrize("case", list(WORK_LIMIT_CASES))
+def test_office_work_counter_fails_a_document_over_the_limit__ING_103(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each step of each loop is charged to the document's work counter before it is done: a
+    document whose loops take more steps than `MAX_DOCUMENT_WORK` fails `ING_PARSE_FAILED` with
+    `detail.cause` `document_too_large`, and the same document parses at the real limit. The
+    limit is lowered here so that a small file shows it (the parts of a table style, the cells of
+    a sheet, the shapes of a slide, the entries of `p:sldIdLst`)."""
+    from retrellysrag.ingest.parsers import office
+
+    format_id, build, settings, limit = WORK_LIMIT_CASES[case]
+    data = build()
+    assert isinstance(_parse(format_id, data, **settings), ParseResult)
+    monkeypatch.setattr(office, "MAX_DOCUMENT_WORK", limit)
+    assert _cause(_fails(format_id, data, **settings)) == "document_too_large"
+
+
+# --- FB-U16d: the faults the re-review planted (U16-S6) and a dropped table's hidden run (S8) ----
+
+
+def test_docx_nested_table_takes_its_own_conditional_formats__ING_095() -> None:
+    """A table nested in a cell is read with its own style's conditional formats (ECMA-376 Part 1,
+    17.7.6), as the outer table is: its first row's run is hidden by a `firstRow` part (fault Fe
+    of U16-S6 read only the nested style's own run properties)."""
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import qn
+
+    def fill(doc: Any) -> None:
+        style = doc.styles.add_style("Cond", WD_STYLE_TYPE.TABLE)
+        style.element.append(
+            parse_xml(
+                _cond("firstRow").replace("<w:tblStylePr ", f'<w:tblStylePr xmlns:w="{ob.W_NS}" ')
+            )
+        )
+        outer = doc.add_table(rows=1, cols=2)
+        outer.cell(0, 0).text = "outer"
+        inner = outer.cell(0, 1).add_table(rows=2, cols=1)
+        inner.style = "Cond"
+        inner.cell(0, 0).text = "NESTED-FIRST-ROW"
+        inner.cell(1, 0).text = "nested-body"
+        tbl_pr = inner._tbl.tblPr
+        for old in tbl_pr.findall(qn("w:tblLook")):
+            tbl_pr.remove(old)
+        tbl_pr.append(parse_xml(f'<w:tblLook xmlns:w="{ob.W_NS}" w:firstRow="1" w:noHBand="1"/>'))
+
+    data = ob.docx_bytes(fill)
+    assert _holds(data, "NESTED-FIRST-ROW")
+    result = _parse("docx", data)
+    assert [(b.text, _flags(b)) for b in result.blocks] == [("| outer | nested-body |", [FLAG])]
+    assert result.warnings == ("hidden_dropped=1",)
+
+
+def test_dropped_table_counts_its_hidden_runs_and_flags_its_neighbours__ING_095__ING_103() -> None:
+    """A Word table over the cell limit that holds a hidden run is dropped; the run is counted
+    once in `hidden_dropped` and the blocks before and after the table carry the flag, as for a
+    table that vanished whole (U16-S6 fault Fc, U16-S8)."""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import qn
+
+    def fill(doc: Any) -> None:
+        ob.vanish_style(doc)
+        doc.add_paragraph("Before")
+        table = doc.add_table(rows=1, cols=1)
+        cell = table.cell(0, 0).paragraphs[0]
+        cell.add_run("visible part ")
+        cell.add_run("HIDDEN-IN-DROPPED", style="Hidden Text")
+        tc = table.rows[0]._tr.tc_lst[0]
+        span = f'<w:gridSpan xmlns:w="{ob.W_NS}" w:val="{HUGE_SPAN}"/>'
+        tc.get_or_add_tcPr().append(parse_xml(span))
+        table._tbl.remove(table._tbl.find(qn("w:tblGrid")))
+        doc.add_paragraph("After")
+
+    data = ob.docx_bytes(fill)
+    assert _holds(data, "HIDDEN-IN-DROPPED")
+    result = _parse("docx", data)
+    assert [(b.text, _flags(b)) for b in result.blocks] == [("Before", [FLAG]), ("After", [FLAG])]
+    assert result.warnings == ("table_too_large=table:0", "hidden_dropped=1")
+
+
+def test_dropped_table_label_counts_an_empty_table_before_it__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dropped table's label is its own position: in Word its `native.table`, in PowerPoint its
+    index among the deck's tables, each from 0, an empty table before it counted (U16-S6 fault
+    Fg)."""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import qn
+    from pptx.util import Inches
+
+    from retrellysrag.ingest.parsers import office
+
+    def doc(document: Any) -> None:
+        document.add_table(rows=1, cols=1)  # empty: no block, but a table of the document
+        table = document.add_table(rows=1, cols=1)
+        table.cell(0, 0).text = "dropped"
+        tc = table.rows[0]._tr.tc_lst[0]
+        tc.get_or_add_tcPr().append(
+            parse_xml(f'<w:gridSpan xmlns:w="{ob.W_NS}" w:val="{HUGE_SPAN}"/>')
+        )
+        table._tbl.remove(table._tbl.find(qn("w:tblGrid")))
+        kept = document.add_table(rows=1, cols=1)
+        kept.cell(0, 0).text = "kept"
+
+    result = _parse("docx", ob.docx_bytes(doc))
+    assert [(b.text, b.native) for b in result.blocks] == [("| kept |", {"table": 2})]
+    assert result.warnings == ("table_too_large=table:1",)
+
+    def deck(prs: Any) -> None:
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide.shapes.add_table(1, 1, Inches(1), Inches(1), Inches(1), Inches(1))  # empty
+        big = slide.shapes.add_table(3, 3, Inches(1), Inches(3), Inches(3), Inches(1)).table
+        for r in range(3):
+            for c in range(3):
+                big.cell(r, c).text = f"{r}{c}"
+
+    monkeypatch.setattr(office, "MAX_TABLE_CELLS", 8)
+    result = _parse("pptx", ob.pptx_bytes(deck))
+    assert [b.kind for b in result.blocks] == []
+    assert result.warnings == ("table_too_large=table:1",)
+
+
+def test_xlsx_table_over_the_cell_limit_is_dropped_before_its_grid_is_built__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An Excel table whose range is over the cell limit is dropped before its cells and merges
+    are built into a grid (U16-S2): a sheet of 1,300,000 stored cells otherwise costs twice the
+    time and memory before it is dropped (FB-U16d's measurement)."""
+    from retrellysrag.ingest.parsers import office
+
+    built: list[object] = []
+    real = office._xlsx_grid
+
+    def spy(*args: Any) -> object:
+        built.append(args[2])
+        return real(*args)
+
+    monkeypatch.setattr(office, "_xlsx_grid", spy)
+    result = _parse("xlsx", _far_value())
+    assert result.warnings == ("table_too_large=sheet:0/table:0",)
+    assert built == []
+    kept = _parse("xlsx", _xlsx_cells({"A1": "a", "B2": "b"}))
+    assert [b.kind for b in kept.blocks] == ["heading", "table"] and built == [(1, 1, 2, 2)]
