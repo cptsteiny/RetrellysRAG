@@ -373,6 +373,45 @@ def test_dates_are_read_relative_to_the_ingestion_time_never_the_clock__ING_160(
     assert later == m
 
 
+def test_two_digit_year_is_the_latest_not_after_the_ingestion_year__ING_160() -> None:
+    """A two-digit year is the latest year ending in those digits that is not later than the
+    ingestion year: the year is compared, not the date (spec review F14 (1)). Ingested
+    2026-12-16, `12/31/26` is 2026-12-31, not 1926-12-31; `01/01/27` is 1927. A date read so may
+    still be after the ingestion time, and ING-161 gives it its low confidence."""
+    raws = ("12/31/26", "12/17/26", "12/16/26", "31.12.26", "01/01/27", "12/31/25", "12/31/99")
+    result = parsed(date_candidates=tuple(RawDate("frontmatter", r, "date") for r in raws))
+    m = run("Written 12/31/26.", result)
+    values = {c.raw_text: c.value for c in m.date_candidates if c.found_in != "body"}
+    assert values == {
+        "12/31/26": "2026-12-31",
+        "12/17/26": "2026-12-17",
+        "12/16/26": "2026-12-16",
+        "31.12.26": "2026-12-31",
+        "01/01/27": "1927-01-01",
+        "12/31/25": "2025-12-31",
+        "12/31/99": "1999-12-31",
+    }
+    assert [c.value for c in by_kind(m, "body_mention")] == ["2026-12-31"]
+    confidence = {c.raw_text: c.confidence for c in m.date_candidates if c.found_in != "body"}
+    assert confidence["12/31/26"] == 0.1  # more than one day after ingestion (ING-161)
+    assert confidence["12/17/26"] == confidence["12/31/25"] > 0.1
+    # At the first instant of the year the same holds: the year, not the date, decides.
+    new_year = run("", result, ingested_at=datetime(2026, 1, 1, tzinfo=UTC))
+    assert {c.raw_text: c.value for c in new_year.date_candidates}["12/31/26"] == "2026-12-31"
+    # In the year after, `26` is still 2026 and `27` is 2027.
+    next_year = run("", result, ingested_at=datetime(2027, 3, 1, tzinfo=UTC))
+    later = {c.raw_text: c.value for c in next_year.date_candidates}
+    assert later["12/31/26"] == "2026-12-31" and later["01/01/27"] == "2027-01-01"
+    # 29 February moves with its year when that year is a leap year, and is no date when it is
+    # not: `00` read in 2100 is 2100, which has no 29 February (counted, not raised).
+    leap = parsed(date_candidates=(RawDate("frontmatter", "02/29/24", "date"),))
+    in_2024 = run("", leap, ingested_at=datetime(2024, 1, 1, tzinfo=UTC))
+    assert [c.value for c in in_2024.date_candidates] == ["2024-02-29"]
+    century = parsed(date_candidates=(RawDate("frontmatter", "02/29/00", "date"),))
+    in_2100 = run("", century, ingested_at=datetime(2100, 3, 1, tzinfo=UTC))
+    assert in_2100.date_candidates == () and in_2100.failures["date_unparsed"] == 1
+
+
 def test_dates_lacking_a_day_or_month_give_no_candidate__ING_160__DAT_003() -> None:
     """A parser's date that states its year but lacks its day or its month gives no candidate
     and is counted, as a yearless one is: a producer never guesses (DAT-003, U15-R2). The
@@ -884,10 +923,11 @@ def test_tags_normalized_capped_and_merged__ING_183() -> None:
 
 
 def test_manual_tags_kept_apart_from_recomputed_ones__ING_183() -> None:
-    """Manual tags (call and root) persist across versions; rule and metadata tags are
+    """Manual tags (the call's) persist across versions; rule and metadata tags are
     recomputed per version (ING-183). `Metadata.manual_tags` holds the manual ones as they
     stand in `tags`, so the step that stores them can keep them for the next version and pass
-    them back as call tags, while the recomputed ones follow the new version (U15-F6)."""
+    them back as call tags, while the recomputed ones follow the new version (U15-F6). Root
+    tags are read from the root each time and are not manual (spec review F15)."""
     rules = settings(ingest__tags__path_rules=[{"glob": "drafts/*", "tags": ["draft"]}])
     first = run(
         "",
@@ -898,7 +938,7 @@ def test_manual_tags_kept_apart_from_recomputed_ones__ING_183() -> None:
         settings=rules,
     )
     assert first.tags == ("q3", "budget", "team", "draft")
-    assert first.manual_tags == ("q3", "budget", "team")
+    assert first.manual_tags == ("q3", "budget")
     # A later sync has no call tags: the source's manual tags are passed back, the file has
     # moved out of `drafts/` and lost its keyword, so the rule and metadata tags are gone.
     later = run(
@@ -906,6 +946,7 @@ def test_manual_tags_kept_apart_from_recomputed_ones__ING_183() -> None:
         parsed(properties={"keywords": "final"}),
         rel_path="done/plan.md",
         call_tags=first.manual_tags,
+        root_tags=("team",),
         settings=rules,
     )
     assert later.tags == ("q3", "budget", "team", "final")
@@ -915,6 +956,34 @@ def test_manual_tags_kept_apart_from_recomputed_ones__ING_183() -> None:
     assert many.manual_tags == many.tags and len(many.tags) == 50
     # No manual tag: none kept, the recomputed ones still given.
     assert run("", parsed(properties={"tags": "x"})).manual_tags == ()
+
+
+def test_root_tags_are_not_kept_as_manual_tags__ING_183() -> None:
+    """Root tags are read from the root at each version and are not stored as manual tags, so
+    a tag removed from the root's `tags` leaves the source at its next version; an `ingest`
+    call's tags replace the stored manual tags (spec review F15, the coordinator's reading). A
+    tag that is both the call's and the root's is the call's, and stays manual."""
+    first = run("", call_tags=("Q3",), root_tags=("Team", "q3"))
+    assert first.tags == ("q3", "team")
+    assert first.manual_tags == ("q3",)
+    # The root drops `team`: the next sync passes back the stored manual tags only.
+    later = run("", call_tags=first.manual_tags, root_tags=())
+    assert later.tags == ("q3",) and later.manual_tags == ("q3",)
+    # A root tag never becomes manual, whatever the order of call and root.
+    only_root = run("", root_tags=("team", "ops"))
+    assert only_root.tags == ("team", "ops") and only_root.manual_tags == ()
+    # A new `ingest` call with tags: they replace the stored manual tags (the caller passes
+    # them as `call_tags` instead of the stored ones), and the root's still apply.
+    recalled = run("", call_tags=("Q4",), root_tags=("team",))
+    assert recalled.tags == ("q4", "team") and recalled.manual_tags == ("q4",)
+    # Under the cap of 50, root tags fill the places after the call's but are not manual.
+    capped = run(
+        "",
+        call_tags=tuple(f"c{n:02d}" for n in range(30)),
+        root_tags=tuple(f"r{n:02d}" for n in range(30)),
+    )
+    assert len(capped.tags) == 50
+    assert capped.manual_tags == tuple(f"c{n:02d}" for n in range(30))
 
 
 # --- DAT-031: the third-party wrappers ----------------------------------------------------------

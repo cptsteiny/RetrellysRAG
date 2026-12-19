@@ -20,8 +20,10 @@ What each field reads:
 - scope hints: `parsed.properties` (source 1), then `ingest.scope.path_rules` (source 2);
   source 3, the git tag, is M7's;
 - tags: the call's, the root's, `ingest.tags.path_rules` and the `tags` and `keywords`
-  properties, merged in that order, at most 50 per document; `manual_tags` are the call's and
-  root's among them, which the caller keeps for the source's next version (ING-183).
+  properties, merged in that order, at most 50 per document; `manual_tags` are the call's among
+  them, which the caller keeps for the source's next version and passes back as `call_tags`
+  unless an `ingest` call gives tags, which replace them; root tags are read from the root at
+  each version and are not kept (ING-183; spec review F15).
 
 Dates are read relative to `ctx.ingested_at`, never the clock (`_Dates`), and never take a part
 from it: a relative expression ("today", "2 days ago"), a text that does not state its year
@@ -64,6 +66,7 @@ title from the parser is not shortened; at most `ATTEMPTS` body candidates are p
 
 from __future__ import annotations
 
+import calendar
 import fnmatch
 import lzma
 import re
@@ -179,7 +182,7 @@ class MetadataContext:
     ingested_at: datetime  # aware; the bound of ING-161 is one day after it
     parser_name: str  # the parser that made `parsed` (`Parser.name`), for `extractor`
     parser_version: str  # its `Parser.version` (DAT-092)
-    call_tags: tuple[str, ...] = ()  # the `ingest` call's tags, or the source's manual tags
+    call_tags: tuple[str, ...] = ()  # the `ingest` call's tags, else the source's manual tags
     root_tags: tuple[str, ...] = ()  # the root's tags
     scope_keys: tuple[str, ...] = DEFAULT_SCOPE_KEYS  # `conflicts.scope_keys`
     source_mtime_ns: int | None = None  # for the `fs_mtime` candidate
@@ -194,7 +197,7 @@ class Metadata:
     date_candidates: tuple[DateCandidate, ...]
     scope_hints: Mapping[str, ScopeHint]
     tags: tuple[str, ...]  # every tag of the version, manual first, at most 50
-    manual_tags: tuple[str, ...]  # the call's and root's tags as they stand in `tags`
+    manual_tags: tuple[str, ...]  # the call's tags as they stand in `tags`; not the root's
     properties: Mapping[str, object]
     failures: Mapping[str, int] = field(default_factory=dict)  # see the module docstring
 
@@ -232,7 +235,9 @@ _PDF_DATE_RE = re.compile(
 # A text `dateparser` reads must state its year: four digits standing alone, or a numeric
 # day-month-year with a two-digit year (U15-F3). "March 12" or "Mar 30" would otherwise be read
 # with the number as the year, and a text with no year at all from the clock.
-_STATED_YEAR_RE = re.compile(r"(?<!\d)\d{4}(?!\d)|\A\s*\d{1,2}[-/.]\d{1,2}[-/.]\d{2}\s*\Z")
+_TWO_DIGIT_YEAR = r"\A\s*\d{1,2}[-/.]\d{1,2}[-/.]\d{2}\s*\Z"
+_STATED_YEAR_RE = re.compile(rf"(?<!\d)\d{{4}}(?!\d)|{_TWO_DIGIT_YEAR}")
+_TWO_DIGIT_YEAR_RE = re.compile(_TWO_DIGIT_YEAR)
 # The longest text `_DATE_RE` matches is well under this; the body scan reads this much past
 # its limit so that a date the limit cuts is seen whole and dropped (U15-F9).
 _DATE_SPAN_MAX = 100
@@ -282,7 +287,10 @@ class _Dates:
     Nothing reads the clock (U15-F3): relative expressions ("today", "2 days ago") are not
     parsed at all (`relative-time` is left out of `PARSERS`), and what `dateparser` takes from
     the present it takes from `base`, the ingestion time (`RELATIVE_BASE`). A two-digit year is
-    read in the century before `base` (`PREFER_DATES_FROM = 'past'`).
+    the latest year ending in those digits that is not later than `base`'s year: the year is
+    compared, not the date (spec review F14). `dateparser`'s `PREFER_DATES_FROM = 'past'`
+    compares the date, so a date later in `base`'s own year comes back a century early and is
+    moved forward here.
 
     A date never takes a part from `base` (DAT-003: a producer never guesses; U15-R2). The text
     gives a date only when it states every part its precision shows, by `dateparser`'s
@@ -296,6 +304,7 @@ class _Dates:
         from dateparser.date import DateDataParser
 
         self.failures = 0
+        self._year = base.astimezone(UTC).year
         self._parser = DateDataParser(
             languages=list(languages),
             settings={
@@ -337,6 +346,13 @@ class _Dates:
         if precision is None:
             return None  # a part the text lacks would come from `base` (U15-R2)
         when = data.date_obj
+        if _TWO_DIGIT_YEAR_RE.match(raw) and when.year + 100 <= self._year:
+            # A two-digit year on a date after `base` in `base`'s year: `dateparser` read it in
+            # the century before; that year, 100 on, is not later than `base`'s. 29 February
+            # of a leap year whose year 100 on is not one (2000, then 2100) is no date there.
+            if (when.month, when.day) == (2, 29) and not calendar.isleap(when.year + 100):
+                return None
+            when = when.replace(year=when.year + 100)
         return _Moment(when.astimezone(UTC) if when.tzinfo else when.replace(tzinfo=UTC), precision)
 
     def _precision(self, raw: str, parts: set[str], period: str | None) -> str | None:
@@ -652,7 +668,9 @@ def _tags(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Every tag of the version and the manual ones among them. The merged list is call, root,
     path rules, then the `tags` and `keywords` properties, each tag once, and holds at most 50
-    per document, the first 50 in that order (U15-F6: a source is a document)."""
+    per document, the first 50 in that order (U15-F6: a source is a document). The manual tags
+    are the call's alone: root tags are read from the root at each version and are not kept
+    (spec review F15)."""
     rule_tags: list[str] = []
     rules = ctx.settings.get("ingest.tags.path_rules", [])
     for rule in rules if isinstance(rules, list) else []:
@@ -664,14 +682,13 @@ def _tags(
             rule_tags.extend(_tag_list(tags))
     props = parsed.properties
     front = [*_tag_list(props.get("tags")), *_tag_list(props.get("keywords"))]
-    manual = [*ctx.call_tags, *ctx.root_tags]
     merged: dict[str, bool] = {}  # tag: manual
-    for position, raw in enumerate([*manual, *rule_tags, *front]):
+    for position, raw in enumerate([*ctx.call_tags, *ctx.root_tags, *rule_tags, *front]):
         tag = _normalized(raw)
         if tag and tag not in merged:
             if len(merged) == _TAGS_PER_DOCUMENT:
                 break
-            merged[tag] = position < len(manual)
+            merged[tag] = position < len(ctx.call_tags)
     return tuple(merged), tuple(tag for tag, is_manual in merged.items() if is_manual)
 
 

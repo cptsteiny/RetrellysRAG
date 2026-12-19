@@ -124,6 +124,36 @@ def test_golden_vectors__ING_045__MST_126() -> None:
     assert sha(canonical_json(golden_array(other))) == PROCESSING_SHA
 
 
+# Floats a key accepts but no default holds, with the bytes Python's `repr` writes (what
+# `json.dumps` gives) and the hash of the processing array that holds them (spec 03 review F4):
+# exponent form from 1e16 up and below 1e-4, with a two-digit exponent at least.
+EXPONENT_FLOATS = (
+    (1e16, "1e+16", "dfa63e7bbc00258823c861faebc14bf8c259978257e13f0e873a7eba81ccc489"),
+    (10**16, "1e+16", "dfa63e7bbc00258823c861faebc14bf8c259978257e13f0e873a7eba81ccc489"),
+    (0.00001, "1e-05", "0b9585f1e2fe637e5e37955d8a6af1c6106a83ff27399cf9da1f9429d45331ea"),
+    (0.0001, "0.0001", "be696e25cef4586de5b6d86bd0811cdb55295d3be335379c0e87fde4644d6759"),
+    (
+        9999999999999998.0,
+        "9999999999999998.0",
+        "72321c78d8c15dc9b1eab5936d718252635d4b5158569f6baa493b2e2d772ff0",
+    ),
+)
+
+
+@pytest.mark.parametrize(("ratio", "written", "digest"), EXPONENT_FLOATS)
+def test_golden_vectors_of_configured_floats_at_the_exponent_edges__ING_045__MST_126(
+    ratio: object, written: str, digest: str
+) -> None:
+    """D-114's bytes are fixed for every value a float key accepts, not only for defaults: a
+    configured `1e16` (`ingest.pdf.heading_size_ratio` has no maximum) is written `1e+16`, and
+    `0.00001` (`ingest.ocr.min_confidence`, the entropy keys) `1e-05`; just inside each edge the
+    form is positional (spec 03 section 4; the spec review's F4)."""
+    rules = golden_rules()
+    assert encode(golden_array(rules, ratio=ratio)) == processing_json(written).encode("utf-8")
+    assert sha(processing_json(written)) == digest
+    assert sha(canonical_json(golden_array(rules, ratio=ratio))) == digest
+
+
 def test_disabled_rules_are_sorted_by_code_point_in_the_bytes__ING_045() -> None:
     """A frozenset iterates in an order that varies by process; the bytes must not (eight ids
     make a sorted iteration by chance about one in forty thousand)."""

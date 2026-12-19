@@ -169,10 +169,10 @@ _SCOPE_COUNT_EXPECTED = (
     "with one [^/]+"
 )
 # The ways the alternation groups of a path-rule regex allow together: the product of their
-# branch counts (U15-R4). [CAL] At 4, the worst accepted regex, one `.*` with groups whose
-# branches match the same text, searched a 4,096-character path in about 0.26 s on the
-# development machine (macOS, Python 3.13); at 8 it took 0.56 s and at 16 1.1 s, over the 1 s
-# bound of the timing test.
+# branch counts (U15-R4). [CAL] At 4, one `.*` with groups of short branches that match the
+# same text searched a 4,096-character path in about 0.26 s on the development machine (macOS,
+# Python 3.13); at 8 it took 0.56 s and at 16 1.1 s, over the 1 s bound of the timing test.
+# Wider branches take longer at 4 ways: see the known limit of `_scope_rules_problem`.
 _ALTERNATION_LIMIT = 4
 _SCOPE_BRANCH_EXPECTED = (
     f"list of tables whose regex's alternation groups (a|b) allow at most {_ALTERNATION_LIMIT} "
@@ -185,6 +185,59 @@ _TAG_FIELDS_EXPECTED = (
 )
 # At most this many repeats whose count can vary in a path-rule regex (U15-R1, the owner's limit).
 _VARYING_LIMIT = 1
+# The parse nodes a path-rule regex may hold (the owner's allow-list, 2026-12-18; the spec
+# review's F8), by `re._constants` name: literal characters (`LITERAL`, `NOT_LITERAL` for `[^x]`),
+# `.` (`ANY`), character classes and their escapes (`IN`: `[a-z]`, `\d`, `\w`, `\s`), anchors
+# (`AT`: `^`, `$`, `\A`, `\Z`, `\b`, `\B`), groups of every kind (`SUBPATTERN`: capturing,
+# non-capturing, named, and scoped flags such as `(?i:...)`), alternation (`BRANCH`) and
+# greedy or lazy repeats (`MAX_REPEAT`, `MIN_REPEAT`). Inline flags (`(?i)`, `(?x)`) are no node
+# and are kept: they change which characters match, not how a search backtracks. Anything else
+# is refused, named by `_PATH_REGEX_FEATURES` when it is known: a backreference costs time cubic
+# in the path under the other limits (`(.+)\1x`: 1.6 s on 4,096 characters); a lookaround runs a
+# search inside the search; a conditional, an atomic group and a possessive repeat are refused
+# so that the list holds plain syntax only (Python 3.11 and later parse the last two).
+_PATH_REGEX_OPS = frozenset(
+    {
+        "LITERAL",
+        "NOT_LITERAL",
+        "ANY",
+        "IN",
+        "AT",
+        "SUBPATTERN",
+        "BRANCH",
+        "MAX_REPEAT",
+        "MIN_REPEAT",
+    }
+)
+_LOOKAROUND = "lookahead or lookbehind ((?=, (?!, (?<= or (?<!)"
+_PATH_REGEX_FEATURES = {
+    "GROUPREF": "backreference (\\1 or (?P=name))",
+    "GROUPREF_EXISTS": "conditional ((?(1)yes|no))",
+    "ASSERT": _LOOKAROUND,
+    "ASSERT_NOT": _LOOKAROUND,
+    "FAILURE": _LOOKAROUND,  # `(?!)`, an empty negative lookahead
+    "ATOMIC_GROUP": "atomic group ((?>...))",
+    "POSSESSIVE_REPEAT": "possessive repeat (*+, ++, ?+ or {m,n}+)",
+}
+
+
+def _feature_expected(feature: str) -> str:
+    return (
+        f"list of tables whose regex has no {feature}: a path-rule regex holds only literal "
+        "characters, character classes, anchors, groups, alternation and repeats; use a glob "
+        "rule instead"
+    )
+
+
+def _refused_feature(pattern: str) -> str | None:
+    """The first feature of ``pattern`` outside `_PATH_REGEX_OPS`, named, or None. A node the
+    set does not hold and `_PATH_REGEX_FEATURES` does not name is refused too, as a feature
+    outside the list: the check names what it accepts. ``pattern`` compiles."""
+    for op, _ in _nodes(pattern):
+        name = str(op)
+        if name not in _PATH_REGEX_OPS:
+            return _PATH_REGEX_FEATURES.get(name, "feature outside that list")
+    return None
 
 
 def _varying_repeats(pattern: str) -> int:
@@ -244,14 +297,18 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
     and `value` and no other field, each text; a `regex` compiles, passes SEC-065's check (no
     nested quantifier, no alternation under a repeat), the one `ingest.secrets.*` regexes pass,
-    holds at most one repeat whose count can vary (U15-R1), and its alternation groups allow at
-    most `_ALTERNATION_LIMIT` ways together (U15-R4): the rules run in the worker over every
-    relative path, outside any parse timeout. Each refusal says what is wrong.
+    holds at most one repeat whose count can vary (U15-R1), its alternation groups allow at
+    most `_ALTERNATION_LIMIT` ways together (U15-R4), and it holds only the plain features of
+    `_PATH_REGEX_OPS` (the owner's allow-list): the rules run in the worker over every relative
+    path, outside any parse timeout. The limits are checked in that order and the first broken
+    one is named. Each refusal says what is wrong.
 
-    The invariant these limits keep: a search of an accepted regex over a path does work at
-    most linear in the path length times the one varying repeat's span times the alternation
-    ways, so no regex an agent can write stalls the worker (the timing test of
-    `tests/config/test_keys_ingest.py` is its evidence)."""
+    The invariant these limits are meant to keep: a search of an accepted regex over a path
+    costs a bounded time, so no regex an agent can write stalls the worker. The timing tests of
+    `tests/config/test_keys_ingest.py` are its evidence for the forms they list. Known limit
+    (FB-U15d's report, open): a wide fixed-width or class match after an unbounded repeat,
+    `.*(?:\\w{62}|\\w{61}|\\w{60}|\\w{59})!`, passes every limit and takes about 2 s on a
+    4,096-character path (`test_known_limit_wide_match_after_a_varying_repeat_passes`)."""
     from retrellysrag.security.secrets import nested_quantifier, repeated_alternation
 
     assert isinstance(value, list)
@@ -270,6 +327,7 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 refused = nested_quantifier(pattern) or repeated_alternation(pattern)
                 varying = _varying_repeats(pattern)
                 ways = _alternation_ways(pattern)
+                feature = _refused_feature(pattern)
             # RecursionError and OverflowError: a pattern nested or counted beyond what the
             # parser holds. Anything else is a defect and propagates.
             except (re.error, RecursionError, OverflowError):
@@ -280,6 +338,8 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 return _SCOPE_COUNT_EXPECTED
             if ways > _ALTERNATION_LIMIT:
                 return _SCOPE_BRANCH_EXPECTED
+            if feature is not None:
+                return _feature_expected(feature)
     return None
 
 

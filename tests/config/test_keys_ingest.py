@@ -1075,10 +1075,7 @@ _AT_MOST_ONE_VARYING = [
     r"^v[0-9]{1,4}\.x",
     r"a{3}b{2,2}c*",
     r"docs/.*?x",
-    r"(?=.*draft)",
     r"x?",
-    r"a*+b",
-    r"(?P<p>[^/]+)/(?P=p)/",
     r"(?:ab){2}[^/]*",
     r"[\w/.]{0,65535}!",
     r"(?:a{3}){100}.*!",
@@ -1091,7 +1088,6 @@ _AT_MOST_ONE_VARYING = [
     r".{0,4096}(?:aa|a)(?:aa|a)!",
     r".*(?:a|aa|aaa|aaaa)!",
     r".*(?:.|..|...|....)!",
-    r"(?=.*(?:aa|a)(?:aa|a)!)",
 ]
 _COUNT_LIMIT_SAYS = "at most one repeat whose count can vary"
 
@@ -1118,7 +1114,6 @@ _AT_THE_ALTERNATION_CAP = [
     "(?:aa|a)(?:aa|a)!",  # two two-way groups: 4
     r"(?:a|b)(?:c|d)(?:e|f)(?:g|h)(?:i|j)",  # single characters: classes, no alternation
     r"(?:ab|ac)(?:ad|ae)(?:af|ag)",  # a shared first character: classes after it
-    r"(x)?(?(1)ab|cd)(?(1)ef|gh)(?(1)ij|kl)",  # conditionals choose by the group, no backtracking
 ]
 _CAP_SAYS = "at most 4 ways together"
 
@@ -1253,6 +1248,185 @@ def test_accepted_path_rule_regexes_search_a_long_path_quickly__ING_181__SEC_065
                 if length == len(path):
                     break
                 length = min(len(path), length * 5 // 4 + 1)
+
+
+# Path-rule regexes that pass the three limits but use a feature outside the allow-list (the
+# owner's choice, 2026-12-18; the spec review's F8), each with the word its refusal names. The
+# features sit at the top, inside groups and inside alternations. The first is F8's probe: 1.6 s
+# on a 4,096-character path.
+_REFUSED_FEATURES = [
+    (r"(.+)\1x", "backreference"),
+    (r"(.*)\1x", "backreference"),
+    (r"(a)\1", "backreference"),
+    (r"(?P<p>[^/]+)/(?P=p)/", "backreference"),
+    (r"(a)(?:b(?:c\1))", "backreference"),  # inside nested groups
+    (r"(a)(?:x|\1)", "backreference"),  # inside an alternation
+    (r"(?=.*draft)", "lookahead or lookbehind"),
+    (r"(?!draft)[^/]+", "lookahead or lookbehind"),
+    (r"(?<=docs/)[^/]+", "lookahead or lookbehind"),
+    (r"(?<!x)y", "lookahead or lookbehind"),
+    (r"(?!)", "lookahead or lookbehind"),  # the parser's FAILURE node
+    (r"(?:a|(?=b))c", "lookahead or lookbehind"),  # inside an alternation
+    (r"(?:x(?:y(?<=y)))", "lookahead or lookbehind"),  # inside nested groups
+    (r"(?=.*(?:aa|a)(?:aa|a)!)", "lookahead or lookbehind"),
+    (r"(x)?(?(1)a|b)", "conditional"),
+    (r"(x)?(?(1)ab|cd)(?(1)ef|gh)(?(1)ij|kl)", "conditional"),
+    (r"(x)?(?:docs|(?(1)a|b))", "conditional"),  # inside an alternation
+    (r"(?>a*)b", "atomic group"),
+    (r"(?:docs|(?>notes))/", "atomic group"),  # inside an alternation
+    (r"a*+b", "possessive repeat"),
+    (r"(?:x[^/]++)", "possessive repeat"),  # inside a group
+]
+# Plain features the allow-list keeps: literals, escapes, classes, the anchors, every kind of
+# group, alternation, repeats (greedy and lazy) and inline flags.
+_PLAIN_FEATURES = [
+    r"\Adocs/v(?P<version>[0-9.]+)/",
+    r"^docs/[^/]+\.md$",
+    r"\bdraft\b",
+    r"\Bx\B",
+    r"notes\Z",
+    r"(?:docs|notes)/(\d{4})-\d{2}",
+    r"[\w.-]+\.(?:md|txt)$",
+    r"\.\/\-\\",
+    r"(?i)^releases/(?P<year>\d{4})/",
+    r"(?i:docs)/(?-i:Notes)",
+    r"(?x) docs / v (?P<v> [0-9]+ )  # a comment",
+    r"(?s)a.b",
+    r"(?#a comment)docs/",
+    r"[^/]*?x",
+    r"\d\D\s\S\w\W",
+    r"(?P<a>x)(?:y)(z)",
+]
+_FEATURE_SAYS = "a path-rule regex holds only literal characters"
+
+
+def test_scope_path_rules_refuse_features_outside_the_allow_list__ING_181__SEC_065() -> None:
+    """A path-rule regex holds only plain features: literal characters, character classes and
+    their escapes, anchors, groups, alternation and repeats, inline flags too; a backreference,
+    a lookahead or lookbehind, a conditional, an atomic group or a possessive repeat is refused
+    wherever it sits (the owner's allow-list, 2026-12-18; the spec review's F8). A
+    backreference passes the three limits and still costs time cubic in the path. The refusal
+    names the feature and suggests a glob rule, never echoes the regex (CFG-123), and is the
+    same on the user and the corpus layer."""
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    plain = [{"regex": p, "key": "k", "value": "v"} for p in _PLAIN_FEATURES]
+    for layer in ("user", "corpus"):
+        assert registry.validate(scope, plain, layer) == plain
+    for bad, feature in _REFUSED_FEATURES:
+        for layer in ("user", "corpus"):
+            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+            expected = str(err.detail["expected"])
+            assert f"no {feature}" in expected, (bad, expected)
+            assert _FEATURE_SAYS in expected and "glob rule" in expected, expected
+            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
+    # The check reads every entry: the third is the one refused.
+    _refused(scope, [plain[0], plain[1], {"regex": r"(a)\1", "key": "k", "value": "v"}])
+
+
+def test_scope_path_rules_check_is_an_allow_list__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check names what it accepts, not what it refuses: a parse node outside the allowed
+    set is refused even when no refused feature is known for it, here a literal once literals
+    are taken off the set. Its refusal says the regex holds a feature outside the list."""
+    from retrellysrag.config import keys_ingest
+
+    scope = "ingest.scope.path_rules"
+    rule = [{"regex": "docs/[^/]+", "key": "k", "value": "v"}]
+    assert default_registry().validate(scope, rule, "user") == rule
+    with monkeypatch.context() as patch:
+        patch.setattr(keys_ingest, "_PATH_REGEX_OPS", keys_ingest._PATH_REGEX_OPS - {"LITERAL"})
+        expected = str(_refused(scope, rule).detail["expected"])
+        assert "no feature outside that list" in expected and "glob rule" in expected, expected
+    assert default_registry().validate(scope, rule, "user") == rule  # restored
+
+
+# Accepted path-rule regexes timed over a long path: one varying repeat, greedy or lazy, before
+# alternation groups at the cap of 4 ways, with anchors, classes, flags and fixed counts. The
+# slowest took 0.27 s on a 4,096-character path on the development machine (macOS, Python
+# 3.13); the forms the check accepts that take longer are `_WIDE_AFTER_A_VARYING_REPEAT`'s.
+_TIMED_ACCEPTED = [
+    r".*(?:a|aa|aaa|aaaa)!",
+    r".*(?:aa|a)(?:aa|a)!",
+    r".*?(?:.|..|...|....)!",
+    r"(?i).*(?:A|AA|AAA|AAAA)!",
+    r"^.*(?:aa|a)(?:aa|a)$",
+    r"\b.*\b(?:aa|a)(?:aa|a)\b!",
+    r".*\B(?:a\B|aa\B)\B(?:a|aa)!",
+    r"[^/]*(?:ab|a)(?:b|ab)!",
+    r".*.{100}!",
+    r".*\w{30}!",
+    r"(?:\w{4000}|\w{3000}|\w{2000}|b).*!",
+    r"(?:a{3}){100}.*!",
+]
+
+
+@pytest.mark.slow  # about 3 s: twelve forms over four paths, F8's probes from 16 chars
+def test_plain_path_rule_regexes_search_a_long_path_within_the_bound__ING_181__SEC_065() -> None:
+    """Evidence for the allow-list (the owner's choice, 2026-12-18): the accepted forms of
+    `_TIMED_ACCEPTED` each search a 4,096-character adversarial path within `_SEARCH_BOUND_S`,
+    and a form of `_REFUSED_FEATURES` is timed too whenever the check accepts it, from a
+    16-character path that grows by a quarter, so that F8's backreference `(.+)\\1x` (1.6 s at
+    4,096 characters) fails here once let through."""
+    import time
+
+    registry = default_registry()
+
+    def accepted(pattern: str) -> bool:
+        try:
+            registry.validate("ingest.scope.path_rules", [{"regex": pattern}], "corpus")
+        except RagError:
+            return False
+        return True
+
+    assert all(accepted(p) for p in _TIMED_ACCEPTED)
+    let_through = [p for p, _ in _REFUSED_FEATURES if accepted(p)]
+    paths = ("docs/" + "a" * 4091, "a/" * 2048, "docs/" + "1." * 2045 + "x", "ab" * 2048)
+    assert {len(path) for path in paths} == {4096}
+    for pattern in _TIMED_ACCEPTED + let_through:
+        compiled = re.compile(pattern)
+        for path in paths:
+            length = len(path) if pattern in _TIMED_ACCEPTED else 16
+            while True:
+                start = time.perf_counter()
+                compiled.search(path[:length])
+                elapsed = time.perf_counter() - start
+                assert elapsed < _SEARCH_BOUND_S, (pattern, length, elapsed)
+                if length == len(path):
+                    break
+                length = min(len(path), length * 5 // 4 + 1)
+
+
+# Path-rule regexes that pass every limit and still take longer than `_SEARCH_BOUND_S`, or more
+# than 0.3 s, too close to it for a runner twice as slow, on a 4,096-character path
+# (development machine): a wide fixed-width or class match, or
+# class repeats inside the alternation, after a repeat that can run the whole path. The search
+# tries the alternation at every start and every place the repeat can stop: time quadratic in
+# the path times the work of one try. Open: FB-U15d's report puts the limit that would refuse
+# them to the owner.
+_WIDE_AFTER_A_VARYING_REPEAT = [
+    r".*(?:\w{62}|\w{61}|\w{60}|\w{59})!",  # 2.3 s
+    r"[^/]*(?:[a-z]{62}|[a-z]{61}|[a-z]{60}|[a-z]{59})!",  # 2.3 s
+    r".*(?:a{256}|a{255}|a{254}|a{253})!",  # 1.5 s
+    r".*(?:.{64}){16}!",  # 1.4 s
+    r".*(?:.{1000}|.{999}|.{998}|.{997})!",  # 2.3 s
+    r".*(?:\w{4}|\w{3})(?:\w{4}|\w{3})!",  # 0.53 s
+    r".*(?:\w{8}|\w{7}|\w{6}|\w{5})!",  # 0.47 s
+    r".*(?:.{62}|.{61}|.{60}|.{59})!",  # 0.42 s
+    r".*(?:[a-z]{30}|b)!",  # 0.39 s
+]
+
+
+def test_known_limit_wide_match_after_a_varying_repeat_passes__ING_181__SEC_065() -> None:
+    """Known limit of the path-rule check (FB-U15d, open): the forms of
+    `_WIDE_AFTER_A_VARYING_REPEAT` hold one varying repeat, at most 4 ways and plain features
+    only, so the check accepts them, though a search over a 4,096-character path takes 0.4 to
+    2.3 s. A limit that refuses them makes this test fail, and the forms move to a refused
+    list and the timing test."""
+    registry = default_registry()
+    rules = [{"regex": p, "key": "k", "value": "v"} for p in _WIDE_AFTER_A_VARYING_REPEAT]
+    assert registry.validate("ingest.scope.path_rules", rules, "corpus") == rules
 
 
 def test_tag_path_rules_refuse_other_fields_and_non_text__ING_183__CFG_121() -> None:
