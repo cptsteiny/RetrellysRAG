@@ -6,8 +6,10 @@ document object), and what a library cannot write is added as a raw XML part of 
 (`add_part`, `edit_zip`): a Word footnote or endnote part, a text box in a Word run, a legacy
 PowerPoint comment part, a text box in an Excel drawing, and a cached formula value
 (`set_cached_value`). `bomb_zip` and `truncate_part` build the hostile and the damaged file;
-`replace_all_in_part` widens a range in a part (a huge merge, table or hyperlink reference), and
-`move_core_part` moves the core properties to another part name (FB-U16a).
+`replace_all_in_part` widens a range in a part (a huge merge, table or hyperlink reference),
+`move_core_part` moves the core properties to another part name (FB-U16a), and
+`repeat_sheet_entries` and `repeat_table_parts` list one worksheet or table part many times
+(FB-U16c).
 
 The libraries are imported inside the functions, as the parsers import them (a test module that
 only reads bytes never loads them).
@@ -412,3 +414,61 @@ def core_dates() -> dict[str, datetime]:
         "created": datetime(2024, 3, 5, 10, 0, 0),
         "modified": datetime(2024, 6, 7, 11, 30, 0),
     }
+
+
+REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+REL_WORKSHEET = f"{REL_NS}/worksheet"
+REL_TABLE = f"{REL_NS}/table"
+
+
+def _add_relationships(text: str, ids: list[str], rel_type: str, target: str) -> str:
+    rels = "".join(f'<Relationship Id="{i}" Type="{rel_type}" Target="{target}"/>' for i in ids)
+    return text.replace("</Relationships>", rels + "</Relationships>")
+
+
+def repeat_sheet_entries(data: bytes, copies: int) -> bytes:
+    """`data` (one worksheet, `xl/worksheets/sheet1.xml`) with `copies` more `<sheet>` entries in
+    `xl/workbook.xml`, each under its own name and relationship, every relationship naming the
+    same worksheet part: one part listed as many sheets (FB-U16c, U16-R1)."""
+    ids = [f"rIdRepeat{i}" for i in range(copies)]
+
+    def edit(members: dict[str, bytes]) -> None:
+        book = members["xl/workbook.xml"].decode("utf-8")
+        entries = "".join(
+            f'<sheet xmlns:r="{REL_NS}" name="Copy{i}" sheetId="{100 + i}" state="visible" '
+            f'r:id="{rel_id}"/>'
+            for i, rel_id in enumerate(ids)
+        )
+        assert book.count("</sheets>") == 1
+        members["xl/workbook.xml"] = book.replace("</sheets>", entries + "</sheets>").encode()
+        rels_part = "xl/_rels/workbook.xml.rels"
+        rels = members[rels_part].decode("utf-8")
+        members[rels_part] = _add_relationships(
+            rels, ids, REL_WORKSHEET, "/xl/worksheets/sheet1.xml"
+        ).encode()
+
+    return edit_zip(data, edit)
+
+
+def repeat_table_parts(data: bytes, copies: int) -> bytes:
+    """`data` (one worksheet with one table part, `xl/tables/table1.xml`) with `copies` more
+    `<tablePart>` entries on the sheet, each through its own relationship to the same table part
+    (FB-U16c, U16-R1)."""
+    ids = [f"rIdRepeat{i}" for i in range(copies)]
+    sheet_part = "xl/worksheets/sheet1.xml"
+
+    def edit(members: dict[str, bytes]) -> None:
+        sheet = members[sheet_part].decode("utf-8")
+        parts = "".join(f'<tablePart xmlns:r="{REL_NS}" r:id="{i}"/>' for i in ids)
+        assert sheet.count("</tableParts>") == 1
+        sheet = sheet.replace("</tableParts>", parts + "</tableParts>")
+        members[sheet_part] = sheet.replace(
+            '<tableParts count="1">', f'<tableParts count="{copies + 1}">'
+        ).encode()
+        rels_part = "xl/worksheets/_rels/sheet1.xml.rels"
+        rels = members[rels_part].decode("utf-8")
+        members[rels_part] = _add_relationships(
+            rels, ids, REL_TABLE, "/xl/tables/table1.xml"
+        ).encode()
+
+    return edit_zip(data, edit)

@@ -1523,18 +1523,26 @@ def _zip_docx(tmp_path: Path, name: str, size: int) -> Path:
     return path
 
 
-def _far_sheet(tmp_path: Path) -> Path:
-    """A workbook whose used range runs from `A1` to the last cell of a sheet: more positions
-    than the Office parser's table limit (`table_too_large`)."""
+def _long_merge_sheet(tmp_path: Path) -> Path:
+    """A workbook whose 2,000-character `A1` is merged over `A1:P65536`: within the Office
+    parser's table limit, but over its document budget of characters (`document_too_large`)."""
     from openpyxl import Workbook
 
     book = Workbook()
     sheet = book.active
     assert sheet is not None
-    sheet["A1"] = "a"
-    sheet["XFD1048576"] = "far"
-    path = tmp_path / "far.xlsx"
+    sheet["A1"] = "L" * 2000
+    sheet["P65536"] = "end"
+    sheet.merge_cells("A1:B2")
+    path = tmp_path / "long-merge.xlsx"
     book.save(path)
+    with zipfile.ZipFile(path) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    part = "xl/worksheets/sheet1.xml"
+    members[part] = members[part].replace(b'ref="A1:B2"', b'ref="A1:P65536"')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
     return path
 
 
@@ -1618,7 +1626,7 @@ def test_parser_cause_crosses_the_child_boundary__ING_103__SEC_092(
     cases = [
         ("docx", _zip_docx(tmp_path, "bomb.docx", 4 * MIB), "archive_ratio"),
         ("docx", tmp_path / "plain.docx", "not_a_zip"),
-        ("xlsx", _far_sheet(tmp_path), "table_too_large"),  # FB-U16a's cell limit
+        ("xlsx", _long_merge_sheet(tmp_path), "document_too_large"),  # FB-U16c's budget
     ]
     (tmp_path / "plain.docx").write_bytes(b"not a zip archive at all")
     for format_id, path, cause in cases:

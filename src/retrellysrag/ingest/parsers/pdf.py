@@ -4,24 +4,36 @@ text layer" row, DAT-003, DAT-102, DAT-122, DAT-123).
 
 Both libraries are imported inside `parse`, which runs only in a parse child (ING-103).
 
-**The page frame.** Every position is read in the page as a viewer displays it: PDFium's
-character boxes and outline destinations are in user space, so each is moved to the page box's
-lower-left corner (the crop box within the media box, `FPDF_GetPageBoundingBox`) and turned by
-the page's `/Rotate` (90, 180 or 270 degrees clockwise), origin bottom-left, unit `pt`, before
-the line, join, zone and outline rules read it (U16-F1). The page's `page_width` and
-`page_height` are the displayed page's (the box's, swapped for 90 and 270), and each region is
-a line box in that frame, cut to the page where text runs past its edge, so a region always lies
-within `[0, page_width] x [0, page_height]` (ING-112: the origin and unit are stored, a viewer
-scales the box to the page it shows). On an upright page whose box starts at `0 0` the frame is
-PDFium's own coordinates.
+**Two frames.** PDFium's character boxes and outline destinations are in user space. Each is
+moved to the page box's lower-left corner (the crop box within the media box,
+`FPDF_GetPageBoundingBox`) and turned by a multiple of 90 degrees clockwise, origin bottom-left,
+unit `pt`:
+
+- *The displayed frame* turns by the page's `/Rotate`: the page as a viewer shows it. A region is
+  a line box in this frame, cut to the page where text runs past its edge; `page_width` and
+  `page_height` are this frame's (the box's, swapped for 90 and 270), so a region always lies
+  within `[0, page_width] x [0, page_height]` (ING-112: the origin and unit are stored, a viewer
+  scales the box to the page it shows; U16-F1).
+- *The reading frame* of a character turns by the direction its own baseline runs in user space
+  (PDFium's character angle, `FPDFText_GetCharAngle`, which it measures clockwise, rounded to the
+  nearest multiple of 90 degrees), so the text runs left to right in it whatever `/Rotate` and the
+  content's matrix say (U16-R2). The line, join and zone rules read each line in its reading
+  frame; the outline rule reads a page in the reading frame most of its characters share (ties
+  go to the displayed frame's turn, then the smaller turn). For text drawn upright on a page
+  that `/Rotate` turns, as a viewer's rotate command leaves it, the reading frame is the
+  unturned page; for content drawn turned to read upright, it is the displayed frame. A
+  character whose angle PDFium cannot give takes the displayed frame.
+
+On an upright page whose box starts at `0 0`, with upright text, both frames are PDFium's own
+coordinates.
 
 **Lines.** Each page's characters are read from PDFium's text page in content order (ING-114
-(7)): a line ends at a line break PDFium generates, or where a character's box sits outside the
-current line's vertical range (PDFium joins a hyphenated line to the next without a break, and
-marks the hyphen; the hyphen is kept as `-` here so that rule (2) decides). A line's box is the
-union of its characters' loose boxes (font ascent to descent) in the page frame. Its font size
-is the largest of its characters'. Characters PDFium generates (spaces, breaks) have no box and
-no size.
+(7)): a line ends at a line break PDFium generates, where a character's reading frame differs from
+the line's, or where a character's box sits outside the current line's vertical range in that
+frame (PDFium joins a hyphenated line to the next without a break, and marks the hyphen; the
+hyphen is kept as `-` here so that rule (2) decides). A line's box is the union of its
+characters' loose boxes (font ascent to descent). Its font size is the largest of its
+characters'. Characters PDFium generates (spaces, breaks) have no box and no size.
 
 **Pages without a text layer** (ING-115). A page with fewer than `ingest.ocr.min_chars_per_page`
 (20 `[CAL]`) characters, white space not counted, and at least one image object has no text
@@ -30,27 +42,27 @@ layer: its few characters are not read. With any such page the warning
 all and `partial` otherwise (ING-153, DAT-122). No OCR runs in the base install.
 
 **Running headers and footers** (ING-114 (3), `ingest.pdf.strip_running_headers`, default on).
-A line counts as in the top or bottom 8 % `[CAL]` of its page when its box's vertical middle is.
-A text (white space collapsed) found there on at least 60 % `[CAL]` of the document's pages,
-counted once a page, is dropped from every page where it is in either zone, when the document
-has at least 5 pages `[CAL]`.
+A line counts as in the top or bottom 8 % `[CAL]` of its page, as its own text reads (its reading
+frame), when its box's vertical middle is. A text (white space collapsed) found there on at
+least 60 % `[CAL]` of the document's pages, counted once a page, is dropped from every page
+where it is in either zone, when the document has at least 5 pages `[CAL]`.
 
-**Paragraphs** (ING-114 (1), (2)). Consecutive lines of one page join while the next line's box
-starts lower on the page than the previous one's by less than 1.5 `[CAL]` times the previous
-line's height (the advance from line to line; a line that moves up, as a new column does, starts
-a new block), and while both lines are of one kind (body text, or headings of one level) and take
-one heading path. Joined lines are separated by one space, except that a line ending in a
-hyphen (`-`, U+2010 or a soft hyphen) before a lowercase letter joins without the hyphen. Each
-line is one region of its block, with the range of the block's text it covers.
+**Paragraphs** (ING-114 (1), (2)). Consecutive lines of one page join while both read in one
+frame, the next line's box starts lower in it than the previous one's by less than 1.5 `[CAL]`
+times the previous line's height (the advance from line to line; a line that moves up, as a new
+column does, starts a new block), and both lines are of one kind (body text, or headings of one
+level) and take one heading path. Joined lines are separated by one space, except that a line
+ending in a hyphen (`-`, U+2010 or a soft hyphen) before a lowercase letter joins without the
+hyphen. Each line is one region of its block, with the range of the block's text it covers.
 
 **Heading paths.** With an outline (ING-114 (4)), a block takes the path of the last outline
 entry at or before it: entries in page order, and on one page by their destination's top
-in the page frame (`/XYZ` with a top, `/FitH`, `/FitBH`, `/FitR`; on a page turned 90 or 270
-degrees the displayed top is the destination's user-space left, so only an `/XYZ` with a left and
-a `/FitR` give one there), whether given as `/Dest` or by a `/GoTo` action; an entry with no top
-on its page comes before every block of that page. A block is
-after an entry on its page when its first line's bottom is not above the entry's top. The path
-is the entry's title after the titles of its ancestors.
+in the page's reading frame (`/XYZ` with a top, `/FitH`, `/FitBH`, `/FitR`; in a frame turned 90
+or 270 degrees from user space the top is the destination's user-space left, so only an `/XYZ`
+with a left and a `/FitR` give one there), whether given as `/Dest` or by a `/GoTo` action;
+an entry with no top on its page comes before every block of that page. A block is after an
+entry on its page when its first line's bottom (in the page's reading frame) is not above the
+entry's top. The path is the entry's title after the titles of its ancestors.
 Outline paths are the format's structure: no `heading` blocks, and `heading_path_source` null.
 A block before every entry has no path. Without an outline (ING-114 (5), (6); ING-331), the body
 size is the font size (to 0.1 pt) carrying the most characters, the smaller on a tie; a line
@@ -88,14 +100,16 @@ handler or crypt filter it does not support, known by the message's start, `_PYP
 leaves the XMP fields null with the warning `xmp_unreadable`; the text and the Info fields stand.
 Any other error propagates.
 
-**Version.** `1+<pypdfium2 version>`: this module's revision and the installed library's, so an
-update of PDFium's text extraction marks the versions it read stale (ING-105).
+**Version.** `<revision>+<pypdfium2 version>`: this module's revision (`PARSER_REVISION`, 2 since
+lines follow the text's direction) and the installed library's, so a change of either marks the
+versions it read stale (ING-105).
 """
 
 from __future__ import annotations
 
 import importlib.metadata
 import io
+import math
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -121,7 +135,7 @@ RUNNING_MIN_PAGES = 5  # [CAL] ING-114 (3)
 HEADING_MAX_CHARS = 120  # [CAL] ING-114 (5)
 HEADING_LEVELS = 4  # [CAL] ING-114 (5)
 
-PARSER_REVISION = "1"  # the logic of this module; the library's version is added to it
+PARSER_REVISION = "2"  # the logic of this module; the library's version is added to it
 
 _HYPHENS = ("-", "‐", "­")
 # The starts of the `NotImplementedError` messages `pypdf` raises for what it does not support
@@ -206,10 +220,24 @@ class _Frame:
             return None if x is None else self.point(x, self.bottom)[1]
         return None if y is None else self.point(self.left, y)[1]
 
+    def turned(self, rotation: int) -> _Frame:
+        """The same box turned by `rotation` from user space."""
+        return _Frame(self.left, self.bottom, self.width, self.height, rotation)
+
 
 def _frame(page: Any) -> _Frame:
+    """The displayed frame of `page`."""
     left, bottom, right, top = page.get_bbox()
     return _Frame(left, bottom, right - left, top - bottom, page.get_rotation() % 360)
+
+
+def _turn(angle: float) -> int | None:
+    """The reading frame's turn for a character PDFium gives `angle` radians (clockwise, from
+    user space's x axis): the counter-clockwise direction of its baseline rounded to a multiple of
+    90 degrees, or None when PDFium gave no angle (a negative value)."""
+    if angle < 0 or not math.isfinite(angle):
+        return None
+    return round((360.0 - math.degrees(angle)) / 90.0) % 4 * 90
 
 
 # --- reading the pages ---------------------------------------------------------------------------
@@ -218,16 +246,27 @@ def _frame(page: Any) -> _Frame:
 @dataclass
 class _Line:
     text: str
-    x0: float
-    y0: float
-    x1: float
-    y1: float
+    user: tuple[float, float, float, float]  # the union of its characters' boxes in user space
+    frame: _Frame  # its reading frame
     size: float  # the largest font size of its characters, to 0.1 pt
     sizes: Counter[float]  # characters per font size, white space not counted
+    anchor: float = 0.0  # its bottom in its page's reading frame (the outline rule)
+    x0: float = field(init=False)  # its box in its reading frame
+    y0: float = field(init=False)
+    x1: float = field(init=False)
+    y1: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.x0, self.y0, self.x1, self.y1 = self.frame.box(*self.user)
 
     @property
     def height(self) -> float:
         return self.y1 - self.y0
+
+    @property
+    def page_height(self) -> float:
+        """The height of the page in the line's reading frame."""
+        return self.frame.size[1]
 
 
 @dataclass
@@ -237,21 +276,28 @@ class _Page:
     width: float  # displayed
     height: float
     lines: list[_Line]
+    shown: _Frame  # the displayed frame
     no_text_layer: bool = False  # ING-115
 
 
 @dataclass
 class _Building:
     chars: list[str] = field(default_factory=list)
-    boxes: list[tuple[float, float, float, float]] = field(default_factory=list)
+    boxes: list[tuple[float, float, float, float]] = field(default_factory=list)  # user space
     sizes: Counter[float] = field(default_factory=Counter)
-    low: float = float("inf")  # the vertical range of the boxes so far
+    frame: _Frame | None = None  # the reading frame of its first boxed character
+    low: float = float("inf")  # the vertical range of the boxes so far, in `frame`
     high: float = float("-inf")
 
-    def add(self, ch: str, box: tuple[float, float, float, float] | None, size: float) -> None:
+    def add(
+        self, ch: str, user: tuple[float, float, float, float] | None, frame: _Frame, size: float
+    ) -> None:
         self.chars.append(ch)
-        if box is not None and not ch.isspace():
-            self.boxes.append(box)
+        if user is not None and not ch.isspace():
+            if self.frame is None:
+                self.frame = frame
+            box = self.frame.box(*user)
+            self.boxes.append(user)
             self.sizes[round(size, 1)] += 1
             self.low = min(self.low, box[1])
             self.high = max(self.high, box[3])
@@ -260,14 +306,17 @@ class _Building:
         raw = "".join(self.chars)
         # Pair the UTF-16 surrogates PDFium can give for one character; a lone one is U+FFFD.
         text = raw.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace").strip()
-        if not text or not self.boxes:
+        if not text or not self.boxes or self.frame is None:
             return None
         return _Line(
             text=text,
-            x0=min(b[0] for b in self.boxes),
-            y0=min(b[1] for b in self.boxes),
-            x1=max(b[2] for b in self.boxes),
-            y1=max(b[3] for b in self.boxes),
+            user=(
+                min(b[0] for b in self.boxes),
+                min(b[1] for b in self.boxes),
+                max(b[2] for b in self.boxes),
+                max(b[3] for b in self.boxes),
+            ),
+            frame=self.frame,
             size=max(self.sizes),
             sizes=self.sizes,
         )
@@ -282,13 +331,17 @@ def _char(code: int) -> str | None:
     return chr(code)
 
 
-def _read_lines(textpage: Any, raw: Any, ctypes: Any, frame: _Frame) -> tuple[list[_Line], int]:
-    """The lines of one text page, in its page frame, and its count of characters other than
-    white space."""
+def _read_lines(
+    textpage: Any, raw: Any, ctypes: Any, frame: _Frame
+) -> tuple[list[_Line], int, _Frame]:
+    """The lines of one text page (`frame` its displayed frame), its count of characters other
+    than white space, and the reading frame most of those share (module docstring)."""
     lines: list[_Line] = []
     building = _Building()
     chars = 0
     rect = raw.FS_RECTF()
+    frames = {frame.rotation: frame}
+    turns: Counter[int] = Counter()
 
     def close() -> None:
         nonlocal building
@@ -311,16 +364,26 @@ def _read_lines(textpage: Any, raw: Any, ctypes: Any, frame: _Frame) -> tuple[li
         if not raw.FPDFText_GetLooseCharBox(textpage, index, ctypes.byref(rect)):
             building.chars.append(ch)
             continue
-        box = frame.box(rect.left, rect.bottom, rect.right, rect.top)
-        if building.boxes and not ch.isspace():
+        user = (rect.left, rect.bottom, rect.right, rect.top)
+        turn = _turn(raw.FPDFText_GetCharAngle(textpage, index))
+        reading = frames.setdefault(
+            frame.rotation if turn is None else turn, frame.turned(turn or 0)
+        )
+        if building.frame is not None and not ch.isspace():
+            box = reading.box(*user)
             middle = (box[1] + box[3]) / 2
-            if not building.low <= middle <= building.high:  # a line PDFium did not break
-                close()
+            if reading is not building.frame or not building.low <= middle <= building.high:
+                close()  # another direction, or a line PDFium did not break
         if not ch.isspace():
             chars += 1
-        building.add(ch, box, raw.FPDFText_GetFontSize(textpage, index))
+            turns[reading.rotation] += 1
+        building.add(ch, user, reading, raw.FPDFText_GetFontSize(textpage, index))
     close()
-    return lines, chars
+    if not turns:
+        return lines, chars, frame
+    top = max(turns.values())
+    tied = sorted(t for t, n in turns.items() if n == top)
+    return lines, chars, frames[frame.rotation if frame.rotation in tied else tied[0]]
 
 
 def _has_image(page: Any, raw: Any) -> bool:
@@ -330,6 +393,7 @@ def _has_image(page: Any, raw: Any) -> bool:
 def _read_pages(
     doc: Any, raw: Any, ctypes: Any, min_chars: float
 ) -> tuple[list[_Page], list[_Frame]]:
+    """The pages, and each page's reading frame for its outline positions."""
     pages: list[_Page] = []
     frames: list[_Frame] = []
     for index in range(len(doc)):
@@ -339,16 +403,18 @@ def _read_pages(
             width, height = frame.size
             textpage = page.get_textpage()
             try:
-                lines, chars = _read_lines(textpage, raw, ctypes, frame)
+                lines, chars, reading = _read_lines(textpage, raw, ctypes, frame)
             finally:
                 textpage.close()
+            for line in lines:
+                line.anchor = reading.box(*line.user)[1]
             # ING-115: few characters and an image object (looked for only then).
             no_text_layer = chars < min_chars and _has_image(page, raw)
         finally:
             page.close()
         label = doc.get_page_label(index) or None
-        pages.append(_Page(index + 1, label, width, height, lines, no_text_layer))
-        frames.append(frame)
+        pages.append(_Page(index + 1, label, width, height, lines, frame, no_text_layer))
+        frames.append(reading)
     return pages, frames
 
 
@@ -356,8 +422,10 @@ def _read_pages(
 
 
 def _in_zone(line: _Line, page: _Page) -> bool:
+    """The line is in the top or bottom zone of its page as its text reads."""
     middle = (line.y0 + line.y1) / 2
-    return middle >= page.height * (1 - RUNNING_ZONE) or middle <= page.height * RUNNING_ZONE
+    height = line.page_height
+    return middle >= height * (1 - RUNNING_ZONE) or middle <= height * RUNNING_ZONE
 
 
 def _key(text: str) -> str:
@@ -440,7 +508,7 @@ def _outline_paths(entries: Sequence[_Entry]) -> Callable[[int, _Line], tuple[st
     keys = [(e.page, float("-inf") if e.top is None else -e.top) for e in ordered]
 
     def path(page: int, line: _Line) -> tuple[str, ...] | None:
-        at = bisect_right(keys, (page, -line.y0))
+        at = bisect_right(keys, (page, -line.anchor))
         return ordered[at - 1].path if at else None
 
     return path
@@ -478,6 +546,8 @@ def _heading_levels(pages: Sequence[_Page], ratio: float) -> dict[int, int]:
 
 
 def _joins(prev: _Line, line: _Line) -> bool:
+    if prev.frame != line.frame:  # lines of different directions never join
+        return False
     advance = prev.y0 - line.y0
     return 0 < advance < JOIN_GAP_LINES * prev.height
 
@@ -510,13 +580,16 @@ def _block(
     def across(value: float, size: float) -> float:  # cut to the page (module docstring)
         return min(max(value, 0.0), size)
 
+    def shown(line: _Line) -> tuple[float, float, float, float]:  # in the displayed frame
+        return page.shown.box(*line.user)
+
     regions = tuple(
         Region(
             page=page.number,
-            x0=across(line.x0, page.width),
-            y0=across(line.y0, page.height),
-            x1=across(line.x1, page.width),
-            y1=across(line.y1, page.height),
+            x0=across(shown(line)[0], page.width),
+            y0=across(shown(line)[1], page.height),
+            x1=across(shown(line)[2], page.width),
+            y1=across(shown(line)[3], page.height),
             coord_origin="bottom-left",
             unit="pt",
             page_width=float(page.width),

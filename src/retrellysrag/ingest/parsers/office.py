@@ -20,9 +20,20 @@ with the `lxml` options of SEC-091.
 position: an Excel sheet is read as the cells it stores (no merge, hyperlink or comment range is
 expanded, as `openpyxl`'s own loader would), a used range and a named table's `ref` are clipped to
 the extent of the stored cells that hold text, a merge to its table, and a Word `w:gridSpan` to the
-columns of `w:tblGrid`. A table (or used range) of more than `MAX_TABLE_CELLS` positions, or whose
-cells' spans cover more than that many positions counted with repeats (spans that overlap), fails
-`ING_PARSE_FAILED` with `detail.cause` `table_too_large`.
+columns of `w:tblGrid`. A worksheet part that several `<sheet>` entries name, and a table part
+that several `<tablePart>` entries name, is read once (the first entry). Two limits:
+
+- *A table* of more than `MAX_TABLE_CELLS` positions, or whose cells' spans (an Excel table's
+  merges) cover more than that many positions counted with repeats (spans that overlap), is
+  dropped with the warning `table_too_large=<name>` (the sheet's name for Excel, else the table's
+  index among the document's tables in reading order, from 0); the rest of the document is read
+  (U16-R6). A dropped table takes no table number.
+- *The document*: every block is counted as it is added, before a table's text is built: its
+  characters (a table's serialized text, ING-141, counted from its cells: a merged or spanned
+  cell's text once for every position it fills) against `MAX_DOCUMENT_CHARS`, and a table's
+  positions (rows x columns) against `MAX_DOCUMENT_POSITIONS`. Over either, the document fails
+  `ING_PARSE_FAILED` with `detail.cause` `document_too_large` (U16-R1). Table text is built only
+  once the whole document is within both, so a refused document builds none.
 
 **Errors.** A file the libraries cannot open is `ING_PARSE_FAILED` with `detail.cause` from an
 allow-list: `archive_total_size`, `archive_ratio`, `archive_member_name` (SEC-092), `not_a_zip`
@@ -30,7 +41,7 @@ allow-list: `archive_total_size`, `archive_ratio`, `archive_member_name` (SEC-09
 `malformed_xml` (`lxml.etree.XMLSyntaxError`, or the `xml.etree` `ParseError`) and `missing_part`
 (a `KeyError` raised while the package is opened); the list guards the library's open call only,
 and any other exception keeps its own type (the parse child then answers `ING_PARSE_FAILED`
-without its text, ING-103). A table above the cell limit is `table_too_large` (above).
+without its text, ING-103). A document over its budget is `document_too_large` (above).
 
 **What is read** (ING-333). Word: the body in order, table cells included; a content control
 (`w:sdt`, its `w:sdtContent`) and a custom XML element (`w:customXml`) are transparent around
@@ -41,12 +52,20 @@ text is read. PowerPoint: the slide title, the text of every shape (a text box i
 and the notes; comments are not read. Excel: cached cell values; cell comments and the text boxes
 of a drawing are not read.
 
-**Hidden content** (ING-095) is Word runs whose effective `w:vanish` is on (the run itself, else
-its character style, else its paragraph style, else, in a table, the table style, else the
-document defaults `w:docDefaults/w:rPrDefault`; each through its `basedOn` chain, the first that
-states `w:vanish` deciding), PowerPoint shapes with `hidden="1"` on their `p:cNvPr` (a hidden
-group with its members), PowerPoint slides with `show="0"` (with their notes) and Excel sheets
-with `state="veryHidden"`. Ordinary hidden Excel sheets, rows and columns are read. Each dropped
+**Hidden content** (ING-095) is Word runs whose effective `w:vanish` is on, PowerPoint shapes with
+`hidden="1"` on their `p:cNvPr` (a hidden group with its members), PowerPoint slides with
+`show="0"` (with their notes) and Excel sheets with `state="veryHidden"`. `w:vanish` is a toggle
+property (ECMA-376 Part 1, 17.7.3): the run's own `w:vanish` decides when it states one; else on
+in the document defaults (`w:docDefaults/w:rPrDefault`) is on; else the three style levels, the
+table's, the paragraph style's and the character style's, each the first value its `basedOn`
+chain states (off when none does), combine by XOR, so two levels that hide cancel. A table's
+level is its style (else the document's default table style) with the conditional formats of
+17.7.6 (`w:tblStylePr`) that apply to the cell, in the standard's order, a later one overriding
+an earlier: the whole table, column bands, row bands (of the style's band sizes; a first or last
+row or column the table's look formats is not banded), the first and last row, the first and last
+column, the corner cells; each but the whole table only when the table's `w:tblLook` turns it on
+(a table with no `w:tblLook` takes only the whole table's). Numbering's run properties are not
+read. Ordinary hidden Excel sheets, rows and columns are read. Each dropped
 run, shape, slide or sheet that held text is counted once in the warning `hidden_dropped=<n>`, and
 the places it was dropped from carry `native.flags = ["hidden_text_dropped"]`: the block that lost
 a run and, for a paragraph, table, shape, slide or sheet that vanished whole, the blocks before and
@@ -87,7 +106,7 @@ if TYPE_CHECKING:
 
 __all__ = ["OfficeParser", "create_parser"]
 
-PARSER_REVISION = "3"  # the logic of this module; the library's version is added to it
+PARSER_REVISION = "4"  # the logic of this module; the library's version is added to it
 MAX_ARCHIVE_BYTES = 1024**3  # [CAL] SEC-092: `ingest.limits.max_archive_bytes` when not set
 MAX_ARCHIVE_RATIO = 100  # [CAL] SEC-092: `ingest.limits.max_archive_ratio` when not set
 # [CAL] ING-103, SEC-092: the most positions (rows x columns) one table or used range may have,
@@ -96,6 +115,16 @@ MAX_ARCHIVE_RATIO = 100  # [CAL] SEC-092: `ingest.limits.max_archive_ratio` when
 # cell, so about 16 s and 0.45 GB dense), while a sparse range stated in a 5 KB file costs at most
 # about 0.7 s, 27 MB and 5.6 million characters of table text. A code constant, not a setting.
 MAX_TABLE_CELLS = 2**20
+# [CAL] ING-103 (U16-R1): the most extracted characters one document may give. The parse answer
+# is capped at 64 MiB (`parse_pool.ANSWER_LIMIT_BYTES`) and holds a table's text twice (the block
+# text and the grid's cells) plus JSON's escapes, so a quarter of the cap keeps a document under
+# it. Measured on one laptop: building 16 million characters of table text takes about 0.2 s and
+# 30 to 60 MB of traced memory (more for many short rows).
+MAX_DOCUMENT_CHARS = 2**24
+# [CAL] ING-103 (U16-R1): the most table positions one document may give, four tables at the cell
+# limit. Each position costs the serializer a cell of its row (measured: about 0.13 s and 17 MB
+# for 2**20 empty positions); with `MAX_DOCUMENT_CHARS` it bounds what a few-kilobyte file makes.
+MAX_DOCUMENT_POSITIONS = 2**22
 FLAG_HIDDEN = "hidden_text_dropped"  # ING-095
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -117,10 +146,9 @@ def _failed(cause: str) -> RagError:
     return make_error("ING_PARSE_FAILED", detail={"cause": cause})
 
 
-def _refuse_large(positions: int) -> None:
-    """A table of more positions than `MAX_TABLE_CELLS` is a parse failure (ING-103)."""
-    if positions > MAX_TABLE_CELLS:
-        raise _failed("table_too_large")
+def _too_large(positions: int) -> bool:
+    """A table of more positions than `MAX_TABLE_CELLS` is dropped (ING-103, U16-R6)."""
+    return positions > MAX_TABLE_CELLS
 
 
 # --- shared: the archive, the core properties, the serialized table ----------------------------
@@ -279,8 +307,52 @@ def _wide_columns(options: ParseOptions) -> int:
 def _covered(cell: TableCell, rows: int, columns: int) -> int:
     """The positions of the grid a cell's spans cover."""
     height = min(rows, cell.row + cell.row_span) - cell.row
-    width = min(columns, cell.column + cell.col_span) - cell.column
-    return max(0, height) * max(0, width)
+    return max(0, height) * _width(cell, columns)
+
+
+def _width(cell: TableCell, columns: int) -> int:
+    return max(0, min(columns, cell.column + cell.col_span) - cell.column)
+
+
+def _digits(n: int) -> int:
+    """The digits of the numbers 1 to `n` written out."""
+    total, low, width = 0, 1, 1
+    while low <= n:
+        total += (min(n, low * 10 - 1) - low + 1) * width
+        low, width = low * 10, width + 1
+    return total
+
+
+def _cell_size(text: str) -> int:
+    """At least the length of `text` written as a cell (a `|` gains a backslash; line breaks only
+    shrink)."""
+    return len(text) + text.count("|")
+
+
+def _table_chars(
+    rows: int, columns: int, header_rows: int, cells: Sequence[TableCell], wide: int
+) -> int:
+    """At least the length of the table's serialized text (`tables.serialize_rows` joined by line
+    breaks, ING-141), counted from its cells without building it: each cell's text once for every
+    position it covers (with repeats where spans overlap), plus the separators of every row; in
+    the wide form the column names in every row (a name is its last header row's cell, else its
+    number: both are counted). Exact for a narrow table whose cells hold no `|`, no line break and
+    no overlapping spans."""
+    values = sum(_covered(cell, rows, columns) * _cell_size(cell.text) for cell in cells)
+    if columns > wide:
+        names = _digits(columns)
+        header = min(header_rows, rows)
+        if header > 0:
+            last = header - 1
+            names += sum(
+                _width(cell, columns) * _cell_size(cell.text)
+                for cell in cells
+                if cell.row <= last < cell.row + cell.row_span
+            )
+        per_row = names + 4 * columns  # `name: value` and `; ` between them
+    else:
+        per_row = 3 * columns + 1  # `| ` ... ` | ` ... ` |`
+    return values + rows * per_row + max(rows - 1, 0)
 
 
 class _Builder:
@@ -292,6 +364,11 @@ class _Builder:
         self.tables_on = tables_enabled(options)  # ING-131
         self.tables = 0
         self.dropped = 0
+        self.offered = 0  # every table offered, in reading order: a dropped table's index
+        self.warnings: list[str] = []
+        self.positions = 0  # the document budget's running totals (U16-R1)
+        self.chars = 0
+        self._pending: list[int] = []  # table blocks whose text is built in `finish`
         self._stack: list[tuple[int, str]] = []
         self._flag_next = False  # a paragraph vanished whole: the next block is flagged too
 
@@ -302,7 +379,22 @@ class _Builder:
     def path(self) -> tuple[str, ...]:
         return tuple(text for _, text in self._stack)
 
-    def add(self, block: Block, *, dropped: int = 0) -> None:
+    def _charge(self, positions: int, chars: int) -> None:
+        """Count a block against the document budget; over it, the document fails (U16-R1)."""
+        self.positions += positions
+        self.chars += chars
+        if self.positions > MAX_DOCUMENT_POSITIONS or self.chars > MAX_DOCUMENT_CHARS:
+            raise _failed("document_too_large")
+
+    def drop_table(self, name: str) -> None:
+        """A table above the cell limit: dropped, with its warning (U16-R6)."""
+        self.warnings.append(f"table_too_large={name}")
+
+    def add(self, block: Block, *, dropped: int = 0, cost: tuple[int, int] | None = None) -> None:
+        """Append `block`, counted against the budget: `cost` (positions, characters) for a table
+        whose text is not built yet, else the length of its text."""
+        positions, chars = cost if cost is not None else (0, len(block.text))
+        self._charge(positions, chars)
         native = dict(block.native)
         if dropped or self._flag_next:
             native["flags"] = [FLAG_HIDDEN]
@@ -344,19 +436,28 @@ class _Builder:
         *,
         path: tuple[str, ...] | None = None,
         dropped: int = 0,
+        name: str | None = None,
     ) -> None:
         """A `table` block; a table with no text takes no number and gives no block. A table above
-        `MAX_TABLE_CELLS` positions, or whose spans cover more than that, fails (ING-103). With
-        `ingest.special.tables` off (ING-131) the table is one paragraph block per row that has
-        text, its cells in column order joined by a tab (a merged cell once, at its first
-        position), with no table number and no grid; hidden text dropped from it flags the
-        first of them."""
+        `MAX_TABLE_CELLS` positions, or whose spans cover more than that, is dropped with the
+        warning `table_too_large=<name>` (`name`, else its index among the tables offered); its
+        hidden runs still count (ING-103, U16-R6). With `ingest.special.tables` off (ING-131) the
+        table is one paragraph block per row that has text, its cells in column order joined by
+        a tab (a merged cell once, at its first position), with no table number and no grid;
+        hidden text dropped from it flags the first of them. The table's text is built in
+        `finish`, once the whole document is within its budget."""
+        index = self.offered
+        self.offered += 1
         if not any(cell.text.strip() for cell in cells):
             if dropped:
                 self.vanished(dropped)
             return
-        _refuse_large(rows * columns)
-        _refuse_large(sum(_covered(cell, rows, columns) for cell in cells))
+        if _too_large(rows * columns) or _too_large(
+            sum(_covered(cell, rows, columns) for cell in cells)
+        ):
+            self.dropped += dropped
+            self.drop_table(str(index) if name is None else name)
+            return
         if not self.tables_on:
             by_row: dict[int, list[str]] = {}
             for cell in sorted(cells, key=lambda c: (c.row, c.column)):
@@ -365,29 +466,43 @@ class _Builder:
             for n, row in enumerate(by_row.values()):
                 self.text("paragraph", "\t".join(row), native, dropped=dropped if n == 0 else 0)
             return
+        chars = _table_chars(rows, columns, header_rows, cells, self.wide)
+        self._charge(rows * columns, chars)  # before the table takes a number
         self.tables += 1
         grid = TableGrid(rows=rows, columns=columns, header_rows=header_rows, cells=tuple(cells))
+        self._pending.append(len(self.blocks))
         self.add(
             Block(
                 kind="table",
-                text="\n".join(serialize_rows(grid, wide_columns=self.wide)),
+                text="",  # built in `finish`
                 heading_path=self.path if path is None else path,
                 table_id=f"t{self.tables}",
                 table=grid,
                 native=native,
             ),
             dropped=dropped,
+            cost=(0, 0),
         )
+
+    def finish(self) -> tuple[Block, ...]:
+        """The blocks, each table's text built now that the document is within its budget."""
+        blocks = list(self.blocks)
+        for at in self._pending:
+            grid = blocks[at].table
+            assert grid is not None
+            text = "\n".join(serialize_rows(grid, wide_columns=self.wide))
+            blocks[at] = replace(blocks[at], text=text)
+        return tuple(blocks)
 
 
 def _result(
     format_id: str, builder: _Builder, core: _Core, extra_warnings: Sequence[str] = ()
 ) -> ParseResult:
-    warnings = list(extra_warnings)
+    warnings = [*extra_warnings, *builder.warnings]
     if builder.dropped:
         warnings.append(f"hidden_dropped={builder.dropped}")
     return ParseResult(
-        blocks=tuple(builder.blocks),
+        blocks=builder.finish(),
         title=core.title,
         author=core.author,
         date_candidates=core.dates,
@@ -465,6 +580,147 @@ def _style_numbered(style: Any) -> bool | None:
     return None
 
 
+def _vanish_in(parent: Element) -> bool | None:
+    """The `w:vanish` of `parent`'s run properties (`w:rPr`), read as ST_OnOff; None when unset."""
+    vanish = parent.find(f"{_w('rPr')}/{_w('vanish')}")
+    if vanish is None:
+        return None
+    return (vanish.get(_w("val")) or "true").lower() in _ON
+
+
+_LOOK_BITS = {  # `w:tblLook`'s attributes and their bits in its older `w:val` form
+    "firstRow": 0x0020,
+    "lastRow": 0x0040,
+    "firstColumn": 0x0080,
+    "lastColumn": 0x0100,
+    "noHBand": 0x0200,
+    "noVBand": 0x0400,
+}
+
+
+def _look(tbl: Element) -> dict[str, bool] | None:
+    """The table's `w:tblLook`: each flag from its attribute, else from the bits of `w:val`, else
+    off; None when the table has no `w:tblLook`."""
+    look = tbl.find(f"{_w('tblPr')}/{_w('tblLook')}")
+    if look is None:
+        return None
+    value = look.get(_w("val")) or ""
+    bits = int(value, 16) if re.fullmatch(r"[0-9A-Fa-f]{1,8}", value) else 0
+    flags: dict[str, bool] = {}
+    for name, bit in _LOOK_BITS.items():
+        stated = look.get(_w(name))
+        flags[name] = stated.lower() in _ON if stated is not None else bool(bits & bit)
+    return flags
+
+
+# ECMA-376 Part 1, 17.7.6: the conditional formats of a table style, in the order they apply.
+_CONDITIONS = (
+    "wholeTable",
+    "band1Vert",
+    "band2Vert",
+    "band1Horz",
+    "band2Horz",
+    "firstRow",
+    "lastRow",
+    "firstCol",
+    "lastCol",
+    "nwCell",
+    "neCell",
+    "swCell",
+    "seCell",
+)
+
+
+def _chain(style: Any) -> list[Any]:
+    """`style` and its base styles, nearest first (a cycle in `basedOn` stops at 64)."""
+    out: list[Any] = []
+    while style is not None and len(out) < 64:
+        out.append(style)
+        style = style.base_style
+    return out
+
+
+@dataclass(frozen=True)
+class _TableStyle:
+    """The `w:vanish` a table's style gives each of its cells (ECMA-376 Part 1, 17.7.6): the
+    style's own, then the conditional formats that apply to the cell, in `_CONDITIONS` order, a
+    later one that states `w:vanish` overriding. Each value is the first its `basedOn` chain
+    states."""
+
+    own: bool | None
+    conditions: Mapping[str, bool]
+    row_band: int
+    col_band: int
+    look: Mapping[str, bool] | None
+
+    @classmethod
+    def of(cls, style: Any, look: Mapping[str, bool] | None) -> _TableStyle:
+        chain = _chain(style)
+        conditions: dict[str, bool] = {}
+        for kind in _CONDITIONS:
+            for item in chain:
+                stated = [
+                    value
+                    for part in item.element.findall(_w("tblStylePr"))
+                    if part.get(_w("type")) == kind and (value := _vanish_in(part)) is not None
+                ]
+                if stated:
+                    conditions[kind] = stated[0]
+                    break
+
+        def band(tag: str) -> int:
+            for item in chain:
+                found = item.element.find(f"{_w('tblPr')}/{_w(tag)}")
+                value = found.get(_w("val")) if found is not None else None
+                if value is not None and value.isdigit() and int(value) > 0:
+                    return int(value)
+            return 1
+
+        own = _style_hidden(style) if style is not None else None
+        return cls(own, conditions, band("tblStyleRowBandSize"), band("tblStyleColBandSize"), look)
+
+    def hidden(self, row: int, rows: int, column: int, first: bool, last: bool) -> bool | None:
+        """The style's `w:vanish` for the cell at `row` (of `rows`) and grid `column`, the first
+        (`first`) or last (`last`) cell of its row; None when nothing states it."""
+        value = self.own
+        if not self.conditions:
+            return value
+        look = self.look or {}
+        top, bottom = row == 0, row == rows - 1
+        on = {
+            "wholeTable": True,
+            "firstRow": look.get("firstRow", False) and top,
+            "lastRow": look.get("lastRow", False) and bottom,
+            "firstCol": look.get("firstColumn", False) and first,
+            "lastCol": look.get("lastColumn", False) and last,
+        }
+        on["nwCell"] = on["firstRow"] and on["firstCol"]
+        on["neCell"] = on["firstRow"] and on["lastCol"]
+        on["swCell"] = on["lastRow"] and on["firstCol"]
+        on["seCell"] = on["lastRow"] and on["lastCol"]
+        if self.look is not None and not look["noHBand"] and not (on["firstRow"] or on["lastRow"]):
+            start = 1 if look["firstRow"] else 0
+            band = (row - start) // self.row_band % 2
+            on["band1Horz" if band == 0 else "band2Horz"] = True
+        if self.look is not None and not look["noVBand"] and not (on["firstCol"] or on["lastCol"]):
+            start = 1 if look["firstColumn"] else 0
+            band = (column - start) // self.col_band % 2
+            on["band1Vert" if band == 0 else "band2Vert"] = True
+        for kind in _CONDITIONS:
+            if on.get(kind) and kind in self.conditions:
+                value = self.conditions[kind]
+        return value
+
+
+def _span(tc: Element) -> int:
+    """The grid columns a Word cell states it spans (`w:gridSpan`), at least 1."""
+    tcpr = tc.find(_w("tcPr"))
+    span_el = tcpr.find(_w("gridSpan")) if tcpr is not None else None
+    if span_el is None:
+        return 1
+    return max(1, int(span_el.get(_w("val"), "1")))
+
+
 def _default_hidden(document: Any) -> bool | None:
     """The document defaults' `w:vanish` (`w:docDefaults/w:rPrDefault/w:rPr`), None when unset."""
     path = "/".join(_w(tag) for tag in ("docDefaults", "rPrDefault", "rPr", "vanish"))
@@ -492,24 +748,26 @@ class _DocxReader:
             elif child.tag == _w("tbl"):
                 self._table(child)
 
-    def _table_hidden(self, tbl: Element) -> bool | None:
-        """The `w:vanish` of the table's style (else the default table style), None when unset."""
+    def _table_style(self, tbl: Element) -> _TableStyle:
+        """The table's style (else the document's default table style) with its look."""
         from docx.enum.style import WD_STYLE_TYPE
 
         style_el = tbl.find(f"{_w('tblPr')}/{_w('tblStyle')}")
         style_id = style_el.get(_w("val")) if style_el is not None else None
-        return _style_hidden(self.document.part.get_style(style_id, WD_STYLE_TYPE.TABLE))
+        style = self.document.part.get_style(style_id, WD_STYLE_TYPE.TABLE)
+        return _TableStyle.of(style, _look(tbl))
 
     def _paragraph_text(self, p: Element, table_hidden: bool | None = None) -> tuple[str, int, Any]:
-        """The visible text of `p`, the count of hidden runs dropped, and its style. A run is
-        hidden by the first that states `w:vanish`: the run, its character style, the paragraph
-        style, the table style (`table_hidden`), the document defaults."""
+        """The visible text of `p`, the count of hidden runs dropped, and its style. `w:vanish`
+        is a toggle (ECMA-376 Part 1, 17.7.3): the run's own decides when it states one; else on
+        in the document defaults is on; else the table level (`table_hidden`), the paragraph
+        style and the character style combine by XOR."""
         from docx.text.paragraph import Paragraph
         from docx.text.run import Run
 
         paragraph = Paragraph(p, self.document)
         style = paragraph.style
-        paragraph_hidden = _style_hidden(style)
+        levels = bool(table_hidden) ^ bool(_style_hidden(style))
         parts: list[str] = []
         dropped = 0
         for r in _runs(p):
@@ -519,13 +777,7 @@ class _DocxReader:
                 continue
             hidden = run.font.hidden
             if hidden is None:
-                hidden = _style_hidden(run.style)
-            if hidden is None:
-                hidden = paragraph_hidden
-            if hidden is None:
-                hidden = table_hidden
-            if hidden is None:
-                hidden = self.default_hidden
+                hidden = bool(self.default_hidden) or levels ^ bool(_style_hidden(run.style))
             if hidden:
                 dropped += 1
             else:
@@ -569,10 +821,17 @@ class _DocxReader:
                 if text.strip():
                     parts.append(text.strip())
             elif child.tag == _w("tbl"):  # a nested table is flattened into its cell
-                nested_hidden = self._table_hidden(child)
-                for row in _unwrapped_tags(child, "tr"):
-                    for nested in _unwrapped_tags(row, "tc"):
-                        text, hidden = self._cell_text(nested, nested_hidden)
+                nested_style = self._table_style(child)
+                nested_rows = _unwrapped_tags(child, "tr")
+                for r, row in enumerate(nested_rows):
+                    tcs = _unwrapped_tags(row, "tc")
+                    column = 0
+                    for i, nested in enumerate(tcs):
+                        level = nested_style.hidden(
+                            r, len(nested_rows), column, i == 0, i == len(tcs) - 1
+                        )
+                        column += _span(nested)
+                        text, hidden = self._cell_text(nested, level)
                         dropped += hidden
                         if text:
                             parts.append(text)
@@ -581,7 +840,7 @@ class _DocxReader:
     def _table(self, tbl: Element) -> None:
         table_index = self.table_index
         self.table_index += 1
-        table_hidden = self._table_hidden(tbl)
+        table_style = self._table_style(tbl)
         cells: list[TableCell] = []
         origins: dict[int, int] = {}  # column -> index into `cells` of the open vertical merge
         spans: dict[int, int] = {}  # index into `cells` -> row_span
@@ -601,10 +860,10 @@ class _DocxReader:
             else:
                 counting_headers = False
             column = 0
-            for tc in _unwrapped_tags(tr, "tc"):
+            tcs = _unwrapped_tags(tr, "tc")
+            for i, tc in enumerate(tcs):
                 tcpr = tc.find(_w("tcPr"))
-                span_el = tcpr.find(_w("gridSpan")) if tcpr is not None else None
-                span = max(1, int(span_el.get(_w("val"), "1"))) if span_el is not None else 1
+                span = _span(tc)
                 if grid_columns:
                     span = min(span, max(1, grid_columns - column))
                 merge = tcpr.find(_w("vMerge")) if tcpr is not None else None
@@ -612,7 +871,8 @@ class _DocxReader:
                 if continues and column in origins:
                     spans[origins[column]] += 1
                 else:
-                    text, hidden = self._cell_text(tc, table_hidden)
+                    level = table_style.hidden(r, len(rows), column, i == 0, i == len(tcs) - 1)
+                    text, hidden = self._cell_text(tc, level)
                     dropped += hidden
                     cells.append(TableCell(row=r, column=column, text=text, col_span=span))
                     spans[len(cells) - 1] = 1
@@ -642,14 +902,8 @@ class _DocxReader:
     @staticmethod
     def _first_row_is_header(tbl: Element) -> bool:
         """`w:tblLook` states that the table's first row is special (a header row)."""
-        look = tbl.find(f"{_w('tblPr')}/{_w('tblLook')}")
-        if look is None:
-            return False
-        flag = look.get(_w("firstRow"))
-        if flag is not None:
-            return flag in ("1", "true", "on")
-        value = look.get(_w("val"))
-        return value is not None and bool(int(value, 16) & 0x0020)
+        look = _look(tbl)
+        return look is not None and look["firstRow"]
 
 
 def _parse_docx(data: bytes, options: ParseOptions) -> ParseResult:
@@ -832,7 +1086,8 @@ def _read_xlsx(stream: io.BytesIO) -> list[_Sheet]:
     parsed into the cells it stores; nothing is bound to a worksheet object, so no merge,
     hyperlink or comment range is expanded into cells (the library's own loader creates a cell
     for every position of each), and no drawing, chart or pivot table is loaded. Cached values
-    only: no formula is evaluated, no macro and no external link is kept."""
+    only: no formula is evaluated, no macro and no external link is kept. A worksheet part or a
+    table part is read once, for the first entry that names it (U16-R1)."""
     from openpyxl.packaging.relationship import RelationshipList, get_dependents, get_rels_path
     from openpyxl.reader.excel import ExcelReader
     from openpyxl.styles.stylesheet import apply_stylesheet
@@ -846,9 +1101,13 @@ def _read_xlsx(stream: io.BytesIO) -> list[_Sheet]:
     workbook = reader.wb
     apply_stylesheet(reader.archive, workbook)  # the date formats a cell's style may name
     sheets: list[_Sheet] = []
+    read: set[str] = set()  # the worksheet and table parts read, by normalized part name
     for sheet, rel in reader.parser.find_sheets():
         if rel.target not in reader.valid_files or "chartsheet" in rel.Type:
             continue
+        if _part_name(rel.target) in read:  # one part listed as several sheets
+            continue
+        read.add(_part_name(rel.target))
         rels_path = get_rels_path(rel.target)
         rels = (
             get_dependents(reader.archive, rels_path)
@@ -875,14 +1134,22 @@ def _read_xlsx(stream: io.BytesIO) -> list[_Sheet]:
             for merged in parser.merged_cells.mergeCell:
                 c0, r0, c1, r1 = range_boundaries(merged.ref)
                 merges.append((r0, c0, r1, c1))
-        tables = [
-            _xlsx_table(reader.archive.read(rels.get(part.id).Target))
-            for part in parser.tables.tablePart
-        ]
+        tables: list[tuple[Box, str, int]] = []
+        for part in parser.tables.tablePart:
+            target = rels.get(part.id).Target
+            if _part_name(target) in read:  # one table part listed again
+                continue
+            read.add(_part_name(target))
+            tables.append(_xlsx_table(reader.archive.read(target)))
         state = str(sheet.state or "visible")
         sheets.append(_Sheet(str(sheet.name), state, values, merges, tables))
     reader.archive.close()
     return sheets
+
+
+def _part_name(target: str) -> str:
+    """A part name as the package compares it: no leading `/`, `.` and `..` resolved, any case."""
+    return posixpath.normpath(target.lstrip("/")).casefold()
 
 
 def _clip(box: Box, values: Mapping[tuple[int, int], str]) -> Box | None:
@@ -899,12 +1166,13 @@ def _xlsx_grid(
     merges: Sequence[Box],
     box: Box,
     header_rows: int,
-) -> tuple[int, int, list[TableCell]]:
+) -> tuple[int, int, list[TableCell]] | None:
     """The cells of the range `box`, built from the stored cells only: a merged range whose first
     cell lies in the range is one cell with its spans, clipped to the range, and a value it covers
     is not a cell of its own. No position is visited: the work is the stored cells plus the rows
     of the clipped merges, whose positions (counted with repeats, as overlapping merges repeat
-    them) are held to `MAX_TABLE_CELLS` first. The table's own size is checked by `_Builder`."""
+    them) are held to `MAX_TABLE_CELLS` first: None when they pass it (the table is dropped). The
+    table's own size is checked by `_Builder`."""
     import bisect
 
     r0, c0, r1, c1 = box
@@ -913,7 +1181,8 @@ def _xlsx_grid(
         for mr0, mc0, mr1, mc1 in merges
         if r0 <= mr0 <= r1 and c0 <= mc0 <= c1
     ]
-    _refuse_large(sum((b - a + 1) * (d - c + 1) for a, c, b, d in clipped))
+    if _too_large(sum((b - a + 1) * (d - c + 1) for a, c, b, d in clipped)):
+        return None
     spans = {(mr0, mc0): (mr1 - mr0 + 1, mc1 - mc0 + 1) for mr0, mc0, mr1, mc1 in clipped}
     places = {key for key in values if r0 <= key[0] <= r1 and c0 <= key[1] <= c1}
     places.update(spans)
@@ -998,13 +1267,17 @@ def _parse_xlsx(data: bytes, options: ParseOptions) -> ParseResult:
                 builder.text("paragraph", text, {"sheet": title, "cell_range": address})
                 continue
             box, name, header = payload
-            rows_n, cols_n, cells = _xlsx_grid(values, sheet.merges, box, header)
+            grid = _xlsx_grid(values, sheet.merges, box, header)
+            if grid is None:
+                builder.drop_table(title)
+                continue
+            rows_n, cols_n, cells = grid
             native: dict[str, object] = {"sheet": title, "cell_range": ref(box)}
             path = builder.path
             if name is not None:
                 native["table_name"] = name
                 path = (*path, name)
-            builder.table(rows_n, cols_n, header, cells, native, path=path)
+            builder.table(rows_n, cols_n, header, cells, native, path=path, name=title)
     return _result("xlsx", builder, core)
 
 

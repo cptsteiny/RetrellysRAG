@@ -110,7 +110,8 @@ _POSIX = os.name == "posix"
 # The codes a child may answer with; any other is a malformed answer.
 CHILD_CODES = frozenset({"ING_PARSE_FAILED", "ING_UNSUPPORTED_FORMAT", "ING_FILE_ENCRYPTED"})
 # The causes a parser's `RagError` may carry across (U16-F9): fixed names the parsers raise,
-# never text; any other cause crosses as `exception`. A parser that adds a cause adds it here.
+# never text; any other cause crosses as `exception`. A parser that adds a cause adds it here;
+# `tests/ingest/test_child_causes.py` scans the parser modules for causes missing (U16-R5).
 CHILD_CAUSES = frozenset(
     {
         "exception",
@@ -122,6 +123,7 @@ CHILD_CAUSES = frozenset(
         "malformed_xml",
         "missing_part",
         "table_too_large",
+        "document_too_large",
         # PDF (`parsers.pdf`): PDFium needs a password (`ING_FILE_ENCRYPTED`)
         "password_required",
         # RTF, JSON and YAML (`parsers.rtf`, `parsers.structured`)
@@ -130,6 +132,9 @@ CHILD_CAUSES = frozenset(
         "malformed_json",
         "malformed_yaml",
         "too_deep",
+        # HTML, EPUB and XML through `parsers.safe_lxml` (libxml2's limits, attribute count)
+        "resource_limit",
+        "too_many_attributes",
     }
 )
 

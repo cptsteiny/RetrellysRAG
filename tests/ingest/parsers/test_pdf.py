@@ -12,7 +12,9 @@ import ast
 import importlib.metadata
 import io
 import re
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -455,7 +457,8 @@ def test_parser_module_imports_its_libraries_only_inside_parse__ING_103() -> Non
     parser = parser_for("pdf", ParseOptions())
     # The library's version is part of the parser's (U16-F8): a PDFium update that reads text
     # otherwise marks every PDF's version stale (ING-105, ING-045).
-    assert (parser.name, parser.version) == ("pdf", f"1+{importlib.metadata.version('pypdfium2')}")
+    # The revision is 2: FB-U16c reads lines in the direction the text runs (U16-R2).
+    assert (parser.name, parser.version) == ("pdf", f"2+{importlib.metadata.version('pypdfium2')}")
 
 
 # --- ING-103: hostile input ----------------------------------------------------------------------
@@ -737,3 +740,239 @@ def test_revision_6_pdfs_through_the_parse_child__ING_022__ING_103(tmp_path: Pat
         }
         result = pool.parse("pdf", tmp_path / "owner.pdf", ParseOptions())
     assert _texts(result) == [BODY] and result.title == "Locked Title"
+
+
+# --- FB-U16c: lines in the direction the text runs (U16-R2) ---------------------------------------
+
+
+def _edited(data: bytes, edit: Callable[[Any], None]) -> bytes:
+    """`data` rewritten by `pypdf` with `edit` applied to every page (outline and all kept)."""
+    import pypdf
+
+    writer = pypdf.PdfWriter(clone_from=pypdf.PdfReader(io.BytesIO(data)))
+    for page in writer.pages:
+        edit(page)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def _turned_after(data: bytes, rotate: int) -> bytes:
+    """`data` with `/Rotate` set after the page was drawn (`pypdf`'s `page.rotate`, as a viewer's
+    rotate command saves it): the content stays upright in user space, so on the displayed page
+    the text runs along a side."""
+    return _edited(data, lambda page: page.rotate(rotate))
+
+
+def _line_regions(result: ParseResult) -> dict[str, tuple[float, ...]]:
+    """Each line's text (its region's range of its block's text) and its region's box and page
+    size."""
+    return {
+        block.text[r.char_start : r.char_end]: (r.x0, r.y0, r.x1, r.y1, r.page_width, r.page_height)
+        for block in result.blocks
+        for r in block.regions
+    }
+
+
+def _shown(box: tuple[float, ...], rotate: int) -> tuple[float, ...]:
+    """A user-space box of a `PAGE_WIDTH` x `PAGE_HEIGHT` box at `0 0`, as the page turned
+    clockwise by `rotate` displays it."""
+    x0, y0, x1, y1 = box
+    w, h = PAGE_WIDTH, PAGE_HEIGHT
+    return {
+        0: (x0, y0, x1, y1),
+        90: (y0, w - x1, y1, w - x0),
+        180: (w - x1, h - y1, w - x0, h - y0),
+        270: (h - y1, x0, h - y0, x1),
+    }[rotate]
+
+
+def test_sideways_text_on_a_rotated_page_keeps_its_lines__ING_114() -> None:
+    """Lines form in the direction the text runs, taken from the characters' own baseline, not
+    from `/Rotate` (U16-R2): a page drawn upright and then turned by `/Rotate` (the review's
+    `page.rotate(90)` probe) reads as the upright page, with its regions in the displayed page's
+    frame; its running header is dropped and its outline positions hold."""
+    runs = [
+        *text_lines(["first line here", "second line"], top=700),
+        Text(72, 400, 12, "Searchable paragraph words"),
+    ]
+    plain = build_pdf([Page(texts=runs)])
+    upright = _parse(plain)
+    assert _texts(upright) == ["first line here second line", "Searchable paragraph words"]
+    want = _line_regions(upright)
+    assert sorted(want) == sorted(["first line here", "second line", "Searchable paragraph words"])
+    for rotate in (90, 180, 270):
+        turned = _parse(_turned_after(plain, rotate))
+        # Every line whole, and the paragraph's own line one block. Whether the first two lines
+        # join depends on the order PDFium gives them (ING-114 (7)): on a page turned 90 degrees
+        # it gives the lower line first, which moves up to the next and so starts a block.
+        assert "Searchable paragraph words" in _texts(turned), rotate
+        got = _line_regions(turned)
+        assert sorted(got) == sorted(want), rotate
+        size = (PAGE_HEIGHT, PAGE_WIDTH) if rotate % 180 else (PAGE_WIDTH, PAGE_HEIGHT)
+        for line, region in got.items():
+            box = want[line]
+            assert region[:4] == pytest.approx(_shown(box[:4], rotate), abs=0.5), (rotate, line)
+            assert region[4:] == size, (rotate, line)
+        _inside_its_page(turned)
+
+    # The zones are the top and bottom of the page as its text reads.
+    # "Repeated upper note" is in the top 8 % of the displayed page's height (612 pt) but not of
+    # the page as its text reads (792 pt): it stays.
+    def page(i: int) -> Page:
+        texts = [
+            Text(72, 700, 12, f"Body text of page number {i} {BODY}"),
+            Text(72, 400, 12, "Repeated mid-page note"),
+            Text(72, 600, 12, "Repeated upper note"),
+        ]
+        if i < 6:  # 6 of 8 pages
+            texts += [Text(72, 760, 10, "Annual Report Header"), Text(72, 30, 10, "Confidential")]
+        return Page(texts=texts)
+
+    for rotate in (90, 270):
+        result = _parse(_turned_after(build_pdf([page(i) for i in range(8)]), rotate))
+        text = "\n".join(_texts(result))
+        assert text.count("Repeated mid-page note") == 8, rotate
+        assert text.count("Repeated upper note") == 8, rotate
+        assert "Annual Report Header" not in text and "Confidential" not in text, rotate
+        assert text.count("Body text of page number") == 8, rotate
+
+    # Outline destinations are read in the frame the text reads in.
+    texts = [
+        Text(72, 600, 12, "Above the section destination"),
+        Text(72, 300, 12, "Below the section destination"),
+    ]
+    outline = [Outline("Chapter", 0, None, (Outline("Section", 0, 400.0),))]
+    want_paths = {
+        "Above the section destination": ("Chapter",),
+        "Below the section destination": ("Chapter", "Section"),
+    }
+    marked = build_pdf([Page(texts=texts)], outline=outline)
+    for rotate in (0, 90, 270):
+        result = _parse(_turned_after(marked, rotate) if rotate else marked)
+        assert {b.text: b.heading_path for b in result.blocks} == want_paths, rotate
+
+
+def test_text_turned_on_an_upright_page_keeps_its_lines__ING_114() -> None:
+    """Text set sideways or upside down on an upright page (a turned table, a spine label) forms
+    its own lines in its own direction; lines of different directions never join."""
+    texts = [
+        Text(72, 700, 12, "Upright body text of the page"),
+        Text(500, 100, 12, "Sideways caption going up", angle=90),
+        Text(514, 100, 12, "and its second line", angle=90),
+        Text(100, 600, 12, "Sideways label going down", angle=270),
+        Text(400, 300, 12, "Upside down words", angle=180),
+    ]
+    result = _parse(build_pdf([Page(texts=texts)]))
+    assert sorted(_texts(result)) == sorted(
+        [
+            "Upright body text of the page",
+            "Sideways caption going up and its second line",
+            "Sideways label going down",
+            "Upside down words",
+        ]
+    )
+    _inside_its_page(result)
+    caption = _block(result, "Sideways caption")
+    assert len(caption.regions) == 2
+    for region in caption.regions:  # a line going up is a tall, narrow box on the page
+        assert region.y1 - region.y0 > 3 * (region.x1 - region.x0), region
+
+    # A sideways line right after an upright one in content order, placed so that in its own
+    # frame its box's middle lies in the upright line's vertical range and its bottom just below
+    # it: it neither continues the upright line nor joins its paragraph.
+    beside = [
+        Text(72, 400, 12, "Upright words here"),
+        Text(216, 100, 12, "Sideways tag", angle=90),
+    ]
+    assert _texts(_parse(build_pdf([Page(texts=beside)]))) == ["Upright words here", "Sideways tag"]
+
+
+def test_crop_box_inverted_box_and_odd_rotations_read_as_upright__ING_114__ING_112() -> None:
+    """The remaining U16-F1 cases: a CropBox inside the media box (regions relative to it, its
+    size the page's), an inverted MediaBox, and a `/Rotate` that is not 0 to 270 (PDFium reduces
+    450 to 90, -90 to 270 and 45 to 0); each reads as the upright page."""
+    from pypdf.generic import ArrayObject, NameObject, NumberObject
+
+    runs = [*text_lines(["first line here", "second line"], top=700), Text(72, 400, 12, BODY)]
+    upright = _parse(build_pdf([Page(texts=runs)]))
+
+    def numbers(*values: int) -> ArrayObject:
+        return ArrayObject([NumberObject(v) for v in values])
+
+    def crop(page: Any) -> None:
+        page[NameObject("/CropBox")] = numbers(50, 100, 562, 742)
+
+    cropped = _parse(_edited(build_pdf([Page(texts=runs)]), crop))
+    assert _texts(cropped) == _texts(upright)
+    for got, want in zip(_boxes(cropped), _boxes(upright), strict=True):
+        shifted = (want[0] - 50, want[1] - 100, want[2] - 50, want[3] - 100, 512.0, 642.0)
+        assert got == pytest.approx(shifted, abs=0.5)
+
+    def crop_turned(page: Any) -> None:  # the user-space box is 792 x 612 on a page turned 90
+        page[NameObject("/CropBox")] = numbers(100, 50, 742, 562)
+
+    turned_crop = _parse(_edited(build_pdf([Page(texts=runs, rotate=90)]), crop_turned))
+    assert _texts(turned_crop) == _texts(upright)
+    assert {(r.page_width, r.page_height) for b in turned_crop.blocks for r in b.regions} == {
+        (512.0, 642.0)
+    }
+    _inside_its_page(turned_crop)
+
+    def invert(page: Any) -> None:
+        page[NameObject("/MediaBox")] = numbers(612, 792, 0, 0)
+
+    def same_boxes(result: ParseResult, case: object) -> None:
+        got, want = _boxes(result), _boxes(upright)
+        assert len(got) == len(want), case
+        for g, w in zip(got, want, strict=True):
+            assert g == pytest.approx(w, abs=0.5), case
+
+    inverted = _parse(_edited(build_pdf([Page(texts=runs)]), invert))
+    same_boxes(inverted, "inverted")
+    for drawn, stated in ((90, 450), (270, -90), (0, 45)):
+
+        def rotate(page: Any, stated: int = stated) -> None:
+            page[NameObject("/Rotate")] = NumberObject(stated)
+
+        odd = _parse(_edited(build_pdf([Page(texts=runs, rotate=drawn)]), rotate))
+        assert _texts(odd) == _texts(upright), stated
+        same_boxes(odd, stated)
+
+
+def test_a_change_of_direction_ends_the_line__ING_114() -> None:
+    """A character whose baseline runs another way starts a new line even when PDFium generates
+    no break before it and its box, read in its own frame, lies in the open line's height. PDFium
+    breaks every such case the builder can draw, so this feeds `_read_lines` a character stream
+    directly (a fake of the four PDFium calls it makes): two upright characters, then one turned
+    90 degrees counter-clockwise (PDFium's angle 3/2 pi, measured clockwise)."""
+    import math
+    from types import SimpleNamespace
+
+    # (code, user-space loose box, PDFium angle)
+    stream = [
+        (ord("a"), (72.0, 397.0, 79.0, 411.0), 0.0),
+        (ord("b"), (79.0, 397.0, 86.0, 411.0), 0.0),
+        (ord("c"), (205.0, 100.0, 219.0, 107.0), 1.5 * math.pi),  # 393 to 407 in its frame
+    ]
+
+    def box(_page: object, index: int, rect: SimpleNamespace) -> int:
+        rect.left, rect.bottom, rect.right, rect.top = stream[index][1]
+        return 1
+
+    raw = SimpleNamespace(
+        FS_RECTF=SimpleNamespace,
+        FPDFText_GetUnicode=lambda _p, i: stream[i][0],
+        FPDFText_IsGenerated=lambda _p, i: 0,
+        FPDFText_IsHyphen=lambda _p, i: 0,
+        FPDFText_GetLooseCharBox=box,
+        FPDFText_GetCharAngle=lambda _p, i: stream[i][2],
+        FPDFText_GetFontSize=lambda _p, i: 12.0,
+    )
+    textpage = SimpleNamespace(count_chars=lambda: len(stream))
+    frame = pdf_module._Frame(0.0, 0.0, PAGE_WIDTH, PAGE_HEIGHT, 0)
+    lines, chars, reading = pdf_module._read_lines(
+        textpage, raw, SimpleNamespace(byref=lambda x: x), frame
+    )
+    assert [(line.text, line.frame.rotation) for line in lines] == [("ab", 0), ("c", 90)]
+    assert chars == 3 and reading.rotation == 0

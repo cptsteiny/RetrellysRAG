@@ -5,7 +5,9 @@ gives. The builder writes PDF 1.7 objects, a classic cross-reference table and a
 the standard Type 1 font Helvetica (WinAnsiEncoding, so text is Latin-1), so PDFium needs no
 embedded font. What a page can hold:
 
-- `Text` runs: one line of text at a position and a font size (`BT /F1 <size> Tf <x> <y> Td`).
+- `Text` runs: one line of text at a position and a font size (`BT /F1 <size> Tf <x> <y> Td`);
+  a run with an `angle` (90, 180 or 270 degrees counter-clockwise on the displayed page) is
+  drawn through a text matrix (`Tm`) turned about its start, as a label set sideways is.
 - `images`: that many 2 x 2 grey image XObjects drawn on the page (an image object, ING-115).
 - `rules`: straight lines (`m` and `l`, stroked), for a ruled table grid (ING-146).
 
@@ -50,6 +52,10 @@ class Text:
     y: float  # the baseline, from the bottom of the page
     size: float
     text: str
+    angle: int = 0  # counter-clockwise degrees on the displayed page: 0, 90, 180 or 270
+
+
+_TURNS = {0: (1, 0, 0, 1), 90: (0, 1, -1, 0), 180: (-1, 0, 0, -1), 270: (0, -1, 1, 0)}
 
 
 @dataclass(frozen=True)
@@ -130,14 +136,20 @@ def _text_string(text: str) -> bytes:
 def _content(page: Page) -> bytes:
     ops: list[bytes] = []
     for run in page.texts:
-        ops.append(
-            b"BT /F1 %s Tf %s %s Td %s Tj ET"
-            % (
-                _num(run.size).encode(),
+        if run.angle % 360:
+            a, b, c, d = _TURNS[run.angle % 360]
+            place = b"%d %d %d %d %s %s Tm" % (
+                a,
+                b,
+                c,
+                d,
                 _num(run.x).encode(),
                 _num(run.y).encode(),
-                _literal(run.text),
             )
+        else:
+            place = b"%s %s Td" % (_num(run.x).encode(), _num(run.y).encode())
+        ops.append(
+            b"BT /F1 %s Tf %s %s Tj ET" % (_num(run.size).encode(), place, _literal(run.text))
         )
     for x0, y0, x1, y1 in page.rules:
         ops.append(
