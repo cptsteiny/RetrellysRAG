@@ -11,7 +11,17 @@ parse child, with the packing helpers and the sentence splitter of `ingest.draft
   tells the two apart: the structure chunker (spec 03 section 11, step 3) takes the file block
   as the code unit and leaves the unit blocks to `chunk_code`.
 * `source_encoding` is the codec the caller builds the version's `PlacementIndex` with, so a
-  piece cut inside a unit maps to the bytes of the original file (ING-242, DAT-103).
+  piece cut inside a unit maps to the bytes of the original file (ING-242, DAT-103); None when
+  the parser found no codec whose bytes round-trip, and then nothing inside a block is mapped
+  (a byte range is exact or None, never wrong; U18-F2).
+
+* **The wire form** (U18-F1). In the parse child a unit block would carry its own copy of its
+  text, and nested units repeat it at every level, so the answer grew to 4 to 12 times the file.
+  The parser therefore sends no unit blocks: the file block's `native.unit_table`
+  (`unit_table`) holds each unit's offsets, kind, symbol, signature and byte range, packed as
+  columns of small integers, and the parent rebuilds the unit blocks from it and the result's
+  text (`expand_units`, called by `ingest.parse_pool` on every answer). After `expand_units` the
+  blocks are as described above and the table is gone from `native`.
 
 `chunk_code(block, text, tokens, settings, *, index, rel_path, section)` chunks one code block
 of the version; `index` is the version's `PlacementIndex`, which holds the unit blocks:
@@ -69,13 +79,16 @@ __all__ = [
     "GENERATED_LINE_CHARS",
     "GRAMMAR_EXTRA",
     "SKIP_GENERATED",
+    "UnitRow",
     "chunk_code",
+    "expand_units",
     "grammar_notice_message",
     "grammar_warning",
     "missing_grammars",
     "nested_unit",
     "skip_reason",
     "source_encoding",
+    "unit_table",
 ]
 
 GENERATED_LINE_CHARS: Final = 10_000  # ING-245 [CAL]: a longer line marks a generated file
@@ -96,6 +109,7 @@ NATIVE_GRAMMAR: Final = "grammar"
 NATIVE_GENERATED: Final = "generated"
 NATIVE_UNIT: Final = "unit"
 NATIVE_SIGNATURE: Final = "signature"
+NATIVE_UNIT_TABLE: Final = "unit_table"  # the wire form of the unit blocks (U18-F1)
 UNIT_PRELUDE: Final = "prelude"
 UNIT_DEFINITION: Final = "definition"
 UNIT_STATEMENT: Final = "statement"
@@ -134,15 +148,184 @@ def skip_reason(result: ParseResult) -> str | None:
     return None
 
 
-def source_encoding(blocks: Iterable[Block]) -> str:
+def source_encoding(blocks: Iterable[Block]) -> str | None:
     """The codec of the code file's bytes, for the version's `PlacementIndex`: the file block's
-    `encoding`, else UTF-8."""
+    `encoding`; None when it has none (no codec round-trips its bytes) or there is no code file,
+    so that nothing inside a block is mapped to a byte (U18-F2)."""
     for b in blocks:
         if b.kind == "code" and not nested_unit(b):
             codec = b.native.get(NATIVE_ENCODING)
-            if isinstance(codec, str):
-                return codec
-    return "utf-8"
+            return codec if isinstance(codec, str) else None
+    return None
+
+
+# --- the wire form of the unit blocks (U18-F1) ---------------------------------------------------
+
+_KIND_CODES: Final = {UNIT_PRELUDE: "p", UNIT_DEFINITION: "d", UNIT_STATEMENT: "s"}
+_CODE_KINDS: Final = {v: k for k, v in _KIND_CODES.items()}
+_TABLE_KEYS: Final = frozenset(
+    {"kind", "start", "length", "symbol", "symbols", "signature", "byte_shift", "byte_extra"}
+)
+
+
+@dataclass(frozen=True)
+class UnitRow:
+    """One unit block of a code file, as the parser found it."""
+
+    kind: str  # UNIT_PRELUDE, UNIT_DEFINITION or UNIT_STATEMENT
+    start: int
+    end: int
+    symbol: str | None
+    signature: tuple[int, int] | None  # a definition's only
+    byte_start: int | None
+    byte_end: int | None
+
+
+def unit_table(rows: Sequence[UnitRow]) -> dict[str, object]:
+    """The `native.unit_table` of a file block: `rows` (in document order, each parent before
+    its children) as columns. `kind` is one letter a unit (`p`, `d`, `s`); `start` each unit's
+    start less the one before's; `length` its length; `symbol` an index into `symbols` (0 for
+    none); `signature` two numbers a definition, its offset from the unit's start and its length
+    (0 for none); `byte_shift` the change, from the unit before, of byte start less character
+    start, and `byte_extra` byte length less character length, both null when no unit has a
+    byte range. Every row has a byte range or none does."""
+    with_bytes = bool(rows) and rows[0].byte_start is not None
+    symbols: dict[str, int] = {}
+    kinds: list[str] = []
+    starts: list[int] = []
+    lengths: list[int] = []
+    symbol_ids: list[int] = []
+    signatures: list[int] = []
+    shifts: list[int] = []
+    extras: list[int] = []
+    prev_start = prev_shift = 0
+    for r in rows:
+        kinds.append(_KIND_CODES[r.kind])
+        starts.append(r.start - prev_start)
+        prev_start = r.start
+        lengths.append(r.end - r.start)
+        symbol_ids.append(0 if r.symbol is None else symbols.setdefault(r.symbol, len(symbols) + 1))
+        if r.kind == UNIT_DEFINITION:
+            sig = r.signature
+            signatures += [0, 0] if sig is None else [sig[0] - r.start, sig[1] - sig[0]]
+        if (r.byte_start is None) != (not with_bytes) or (r.byte_end is None) != (not with_bytes):
+            raise ValueError("every unit has a byte range or none does")
+        if r.byte_start is not None and r.byte_end is not None:
+            shift = r.byte_start - r.start
+            shifts.append(shift - prev_shift)
+            prev_shift = shift
+            extras.append((r.byte_end - r.byte_start) - (r.end - r.start))
+    return {
+        "kind": "".join(kinds),
+        "start": starts,
+        "length": lengths,
+        "symbol": symbol_ids,
+        "symbols": list(symbols),
+        "signature": signatures,
+        "byte_shift": shifts if with_bytes else None,
+        "byte_extra": extras if with_bytes else None,
+    }
+
+
+def _ints(value: object, size: int, what: str) -> list[int]:
+    if not isinstance(value, list) or len(value) != size:
+        raise ValueError(f"unit_table.{what}: expected a list of {size} integers")
+    for v in value:
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise ValueError(f"unit_table.{what}: expected integers")
+    return value
+
+
+def _unit_blocks(file_block: Block, table: object, text: str | None) -> list[Block]:
+    """The unit blocks `table` describes, checked against the file block and the text; raises
+    `ValueError` for a table of the wrong shape or with a range outside the file block."""
+    if not isinstance(table, dict) or set(table) != _TABLE_KEYS:
+        raise ValueError(f"unit_table: expected exactly the fields {sorted(_TABLE_KEYS)}")
+    cs, ce = file_block.char_start, file_block.char_end
+    if text is None or cs is None or ce is None or not 0 <= cs <= ce <= len(text):
+        raise ValueError("unit_table: the file block has no range in the result's text")
+    kinds = table["kind"]
+    if not isinstance(kinds, str) or any(k not in _CODE_KINDS for k in kinds):
+        raise ValueError("unit_table.kind: expected one of p, d, s a unit")
+    n = len(kinds)
+    starts = _ints(table["start"], n, "start")
+    lengths = _ints(table["length"], n, "length")
+    symbol_ids = _ints(table["symbol"], n, "symbol")
+    signatures = _ints(table["signature"], 2 * kinds.count("d"), "signature")
+    symbols = table["symbols"]
+    if not isinstance(symbols, list) or not all(isinstance(x, str) for x in symbols):
+        raise ValueError("unit_table.symbols: expected a list of texts")
+    shifts, extras = table["byte_shift"], table["byte_extra"]
+    with_bytes = shifts is not None or extras is not None
+    bs, be = file_block.byte_start, file_block.byte_end
+    if with_bytes:
+        shifts = _ints(shifts, n, "byte_shift")
+        extras = _ints(extras, n, "byte_extra")
+        if bs is None or be is None:
+            raise ValueError("unit_table: byte ranges in a file block that has none")
+    language = file_block.native.get(NATIVE_LANGUAGE)
+    out: list[Block] = []
+    start = shift = 0
+    defs = 0
+    for i, code in enumerate(kinds):
+        start += starts[i]
+        end = start + lengths[i]
+        if not cs <= start <= end <= ce:
+            raise ValueError("unit_table: a unit outside the file block")
+        if not 0 <= symbol_ids[i] <= len(symbols):
+            raise ValueError("unit_table.symbol: an index outside `symbols`")
+        kind = _CODE_KINDS[code]
+        native: dict[str, object] = {NATIVE_LANGUAGE: language, NATIVE_UNIT: kind}
+        if kind == UNIT_DEFINITION:
+            offset, length = signatures[2 * defs], signatures[2 * defs + 1]
+            defs += 1
+            if offset < 0 or length < 0 or offset + length > end - start:
+                raise ValueError("unit_table.signature: outside its unit")
+            if length:
+                native[NATIVE_SIGNATURE] = [start + offset, start + offset + length]
+        byte_start = byte_end = None
+        if with_bytes:
+            shift += shifts[i]
+            byte_start = start + shift
+            byte_end = byte_start + (end - start) + extras[i]
+            if not bs <= byte_start <= byte_end <= be:  # type: ignore[operator]
+                raise ValueError("unit_table: a byte range outside the file block's")
+        out.append(
+            Block(
+                "code",
+                text[start:end],
+                char_start=start,
+                char_end=end,
+                symbol_path=symbols[symbol_ids[i] - 1] if symbol_ids[i] else None,
+                byte_start=byte_start,
+                byte_end=byte_end,
+                code_language=file_block.code_language,
+                native=native,
+            )
+        )
+    units = file_block.native.get(NATIVE_UNITS)
+    if units is not None and units != n:
+        raise ValueError("unit_table: not the file block's number of units")
+    return out
+
+
+def expand_units(result: ParseResult) -> ParseResult:
+    """`result` with each code file block's `native.unit_table` rebuilt into its unit blocks,
+    after the file block, and the table taken out of `native` (the wire form above). A result
+    with no table is returned as it is. Raises `ValueError` for a table of the wrong shape (a
+    malformed answer of the parse child)."""
+    if not any(b.kind == "code" and NATIVE_UNIT_TABLE in b.native for b in result.blocks):
+        return result
+    blocks: list[Block] = []
+    for b in result.blocks:
+        if b.kind != "code" or NATIVE_UNIT_TABLE not in b.native:
+            blocks.append(b)
+            continue
+        native = {k: v for k, v in b.native.items() if k != NATIVE_UNIT_TABLE}
+        file_block = replace(b, native=native)
+        blocks.append(file_block)
+        blocks.extend(_unit_blocks(file_block, b.native[NATIVE_UNIT_TABLE], result.text))
+    return replace(result, blocks=tuple(blocks))
 
 
 # --- the unit tree -------------------------------------------------------------------------------
@@ -304,7 +487,7 @@ def chunk_code(
     if index is None:
         encoding = native.get(NATIVE_ENCODING)
         index = PlacementIndex(
-            Assembled(text, (block,)), encoding=encoding if isinstance(encoding, str) else "utf-8"
+            Assembled(text, (block,)), encoding=encoding if isinstance(encoding, str) else None
         )
     language = block.code_language or native.get(NATIVE_LANGUAGE)
     expected = native.get(NATIVE_UNITS)

@@ -22,7 +22,7 @@ from contextvars import ContextVar
 
 from charset_normalizer import from_bytes
 
-__all__ = ["decode"]
+__all__ = ["decode", "decode_with_codec"]
 
 # UTF-32 LE's mark begins with UTF-16 LE's, so the longer marks are tried first.
 _BOMS: tuple[tuple[bytes, str], ...] = (
@@ -65,21 +65,29 @@ def _guess_encoding(data: bytes) -> str | None:
     return None if best is None else best.encoding
 
 
-def decode(data: bytes) -> tuple[str, int]:
-    """The text of `data` and the number of undecodable sequences replaced by U+FFFD."""
+def decode_with_codec(data: bytes) -> tuple[str, int, str]:
+    """The text of `data`, the number of undecodable sequences replaced by U+FFFD, and the codec
+    the text was decoded with (the byte-order mark's, `utf-8`, or `charset-normalizer`'s guess).
+    The detector runs at most once (U18 reading 5)."""
     for bom, codec in _BOMS:
         if data.startswith(bom):
-            return _decode_counted(data[len(bom) :], codec)
+            return (*_decode_counted(data[len(bom) :], codec), codec)
     try:
-        return data.decode("utf-8"), 0
+        return data.decode("utf-8"), 0, "utf-8"
     except UnicodeDecodeError:
         pass
     text, replaced = _decode_counted(data, "utf-8")
     # Every U+FFFD of the result is weighed, one the file holds included (ING-104: "its U+FFFD
     # count"); only the replacements are counted.
     if sum(1 for ch in text if ch >= "\x80" and ch != "\ufffd") > text.count("\ufffd"):
-        return text, replaced
+        return text, replaced, "utf-8"
     guess = _guess_encoding(data)
     if guess is None:
-        return text, replaced
-    return _decode_counted(data, guess)
+        return text, replaced, "utf-8"
+    return (*_decode_counted(data, guess), guess)
+
+
+def decode(data: bytes) -> tuple[str, int]:
+    """The text of `data` and the number of undecodable sequences replaced by U+FFFD."""
+    text, replaced, _ = decode_with_codec(data)
+    return text, replaced

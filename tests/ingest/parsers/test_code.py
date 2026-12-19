@@ -12,23 +12,32 @@ from __future__ import annotations
 
 import codecs
 import json
+import sysconfig
 from pathlib import Path
 
 import pytest
 
+from retrellysrag.ingest import decode as decode_module
 from retrellysrag.ingest.assemble import assemble
 from retrellysrag.ingest.blocks import Block, ParseResult, from_json, to_json
-from retrellysrag.ingest.codechunk import nested_unit, source_encoding
+from retrellysrag.ingest.codechunk import (
+    GENERATED_LINE_CHARS,
+    expand_units,
+    nested_unit,
+    skip_reason,
+    source_encoding,
+)
 from retrellysrag.ingest.formats import ParseOptions
-from retrellysrag.ingest.parse_pool import InlineParseRunner, ParsePool
+from retrellysrag.ingest.parse_pool import ANSWER_LIMIT_BYTES, InlineParseRunner, ParsePool
 from retrellysrag.ingest.parsers import code as code_parser
 from retrellysrag.ingest.parsers import parser_for
 from tests.support.timing import PARSE_GENEROUS_TIMEOUT_S
 
 
 def _parse(language: str, data: bytes) -> ParseResult:
+    """The result the parent holds: the parser's answer with its unit blocks rebuilt."""
     options = ParseOptions()
-    return parser_for(f"code:{language}", options).parse(data, options)
+    return expand_units(parser_for(f"code:{language}", options).parse(data, options))
 
 
 def _units(result: ParseResult) -> list[Block]:
@@ -277,3 +286,136 @@ def test_grammars_load_in_the_real_pool_child__ING_246(tmp_path: Path) -> None:
             assert _root(got).native["grammar"] == "ok", language
     finally:
         pool.close()
+
+
+# --- ING-103: the answer stays within a small multiple of the input (U18-F1) ----------------
+
+
+def _answer_bytes(result: ParseResult) -> int:
+    """The size of the parse child's answer for `result`, encoded as the child encodes it."""
+    payload = {"ok": True, "result": to_json(result)}
+    return len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+
+def _largest_python_files() -> list[Path]:
+    """The six largest `.py` files of this package and the six of the standard library (outside
+    its tests and any installed package): real code of many shapes, on every system."""
+    package = Path(code_parser.__file__).resolve().parents[2]
+    stdlib = Path(sysconfig.get_paths()["stdlib"])
+    skip = {"site-packages", "dist-packages", "test", "tests"}
+    out: list[Path] = []
+    for root in (package, stdlib):
+        found = [p for p in root.rglob("*.py") if not skip & set(p.relative_to(root).parts)]
+        out += sorted(found, key=lambda p: p.stat().st_size, reverse=True)[:6]
+    return out
+
+
+@pytest.mark.slow
+def test_code_answer_within_three_times_the_input__ING_103() -> None:
+    """A unit block does not carry its own copy of its text across the child boundary: the
+    answer for real Python files is at most three times the file (U18-F1; it was 4 to 12
+    times)."""
+    files = _largest_python_files()
+    assert len(files) == 12
+    for path in files:
+        data = path.read_bytes()
+        result = parser_for("code:python", ParseOptions()).parse(data, ParseOptions())
+        assert _root(result).native["units"] > 0
+        assert _answer_bytes(result) <= 3 * len(data), (path.name, _answer_bytes(result))
+
+
+SQL_ROW = "INSERT INTO public.items VALUES ({i}, 'item {i}', 'a short note', {i}.5, true);\n"
+
+
+@pytest.mark.slow
+def test_large_code_file_parses_within_the_answer_bound__ING_103(tmp_path: Path) -> None:
+    """A 20 MiB SQL file of short statements (a dump with one row a statement) parses through
+    the real pool into its units: its answer stays under the 64 MiB bound (U18-F1; it failed
+    `answer_too_large` from about 7.8 MB)."""
+    rows: list[str] = []
+    size = i = 0
+    while size < 20 * 1024 * 1024:
+        row = SQL_ROW.format(i=i)
+        rows.append(row)
+        size += len(row)
+        i += 1
+    data = "".join(rows).encode("utf-8")
+    path = tmp_path / "dump.sql"
+    path.write_bytes(data)
+    pool = ParsePool(workers=1, timeout_s=PARSE_GENEROUS_TIMEOUT_S, work_dir=tmp_path / "work")
+    try:
+        result = pool.parse("code:sql", path, ParseOptions())
+    finally:
+        pool.close()
+    assert result.text is not None and len(result.text) == len(data)
+    units = _units(result)
+    statements = [b for b in units if b.native["unit"] == "statement"]
+    assert len(statements) == len(rows)
+    assert _root(result).native["units"] == len(units) == len(rows) + 1  # and the prelude
+    for k in (0, len(rows) // 2, len(rows) - 1):
+        b = statements[k]
+        assert b.text == rows[k].rstrip("\n")
+        assert data[b.byte_start : b.byte_end].decode("utf-8") == b.text
+    assert ANSWER_LIMIT_BYTES == 64 * 1024**2
+
+
+# --- ING-104: one encoding detection per file (U18 reading 5) --------------------------------
+
+
+def test_code_parser_detects_the_encoding_once__ING_104(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The code parser takes the codec `ingest.decode` chose: `charset-normalizer` runs once for
+    a file that is not UTF-8, and the byte offsets count bytes in that codec."""
+    calls: list[bytes] = []
+    real = decode_module._guess_encoding
+
+    def spy(data: bytes) -> str | None:
+        calls.append(data)
+        return real(data)
+
+    monkeypatch.setattr(decode_module, "_guess_encoding", spy)
+    data = PY.encode("latin-1")
+    result = _parse("python", data)
+    assert len(calls) == 1
+    codec = _root(result).native["encoding"]
+    assert isinstance(codec, str) and len("é".encode(codec)) == 1
+    for b in _units(result):
+        assert b.byte_start is not None and b.byte_end is not None
+        assert data[b.byte_start : b.byte_end].decode(codec) == b.text
+    # A UTF-8 file asks no detector.
+    calls.clear()
+    _parse("python", PY.encode("utf-8"))
+    assert calls == []
+
+
+# --- ING-245, ING-243: guards of the parser (U18-F8) -----------------------------------------
+
+
+def test_cr_only_file_of_short_lines_is_not_generated__ING_245() -> None:
+    """Line lengths are counted on the text with every line break folded: a file with `\r`
+    endings and short lines, longer than the limit in all, is parsed, not flagged (U18-F8 K12)."""
+    data = b"x = 1\r" * (GENERATED_LINE_CHARS // 6 + 10)
+    assert len(data) > GENERATED_LINE_CHARS
+    result = _parse("python", data)
+    assert skip_reason(result) is None and "generated" not in result.warnings
+    assert len(_units(result)) > 1
+
+
+@pytest.mark.parametrize(
+    ("language", "source"),
+    [
+        ("bash", "#!/bin/sh\nx=1\n;f() {\n  echo hi\n}\n"),
+        ("bash", "#!/bin/sh\nx=1\nf() {\n  echo hi\n;}\n"),
+        ("kotlin", "fun a(): Int {\n  return 1\n]}\n\nfun c(): Int {\n  return 1\n}\n"),
+    ],
+)
+def test_zero_width_nodes_give_no_unit__ING_243(language: str, source: str) -> None:
+    """A tree with a zero-width node among a container's children (an empty command, a missing
+    identifier), its error share under the limit, gives no empty unit (U18-F8 K11)."""
+    result = _parse(language, source.encode("utf-8"))
+    root = _root(result)
+    assert root.native["grammar"] == "ok" and root.native["error_fraction"] <= 0.3
+    units = _units(result)
+    assert units
+    for b in units:
+        assert b.char_start is not None and b.char_end is not None
+        assert b.char_start < b.char_end and b.text.strip(), b

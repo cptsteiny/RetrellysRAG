@@ -10,6 +10,7 @@ hand. No tokenizer file is read and nothing is downloaded.
 from __future__ import annotations
 
 import codecs
+import json
 import socket
 import sys
 from dataclasses import replace
@@ -17,12 +18,13 @@ from dataclasses import replace
 import pytest
 
 from retrellysrag.ingest.assemble import Assembled, assemble
-from retrellysrag.ingest.blocks import Block, ParseResult
+from retrellysrag.ingest.blocks import Block, ParseResult, to_json
 from retrellysrag.ingest.codechunk import (
     GENERATED_LINE_CHARS,
     GRAMMAR_EXTRA,
     SKIP_GENERATED,
     chunk_code,
+    expand_units,
     grammar_notice_message,
     missing_grammars,
     nested_unit,
@@ -33,6 +35,7 @@ from retrellysrag.ingest.drafts import ChunkDraft, ChunkSettings, PlacementIndex
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
 from retrellysrag.ingest.parsers import code as code_parser
 from retrellysrag.ingest.parsers import parser_for
+from tests.ingest.parsers.test_code import GRAMMAR_FIXTURES
 
 
 class Words:
@@ -50,8 +53,8 @@ WORDS = Words()
 def _parse(language: str, data: bytes) -> ParseResult:
     options = ParseOptions()
     if f"code:{language}" in FORMATS:
-        return parser_for(f"code:{language}", options).parse(data, options)
-    return code_parser.create_parser(f"code:{language}").parse(data, options)
+        return expand_units(parser_for(f"code:{language}", options).parse(data, options))
+    return expand_units(code_parser.create_parser(f"code:{language}").parse(data, options))
 
 
 def _file_block(assembled: Assembled) -> Block:
@@ -193,6 +196,54 @@ def test_definitions_fitting_maximum_never_split__ING_240(language: str) -> None
     assert all(d.block_type == "code" for d in drafts)
 
 
+# Root text a grammar places under no unit (U18-F6): a Java `;` before the first member, and Ruby
+# data after `__END__`, which tree-sitter puts under no node.
+UNCOVERED: dict[str, tuple[str, str]] = {
+    "java_leading_semicolon": ("java", ";\nclass A {\n  int x;\n  void m() { x = 1; }\n}\n"),
+    "ruby_end_data": ("ruby", "def f\n  1\nend\n__END__\ndata here\nmore data\n"),
+}
+COVERAGE_CASES = {
+    **{f"fixture_{k}": (k, v[0]) for k, v in GRAMMAR_FIXTURES.items()},
+    **{f"chunking_{k}": (k, _grammar_fixture(k)[0]) for k in SMALL},
+    **UNCOVERED,
+}
+
+
+@pytest.mark.parametrize("case", sorted(COVERAGE_CASES))
+def test_syntax_units_leave_no_text_uncovered__ING_240(case: str) -> None:
+    """Every character of the text that is not whitespace lies in a root unit and in exactly one
+    chunk, whatever the target: the root units tile the text (U18-F6; DAT-010, section 11)."""
+    language, source = COVERAGE_CASES[case]
+    for target, maximum in ((1, 2), (3, 5), (100, 200)):
+        drafts, assembled, _ = _chunk(
+            source.encode("utf-8"), language, target=target, maximum=maximum
+        )
+        text = assembled.text
+        _check_spans(drafts, text)
+        units = [b for b in assembled.blocks if nested_unit(b)]
+        assert units, case
+        roots = [
+            b
+            for b in units
+            if not any(
+                o is not b and o.char_start <= b.char_start and b.char_end <= o.char_end
+                for o in units
+            )
+        ]
+        in_root = [False] * len(text)
+        for b in roots:
+            for k in range(b.char_start, b.char_end):
+                in_root[k] = True
+        in_chunk = [0] * len(text)
+        for d in drafts:
+            for k in range(d.char_start, d.char_end):
+                in_chunk[k] += 1
+        for k, ch in enumerate(text):
+            if not ch.isspace():
+                assert in_root[k], (case, k, text[max(0, k - 10) : k + 10])
+                assert in_chunk[k] == 1, (case, target, k, text[max(0, k - 10) : k + 10])
+
+
 def test_statement_over_maximum_split_at_line_boundaries__ING_202() -> None:
     # A single statement above the maximum is split at line boundaries, the lines packed to the
     # target (step 6); no piece passes the maximum.
@@ -298,10 +349,12 @@ def _encoded(case: str) -> tuple[bytes, str]:
         return PY.encode("latin-1"), "latin-1"
     if case == "utf16_bom":
         return codecs.BOM_UTF16_LE + PY.encode("utf-16-le"), "utf-16-le"
+    if case == "utf16_bom_crlf":  # U18-F3: a statement split inside, every break two units
+        return codecs.BOM_UTF16_LE + PY.replace("\n", "\r\n").encode("utf-16-le"), "utf-16-le"
     raise AssertionError(case)
 
 
-@pytest.mark.parametrize("case", ["utf8_bom_crlf", "latin1", "utf16_bom"])
+@pytest.mark.parametrize("case", ["utf8_bom_crlf", "latin1", "utf16_bom", "utf16_bom_crlf"])
 def test_code_chunk_fields_and_ranges__ING_242__DAT_103(case: str) -> None:
     data, codec = _encoded(case)
     drafts, assembled, _ = _chunk(data, target=3, maximum=6, rel_path="pkg/café.py")
@@ -345,6 +398,80 @@ def test_code_chunk_fields_and_ranges__ING_242__DAT_103(case: str) -> None:
     assert inner and inner[0].placement.symbol_path == read("résumé")
 
 
+def _exact_or_none(drafts: list[ChunkDraft], data: bytes, codec: str, bom: int) -> int:
+    """Each draft's byte range is None or slices the original bytes to its text; the number of
+    drafts with a range."""
+    exact = 0
+    for d in drafts:
+        p = d.placement
+        assert (p.byte_start is None) == (p.byte_end is None), d.text
+        if p.byte_start is None or p.byte_end is None:
+            continue
+        assert bom <= p.byte_start <= p.byte_end <= len(data), d.text
+        original = data[p.byte_start : p.byte_end].decode(codec, errors="replace")
+        assert original.replace("\r\n", "\n").replace("\r", "\n") == d.text, (d.text, original)
+        exact += 1
+    return exact
+
+
+def _table_source(rows: int, head: str = "") -> str:
+    body = "".join(f"    {i}, {i}, {i},\n" for i in range(rows))
+    tail = "]\n\n\ndef g():\n    return 2\n"
+    return f"{head}import os\n\n\ndef f():\n    return 1\n\n\nTABLE = [\n{body}{tail}"
+
+
+@pytest.mark.parametrize("case", ["stray_byte_crlf", "utf16_mixed_endings", "no_grammar_no_index"])
+def test_byte_ranges_exact_or_null_never_wrong__ING_113(case: str) -> None:
+    """A chunk's byte range is exact or None, never wrong (ING-113, DAT-103; U18-F2).
+
+    `stray_byte_crlf`: a UTF-8 file with one stray byte early (one U+FFFD, ING-104) and two
+    `\r\n` late; no codec round-trips, so nothing inside the file is mapped.
+    `utf16_mixed_endings`: UTF-16 LE with a byte-order mark and line breaks alternating `\r\n`
+    and `\n`; a statement cut inside, whose breaks are neither all one width nor all the other,
+    gets no range, and the edges of units stay exact. `no_grammar_no_index`: the stray-byte file
+    in a language with no grammar, chunked with no index (`chunk_code` builds its own)."""
+    if case == "no_grammar_no_index":
+        paragraphs = [f"PARA-{i}. MOVE {i} TO X.\nDISPLAY X." for i in range(8)]
+        text = "* Café crème, résumé: a \udcff stray byte.\n\n" + "\n\n".join(paragraphs) + "\n"
+        data = text.encode("utf-8", errors="surrogateescape")
+        data = data.replace(b"DISPLAY X.\n\nPARA-7", b"DISPLAY X.\r\n\r\nPARA-7")
+        assert data.count(b"\r\n") == 2
+        result = _parse("cobol", data)
+        assembled = assemble(result)
+        root = _file_block(assembled)
+        assert root.native["encoding"] is None and root.native["units"] == 0
+        settings = ChunkSettings(target=6, maximum=20, minimum=0, overlap=0)
+        drafts = chunk_code(root, assembled.text, WORDS, settings)
+        assert len(drafts) > 4
+        _check_spans(drafts, assembled.text)
+        _exact_or_none(drafts, data, "utf-8", 0)
+        return
+    if case == "stray_byte_crlf":
+        source = _table_source(40, head="# Café crème, résumé: a \udcff stray byte.\n")
+        data = source.encode("utf-8", errors="surrogateescape")
+        data = data.replace(b"return 1\n", b"return 1\r\n")
+        data = data.replace(b"return 2\n", b"return 2\r\n")
+        assert data.count(b"\r\n") == 2 and b"\xff" in data
+        drafts, assembled, _ = _chunk(data, target=3, maximum=6)
+        assert "\ufffd" in assembled.text and _file_block(assembled).native["encoding"] is None
+        _check_spans(drafts, assembled.text)
+        assert len(drafts) > 8
+        _exact_or_none(drafts, data, "utf-8", 0)
+        return
+    for rows in range(36, 46):
+        text = _table_source(rows)
+        lines = text.split("\n")
+        mixed = "".join(
+            line + ("\r\n" if i % 2 == 0 else "\n") for i, line in enumerate(lines[:-1])
+        )
+        data = codecs.BOM_UTF16_LE + mixed.encode("utf-16-le")
+        drafts, assembled, _ = _chunk(data, target=3, maximum=6)
+        assert assembled.text == text
+        _check_spans(drafts, assembled.text)
+        assert [d for d in drafts if d.text.startswith(f"{rows // 2}, ")], rows  # cut inside
+        assert _exact_or_none(drafts, data, "utf-16-le", 2) >= 2, rows  # the units' edges
+
+
 def test_chunk_code_needs_the_version_index__ING_242() -> None:
     # The units are blocks of the version: a caller that builds an index without them would
     # get chunks with no structure, so the call refuses instead.
@@ -376,6 +503,24 @@ def test_code_block_without_a_tree_is_one_chunk_when_it_fits__ING_243() -> None:
     drafts = chunk_code(block, text, WORDS, small, index=index)
     assert [d.text for d in drafts] == ["x = 1\ny = 2", "z = 3\nw = 4"]
     assert all(d.placement.symbol_path is None for d in drafts)
+
+
+def test_code_block_without_a_tree_is_trimmed__ING_243() -> None:
+    """A code block with no tree whose range holds blank lines around the code (a fenced block,
+    a notebook cell) gives one chunk of the code alone, no whitespace at its edges (DAT-010;
+    U18-F8 K16)."""
+    code = "\n\n  x = 1\ny = 2\n\n"
+    text = "Intro.\n" + code + "Outro."
+    start = len("Intro.\n")
+    block = Block(
+        "code", code, char_start=start, char_end=start + len(code), code_language="python"
+    )
+    paragraph = Block("paragraph", "Intro.", char_start=0, char_end=6)
+    index = PlacementIndex(Assembled(text, (paragraph, block)))
+    settings = ChunkSettings(target=3, maximum=12, minimum=0, overlap=0)
+    drafts = chunk_code(block, text, WORDS, settings, index=index)
+    assert [d.text for d in drafts] == ["x = 1\ny = 2"]
+    _check_spans(drafts, text)
 
 
 # --- ING-243: the fallback ------------------------------------------------------------------
@@ -527,3 +672,109 @@ def test_members_of_a_split_body_stay_whole__ING_240(language: str) -> None:
         holders = [d for d in drafts if d.char_start <= start and end <= d.char_end]
         assert len(holders) == 1, (i, [d.text for d in drafts])
     assert all(d.placement.symbol_path == "outer" for d in drafts)
+
+
+# --- ING-103: the wire form of the unit blocks (U18-F1) --------------------------------------
+
+
+def _wire(source: str = PY, data: bytes | None = None) -> ParseResult:
+    """The parser's own answer, before the parent rebuilds its unit blocks."""
+    options = ParseOptions()
+    raw = source.encode("utf-8") if data is None else data
+    return parser_for("code:python", options).parse(raw, options)
+
+
+def test_unit_blocks_cross_as_a_table_and_are_rebuilt__ING_103() -> None:
+    """The parser sends no unit block and no unit text: the file block's `unit_table` holds the
+    units, and `expand_units` rebuilds them after the file block, the table taken out."""
+    wire = _wire()
+    (root,) = wire.blocks
+    table = root.native["unit_table"]
+    assert isinstance(table, dict) and not any(
+        isinstance(v, str) and "\n" in v for v in table.values()
+    )
+    full = expand_units(wire)
+    units = [b for b in full.blocks if nested_unit(b)]
+    assert full.blocks[0].native == {k: v for k, v in root.native.items() if k != "unit_table"}
+    assert len(units) == root.native["units"] == len(table["kind"])
+    data = PY.encode("utf-8")
+    for b in units:
+        assert b.text == (full.text or "")[b.char_start : b.char_end]
+        assert data[b.byte_start : b.byte_end].decode("utf-8") == b.text
+    assert {"Café", "Café.prix", "résumé"} <= {b.symbol_path for b in units}
+    assert expand_units(full) == full  # a result with no table is left as it is
+    # Without byte ranges (no codec round-trips), the table says so and the units have none.
+    stray = expand_units(_wire(data=PY.encode("utf-8").replace(b"# A module.", b"# A \xff.")))
+    assert all(b.byte_start is None for b in stray.blocks if nested_unit(b))
+
+
+def _broken(change: str) -> ParseResult:
+    wire = _wire()
+    (root,) = wire.blocks
+    table = dict(root.native["unit_table"])  # type: ignore[arg-type]
+    native = dict(root.native)
+    n = len(table["kind"])
+    if change == "missing_field":
+        del table["symbols"]
+    elif change == "unknown_kind":  # the definitions stay, so only the letter is wrong
+        table["kind"] = table["kind"].replace("s", "x")
+    elif change == "boolean_start":
+        table["start"] = [True] * n
+    elif change == "short_column":
+        table["length"] = table["length"][:-1]
+    elif change == "outside_file":  # with no byte range, so only the offsets are wrong
+        table["start"] = [*table["start"][:-1], 10**6]
+        table["byte_shift"] = table["byte_extra"] = None
+    elif change == "symbol_index":
+        table["symbol"] = [len(table["symbols"]) + 1] * n
+    elif change == "signature_outside":
+        table["signature"] = [0, 10**6] * table["kind"].count("d")
+    elif change == "bytes_outside":
+        table["byte_shift"] = [10**6] * n
+    elif change == "bytes_without_file_range":
+        return replace(wire, blocks=(replace(root, byte_start=None, byte_end=None),))
+    elif change == "unit_count":
+        native["units"] = n + 1
+    elif change == "no_text":
+        return replace(wire, text=None)
+    native["unit_table"] = table
+    return replace(wire, blocks=(replace(root, native=native),))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing_field",
+        "unknown_kind",
+        "boolean_start",
+        "short_column",
+        "outside_file",
+        "symbol_index",
+        "signature_outside",
+        "bytes_outside",
+        "bytes_without_file_range",
+        "unit_count",
+        "no_text",
+    ],
+)
+def test_unit_table_of_the_wrong_shape_is_refused__ING_103(change: str) -> None:
+    """A table a child could send that does not describe units inside its file block is refused
+    with `ValueError`, which the pool answers `malformed_answer`."""
+    with pytest.raises(ValueError, match="unit_table"):
+        expand_units(_broken(change))
+
+
+def test_a_broken_unit_table_is_a_malformed_answer__ING_103() -> None:
+    """The pool rebuilds the units while it decodes the child's answer, so a table of the wrong
+    shape fails as the answer's own `ValueError` (`malformed_answer`), and a good one arrives
+    with its unit blocks."""
+    from retrellysrag.ingest import parse_pool
+
+    def body(result: ParseResult) -> bytes:
+        return json.dumps({"ok": True, "result": to_json(result)}).encode("utf-8")
+
+    got = parse_pool._decode_answer(body(_wire()))
+    assert isinstance(got, ParseResult)
+    assert len([b for b in got.blocks if nested_unit(b)]) == got.blocks[0].native["units"]
+    with pytest.raises(ValueError, match="unit_table"):
+        parse_pool._decode_answer(body(_broken("outside_file")))

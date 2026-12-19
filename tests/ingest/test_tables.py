@@ -9,6 +9,8 @@ one block per record). No tokenizer file is read and nothing is downloaded.
 
 from __future__ import annotations
 
+import time
+import tracemalloc
 from collections.abc import Sequence
 from typing import Any
 
@@ -26,6 +28,7 @@ from retrellysrag.ingest.tables import (
     chunk_table,
     column_names,
     serialize_rows,
+    sheet_origin,
     summary_text,
     support_indexes,
     tables_enabled,
@@ -43,6 +46,11 @@ class Words:
 
 
 WORDS = Words()
+
+
+def _keep(text: str) -> str:
+    """The mask of a text that holds no secret."""
+    return text
 
 
 def _settings(
@@ -91,6 +99,7 @@ def _chunk(
         done.text,
         WORDS,
         settings or _settings(),
+        mask=_keep,
         summary_rows=summary_rows,
         section=2,
     )
@@ -140,7 +149,7 @@ def test_cell_grid_kept_as_structure__ING_140() -> None:
         (2, 2): ("10", 1, 1, False, None),
     }
     # The stored grid is the canonical form: the serialized text is not parsed back into it.
-    assert plan.grid is grid
+    assert plan.grid == grid
 
 
 def test_grid_taken_from_the_first_block_that_has_one__ING_140() -> None:
@@ -152,7 +161,7 @@ def test_grid_taken_from_the_first_block_that_has_one__ING_140() -> None:
         Block(kind="table", text="1,a", char_start=8, char_end=11, table_id="t1"),
         Block(kind="table", text="2,b", char_start=12, char_end=15, table_id="t1"),
     )
-    plan = chunk_table(blocks, text, WORDS, _settings()).plan
+    plan = chunk_table(blocks, text, WORDS, _settings(), mask=_keep).plan
     assert plan.grid == grid and plan.table_id == "t1"
 
 
@@ -205,6 +214,37 @@ def test_row_serialization_pipe_and_wide__ING_141() -> None:
     ]
     for line in serialize_rows(messy, wide_columns=1):  # a row is one line in the wide form too
         assert "\n" not in line and "\r" not in line
+
+
+def test_every_line_break_in_a_cell_is_one_space__ING_141() -> None:
+    """A row is one line whatever the cell holds: every character `str.splitlines` breaks at
+    (vertical tab, form feed, the separators 0x1C to 0x1E, NEL, U+2028, U+2029) is one space
+    (U18-F7 A)."""
+    breaks = ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+    grid = _grid([["h"] * len(breaks), [f"a{b}b" for b in breaks]])
+    for wide in (12, 1):
+        lines = serialize_rows(grid, wide_columns=wide)
+        assert len(lines) == 2
+        for line in lines:
+            assert len(line.splitlines()) == 1, repr(line)
+    assert serialize_rows(grid, wide_columns=12)[1] == "| " + " | ".join(["a b"] * 8) + " |"
+
+
+def test_a_span_past_the_grid_edge_is_clipped__ING_141() -> None:
+    """A merged cell whose spans run past the grid's edge fills the positions inside the grid
+    only (U18-F7 C)."""
+    grid = TableGrid(
+        rows=2,
+        columns=2,
+        header_rows=1,
+        cells=(
+            TableCell(0, 0, "h1", is_header=True),
+            TableCell(0, 1, "h2", is_header=True),
+            TableCell(1, 0, "Tall", row_span=5),
+            TableCell(1, 1, "Wide", col_span=4),
+        ),
+    )
+    assert serialize_rows(grid, wide_columns=12) == ["| h1 | h2 |", "| Tall | Wide |"]
 
 
 def test_wide_form_names_columns_by_the_last_header_row__ING_141() -> None:
@@ -360,6 +400,73 @@ def test_text_that_is_not_one_line_a_row_is_read_by_line__ING_142() -> None:
     assert [d.placement.cell_range for d in result.drafts] == ["A1:B2", "A4:B4"]
 
 
+def test_markdown_aligned_delimiter_row_belongs_to_no_row__ING_142() -> None:
+    """A delimiter row with alignment colons (`|:---|---:|`) is a delimiter row too: it takes no
+    row number, so the rows after it keep theirs (U18-F7 B)."""
+    source = "| id | name |\n|:---|-----:|\n" + "".join(f"| {i} | n{i} |\n" for i in range(1, 5))
+    options = ParseOptions()
+    done = assemble(parser_for("markdown", options).parse(source.encode(), options))
+    (block,) = [b for b in done.blocks if b.kind == "table"]
+    assert block.table is not None and block.table.rows == 5
+    result = _chunk(done, _settings(target=5, maximum=10, minimum=0))
+    lines = source.splitlines()
+    assert [d.text for d in result.drafts] == [lines[0], *lines[2:]]
+    assert [d.placement.cell_range for d in result.drafts] == [
+        "A1:B1",
+        "A2:B2",
+        "A3:B3",
+        "A4:B4",
+        "A5:B5",
+    ]
+    assert [d.index_header for d in result.drafts][1:] == ["| id | name |"] * 4
+
+
+def _xlsx_table_at(ref: str | None) -> bytes:
+    """A sheet `Data` with a header and six rows of three columns starting at C5, a named table
+    over them when `ref` is given."""
+    from openpyxl.worksheet.table import Table
+
+    def fill(wb: Any) -> None:
+        sheet = wb.active
+        sheet.title = "Data"
+        rows = [["Name", "Qty", "Note"], *[[f"r{i}", i, f"n{i}"] for i in range(1, 7)]]
+        for r, row in enumerate(rows, start=5):
+            for c, value in enumerate(row, start=3):
+                sheet.cell(row=r, column=c, value=value)
+        if ref is not None:
+            sheet.add_table(Table(displayName="Rows", ref=ref))
+
+    return ob.xlsx_bytes(fill)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_xlsx_row_group_cell_range_is_the_sheet_range__ING_142(named: bool) -> None:
+    """An Excel table's row groups name the sheet's own cells of the rows they cover, offset from
+    the table's origin in `native.cell_range` (U18-F4): a table at C5:E11 gives C5:E6, C7:E8,
+    ...; a table of another format keeps the table-relative form (the tests above)."""
+    options = ParseOptions()
+    data = _xlsx_table_at("C5:E11" if named else None)
+    done = assemble(parser_for("xlsx", options).parse(data, options))
+    (block,) = [b for b in done.blocks if b.kind == "table"]
+    assert block.native["cell_range"] == "C5:E11" and block.native["sheet"] == "Data"
+    result = _chunk(done, _settings(target=14, maximum=20, minimum=0))
+    lines = done.text[block.char_start : block.char_end].splitlines()
+    assert len(lines) == 7
+    assert [d.text for d in result.drafts] == [
+        "\n".join(lines[0:2]),
+        "\n".join(lines[2:4]),
+        "\n".join(lines[4:6]),
+        lines[6],
+    ]
+    assert [d.placement.cell_range for d in result.drafts] == [
+        "C5:E6",
+        "C7:E8",
+        "C9:E10",
+        "C11:E11",
+    ]
+    assert {d.placement.native["cell_range"] for d in result.drafts} == {"C5:E11"}
+
+
 def test_a_line_under_the_header_that_is_not_a_delimiter_is_a_row__ING_142() -> None:
     """One line more than the grid has rows is a delimiter row only when it looks like one."""
     grid = _grid([["id", "name"], ["1", "a"]])
@@ -479,6 +586,117 @@ def test_summary_text_edge_cases__ING_144() -> None:
     assert summary_text(other, summary_rows=3, wide_columns=12) != summary_text(
         grid, summary_rows=3, wide_columns=12
     )
+
+
+def test_summary_body_rows_follow_every_header_row__ING_144() -> None:
+    """With two header rows the summary's body rows start at the third row: a second header row
+    is not a body row (U18-F7 D)."""
+    grid = _grid([["Group", "Group"], ["id", "name"], ["1", "a"], ["2", "b"]], header_rows=2)
+    assert summary_text(grid, summary_rows=3, wide_columns=12) == (
+        "Table: 4 rows, 2 columns.\nColumns: id, name\n| 1 | a |\n| 2 | b |"
+    )
+
+
+def _ragged_csv(width: int, records: int) -> tuple[str, TableGrid, list[Block]]:
+    """U17-F3's probe shape, as the CSV parser gives it: a header of one field, one record of
+    `width + 1` fields, then `records` records of one field. The grid is (records + 2) x
+    (width + 1) positions while the file holds about `width + 2 * records` bytes; only the
+    fields that exist are cells."""
+    lines = ["h", "," * width, *(str(i % 10) for i in range(records))]
+    text = "\n".join(lines) + "\n"
+    cells = [TableCell(0, 0, "h", is_header=True)]
+    cells += [TableCell(1, c, "") for c in range(width + 1)]
+    cells += [TableCell(2 + i, 0, str(i % 10)) for i in range(records)]
+    grid = TableGrid(rows=len(lines), columns=width + 1, header_rows=1, cells=tuple(cells))
+    blocks: list[Block] = []
+    at = 0
+    for n, line in enumerate(lines):
+        blocks.append(
+            Block(
+                kind="table",
+                text=line,
+                char_start=at,
+                char_end=at + len(line),
+                table_id="t1",
+                table=grid if n == 0 else None,
+                native={"row_range": [n + 1, n + 1]},
+            )
+        )
+        at += len(line) + 1
+    return text, grid, blocks
+
+
+@pytest.mark.serial
+def test_ragged_csv_grid_is_bounded__ING_103__ING_144() -> None:
+    """The summary and the row groups cost the cells the grid stores, not its rows times its
+    widest row (U17-F3): the review's 12 KB probe (4,002 x 4,001 positions) gives its summary in
+    under 1 s with a traced peak under 50 MB, and its chunks likewise."""
+    text, grid, blocks = _ragged_csv(4000, 4000)
+    assert 12_000 <= len(text.encode()) <= 12_100
+    assert (grid.rows, grid.columns) == (4002, 4001)
+    began = time.perf_counter()
+    summary = summary_text(grid, summary_rows=3, wide_columns=12)
+    took = time.perf_counter() - began
+    assert took < 1.0, took
+    lines = summary.splitlines()
+    assert lines[0] == "Table: 4002 rows, 4001 columns."
+    assert lines[1] == "Columns: h, " + ", ".join(str(c) for c in range(2, 4002))
+    empty = [f"{c}: " for c in range(2, 4002)]
+    assert lines[2] == "; ".join(["h: ", *empty])
+    assert lines[3] == "; ".join(["h: 0", *empty])
+    assert lines[4] == "; ".join(["h: 1", *empty])
+    tracemalloc.start()
+    try:
+        summary_text(grid, summary_rows=3, wide_columns=12)
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        began = time.perf_counter()
+        result = chunk_table(blocks, text, WORDS, _settings(target=200, maximum=400), mask=_keep)
+        chunk_took = time.perf_counter() - began
+        _, chunk_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 50 * 1024**2, peak
+    assert chunk_peak < 50 * 1024**2, chunk_peak
+    assert chunk_took < 2.0, chunk_took  # traced, so slower than the summary alone
+    assert result.plan.summary == summary
+    assert "".join(d.text for d in result.drafts).replace("\n", "") == text.replace("\n", "")
+
+
+def _star_secret(text: str) -> str:
+    return text.replace("s3cr3t-token", "*" * len("s3cr3t-token"))
+
+
+def test_secrets_in_cells_and_caption_are_masked_in_summary_and_grid__ING_144() -> None:
+    """`chunk_table` applies the caller's mask to every cell text and the caption before the
+    summary and the plan's grid are built (U18-F5; ING-090, SEC-071): a secret in a cell and in
+    the caption is in no chunk text, index header, summary or stored cell. The chunk texts come
+    from the version's masked text, as the caller passes it."""
+    secret = "s3cr3t-token"
+    grid = _grid(
+        [["key", secret], ["1", f"a {secret} b"], ["2", "c"], ["3", "d"]],
+        caption=f"Keys {secret}",
+    )
+    done = _version(grid)
+    masked = _star_secret(done.text)
+    assert secret in done.text and secret not in masked
+    blocks = [b for b in done.blocks if b.table_id == "t1"]
+    result = chunk_table(
+        blocks, masked, WORDS, _settings(target=8, maximum=20, minimum=0), mask=_star_secret
+    )
+    assert len(result.drafts) >= 2
+    for d in result.drafts:
+        assert secret not in d.text and secret not in (d.index_header or "")
+    assert secret not in result.plan.summary
+    assert result.plan.summary.splitlines()[0] == "Keys " + "*" * len(secret)
+    plan_grid = result.plan.grid
+    assert plan_grid.caption is not None and secret not in plan_grid.caption
+    assert all(secret not in c.text for c in plan_grid.cells)
+    assert {(c.row, c.column) for c in plan_grid.cells} == {(c.row, c.column) for c in grid.cells}
+    assert [c.text for c in plan_grid.cells if c.row == 1] == ["1", "a ************ b"]
+    # The mask is required: a call that forgets it fails instead of storing clear text.
+    with pytest.raises(TypeError):
+        chunk_table(blocks, masked, WORDS, _settings())  # type: ignore[call-arg]
 
 
 # --- DAT-148: the summary's support ---------------------------------------------------------------
@@ -682,18 +900,26 @@ def test_chunk_table_refuses_what_is_not_a_table__ING_140() -> None:
     done = assemble(ParseResult(blocks=(block,)))
     good = done.blocks[0]
     with pytest.raises(ValueError, match="table blocks"):
-        chunk_table([], done.text, WORDS, _settings())
+        chunk_table([], done.text, WORDS, _settings(), mask=_keep)
     with pytest.raises(ValueError, match="table blocks"):
-        chunk_table([Block(kind="paragraph", text="x")], "x", WORDS, _settings())
+        chunk_table([Block(kind="paragraph", text="x")], "x", WORDS, _settings(), mask=_keep)
     with pytest.raises(ValueError, match="grid"):
-        chunk_table([Block(kind="table", text="x", table_id="t1")], "x", WORDS, _settings())
+        chunk_table(
+            [Block(kind="table", text="x", table_id="t1")], "x", WORDS, _settings(), mask=_keep
+        )
     with pytest.raises(ValueError, match="grid"):
-        chunk_table([Block(kind="table", text="x", table=grid)], "x", WORDS, _settings())
+        chunk_table(
+            [Block(kind="table", text="x", table=grid)], "x", WORDS, _settings(), mask=_keep
+        )
     with pytest.raises(ValueError, match="range"):
-        chunk_table([good], done.text[:3], WORDS, _settings())
+        chunk_table([good], done.text[:3], WORDS, _settings(), mask=_keep)
     with pytest.raises(ValueError, match="range"):
         chunk_table(
-            [Block(kind="table", text="", table_id="t1", table=grid)], "", WORDS, _settings()
+            [Block(kind="table", text="", table_id="t1", table=grid)],
+            "",
+            WORDS,
+            _settings(),
+            mask=_keep,
         )
 
 
@@ -704,3 +930,16 @@ def test_cell_range_letters__ING_142() -> None:
     assert cell_range(1, 1, 52) == "A1:AZ1"
     assert cell_range(1, 1, 53) == "A1:BA1"
     assert cell_range(1, 1, 0) == "A1:A1"
+    # From a sheet origin: the sheet's own cells (U18-F4).
+    assert cell_range(2, 5, 3, origin=(5, 3)) == "C6:E9"
+    assert cell_range(1, 1, 2, origin=(1, 26)) == "Z1:AA1"
+
+
+def test_sheet_origin_only_for_a_sheet_address__ING_142() -> None:
+    def block(native: dict[str, object]) -> Block:
+        return Block(kind="table", text="x", table_id="t1", native=native)
+
+    assert sheet_origin(block({"sheet": "S", "cell_range": "C5:E11"})) == (5, 3)
+    assert sheet_origin(block({"sheet": "S", "cell_range": "AB12"})) == (12, 28)
+    for other in ({}, {"cell_range": 5}, {"cell_range": "5:7"}, {"cell_range": "c5:e11"}):
+        assert sheet_origin(block(other)) is None

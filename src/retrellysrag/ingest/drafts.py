@@ -458,9 +458,10 @@ class PlacementIndex:
     them, so the blocks overlapping a span are found in about log n steps per block found.
 
     `encoding` is the source's encoding (a codec with no byte-order mark, such as `utf-8` or
-    `utf-16-le`), used to map a character inside a block to its byte (ING-242)."""
+    `utf-16-le`), used to map a character inside a block to its byte (ING-242); None when it is
+    unknown, and then only a block's edges have a byte (U18-F2)."""
 
-    def __init__(self, assembled: Assembled, *, encoding: str = "utf-8") -> None:
+    def __init__(self, assembled: Assembled, *, encoding: str | None = "utf-8") -> None:
         text = assembled.text
         self.text = text
         self.encoding = encoding
@@ -490,6 +491,7 @@ class PlacementIndex:
             if s == e:
                 self._empty.setdefault(s, []).append(k)
         self._bytes: array[int] | None = None  # bytes before each character, on first need
+        self._cr_width = 1  # the bytes of `\r` in `encoding`, set with `_bytes`
 
     def _found(self, hi: int, above: int) -> list[int]:
         """The sorted blocks `k < hi` whose end is above `above`, in sorted order."""
@@ -536,9 +538,10 @@ class PlacementIndex:
 
     def _byte_of(self, block: Block, offset: int) -> int | None:
         """The byte of the source at character `offset` of `block`, from the block's byte
-        range: exact at its edges; inside it, only when the block's byte length is its text's
-        in `encoding`, with every line break one byte or every one two (`\\r\\n` folded by
-        the parser)."""
+        range: exact at its edges; inside it, only when the encoding is known and the block's
+        byte length is its text's in `encoding`, with no line break folded or every one folded
+        from `\\r\\n` (each then one `\\r` wider, in `encoding`). All or none: a block whose
+        breaks are mixed gets no byte inside it, so a byte is exact or None (U18-F2, U18-F3)."""
         bs, be = block.byte_start, block.byte_end
         cs, ce = block.char_start, block.char_end
         if bs is None or be is None or cs is None or ce is None:
@@ -554,8 +557,8 @@ class PlacementIndex:
         encoded = counts[ce] - counts[cs]
         if be - bs == encoded:
             step = 0
-        elif be - bs == encoded + breaks:
-            step = 1
+        elif breaks and be - bs == encoded + breaks * self._cr_width:
+            step = self._cr_width
         else:
             return None
         before = bisect_left(self._newlines, offset) - bisect_left(self._newlines, cs)
@@ -563,7 +566,9 @@ class PlacementIndex:
 
     def _byte_counts(self) -> array[int] | None:
         """The bytes of the text before each character in `encoding`, built once on first
-        need; None when the text cannot be encoded so."""
+        need; None when the encoding is unknown or the text cannot be encoded in it."""
+        if self.encoding is None:
+            return None
         if self._bytes is None:
             counts = array("q", [0])
             total = 0
@@ -571,6 +576,7 @@ class PlacementIndex:
                 for ch in self.text:
                     total += len(ch.encode(self.encoding))
                     counts.append(total)
+                self._cr_width = len("\r".encode(self.encoding))
             except (UnicodeEncodeError, LookupError):
                 return None
             self._bytes = counts

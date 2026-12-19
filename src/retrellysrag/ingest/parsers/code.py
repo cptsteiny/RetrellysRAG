@@ -12,11 +12,17 @@ by a static import per bundled grammar (SEC-305). It returns:
   `error_fraction` (the share of the file's bytes under error nodes, None when not parsed),
   `grammar` (`ok`, `missing`, or None when not tried) and `generated` (ING-245).
 * One **unit block** per syntax-tree unit, after the file block and nested in it, in document
-  order with each parent before its children (spec 03 section 12, step 2):
+  order with each parent before its children (spec 03 section 12, step 2). The parser sends
+  them as the file block's `native.unit_table` (`codechunk.unit_table`), offsets and no text,
+  and the parent rebuilds the blocks (`codechunk.expand_units`), so the answer stays within a
+  small multiple of the file (U18-F1). The units are:
 
   - at the root, the root's children: a **prelude** (the imports and statements before the
     first definition, its members as statement blocks when it has two or more), each
-    **definition**, and each other **statement**;
+    **definition**, and each other **statement**. The root units tile the text: text outside
+    every root unit that is not whitespace (a Java `;` before the first class, which no
+    member takes; Ruby's `__END__` and its data, under no node) is a statement of its own
+    (U18-F6). A unit's edges are never whitespace;
   - inside a definition, the members of its body (a class's methods, a function's statements)
     by the same rule, without a prelude, down to `MAX_NESTING` definitions deep.
 
@@ -33,14 +39,16 @@ by a static import per bundled grammar (SEC-305). It returns:
 
 Byte offsets (ING-113, DAT-103) count bytes of the original file in its encoding: the
 byte-order mark, the `\\r\\n` folded into `\\n` and a multi-byte encoding are allowed for. The
-codec is the byte-order mark's, else UTF-8, else `charset-normalizer`'s guess (through
-`ingest.decode`), and it is used only when it decodes the bytes to exactly the decoded text and
-encodes that text back to exactly the bytes; the byte of an offset is then the bytes of the
-lines before it plus its line's characters before it, each encoded alone. A stateful 7-bit
-encoding (ISO-2022, UTF-7) is valid UTF-8 and so is read as UTF-8 (ING-104), and a codec that
-writes a byte-order mark of its own fails the round trip. Otherwise (a file whose undecodable
-bytes became U+FFFD) the unit blocks get no byte range rather than a wrong one, with the warning
-`byte_offsets_unavailable`; the file block's range is exact in every case.
+codec is the one `ingest.decode.decode_with_codec` decoded the file with (the byte-order mark's,
+else UTF-8, else `charset-normalizer`'s guess, the detector run once), and it is used only when
+it decodes the bytes to exactly the decoded text and encodes that text back to exactly the
+bytes; the byte of an offset is then the bytes of the lines before it plus its line's characters
+before it, each encoded alone. A stateful 7-bit encoding (ISO-2022, UTF-7) is valid UTF-8 and so
+is read as UTF-8 (ING-104), and a codec that writes a byte-order mark of its own fails the round
+trip. Otherwise (a file whose undecodable bytes became U+FFFD) the unit blocks get no byte range
+rather than a wrong one, `encoding` is None so no chunk edge inside the file is mapped either
+(U18-F2), and the warning is `byte_offsets_unavailable`; the file block's range is exact in
+every case.
 
 The fallback cases leave the unit blocks out (ING-243, ING-246): a file with a line over
 `GENERATED_LINE_CHARS` characters is not parsed and is flagged `generated`, with the warning
@@ -65,7 +73,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from retrellysrag.ingest import decode as decode_module
 from retrellysrag.ingest.blocks import Block, ParseResult
 from retrellysrag.ingest.codechunk import (
     GENERATED_LINE_CHARS,
@@ -74,17 +81,18 @@ from retrellysrag.ingest.codechunk import (
     NATIVE_GENERATED,
     NATIVE_GRAMMAR,
     NATIVE_LANGUAGE,
-    NATIVE_SIGNATURE,
-    NATIVE_UNIT,
+    NATIVE_UNIT_TABLE,
     NATIVE_UNITS,
     UNIT_DEFINITION,
     UNIT_PRELUDE,
     UNIT_STATEMENT,
     WARNING_BYTES_UNAVAILABLE,
     WARNING_GENERATED,
+    UnitRow,
     grammar_warning,
+    unit_table,
 )
-from retrellysrag.ingest.decode import decode
+from retrellysrag.ingest.decode import decode_with_codec
 from retrellysrag.ingest.formats import ParseOptions
 
 __all__ = ["BUNDLED_LANGUAGES", "MAX_NESTING", "CodeParser", "create_parser"]
@@ -150,12 +158,13 @@ _BODIES: Final = frozenset(
 _LISTS: Final = frozenset({"statement_list", "block", "statements"})
 _LEADS: Final = frozenset({"decorator", "attribute_item"})  # with every `*comment*` node
 
+# UTF-32 LE's mark begins with UTF-16 LE's, so the longer marks are tried first.
 _BOMS: Final = (
-    (codecs.BOM_UTF32_LE, "utf-32-le"),
-    (codecs.BOM_UTF32_BE, "utf-32-be"),
-    (codecs.BOM_UTF8, "utf-8"),
-    (codecs.BOM_UTF16_LE, "utf-16-le"),
-    (codecs.BOM_UTF16_BE, "utf-16-be"),
+    codecs.BOM_UTF32_LE,
+    codecs.BOM_UTF32_BE,
+    codecs.BOM_UTF8,
+    codecs.BOM_UTF16_LE,
+    codecs.BOM_UTF16_BE,
 )
 _BREAK = re.compile(r"\r\n|\r|\n")
 
@@ -231,39 +240,21 @@ def _grammar(language: str) -> Callable[[], object] | None:
 # --- bytes of the original file ------------------------------------------------------------------
 
 
-def _bom_length(data: bytes) -> tuple[int, str | None]:
-    for bom, codec in _BOMS:
-        if data.startswith(bom):
-            return len(bom), codec
-    return 0, None
+def _bom_length(data: bytes) -> int:
+    return next((len(bom) for bom in _BOMS if data.startswith(bom)), 0)
 
 
-def _source_codec(data: bytes, raw: str, bom: int, bom_codec: str | None) -> str | None:
-    """The codec whose bytes the offsets count: one that decodes the body to exactly `raw` and
-    encodes `raw` back to exactly the body. None when no candidate does (see the module
-    docstring)."""
+def _source_codec(data: bytes, raw: str, bom: int, codec: str) -> str | None:
+    """The codec whose bytes the offsets count: `codec`, the one `ingest.decode` chose, when it
+    decodes the body to exactly `raw` and encodes `raw` back to exactly the body. None when it
+    does not (see the module docstring)."""
     body = data[bom:]
-    if bom_codec is not None:
-        candidates: list[str | None] = [bom_codec]
-    else:
-        candidates = ["utf-8"]
-        try:
-            raw.encode("utf-8")
-            utf8_ok = body.decode("utf-8") == raw
-        except UnicodeError:
-            utf8_ok = False
-        if not utf8_ok:
-            # The guess `ingest.decode` made, through its one wrapper of charset-normalizer.
-            candidates.append(decode_module._guess_encoding(data))
-    for codec in candidates:
-        if codec is None:
-            continue
-        try:
-            name = codecs.lookup(codec).name
-            if body.decode(codec, errors="replace") == raw and raw.encode(codec) == body:
-                return name
-        except (UnicodeError, LookupError):
-            continue
+    try:
+        name = codecs.lookup(codec).name
+        if body.decode(codec, errors="replace") == raw and raw.encode(codec) == body:
+            return name
+    except (UnicodeError, LookupError):
+        pass
     return None
 
 
@@ -391,14 +382,26 @@ class _Builder:
                 break
         return found
 
+    def trimmed(self, node: Any) -> tuple[int, int]:
+        """The node's character span without whitespace at its edges (a C `#include` node holds
+        its line break; a chunk has no whitespace at its edges, DAT-010)."""
+        s, e = self.span(node)
+        while s < e and self.text[s].isspace():
+            s += 1
+        while e > s and self.text[e - 1].isspace():
+            e -= 1
+        return s, e
+
     def members(self, container: Any, *, delimited: bool) -> list[_Member]:
         """The named children of `container`, each extended over the tokens that follow it (a
-        `;`); a delimited body's last token (its closing delimiter) is left out. No grammar was
-        seen to give a token of whitespace alone."""
+        `;`); a delimited body's last token (its closing delimiter) is left out, and so is a
+        token before the first named child (in the root, `root_units` makes it a statement).
+        A child of no width or of whitespace alone (an empty command, a missing node) is no
+        member."""
         out: list[_Member] = []
         children = container.children
         for i, child in enumerate(children):
-            s, e = self.span(child)
+            s, e = self.trimmed(child)
             if s == e:
                 continue
             if child.is_named:
@@ -465,7 +468,23 @@ class _Builder:
         return _Unit(UNIT_DEFINITION, start, member.end, symbol, signature, children)
 
     def root_units(self, root: Any) -> list[_Unit]:
-        units = self.units(self.members(root, delimited=False), None, 0)
+        """The root's units, tiling the text (U18-F6): text outside every unit that is not
+        whitespace (a leading token no member takes, Ruby's `__END__` and the data after it)
+        is a statement of its own, so every character but whitespace is in a root unit."""
+        units: list[_Unit] = []
+        at = 0
+        for unit in [*self.units(self.members(root, delimited=False), None, 0), None]:
+            stop = len(self.text) if unit is None else unit.start
+            s, e = at, stop
+            while s < e and self.text[s].isspace():
+                s += 1
+            while e > s and self.text[e - 1].isspace():
+                e -= 1
+            if s < e:
+                units.append(_Unit(UNIT_STATEMENT, s, e, None))
+            if unit is not None:
+                units.append(unit)
+                at = max(at, unit.end)
         first = next((i for i, u in enumerate(units) if u.kind == UNIT_DEFINITION), len(units))
         if first == 0:
             return units
@@ -502,13 +521,13 @@ class CodeParser:
     version: str = "1"
 
     def parse(self, data: bytes, options: ParseOptions) -> ParseResult:
-        raw, replaced = decode(data)
+        raw, replaced, decoded_as = decode_with_codec(data)
         text = raw.replace("\r\n", "\n").replace("\r", "\n")
         warnings: list[str] = [f"decode_replaced={replaced}"] if replaced else []
         if not text:
             return ParseResult(blocks=(), text=text, capabilities=frozenset({"has_char_offsets"}))
-        bom, bom_codec = _bom_length(data)
-        codec = _source_codec(data, raw, bom, bom_codec)
+        bom = _bom_length(data)
+        codec = _source_codec(data, raw, bom, decoded_as)
         if codec is None:
             warnings.append(WARNING_BYTES_UNAVAILABLE)
         native: dict[str, object] = {
@@ -541,6 +560,25 @@ class CodeParser:
                 native[NATIVE_ERROR_FRACTION] = _error_fraction(root, len(encoded))
                 units = _Builder(text, self.language, _Chars(text)).root_units(root)
         byte_map = None if codec is None else _ByteMap(raw, codec, bom)
+        rows: list[UnitRow] = []
+        stack = list(reversed(units))
+        while stack:
+            unit = stack.pop()
+            rows.append(
+                UnitRow(
+                    unit.kind,
+                    unit.start,
+                    unit.end,
+                    unit.symbol,
+                    unit.signature,
+                    None if byte_map is None else byte_map.byte_of(unit.start),
+                    None if byte_map is None else byte_map.byte_of(unit.end),
+                )
+            )
+            stack.extend(reversed(unit.children))
+        native[NATIVE_UNITS] = len(rows)
+        if rows:
+            native[NATIVE_UNIT_TABLE] = unit_table(rows)  # the parent rebuilds the unit blocks
         blocks = [
             Block(
                 "code",
@@ -553,30 +591,6 @@ class CodeParser:
                 native=native,
             )
         ]
-        stack = list(reversed(units))
-        while stack:
-            unit = stack.pop()
-            unit_native: dict[str, object] = {
-                NATIVE_LANGUAGE: self.language,
-                NATIVE_UNIT: unit.kind,
-            }
-            if unit.signature is not None:
-                unit_native[NATIVE_SIGNATURE] = list(unit.signature)
-            blocks.append(
-                Block(
-                    "code",
-                    text[unit.start : unit.end],
-                    char_start=unit.start,
-                    char_end=unit.end,
-                    symbol_path=unit.symbol,
-                    byte_start=None if byte_map is None else byte_map.byte_of(unit.start),
-                    byte_end=None if byte_map is None else byte_map.byte_of(unit.end),
-                    code_language=self.language,
-                    native=unit_native,
-                )
-            )
-            stack.extend(reversed(unit.children))
-        native[NATIVE_UNITS] = len(blocks) - 1
         return ParseResult(
             blocks=tuple(blocks),
             text=text,

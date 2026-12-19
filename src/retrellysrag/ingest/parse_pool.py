@@ -12,8 +12,9 @@ new session and process group, which the child kills whenever it ends itself (`p
 
 A request goes as one frame (`parse_child`'s protocol) naming the acquired temporary copy's path;
 the answer is a frame of at most `ANSWER_LIMIT_BYTES` (64 MiB `[CAL]`, whatever the input's
-size), refused at its header when larger, read into one buffer, then decoded as JSON and
-shape-checked by `blocks.from_json`, one answer at a time in the process (decoding takes about
+size), refused at its header when larger, read into one buffer, then decoded as JSON,
+shape-checked by `blocks.from_json` and its code unit tables rebuilt into unit blocks
+(`codechunk.expand_units`, U18-F1), one answer at a time in the process (decoding takes about
 25 times the answer's size, so four at once could take the 16 GB baseline; plan choice 4,
 CH-101). JSON, not pickle: a compromised child cannot run code in the parent.
 
@@ -107,6 +108,7 @@ import psutil
 
 from retrellysrag.ingest import parse_child
 from retrellysrag.ingest.blocks import ParseResult, from_json, to_json
+from retrellysrag.ingest.codechunk import expand_units
 from retrellysrag.ingest.formats import ParseOptions
 from retrellysrag.model.errors import RagError, make_error
 from retrellysrag.security.files import private_dir
@@ -205,7 +207,7 @@ def _decode(body: bytes | bytearray) -> ParseResult | tuple[str, str, str]:
     if answer["ok"]:
         if set(answer) != {"ok", "result"}:
             raise ValueError("a result answer holds `ok` and `result` only")
-        return from_json(answer["result"])
+        return expand_units(from_json(answer["result"]))
     code, name, cause = answer.get("code"), answer.get("exception"), answer.get("cause")
     if set(answer) != {"ok", "code", "exception", "cause"} or code not in CHILD_CODES:
         raise ValueError("an error answer with fields or a code a child may not send")
@@ -849,6 +851,6 @@ class InlineParseRunner:
         try:
             data = Path(path).read_bytes()
             result = parse_child.run_request(format_id, data, options, {})
-            return from_json(json.loads(json.dumps(to_json(result))))
+            return expand_units(from_json(json.loads(json.dumps(to_json(result)))))
         except Exception as exc:  # the child's answer for it, so the detail is the pool's
             raise _child_error(format_id, *parse_child.failure_of(exc)) from exc
