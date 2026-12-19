@@ -668,7 +668,7 @@ def test_office_parsers_declare_name_and_version_from_the_library__ING_100() -> 
         assert parser.name == dist
         # The library's version enters the fingerprint, so an upgrade marks documents stale; so
         # does the module's revision, 5 since FB-U16d changed what Office files give (ING-105).
-        assert parser.version == f"5+{importlib.metadata.version(dist)}"
+        assert parser.version == f"6+{importlib.metadata.version(dist)}"
     assert parser_for("xlsx", ParseOptions()).name == parser_for("xlsx", ParseOptions()).name
 
 
@@ -986,7 +986,7 @@ def test_unlisted_library_error_is_not_swallowed__ING_103(monkeypatch: pytest.Mo
     error keeps its own type (the parse child then answers `ING_PARSE_FAILED`)."""
     import docx
     import pptx
-    from openpyxl.reader.excel import ExcelReader
+    from openpyxl.utils import cell
 
     class Unexpected(RuntimeError):
         pass
@@ -1001,8 +1001,9 @@ def test_unlisted_library_error_is_not_swallowed__ING_103(monkeypatch: pytest.Mo
     ]
     monkeypatch.setattr(docx, "Document", boom)
     monkeypatch.setattr(pptx, "Presentation", boom)
-    # The xlsx parser reads through `openpyxl`'s reader, not `load_workbook` (FB-U16a, U16-F2).
-    monkeypatch.setattr(ExcelReader, "read_manifest", boom)
+    # The xlsx parser reads the parts itself and asks `openpyxl` only for pure functions of one
+    # value, such as a cell's address, inside the classified call (FB-U16e).
+    monkeypatch.setattr(cell, "coordinate_to_tuple", boom)
     for format_id, data in files:
         with pytest.raises(Unexpected):
             _parse(format_id, data)
@@ -1043,7 +1044,7 @@ def test_office_formats_parse_in_the_real_pool_child__ING_103(tmp_path: Path) ->
 
 # --- FB-U16a: bounded work (U16-F2) ---------------------------------------------------------------
 
-PEAK_BYTES = 100 * 1024 * 1024  # the exit test's bound on traced memory
+PEAK_BYTES = 100 * 1024 * 1024  # the exit test's bound on traced and on resident memory
 CASE_SECONDS = 2.0  # the exit test's bound on one parse; the fixed parser takes milliseconds
 FAR = "XFD1048576"  # the last cell of a sheet: 17,179,869,184 positions from A1
 
@@ -1054,16 +1055,25 @@ class _Overrun(BaseException):
 
 
 def _bounded(run: Callable[[], object]) -> tuple[object, int, float]:
-    """`run()` under a watchdog: a thread polls the traced peak and the time and interrupts the
-    parse (`_Overrun`) as soon as either bound is passed, and again at every poll until the parse
+    """`run()` under a watchdog: a thread polls the traced peak, the process's resident memory
+    (RSS: `libxml2` allocates outside `tracemalloc`'s sight, U16-T2) and the time, and interrupts
+    the parse (`_Overrun`) as soon as a bound is passed, and again at every poll until the parse
     has stopped, so a parser that iterates or allocates without bound fails the test instead of
-    exhausting the machine. Returns the result (or the `RagError` raised), the traced peak and the
-    time taken."""
+    exhausting the machine. Returns the result (or the `RagError` raised), the larger of the
+    traced peak and the growth of resident memory over its value at the start, and the time
+    taken. Resident memory a worker freed earlier may be reused without growing, so the growth
+    is a lower bound on what the parse held."""
     import _thread
     import signal
     import threading
     import time
     import tracemalloc
+
+    import psutil
+
+    process = psutil.Process()
+    rss_start = process.memory_info().rss
+    rss_peak = [rss_start]
 
     def interrupt(signum: int, frame: object) -> None:
         if not done.is_set():  # an interrupt delivered after the parse stopped is dropped
@@ -1081,8 +1091,10 @@ def _bounded(run: Callable[[], object]) -> tuple[object, int, float]:
     def watch() -> None:
         while not done.wait(0.005):
             peak = tracemalloc.get_traced_memory()[1]
-            if peak > PEAK_BYTES or time.monotonic() - start > CASE_SECONDS:
-                tripped.append(f"peak={peak} after {time.monotonic() - start:.2f} s")
+            rss_peak[0] = max(rss_peak[0], process.memory_info().rss)
+            grown = rss_peak[0] - rss_start
+            if max(peak, grown) > PEAK_BYTES or time.monotonic() - start > CASE_SECONDS:
+                tripped.append(f"peak={peak} rss+={grown} after {time.monotonic() - start:.2f} s")
                 _thread.interrupt_main(signal.SIGINT)
 
     watcher = threading.Thread(target=watch, daemon=True)
@@ -1093,7 +1105,8 @@ def _bounded(run: Callable[[], object]) -> tuple[object, int, float]:
         except RagError as error:
             outcome = error
         elapsed = time.monotonic() - start
-        peak = tracemalloc.get_traced_memory()[1]
+        rss_peak[0] = max(rss_peak[0], process.memory_info().rss)
+        peak = max(tracemalloc.get_traced_memory()[1], rss_peak[0] - rss_start)
     except _Overrun:
         done.set()
         pytest.fail(f"the parse passed its bound: {tripped[:1]}")
@@ -2783,3 +2796,516 @@ def test_xlsx_table_over_the_cell_limit_is_dropped_before_its_grid_is_built__ING
     assert built == []
     kept = _parse("xlsx", _xlsx_cells({"A1": "a", "B2": "b"}))
     assert [b.kind for b in kept.blocks] == ["heading", "table"] and built == [(1, 1, 2, 2)]
+
+
+# --- FB-U16e: each part read once into the parser's own indexes, Excel rows read by our own
+# streaming reader (U16-T1, U16-T2; owner, 2026-12-19) -------------------------------------------
+
+
+def _docx_with(styles: str, body: str) -> bytes:
+    """A `.docx` whose styles part gains `styles` and whose body gains `body` (raw WordprocessingML,
+    the `w` prefix bound), padded under SEC-092's ratio."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        sheet = members["word/styles.xml"].decode()
+        members["word/styles.xml"] = sheet.replace("</w:styles>", styles + "</w:styles>").encode()
+        document = members["word/document.xml"].decode()
+        at = document.rindex("<w:sectPr")
+        members["word/document.xml"] = (document[:at] + body + document[at:]).encode()
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.docx_bytes(lambda doc: None), edit))
+
+
+def _table_style_cycle(children: int = 100_000, tables: int = 2_000) -> bytes:
+    """U16-T1 (a): a table style with `children` unknown children before a `w:basedOn` naming
+    itself (a cycle: its chain is the style 64 times) and `tables` empty tables in it. At 5f723f6
+    each table scanned the style's children about 192 times: 101 s from a 40 KB file."""
+    style = (
+        '<w:style w:type="table" w:styleId="Big"><w:name w:val="big"/>'
+        + "<w:x/>" * children
+        + '<w:basedOn w:val="Big"/></w:style>'
+    )
+    table = '<w:tbl><w:tblPr><w:tblStyle w:val="Big"/></w:tblPr></w:tbl>'
+    return _docx_with(style, table * tables)
+
+
+def _derived_styles_over_a_heavy_base(children: int = 100_000, styles: int = 300) -> bytes:
+    """U16-T1 (b): `styles` paragraph styles based on one style with `children` unknown children
+    and a `basedOn` cycle, each used by one paragraph. At 5f723f6 each style's chain scanned the
+    base's children at every step: 19 s from 41 KB."""
+    base = (
+        '<w:style w:type="paragraph" w:styleId="Base"><w:name w:val="base"/>'
+        + "<w:x/>" * children
+        + '<w:basedOn w:val="Base"/></w:style>'
+    )
+    derived = "".join(
+        f'<w:style w:type="paragraph" w:styleId="D{i}"><w:name w:val="d{i}"/>'
+        '<w:basedOn w:val="Base"/></w:style>'
+        for i in range(styles)
+    )
+    body = "".join(
+        f'<w:p><w:pPr><w:pStyle w:val="D{i}"/></w:pPr><w:r><w:t>p{i}</w:t></w:r></w:p>'
+        for i in range(styles)
+    )
+    return _docx_with(base + derived, body)
+
+
+def _style_name_after_many_children(children: int = 300_000, paragraphs: int = 6_000) -> bytes:
+    """U16-T1 (c): one paragraph style whose `w:name` follows `children` unknown children, used by
+    `paragraphs` paragraphs. At 5f723f6 `python-docx`'s `name_val` scanned them for every
+    paragraph (7.8 s from 115 KB at a million children; sized here under 64 KB)."""
+    style = (
+        '<w:style w:type="paragraph" w:styleId="Late">'
+        + "<w:x/>" * children
+        + '<w:name w:val="late"/></w:style>'
+    )
+    paragraph = '<w:p><w:pPr><w:pStyle w:val="Late"/></w:pPr><w:r><w:t>q</w:t></w:r></w:p>'
+    return _docx_with(style, paragraph * paragraphs)
+
+
+def _title_id_after_many_children(children: int = 250_000, shapes: int = 10_000) -> bytes:
+    """U16-T1 (d): a slide whose title's `p:nvSpPr` holds `children` unknown children before its
+    `p:cNvPr`, and `shapes` empty shapes. At 5f723f6 the title's id was looked up for every shape
+    (27 s from 126 KB at a million children; sized here under 64 KB)."""
+
+    def fill(prs: Any) -> None:
+        slide = prs.slides.add_slide(prs.slide_layouts[5])  # "Title Only"
+        slide.shapes.title.text = "TITLE-TEXT"
+
+    def edit(members: dict[str, bytes]) -> None:
+        slide = members["ppt/slides/slide1.xml"].decode()
+        assert slide.count("<p:nvSpPr>") == 1  # the title is the slide's only shape
+        slide = slide.replace("<p:nvSpPr>", "<p:nvSpPr>" + "<p:x/>" * children)
+        empty = (
+            '<p:sp><p:nvSpPr><p:cNvPr id="{}" name="e"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+            "<p:spPr/></p:sp>"
+        )
+        extra = "".join(empty.format(1000 + i) for i in range(shapes))
+        members["ppt/slides/slide1.xml"] = slide.replace(
+            "</p:spTree>", extra + "</p:spTree>"
+        ).encode()
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.pptx_bytes(fill), edit))
+
+
+def _xlsx_sheet_edit(old: str, new: str) -> bytes:
+    """A one-sheet workbook holding `a` in A1, with `old` replaced by `new` in its sheet."""
+    data = _xlsx_cells({"A1": "a"})
+    return ob.pad_to_ratio(ob.replace_in_part(data, SHEET, old, new))
+
+
+def _xlsx_row_of_empty_cells(cells: int) -> bytes:
+    """U16-T2: row 2 holds `cells` empty cells `<c/>`. At 5f723f6 `openpyxl` built every cell of
+    the row before the first charge: 306 MB traced from 62 KB (a million), 1.41 GB resident from
+    231 KB (four million)."""
+    return _xlsx_sheet_edit("</sheetData>", '<row r="2">' + "<c/>" * cells + "</row></sheetData>")
+
+
+def _xlsx_unknown_elements(count: int = 1_000_000) -> bytes:
+    """U16-T2: `count` unknown elements after the sheet's data, which `openpyxl` neither charged
+    nor freed (81.9 MB traced from 62 KB at 5f723f6)."""
+    return _xlsx_sheet_edit("</worksheet>", "<x/>" * count + "</worksheet>")
+
+
+def _expect_texts(*texts: str) -> Callable[[object], None]:
+    def check(outcome: object) -> None:
+        assert isinstance(outcome, ParseResult), outcome
+        assert [b.text for b in outcome.blocks] == list(texts)
+
+    return check
+
+
+def _expect_derived_paragraphs(outcome: object) -> None:
+    assert isinstance(outcome, ParseResult), outcome
+    assert [(b.kind, b.text) for b in outcome.blocks] == [
+        ("paragraph", f"p{i}") for i in range(300)
+    ]
+
+
+def _expect_title(outcome: object) -> None:
+    assert isinstance(outcome, ParseResult), outcome
+    assert [(b.kind, b.text, b.native.get("slide")) for b in outcome.blocks] == [
+        ("heading", "TITLE-TEXT", 1)
+    ]
+
+
+# (format, builder, file-size bound, check): the probes of U16-T1 and U16-T2. Every file passes
+# SEC-092 at the default limits; each finishes or fails `document_too_large` inside the 2 s and
+# 100 MB watchdog, resident memory included. The four-million-cell row is the review's 231 KB file.
+INDEX_CASES: dict[str, tuple[str, Callable[[], bytes], int, Callable[[object], None]]] = {
+    "docx_table_style_cycle_with_many_children": (
+        "docx",
+        _table_style_cycle,
+        SMALL_FILE,
+        _expect_style_parts,
+    ),
+    "docx_derived_styles_over_a_heavy_base": (
+        "docx",
+        _derived_styles_over_a_heavy_base,
+        SMALL_FILE,
+        _expect_derived_paragraphs,
+    ),
+    "docx_paragraph_style_name_after_many_children": (
+        "docx",
+        _style_name_after_many_children,
+        SMALL_FILE,
+        _expect_texts(*["q"] * 6_000),
+    ),
+    "pptx_title_id_after_many_children": (
+        "pptx",
+        _title_id_after_many_children,
+        SMALL_FILE,
+        _expect_title,
+    ),
+    "xlsx_row_of_a_million_empty_cells": (
+        "xlsx",
+        lambda: _xlsx_row_of_empty_cells(1_000_000),
+        SMALL_FILE,
+        _expect_document_too_large,
+    ),
+    "xlsx_row_of_four_million_empty_cells": (
+        "xlsx",
+        lambda: _xlsx_row_of_empty_cells(4_000_000),
+        256 * 1024,
+        _expect_document_too_large,
+    ),
+    "xlsx_sheet_of_a_million_unknown_elements": (
+        "xlsx",
+        _xlsx_unknown_elements,
+        SMALL_FILE,
+        _expect_texts("S", "| a |"),
+    ),
+}
+
+
+# The probe's child: it loads the parser and the libraries (a small file of the format parsed
+# first), then parses the probe under a watchdog thread that polls the process's resident memory
+# and the time and ends the process at once past either bound, then parses it again with
+# `tracemalloc` on for the traced peak (tracing slows a parse several times, so that pass has a
+# looser time bound). It prints one JSON line.
+_PROBE_CHILD = """
+import json, os, sys, threading, time, tracemalloc
+sys.path.insert(0, sys.argv[1])
+import psutil
+from retrellysrag.ingest.blocks import to_json
+from retrellysrag.ingest.formats import ParseOptions
+from retrellysrag.ingest.parsers import parser_for
+from retrellysrag.model.errors import RagError
+
+format_id, path, warm = sys.argv[2], sys.argv[3], sys.argv[4]
+limit_bytes, limit_s = int(sys.argv[5]), float(sys.argv[6])
+options = ParseOptions()
+parser = parser_for(format_id, options)
+
+
+def parse(data):
+    try:
+        return {"result": to_json(parser.parse(data, options))}
+    except RagError as error:
+        return {"error": error.code, "detail": error.detail}
+
+
+with open(warm, "rb") as handle:
+    parse(handle.read())
+with open(path, "rb") as handle:
+    data = handle.read()
+process = psutil.Process()
+start_rss = process.memory_info().rss
+peak = [start_rss]
+bound = [limit_s, time.monotonic()]
+done = threading.Event()
+
+
+def watch():
+    while not done.wait(0.005):
+        peak[0] = max(peak[0], process.memory_info().rss)
+        seconds = time.monotonic() - bound[1]
+        if peak[0] - start_rss > limit_bytes or seconds > bound[0]:
+            line = {"overrun": True, "rss": peak[0] - start_rss, "seconds": seconds}
+            print(json.dumps(line), flush=True)
+            os._exit(3)
+
+
+threading.Thread(target=watch, daemon=True).start()
+outcome = parse(data)
+seconds = time.monotonic() - bound[1]
+rss = max(peak[0], process.memory_info().rss) - start_rss
+tracemalloc.start()
+bound[:] = [20 * limit_s, time.monotonic()]
+parse(data)
+traced = tracemalloc.get_traced_memory()[1]
+done.set()
+line = {"overrun": False, "seconds": seconds, "rss": rss, "traced": traced, "outcome": outcome}
+print(json.dumps(line), flush=True)
+"""
+
+_WARM = {
+    "docx": lambda: ob.docx_bytes(lambda doc: doc.add_paragraph("warm")),
+    "pptx": lambda: ob.pptx_bytes(lambda prs: prs.slides.add_slide(prs.slide_layouts[5])),
+    "xlsx": lambda: _xlsx_cells({"A1": "warm"}),
+}
+
+
+def _bounded_in_child(format_id: str, data: bytes, work_dir: Path) -> tuple[object, int, float]:
+    """Parse `data` in a fresh Python process (`_PROBE_CHILD`), so that resident memory is
+    measured from a known start: memory a test worker freed earlier would be reused without
+    growing. Fails the test when the parse passes `PEAK_BYTES` of resident memory or
+    `CASE_SECONDS`. Returns the outcome (a `ParseResult` or the `RagError`), the larger of the
+    resident growth and the traced peak, and the time taken (untraced)."""
+    from retrellysrag.ingest.blocks import from_json
+    from retrellysrag.ingest.parsers import office
+    from retrellysrag.model.errors import make_error
+    from tests.support.procs import stop
+
+    src = Path(office.__file__).resolve().parents[3]  # the tree under test (a scratch tree's too)
+    probe, warm = work_dir / f"probe.{format_id}", work_dir / f"warm.{format_id}"
+    probe.write_bytes(data)
+    warm.write_bytes(_WARM[format_id]())
+    args = [str(src), format_id, str(probe), str(warm), str(PEAK_BYTES), str(CASE_SECONDS)]
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-c", _PROBE_CHILD, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        out, err = child.communicate(timeout=PARSE_GENEROUS_TIMEOUT_S)
+    finally:
+        stop(child)
+    lines = out.strip().splitlines()
+    assert lines, f"the probe's child printed nothing (exit {child.returncode}): {err}"
+    report = json.loads(lines[-1])
+    assert not report["overrun"], f"the parse passed its bound: {report}"
+    assert child.returncode == 0, err
+    found = report["outcome"]
+    if "result" in found:
+        outcome: object = from_json(found["result"])
+    else:
+        outcome = make_error(found["error"], detail=found["detail"])
+    return outcome, max(report["rss"], report["traced"]), report["seconds"]
+
+
+@pytest.mark.slow  # each starts a Python process and builds a file of up to 4 million elements
+@pytest.mark.parametrize("case", list(INDEX_CASES))
+def test_office_parts_are_read_once_into_the_parsers_indexes__ING_103__SEC_092(
+    case: str, tmp_path: Path
+) -> None:
+    """Every step of an Office parse, inside the libraries too, is bounded by a charge (owner,
+    2026-12-19): a style's chain, conditional formats, name and values, and a slide title's id
+    are read once into the parser's own indexes, never looked up again per table, paragraph or
+    shape; a worksheet's rows are read by the parser's own streaming reader, which charges each
+    cell and every other element as it arrives, frees it, and refuses a row of more cells than a
+    sheet has columns. Each probe finishes or fails within 2 s and 100 MB of resident memory in
+    a fresh process (`libxml2`'s memory is invisible to `tracemalloc`), and within 100 MB traced
+    (U16-T1, U16-T2)."""
+    from retrellysrag.security.zipcheck import check_zip
+
+    format_id, build, size, check = INDEX_CASES[case]
+    data = build()
+    assert len(data) < size
+    check_zip(data, max_total_bytes=1024**3, max_ratio=100).close()  # not refused as a bomb
+    outcome, peak, elapsed = _bounded_in_child(format_id, data, tmp_path)
+    assert peak < PEAK_BYTES and elapsed < CASE_SECONDS
+    check(outcome)
+
+
+def _unknown_in_part(format_id: str, count: int) -> bytes:
+    """A document with `count` unknown elements in a part the parser itself never walks (a
+    PowerPoint slide layout) or in the Word body (walked only after `python-docx` built it)."""
+    if format_id == "docx":
+        return _docx_with("", "<w:x/>" * count)
+
+    def edit(members: dict[str, bytes]) -> None:
+        layout = members["ppt/slideLayouts/slideLayout1.xml"].decode()
+        at = layout.rindex("</p:sldLayout>")
+        members["ppt/slideLayouts/slideLayout1.xml"] = (
+            layout[:at] + "<p:x/>" * count + layout[at:]
+        ).encode()
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.pptx_bytes(lambda prs: None), edit))
+
+
+@pytest.mark.parametrize("format_id", ["docx", "pptx"])
+def test_office_parts_are_counted_before_a_library_builds_them__ING_103(
+    format_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`python-docx` and `python-pptx` build every XML part of the package into a tree when they
+    open it. Each element of each part is charged first, by a pass that holds no tree, so a
+    package whose parts hold more elements than the work limit fails `document_too_large` before
+    the library builds anything (owner, 2026-12-19: every step, inside the libraries too)."""
+    import docx
+    import pptx
+
+    from retrellysrag.ingest.parsers import office
+
+    data = _unknown_in_part(format_id, 20_000)
+    assert isinstance(_parse(format_id, data), ParseResult)
+    opened: list[str] = []
+    for module, name in ((docx, "Document"), (pptx, "Presentation")):
+        real = getattr(module, name)
+
+        def spy(*args: Any, _real: Any = real, _name: str = name) -> Any:
+            opened.append(_name)
+            return _real(*args)
+
+        monkeypatch.setattr(module, name, spy)
+    monkeypatch.setattr(office, "MAX_DOCUMENT_WORK", 15_000)
+    assert _cause(_fails(format_id, data)) == "document_too_large"
+    assert opened == []
+
+
+def test_office_characters_are_charged_to_the_work_counter__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step that scans or copies text is charged one step for every 64 characters: a long shared
+    string read in many cells fails the work limit although its cells and rows are few (U16-T4,
+    fault X1: with characters uncharged it parses)."""
+    from retrellysrag.ingest.parsers import office
+
+    data = _shared_string_row(False, length=64_000, count=100)
+    result = _parse("xlsx", data)
+    assert [b.kind for b in result.blocks] == ["heading", "table"]
+    monkeypatch.setattr(office, "MAX_DOCUMENT_WORK", 100_000)  # well above the cells and rows
+    assert _cause(_fails("xlsx", data)) == "document_too_large"
+
+
+def _style_xml(style_type: str, style_id: str, name: str, extra: str = "") -> str:
+    return (
+        f'<w:style w:type="{style_type}" w:styleId="{style_id}"{extra}>'
+        f'<w:name w:val="{name}"/></w:style>'
+    )
+
+
+def _styled(style_id: str, text: str) -> str:
+    return f'<w:p><w:pPr><w:pStyle w:val="{style_id}"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>'
+
+
+def test_docx_style_lookup_is_python_docx_s__ING_110() -> None:
+    """Word's styles are indexed once, and a style is found as `python-docx` finds it (U16-T4,
+    faults X2 to X4): by id and type, else the type's default; the first style of a repeated id;
+    the last default style of a type. `python-docx` itself is the oracle for the style names."""
+    from docx import Document
+
+    by_type = _docx_with(
+        _style_xml("character", "CharHead", "heading 1")
+        + _style_xml("paragraph", "Dup", "heading 1")
+        + _style_xml("paragraph", "Dup", "heading 3"),
+        _styled("CharHead", "TYPE-CHECKED") + _styled("Dup", "FIRST-OF-ID"),
+    )
+    defaults = _docx_with(
+        _style_xml("paragraph", "LastDefault", "heading 2", ' w:default="1"'),
+        "<w:p><w:r><w:t>NO-STYLE</w:t></w:r></w:p>",
+    )
+    for data, expected in [
+        (by_type, [("paragraph", "TYPE-CHECKED", None), ("heading", "FIRST-OF-ID", 1)]),
+        (defaults, [("heading", "NO-STYLE", 2)]),
+    ]:
+        oracle = [p.style.name for p in Document(io.BytesIO(data)).paragraphs if p.text]
+        assert [name.lower() for name in oracle] == [
+            "normal" if kind == "paragraph" else f"heading {level}" for kind, _, level in expected
+        ]
+        assert [(b.kind, b.text, b.level) for b in _parse("docx", data).blocks] == expected
+
+
+def test_docx_basedon_cycle_stops_at_the_chain_limit__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `basedOn` cycle is a damaged file, not a hang: a chain stops at 64 styles, so a document
+    whose two styles name each other parses in a few hundred steps more than its package costs
+    (about 26,500 steps, most of them `python-docx`'s template counted before it is opened; U16-T4,
+    fault X15: without the cap the chain runs to the work limit)."""
+    from retrellysrag.ingest.parsers import office
+
+    styles = (
+        '<w:style w:type="paragraph" w:styleId="A"><w:name w:val="a"/><w:basedOn w:val="B"/>'
+        '</w:style><w:style w:type="paragraph" w:styleId="B"><w:name w:val="b"/>'
+        '<w:basedOn w:val="A"/></w:style>'
+    )
+    data = _docx_with(styles, _styled("A", "CYCLE") + _styled("B", "OTHER"))
+    monkeypatch.setattr(office, "MAX_DOCUMENT_WORK", 50_000)
+    assert [b.text for b in _parse("docx", data).blocks] == ["CYCLE", "OTHER"]
+
+
+def test_xlsx_unknown_table_relationship_is_a_missing_part__ING_103() -> None:
+    """A `tablePart` whose relationship id the sheet's relationships do not hold is a damaged
+    package: `missing_part`, not an unlisted error (U16-T4, fault X8)."""
+    from openpyxl.worksheet.table import Table
+
+    def table(ws: Any) -> None:
+        ws.add_table(Table(displayName="T", ref="A1:A2"))
+
+    data = _xlsx_cells({"A1": "h", "A2": "v"}, table)
+    sheet = ob.members_of(data)[SHEET].decode()
+    (rel_id,) = re.findall(r'<tablePart [^>]*r:id="([^"]+)"', sheet)
+    broken = ob.replace_in_part(data, SHEET, f'r:id="{rel_id}"', 'r:id="rIdUnknown"')
+    assert _cause(_fails("xlsx", broken)) == "missing_part"
+
+
+def test_core_part_name_found_exactly_before_any_case_variant__DAT_003() -> None:
+    """A part name is found as written before a member equal to it only without regard to case:
+    an archive holding `docProps/core.xml` and, listed first, `docProps/CORE.XML` reads the part
+    its relationship names (U16-T4, fault X9)."""
+    data = ob.xlsx_bytes(lambda wb: None, core={"title": "EXACT-PART"})
+    members = ob.members_of(data)
+    variant = members["docProps/core.xml"].replace(b"EXACT-PART", b"FOLDED-PART")
+    reordered: dict[str, bytes] = {}
+    for name, content in members.items():
+        if name == "docProps/core.xml":
+            reordered["docProps/CORE.XML"] = variant
+        reordered[name] = content
+    both = ob.zip_of(reordered)
+    names = list(ob.members_of(both))
+    assert names.index("docProps/CORE.XML") < names.index("docProps/core.xml")
+    assert _parse("xlsx", both).title == "EXACT-PART"
+
+
+def _office_table_then_hidden(format_id: str) -> bytes:
+    """A document whose table of short cells is most of its answer (a grid's cells cost far more
+    than their serialized text), followed by content that vanished whole, which flags the table
+    block after it was made: a hidden Word paragraph, a very hidden Excel sheet."""
+    if format_id == "docx":
+
+        def fill(doc: Any) -> None:
+            ob.vanish_style(doc)
+            doc.add_paragraph("before")
+            table = doc.add_table(rows=400, cols=5)
+            for row in table.rows:
+                for cell in row.cells:
+                    cell.text = "x"
+            doc.add_paragraph().add_run("GONE", style="Hidden Text")
+            doc.add_paragraph("after")
+
+        return ob.docx_bytes(fill)
+
+    def book(wb: Any) -> None:
+        ws = wb.active
+        ws.title = "S"
+        for r in range(1, 401):
+            for c in range(1, 6):
+                ws.cell(r, c).value = "x"
+        hidden = wb.create_sheet("H")
+        hidden["A1"] = "GONE"
+        hidden.sheet_state = "veryHidden"
+
+    return ob.xlsx_bytes(book)
+
+
+@pytest.mark.parametrize("format_id", ["docx", "xlsx"])
+def test_office_blocks_are_charged_once_as_they_are_built__ING_103(format_id: str) -> None:
+    """Owner, U17-S1: the parser charges each block to the parse's output budget once, even while
+    it sets a block's `native`, flags it, or builds a table's text into it (`blocks.superseded`):
+    a document whose table block is most of the answer parses under a budget a little over the
+    answer's size, where holding the old and the new block at once would pass it."""
+    from retrellysrag.ingest import blocks
+
+    data = _office_table_then_hidden(format_id)
+    result = _parse(format_id, data)
+    (table,) = [b for b in result.blocks if b.kind == "table"]
+    assert _flags(table) == [FLAG]  # the table block was flagged after it was made
+    size = blocks.json_size(result)
+    assert blocks.json_size(table) > size * 3 // 4  # most of the answer
+    options = ParseOptions()
+    with blocks.output_budget(size * 5 // 4) as budget:
+        again = parser_for(format_id, options).parse(data, options)
+        assert budget.used == blocks.json_size(again) == size

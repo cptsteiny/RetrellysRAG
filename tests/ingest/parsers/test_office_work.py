@@ -1,28 +1,60 @@
-"""Every loop of the Office parsers is charged to the document's work counter (ING-103, SEC-092's
-intent; owner, 2026-12-18, the re-review of FB-U16c in `docs/plans/reviews/m1-p2-u16.md`).
+"""Every step of an Office parse is charged to the document's work counter (ING-103, SEC-092's
+intent; owner, 2026-12-18 and 2026-12-19, the re-reviews of FB-U16c and FB-U16d in
+`docs/plans/reviews/m1-p2-u16.md`).
 
-The Office parsers bound the time and memory of a parse by a constant times the file's size plus
-`office.MAX_DOCUMENT_WORK`: each step of each loop is charged before it is done. This scan reads
-the source of `src/retrellysrag/ingest/parsers/office.py` (a path relative to the repository root)
-and fails on any loop it cannot see charged, so a loop added without a charge fails here.
+Two scans read the source of `src/retrellysrag/ingest/parsers/office.py` (a path relative to the
+repository root): every loop is charged, and no library lookup runs per item.
 
-**What counts as charged** (each form has a planted-file test below):
+**Every loop is charged** (`uncharged`; each form has a planted-source test below). A loop counts
+as charged when it is:
 
-1. a `for` loop or a comprehension whose iterable is a call of a method named `each` (the
-   counter's `work.each(items)`, which charges one step before it yields each item);
-2. a `for` or `while` loop whose body calls a method named `charge` (outside any function or
-   class defined in the body);
-3. a loop over a fixed collection: a literal tuple, list, set or dict display, a module-level name
-   bound to one (or to `frozenset` of one), the `.items()`, `.keys()` or `.values()` of such a
-   name, or `range` of an integer literal;
-4. any of the above wrapped in `enumerate`, `reversed`, `sorted`, `list`, `tuple` or `iter`.
+1. a `for` loop or a comprehension whose iterable is a call of `each` on the counter: a name
+   `work`, or an attribute named `work` (`self.work.each(items)`, `builder.work.each(items)`),
+   which charges one step before it yields each item (inside the counter's own class `_Work`,
+   `self` is the counter);
+2. a `for` loop or a comprehension over a call of the streaming reader (`CHARGING_READERS`:
+   `_events` and `_read_part`, which charge every element of a part before they yield it);
+3. a `for` or `while` loop whose body calls `charge` on the counter (the same receivers),
+   outside any function or class defined in the body;
+4. a loop over a fixed collection: a literal tuple, list, set or dict display in the loop
+   itself; a module-level name bound to a non-empty tuple display or to `frozenset` of a
+   display (both immutable), when the enclosing function does not bind that name itself (a
+   parameter or a local of that name shadows it); or `range` of an integer literal of at most
+   `MAX_FIXED_RANGE`;
+5. any of the above wrapped in `enumerate`, `reversed`, `sorted`, `list`, `tuple` or `iter`.
 
-**Known limits** (each has a test showing the scan does not see it): a builtin that loops in C
-over a collection (`sum`, `sorted`, `max`, `str.join`, `set`, `map`, `in` on a list) or a library
-call that loops internally (`lxml`'s `findall`, a `python-docx` or `openpyxl` property): these are
-linear in a collection a charged loop built or in a part read once; recursion outside any loop; a
-charge that the body holds but does not run on every pass (`if False: work.charge()`); and a loop
-in another module (`tables.serialize_rows`, `security.zipcheck`).
+**No library lookup per item** (`lookups`; each form has a planted-source test below). The
+parser reads each part once into its own records and walks an element's children only through
+the charged loops above (owner, 2026-12-19). The scan refuses:
+
+- a call of an `lxml` search method (`LXML_SEARCHES`: `find`, `findall`, `findtext`, `iterfind`,
+  `xpath`, `iter` and the other `iter...` walks), each a C loop over an element's children or
+  descendants that no charge sees, and `iterchildren` with a tag (it skips the other children
+  in C: the parser walks every child, charged, and tests the tag itself);
+- an attribute named as one of the `python-docx` and `python-pptx` lookups the parser used to
+  call per paragraph, run, table or shape (`LIBRARY_LOOKUPS`: `style`, `pPr`, `name_val`,
+  `shape_id`, `shapes`, `text_frame`, `cells` and the rest);
+- an import from `docx`, `pptx` or `openpyxl` outside the functions and names of
+  `LIBRARY_ENTRY_POINTS`: opening the package (once per document), the error classifier, a
+  style's display name (once per style) and pure functions of one value (a date serial, a
+  number format, a cell address or range, a column number).
+
+**Known limits** (each has a test showing a scan does not see it):
+
+- the loop scan: a builtin that loops in C over a collection (`sum`, `sorted`, `max`,
+  `str.join`, `set`, `map`, `in` on a list); recursion outside any loop; a charge that the body
+  holds but does not run on every pass (under a condition, after a `continue`, or only in an
+  inner loop); a loop in another module (`tables.serialize_rows`, `security.zipcheck`);
+- the lookup scan: a library property reached through `getattr` with a string; a property whose
+  name is also a field of the parser's own records (`text`, `table`, `rows`, `columns`), which
+  the list leaves out; a library method under a name not on the list; and what the entry points
+  do inside the library (opening the package builds every XML part into a tree, which the
+  parser charges element by element before the library opens it).
+
+What the scans cannot check is the rule they stand for: a step that reads a library value reads
+only the item the loop charged, or a record built once per part. The probes of
+`test_office_parts_are_read_once_into_the_parsers_indexes__ING_103__SEC_092` (U16-T1, U16-T2) are
+its tests.
 """
 
 from __future__ import annotations
@@ -35,13 +67,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 OFFICE = Path("src/retrellysrag/ingest/parsers/office.py")
 
+MAX_FIXED_RANGE = 64  # a literal `range` above this is a loop whose length the code chose freely
+
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_SCOPES = (*_FUNCTIONS, ast.ClassDef)
 
 
 def _fixed_names(tree: ast.Module) -> set[str]:
-    """Module-level names bound to a literal display (or to `frozenset` of one)."""
+    """Module-level names bound to a non-empty tuple display (or to `frozenset` of a display)."""
     names: set[str] = set()
     for node in tree.body:
         targets: list[ast.expr] = []
@@ -50,15 +85,19 @@ def _fixed_names(tree: ast.Module) -> set[str]:
             targets, value = node.targets, node.value
         elif isinstance(node, ast.AnnAssign) and node.value is not None:
             targets, value = [node.target], node.value
-        if value is None or not _display(value):
+        if value is None or not _immutable(value):
             continue
         names |= {t.id for t in targets if isinstance(t, ast.Name)}
     return names
 
 
 def _display(node: ast.expr) -> bool:
-    if isinstance(node, ast.Tuple | ast.List | ast.Set | ast.Dict):
-        return True
+    return isinstance(node, ast.Tuple | ast.List | ast.Set | ast.Dict)
+
+
+def _immutable(node: ast.expr) -> bool:
+    if isinstance(node, ast.Tuple):
+        return bool(node.elts)
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
@@ -68,7 +107,29 @@ def _display(node: ast.expr) -> bool:
     )
 
 
+def _is_counter(node: ast.expr, in_counter: bool = False) -> bool:
+    """The work counter: a name `work` or an attribute named `work`, or `self` inside the
+    counter's own class (`_Work.each`)."""
+    return (
+        (isinstance(node, ast.Name) and node.id == "work")
+        or (isinstance(node, ast.Attribute) and node.attr == "work")
+        or (in_counter and isinstance(node, ast.Name) and node.id == "self")
+    )
+
+
+def _counter_call(node: ast.AST, method: str, in_counter: bool = False) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == method
+        and _is_counter(node.func.value, in_counter)
+    )
+
+
 _WRAPPERS = frozenset({"enumerate", "reversed", "sorted", "list", "tuple", "iter"})
+# The parser's streaming reader: it charges each element, comment and processing instruction of a
+# part itself before it yields its events (`office._events`, and `office._read_part` over it).
+CHARGING_READERS = frozenset({"_events", "_read_part"})
 
 
 def _charged_iterable(node: ast.expr, fixed: set[str]) -> bool:
@@ -79,12 +140,14 @@ def _charged_iterable(node: ast.expr, fixed: set[str]) -> bool:
         and node.args
     ):
         return _charged_iterable(node.args[0], fixed)
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        if node.func.attr == "each":
-            return True
-        if node.func.attr in ("items", "keys", "values"):
-            target = node.func.value
-            return isinstance(target, ast.Name) and target.id in fixed
+    if _counter_call(node, "each"):
+        return True
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in CHARGING_READERS
+    ):
+        return True
     if _display(node):
         return True
     if isinstance(node, ast.Name):
@@ -96,44 +159,213 @@ def _charged_iterable(node: ast.expr, fixed: set[str]) -> bool:
         and len(node.args) == 1
         and isinstance(node.args[0], ast.Constant)
         and isinstance(node.args[0].value, int)
+        and node.args[0].value <= MAX_FIXED_RANGE
     )
 
 
-def _calls_charge(body: list[ast.stmt]) -> bool:
-    """A call of a method named `charge` in `body`, outside functions and classes it defines."""
+def _calls_charge(body: list[ast.stmt], in_counter: bool = False) -> bool:
+    """A call of the counter's `charge` in `body`, outside functions and classes it defines."""
     pending: list[ast.AST] = list(body)
     while pending:
         node = pending.pop()
         if isinstance(node, _SCOPES):
             continue
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "charge"
-        ):
+        if _counter_call(node, "charge", in_counter):
             return True
         pending.extend(ast.iter_child_nodes(node))
     return False
+
+
+def _local_names(function: ast.AST) -> set[str]:
+    """The names a function binds itself: its parameters and every name it stores, outside the
+    functions and classes it defines."""
+    names: set[str] = set()
+    if isinstance(function, _FUNCTIONS):
+        arguments = function.args
+        every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+        every += [a for a in (arguments.vararg, arguments.kwarg) if a is not None]
+        names |= {a.arg for a in every}
+    pending = list(ast.iter_child_nodes(function))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _SCOPES):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+        pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+COUNTER_CLASS = "_Work"  # the counter's own class: its `each` charges through `self`
+
+
+def _loops_by_scope(tree: ast.Module) -> list[tuple[ast.AST, set[str], bool]]:
+    """Each loop or comprehension with the names its enclosing function binds and whether it
+    lies in the counter's own class."""
+    found: list[tuple[ast.AST, set[str], bool]] = []
+    pending: list[tuple[ast.AST, set[str], bool]] = [(tree, set(), False)]
+    while pending:
+        node, local, in_counter = pending.pop()
+        for child in ast.iter_child_nodes(node):
+            inner = _local_names(child) if isinstance(child, _FUNCTIONS) else local
+            counter = in_counter or (
+                isinstance(child, ast.ClassDef) and child.name == COUNTER_CLASS
+            )
+            if isinstance(child, (*_LOOPS, *_COMPREHENSIONS)):
+                found.append((child, local, in_counter))
+            pending.append((child, inner, counter))
+    return found
 
 
 def uncharged(source: str) -> list[tuple[int, str]]:
     """The line and source of each loop in `source` that the module docstring's rules do not see
     charged."""
     tree = ast.parse(source)
-    fixed = _fixed_names(tree)
+    module_fixed = _fixed_names(tree)
     out: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node, local, in_counter in _loops_by_scope(tree):
+        fixed = module_fixed - local
         if isinstance(node, ast.For | ast.AsyncFor):
-            if not (_charged_iterable(node.iter, fixed) or _calls_charge(node.body)):
+            charged = _calls_charge(node.body, in_counter)
+            if not (_charged_iterable(node.iter, fixed) or charged):
                 out.append((node.lineno, ast.unparse(node.iter)))
         elif isinstance(node, ast.While):
-            if not _calls_charge(node.body):
+            if not _calls_charge(node.body, in_counter):
                 out.append((node.lineno, f"while {ast.unparse(node.test)}"))
         elif isinstance(node, _COMPREHENSIONS):
             out += [
                 (node.lineno, ast.unparse(generator.iter))
                 for generator in node.generators
                 if not _charged_iterable(generator.iter, fixed)
+            ]
+    return sorted(out)
+
+
+# `lxml` methods that walk an element's children or descendants in C.
+LXML_SEARCHES = frozenset(
+    {
+        "find",
+        "findall",
+        "findtext",
+        "iterfind",
+        "xpath",
+        "iter",
+        "iterdescendants",
+        "iterancestors",
+        "itersiblings",
+        "getiterator",
+        "iterlinks",
+    }
+)
+# `python-docx` and `python-pptx` properties that look an item's values up in the library's
+# object model (each scans elements on every call; the parser called them per item before
+# FB-U16e).
+LIBRARY_LOOKUPS = frozenset(
+    {
+        "style",
+        "pPr",
+        "rPr",
+        "numPr",
+        "numId",
+        "font",
+        "hidden",
+        "name_val",
+        "paragraphs",
+        "runs",
+        "tables",
+        "shapes",
+        "shape_id",
+        "title",
+        "text_frame",
+        "has_text_frame",
+        "has_table",
+        "notes_text_frame",
+        "notes_placeholder",
+        "placeholders",
+        "cells",
+        "first_row",
+        "is_spanned",
+        "is_merge_origin",
+        "span_height",
+        "span_width",
+        "tc_lst",
+        "tr_lst",
+        "p_lst",
+        "content_children",
+        "cSld",
+        "spTree",
+        "tblPr",
+        "graphicData_uri",
+    }
+)
+# The functions that may import from the Office libraries, and what each may import.
+LIBRARY_ENTRY_POINTS: dict[str, frozenset[str]] = {
+    "_damage_cause": frozenset(
+        {"PackageNotFoundError", "InvalidFileException"}
+    ),  # the error classifier
+    "_parse_docx": frozenset({"Document"}),  # opens the package once
+    "_parse_pptx": frozenset({"Presentation"}),  # opens the package once
+    "_docx_style_name": frozenset({"BabelFish"}),  # a style's name, once per style
+    "_xlsx_value": frozenset(
+        {"from_excel", "from_ISO8601", "coordinate_to_tuple"}
+    ),  # one cell's own value
+    "_xlsx_date_styles": frozenset(
+        {"is_date_format", "is_timedelta_format", "builtin_format_code"}
+    ),  # one number format, once per format
+    "_xlsx_epoch": frozenset({"CALENDAR_MAC_1904", "WINDOWS_EPOCH"}),
+    "_xlsx_box": frozenset({"range_boundaries"}),  # one range reference
+    "_parse_xlsx": frozenset({"get_column_letter"}),  # one column number
+}
+_LIBRARIES = ("docx", "pptx", "openpyxl")
+
+
+def _functions(tree: ast.Module) -> list[tuple[str, ast.AST]]:
+    """Each function of the module (methods and nested functions included) with its name."""
+    return [
+        (node.name, node)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    ]
+
+
+def lookups(source: str) -> list[tuple[int, str]]:
+    """The line and form of each per-item library lookup in `source` that the module
+    docstring's rules refuse."""
+    tree = ast.parse(source)
+    out: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in LXML_SEARCHES
+        ):
+            out.append((node.lineno, f".{node.func.attr}("))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "iterchildren"
+            and (node.args or node.keywords)
+        ):
+            out.append((node.lineno, ".iterchildren(<filter>)"))
+        elif isinstance(node, ast.Attribute) and node.attr in LIBRARY_LOOKUPS:
+            out.append((node.lineno, f".{node.attr}"))
+    owner: dict[int, str] = {}  # each node's innermost function
+    for name, function in _functions(tree):  # `ast.walk` order: an outer function comes first
+        for inner in ast.walk(function):
+            owner[id(inner)] = name
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _LIBRARIES:
+            allowed = LIBRARY_ENTRY_POINTS.get(owner.get(id(node), ""), frozenset())
+            out += [
+                (node.lineno, f"from {node.module} import {alias.name}")
+                for alias in node.names
+                if alias.name not in allowed
+            ]
+        elif isinstance(node, ast.Import):
+            out += [
+                (node.lineno, f"import {alias.name}")
+                for alias in node.names
+                if alias.name.split(".")[0] in _LIBRARIES
             ]
     return sorted(out)
 
@@ -146,12 +378,19 @@ def _loops(source: str) -> int:
 
 
 def test_every_office_loop_is_charged_to_the_work_counter__ING_103() -> None:
-    """No loop of `office.py` goes uncharged, so the time and memory of a parse are bounded by a
-    constant times the file's size plus `MAX_DOCUMENT_WORK` (owner, 2026-12-18)."""
+    """No loop of `office.py` goes uncharged (owner, 2026-12-18)."""
     source = (ROOT / OFFICE).read_text(encoding="utf-8")
     assert _loops(source) > 60  # the scan is not vacuous: the module's loops are seen
     assert source.count(".each(") > 40 and "def charge(" in source
     assert uncharged(source) == []
+
+
+def test_office_module_makes_no_library_lookup_per_item__ING_103() -> None:
+    """`office.py` calls no `lxml` search and no `python-docx` or `python-pptx` lookup, and
+    imports from the Office libraries only at the listed entry points (owner, 2026-12-19)."""
+    source = (ROOT / OFFICE).read_text(encoding="utf-8")
+    assert "iterchildren()" in source and "iterparse" in source  # the scan reads the real module
+    assert lookups(source) == []
 
 
 PLANTED_UNCHARGED = {
@@ -166,6 +405,26 @@ PLANTED_UNCHARGED = {
     ),
     "library_property": "def f(doc):\n    for p in doc.paragraphs:\n        print(p)\n",
     "wrapped_uncharged": "def f(xs):\n    for i, x in enumerate(sorted(xs)):\n        print(x)\n",
+    # U16-T3: four forms the scan of FB-U16d accepted.
+    "empty_display_grown_at_run_time": (
+        "_SEEN = []\ndef add(x):\n    _SEEN.append(x)\ndef f():\n    for x in _SEEN:\n"
+        "        print(x)\n"
+    ),
+    "parameter_shadows_a_fixed_name": (
+        "_ON = frozenset({'1'})\ndef f(_ON):\n    for x in _ON:\n        print(x)\n"
+    ),
+    "local_shadows_a_fixed_name": (
+        "_KINDS = ('a', 'b')\ndef f(xs):\n    _KINDS = xs\n    return [k for k in _KINDS]\n"
+    ),
+    "each_of_another_object": "def f(xs):\n    for x in xs.each(xs):\n        print(x)\n",
+    "charge_of_another_object": "def f(xs, log):\n    for x in xs:\n        log.charge()\n",
+    "self_charge_outside_the_counter": (
+        "class Other:\n    def f(self, xs):\n        for x in xs:\n            self.charge()\n"
+    ),
+    "large_literal_range": "def f():\n    for i in range(10_000_000_000):\n        print(i)\n",
+    "another_function_of_events": (
+        "def f(source):\n    for event, element in parse_events(source):\n        print(event)\n"
+    ),
 }
 
 
@@ -177,18 +436,29 @@ def test_scan_finds_a_planted_uncharged_loop__ING_103(form: str) -> None:
 
 PLANTED_CHARGED = {
     "each": "def f(work, xs):\n    for x in work.each(xs):\n        print(x)\n",
+    "each_of_an_attribute": (
+        "def f(self, xs):\n    for x in self.work.each(xs):\n        print(x)\n"
+    ),
     "charge_in_body": "def f(work, xs):\n    for x in xs:\n        work.charge()\n",
     "charge_in_while": "def f(work, n):\n    while n:\n        work.charge()\n        n -= 1\n",
+    "counter_own_each": (
+        "class _Work:\n    def each(self, items):\n        for item in items:\n"
+        "            self.charge()\n            yield item\n"
+    ),
     "comprehension_each": "def f(work, xs):\n    return any(x for x in work.each(xs))\n",
     "fixed_tuple": "_KINDS = ('a', 'b')\ndef f():\n    for k in _KINDS:\n        print(k)\n",
     "fixed_frozenset": "_ON = frozenset({'1'})\ndef f():\n    return [v for v in _ON]\n",
-    "fixed_items": "_BITS = {'a': 1}\ndef f():\n    for k, v in _BITS.items():\n        print(k)\n",
     "literal_display": "def f():\n    for k in ('a', 'b'):\n        print(k)\n",
+    "literal_dict_items": "def f():\n    for k in {'a': 1}:\n        print(k)\n",
     "literal_range": "def f():\n    for i in range(4):\n        print(i)\n",
     "wrapped_each": (
         "def f(work, xs):\n    for i, x in enumerate(work.each(xs)):\n        print(x)\n"
     ),
     "wrapped_twice": "def f(work, xs):\n    return [x for x in reversed(list(work.each(xs)))]\n",
+    "streaming_reader": (
+        "def f(archive, name, work):\n"
+        "    for event, element in _read_part(archive, name, work):\n        print(event)\n"
+    ),
 }
 
 
@@ -201,18 +471,24 @@ def test_scan_accepts_each_charged_form__ING_103(form: str) -> None:
 PLANTED_UNSEEN = {
     "builtin_over_a_collection": "def f(xs):\n    return sum(xs), sorted(xs), '-'.join(xs)\n",
     "map_call": "def f(xs):\n    return list(map(str, xs))\n",
-    "library_call": "def f(tbl):\n    return len(tbl.findall('w:tr'))\n",
     "recursion": "def f(node):\n    return f(node.parent) if node else 0\n",
     "charge_never_run": (
         "def f(work, xs):\n    for x in xs:\n        if False:\n            work.charge()\n"
+    ),
+    "charge_after_continue": (
+        "def f(work, xs):\n    for x in xs:\n        if x:\n            continue\n"
+        "        work.charge()\n"
+    ),
+    "charge_only_in_an_inner_loop": (
+        "def f(work, xs):\n    for x in xs:\n        for y in x:\n            work.charge()\n"
     ),
 }
 
 
 @pytest.mark.parametrize("form", list(PLANTED_UNSEEN))
 def test_scan_known_limits__ING_103(form: str) -> None:
-    """The forms the docstring lists as limits pass the scan: a test that failed here would mean
-    the docstring is out of date."""
+    """The forms the docstring lists as limits of the loop scan pass it: a test that failed here
+    would mean the docstring is out of date."""
     assert uncharged(PLANTED_UNSEEN[form]) == [], form
 
 
@@ -221,3 +497,69 @@ def test_scan_reads_only_the_office_module__ING_103() -> None:
     uncharged by these rules and are bounded instead by the budgets charged before it runs."""
     tables = (ROOT / "src/retrellysrag/ingest/tables.py").read_text(encoding="utf-8")
     assert uncharged(tables)
+
+
+PLANTED_LOOKUPS = {
+    "lxml_find": "def f(tbl):\n    return tbl.find('w:tblPr')\n",
+    "lxml_path_find": "def f(work, tbl):\n    return [g for g in work.each(tbl.iterfind('a/b'))]\n",
+    "lxml_xpath": "def f(sp):\n    return sp.xpath('./*[1]')\n",
+    "lxml_iter": "def f(work, p):\n    return [r for r in work.each(p.iter('w:r'))]\n",
+    "paragraph_style": "def f(styles, p):\n    return styles.lookup(p.style, 'paragraph')\n",
+    "style_name": "def f(style):\n    return style.name_val\n",
+    "title_id": "def f(shape, title):\n    return shape.shape_id == title.shape_id\n",
+    "run_font": "def f(run):\n    return run.font.hidden\n",
+    "text_frame": "def f(shape):\n    return shape.has_text_frame and shape.text_frame\n",
+    "row_cells": "def f(work, row):\n    return list(work.each(row.cells))\n",
+    "filtered_children": (
+        "def f(work, styles):\n    return list(work.each(styles.iterchildren('w:style')))\n"
+    ),
+    "library_proxy_import": (
+        "def f(p, doc):\n    from docx.text.paragraph import Paragraph\n"
+        "    return Paragraph(p, doc)\n"
+    ),
+    "worksheet_parser_import": (
+        "def _read(source):\n    from openpyxl.worksheet._reader import WorkSheetParser\n"
+        "    return WorkSheetParser(source, [])\n"
+    ),
+    "module_import": "import docx\n",
+    "entry_point_other_name": (
+        "def _parse_docx(data):\n    from docx.text.run import Run\n    return Run\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(PLANTED_LOOKUPS))
+def test_lookup_scan_finds_a_planted_library_lookup__ING_103(form: str) -> None:
+    """A per-item library lookup in each form the parser used before FB-U16e is reported."""
+    assert lookups(PLANTED_LOOKUPS[form]), form
+
+
+PLANTED_ALLOWED = {
+    "charged_children": "def f(work, el):\n    return [c for c in work.each(el.iterchildren())]\n",
+    "own_attribute": "def f(el):\n    return el.get('val'), el.tag, el.text\n",
+    "entry_point": "def _parse_docx(data):\n    from docx import Document\n    return Document\n",
+}
+
+
+@pytest.mark.parametrize("form", list(PLANTED_ALLOWED))
+def test_lookup_scan_accepts_the_parsers_own_reads__ING_103(form: str) -> None:
+    """A charged walk of an element's children, an element's own attributes and an entry point
+    pass the lookup scan."""
+    assert lookups(PLANTED_ALLOWED[form]) == [], form
+
+
+PLANTED_LOOKUP_UNSEEN = {
+    "getattr_with_a_string": "def f(p):\n    return getattr(p, 'style')\n",
+    "shared_field_name": "def f(shape):\n    return shape.table.rows, shape.text\n",
+    "method_off_the_list": "def f(sp):\n    return sp.get_or_add_txBody()\n",
+    "inside_an_entry_point": (
+        "def _parse_pptx(data):\n    from pptx import Presentation\n"
+        "    return Presentation(data).slides\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(PLANTED_LOOKUP_UNSEEN))
+def test_lookup_scan_known_limits__ING_103(form: str) -> None:
+    """The forms the docstring lists as limits of the lookup scan pass it."""
+    assert lookups(PLANTED_LOOKUP_UNSEEN[form]) == [], form
