@@ -174,6 +174,7 @@ licence (SEC-302) and the owner has answered any point Task 2 raises.
 | `puremagic` | MIT | sniffing (ING-021) | |
 | `py3langid` | BSD-3-Clause | language (ING-172) | ships its model data; no download; floor `>=0.4.0,<0.5`, from which it loads its model with `np.load(..., allow_pickle=False)` (Task 2's report, section 8) |
 | `dateparser` | BSD-3-Clause | body dates (ING-160) | brings `regex` (`Apache-2.0 AND CNRI-Python`, D-115), `python-dateutil` 4.x (no `six`), `pytz`, `tzlocal`, `tzdata`; not in the phase map's list, added here because spec 03 section 10.1 names it |
+| `regex` | `Apache-2.0 AND CNRI-Python` (D-115) | path-rule regexes (ING-181) | also brought by `dateparser`; a direct dependency so that the registry compiles a path rule's `regex` with the engine the metadata step matches it with (VERSION0), under one time budget per path (CH-130) |
 | `tokenizers` | Apache-2.0 | sizing tokenizer (MOD-075) | brings `huggingface-hub` (and through it `fsspec`, `tqdm`, `click`, `pyyaml` and `httpx2`; no `requests` or `certifi`); `tqdm` is on the MPL list (D-045). Kept offline in the parent, where the sizing tokenizer runs, by `Tokenizer.from_file` only, Task 5's scan that `src/` imports no `huggingface_hub` and calls no `from_pretrained`, and Task 13's test that no socket opens. The server process setting `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` at start is SEC-121's (P3); the scrubbed child environment carries those two flags (SEC-090, Task 8) and no other `HF_*` variable `hf-xet` stays, its MPL-2.0 crates named in NOTICE (D-119) |
 
 No optional extra is added in P2 (`[codepack]` and `[sentences]` are M7), so M0's R-56 item
@@ -483,6 +484,7 @@ def chunk_code(block: Block, text: str, tokens: SizingTokenizer, settings: Chunk
 class Metadata: title: str; author: str | None; language: str | None
     date_candidates: tuple[DateCandidate, ...]; scope_hints: Mapping[str, ScopeHint]
     tags: tuple[str, ...]; manual_tags: tuple[str, ...]; properties: Mapping[str, object]   # CH-117
+    failures: Mapping[str, int] = {}; warnings: tuple[str, ...] = ()   # CH-130
 @dataclass(frozen=True)
 class MetadataContext: rel_path: str; format_id: str; settings: IngestSettings; ingested_at: datetime
     parser_name: str; parser_version: str; call_tags: tuple[str, ...] = (); root_tags: tuple[str, ...] = ()

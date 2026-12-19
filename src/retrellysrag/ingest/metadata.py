@@ -3,7 +3,9 @@
 MST-202).
 
 `extract_metadata(parsed, text, ctx)` is a pure function of its arguments (CFL-019): no model
-call, no clock read (the ingestion time is `ctx.ingested_at`), no file read. It returns drafts: a
+call, no file read, and no clock read but the path-rule time budget's (below; the ingestion time
+is `ctx.ingested_at`), so the result depends on time only when a rule runs out of it. It returns
+drafts: a
 `DateCandidate` has no identifiers (Task 27 adds `candidate_id` and `source_version_id` when it
 builds the records) and the scope hints are `ScopeHint` values (`as_json` gives the stored form).
 
@@ -18,7 +20,14 @@ What each field reads:
 - author: the parser's author;
 - language: `py3langid` over the first 5,000 characters;
 - scope hints: `parsed.properties` (source 1), then `ingest.scope.path_rules` (source 2);
-  source 3, the git tag, is M7's;
+  source 3, the git tag, is M7's. A rule's `regex` is compiled and searched with the `regex`
+  library under VERSION0, the engine the registry compiles it with at write; all the regex rules
+  of one path share one time budget, `PATH_RULE_BUDGET_S` (the owner's choice, 2026-12-19):
+  each search is given what is left of it, a rule whose search or compile runs out of it counts
+  as no match, and the regex rules after the budget is spent are not run. Then one warning,
+  `scope_rule_timeout=timed_out:<indexes, or none>;not_run:<count>`, names the timed-out rule by
+  its index in the list (from 0), never the path, and `scope_rule_timeout` counts those rules. A
+  glob-only rule, or a rule whose glob does not match, uses none of the budget;
 - tags: the call's, the root's, `ingest.tags.path_rules` and the `tags` and `keywords`
   properties, merged in that order, at most 50 per document; `manual_tags` are the call's among
   them, which the caller keeps for the source's next version and passes back as `call_tags`
@@ -55,9 +64,14 @@ language) and the document goes on (DAT-031's rule). Any other exception propaga
   `zipfile.BadZipFile` and `ValueError`, from a model file that is missing, truncated or
   corrupt.
 
+- `regex` (path rules, counted as `scope_rule`): `regex.error`, a regex or a template escape it
+  refuses, and `IndexError`, a template naming a group the regex lacks; `TimeoutError`, the
+  budget spent, counted as `scope_rule_timeout`.
+
 Other counts: `date_unparsed` (a parser's date text, or a time stamp, that is not a date),
 `scope_rule` and `tag_rule` (an entry of `ingest.scope.path_rules` or `ingest.tags.path_rules`
-that cannot apply: a missing field, a template naming a group the regex lacks).
+that cannot apply: a missing field, a template naming a group the regex lacks),
+`scope_rule_timeout` (a regex path rule timed out or not run).
 
 Known limits, each with a test: the language is read from the first 5,000 characters of the
 extracted text, code blocks of a prose document included; a parser's author is taken as given; a
@@ -68,14 +82,18 @@ from __future__ import annotations
 
 import calendar
 import fnmatch
+import functools
 import lzma
 import re
+import time
 import typing
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import PurePosixPath
+
+import regex
 
 from retrellysrag.ingest.blocks import ParseResult, RawDate
 from retrellysrag.ingest.formats import FORMATS, IngestSettings
@@ -86,6 +104,7 @@ __all__ = [
     "DATE_KINDS",
     "DEFAULT_SCOPE_KEYS",
     "METADATA_VERSION",
+    "PATH_RULE_BUDGET_S",
     "DateCandidate",
     "Metadata",
     "MetadataContext",
@@ -134,6 +153,11 @@ _TITLE_LINE_MAX = 120
 _TAG_MAX_CHARS, _TAGS_PER_DOCUMENT = 64, 50
 _STRUCTURED_FORMATS = frozenset({"json", "yaml", "xml", "csv"})
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# [CAL] The time all the regex path rules of one path share (the owner's choice, 2026-12-19;
+# U15-E1, U15-E2, U15-E5): the registry's static limits are a first line, this is the bound.
+PATH_RULE_BUDGET_S = 1.0
+_clock = time.monotonic  # the budget's clock; tests replace it through monkeypatch
+_COMPILED_KEPT = 32  # compiled path-rule regexes kept, each at most a few MB (`_SIZE_CAP`)
 
 
 # --- the types -------------------------------------------------------------------------------
@@ -200,6 +224,7 @@ class Metadata:
     manual_tags: tuple[str, ...]  # the call's tags as they stand in `tags`; not the root's
     properties: Mapping[str, object]
     failures: Mapping[str, int] = field(default_factory=dict)  # see the module docstring
+    warnings: tuple[str, ...] = ()  # `scope_rule_timeout=...`, see the module docstring
 
 
 # --- dates ---------------------------------------------------------------------------------------
@@ -599,7 +624,7 @@ def _scalar(value: object) -> str | None:
 
 
 def _scope_hints(
-    parsed: ParseResult, ctx: MetadataContext, failures: dict[str, int]
+    parsed: ParseResult, ctx: MetadataContext, failures: dict[str, int], warnings: list[str]
 ) -> dict[str, ScopeHint]:
     hints: dict[str, ScopeHint] = {}
     named = ctx.settings.get("ingest.scope.metadata_keys", [])
@@ -609,39 +634,79 @@ def _scope_hints(
         if value is not None:
             hints[key] = ScopeHint(value, "metadata")
     rules = ctx.settings.get("ingest.scope.path_rules", [])
-    for rule in rules if isinstance(rules, list) else []:
-        key, value = _path_rule(rule, ctx.rel_path, failures)
+    budget = _Budget(_clock() + PATH_RULE_BUDGET_S)  # one per path
+    for index, rule in enumerate(rules if isinstance(rules, list) else []):
+        key, value = _path_rule(rule, index, ctx.rel_path, failures, budget)
         if key is not None and value and key not in hints:
             hints[key] = ScopeHint(value, "path")
+    if budget.timed_out or budget.not_run:
+        timed_out = ",".join(str(i) for i in budget.timed_out) or "none"
+        warnings.append(f"scope_rule_timeout=timed_out:{timed_out};not_run:{budget.not_run}")
+        failures["scope_rule_timeout"] = len(budget.timed_out) + budget.not_run
     return hints
 
 
+@dataclass
+class _Budget:
+    """The path-rule time budget of one path: its deadline on `_clock`, the indexes of the
+    rules that ran out of it and the number of rules not run."""
+
+    deadline: float
+    timed_out: list[int] = field(default_factory=list)
+    not_run: int = 0
+
+
+@functools.lru_cache(maxsize=_COMPILED_KEPT)
+def _compiled(pattern: str) -> regex.Pattern[str]:
+    """``pattern`` compiled as the registry compiles it at write (VERSION0). Kept here, not in
+    the library's own cache of 500, so that at most `_COMPILED_KEPT` stay in memory."""
+    return regex.compile(pattern, regex.VERSION0, cache_pattern=False)
+
+
+def _search(compiled: regex.Pattern[str], rel_path: str, timeout: float) -> regex.Match[str] | None:
+    """One search, stopped with `TimeoutError` after ``timeout`` seconds (more than 0)."""
+    return compiled.search(rel_path, timeout=timeout)
+
+
 def _path_rule(
-    rule: object, rel_path: str, failures: dict[str, int]
+    rule: object, index: int, rel_path: str, failures: dict[str, int], budget: _Budget
 ) -> tuple[str | None, str | None]:
-    """The key and value a path rule gives for `rel_path`, or None when it does not match or
-    cannot apply (counted as `scope_rule`)."""
+    """The key and value a path rule gives for `rel_path`, or None when it does not match,
+    cannot apply (counted as `scope_rule`), runs out of the path's budget (its index noted) or
+    is reached with the budget spent (not run, counted)."""
     if not isinstance(rule, Mapping):
         return _skip(failures, "scope_rule")
     key, template = rule.get("key"), rule.get("value")
-    glob, regex = rule.get("glob"), rule.get("regex")
+    glob, pattern = rule.get("glob"), rule.get("regex")
     if (
         not isinstance(key, str)
         or not key
         or not isinstance(template, str)
         or not isinstance(glob, str | None)
-        or not isinstance(regex, str | None)
-        or (glob is None and regex is None)
+        or not isinstance(pattern, str | None)
+        or (glob is None and pattern is None)
     ):
         return _skip(failures, "scope_rule")
     if glob is not None and not fnmatch.fnmatchcase(rel_path, glob):
         return None, None
-    if regex is None:
+    if pattern is None:
         return key, template
+    # Never a timeout of 0 or less: the library reads a negative one as none.
+    if budget.deadline - _clock() <= 0:
+        budget.not_run += 1
+        return None, None
     try:
-        match = re.search(regex, rel_path)
+        compiled = _compiled(pattern)
+        left = budget.deadline - _clock()
+        if left <= 0:  # the compile spent the rest
+            budget.timed_out.append(index)
+            return None, None
+        match = _search(compiled, rel_path, left)
         return (key, match.expand(template)) if match else (None, None)
-    except (re.error, IndexError):
+    except TimeoutError:
+        budget.timed_out.append(index)
+        return None, None
+    except (regex.error, IndexError):
         return _skip(failures, "scope_rule")
 
 
@@ -751,14 +816,17 @@ def extract_metadata(parsed: ParseResult, text: str, ctx: MetadataContext) -> Me
     if unparsed:
         failures["date_unparsed"] = unparsed
     tags, manual_tags = _tags(parsed, ctx, failures)
+    warnings: list[str] = []
+    scope_hints = _scope_hints(parsed, ctx, failures, warnings)
     return Metadata(
         title=_title(parsed, text, ctx),
         author=_author(parsed),
         language=language,
         date_candidates=tuple(candidates),
-        scope_hints=_scope_hints(parsed, ctx, failures),
+        scope_hints=scope_hints,
         tags=tags,
         manual_tags=manual_tags,
         properties=dict(parsed.properties),
         failures=failures,
+        warnings=tuple(warnings),
     )

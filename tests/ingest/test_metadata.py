@@ -9,7 +9,6 @@ from __future__ import annotations
 import dataclasses
 import lzma
 import re
-import types
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -863,6 +862,178 @@ def test_scope_rules_that_cannot_apply_are_counted_not_fatal__ING_181() -> None:
     assert m.failures["scope_rule"] == 8
 
 
+# --- the path-rule time budget (the owner's choice, 2026-12-19; U15-E1, U15-E2, U15-E5) ---------
+
+# U15-E1's and U15-E2's probes: accepted by the registry's checks; 2.3 s and 5.7 s under `re`.
+E1_RULE = r"(?:.*){1}(?:\w{62}|\w{61}|\w{60}|\w{59})!"
+E2_RULE = "[^" + "".join(chr(0x10000 + 2 * i) for i in range(1000)) + "]*!"
+# Accepted rules that are slow under the `regex` engine: about 1 s each over a run of `a`.
+SLOW_RULES = (r"(.)*a{14}!", r"((.))*a{14}!", r"(.)+a{14}!", r"([^/])*a{14}!")
+LONG_PATH = "docs/v1.2/" + "a" * 4086
+_TIMEOUT_RE = re.compile(r"scope_rule_timeout=timed_out:(none|\d+(?:,\d+)*);not_run:(\d+)")
+
+
+def timeout_warning(m: metadata.Metadata) -> tuple[list[int], int] | None:
+    """The timed-out rule indexes and the not-run count of `m`'s budget warning, or None."""
+    found = [w for w in m.warnings if w.startswith("scope_rule_timeout=")]
+    if not found:
+        return None
+    assert len(found) == 1, m.warnings
+    match = _TIMEOUT_RE.fullmatch(found[0])
+    assert match, found[0]
+    timed_out = [] if match[1] == "none" else [int(i) for i in match[1].split(",")]
+    return timed_out, int(match[2])
+
+
+@pytest.mark.parametrize(
+    "budget_s",
+    [0.5, pytest.param(None, marks=pytest.mark.slow, id="production-budget")],
+)
+def test_regex_path_rules_of_one_path_share_one_time_budget__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch, budget_s: float | None
+) -> None:
+    """All the regex path rules of one path share one time budget `[CAL]` (1 s): over a
+    4,096-character path, U15-E1's and U15-E2's probes and 100 accepted slow rules (about 1 s
+    each, 100 s together) finish within the budget plus a margin. The rule running when the
+    budget runs out is stopped and counts as no match; the rules after it are not run. One
+    warning names the
+    timed-out rule by its index and counts the rules not run, and never holds the path text. A
+    rule before the slow ones still gives its hint, and a glob rule after them still applies."""
+    import time
+
+    if budget_s is None:
+        assert metadata.PATH_RULE_BUDGET_S == 1.0  # the production value, [CAL]
+        budget_s = metadata.PATH_RULE_BUDGET_S
+    else:
+        monkeypatch.setattr(metadata, "PATH_RULE_BUDGET_S", budget_s)
+    slow = [
+        {"regex": SLOW_RULES[i % len(SLOW_RULES)], "key": "slow", "value": "x"} for i in range(100)
+    ]
+    rules = [
+        VERSION_RULE,  # 0: honest, before the slow ones
+        {"regex": E1_RULE, "key": "e1", "value": "x"},  # 1
+        {"regex": E2_RULE, "key": "e2", "value": "x"},  # 2
+        *slow,  # 3 to 102
+        {"regex": r"^docs/", "key": "late", "value": "x"},  # 103: honest, after the budget
+        {"glob": "docs/*", "key": "glob", "value": "g"},  # 104: a glob rule costs no budget
+    ]
+    conf = settings(ingest__scope__path_rules=rules)
+    start = time.perf_counter()
+    m = run("", rel_path=LONG_PATH, settings=conf)
+    elapsed = time.perf_counter() - start
+    # A generous margin for a loaded runner; without the budget the slow rules take 100 s.
+    assert elapsed < budget_s + 2.0, elapsed
+    assert hints_of(m) == {"version": ("1.2", "path"), "glob": ("g", "path")}
+    warning = timeout_warning(m)
+    assert warning is not None, m.warnings
+    timed_out, not_run = warning
+    # The budget runs out inside a slow rule (each takes about 1 s, rules 0 to 2 a few ms):
+    # inside the first at 0.5 s; at 1 s inside the first or, when that one ends just in time,
+    # the second. That rule is timed out and every regex rule after it is not run.
+    assert len(timed_out) == 1 and 3 <= timed_out[0] <= 102, warning
+    assert not_run == 103 - timed_out[0], warning
+    assert m.failures["scope_rule_timeout"] == 1 + not_run
+    assert "scope_rule" not in m.failures
+    assert not any("docs" in w or "aaaa" in w for w in m.warnings), m.warnings
+
+
+class _FakeEngine:
+    """A clock and a regex engine whose time the test controls: compiling a pattern costs
+    `compile_cost[pattern]` and searching costs `search_cost[pattern]` (default 0); a search
+    whose cost is over its `timeout` advances the clock by the timeout and raises
+    `TimeoutError`, as the `regex` library does. Every search's pattern and timeout is kept."""
+
+    def __init__(self, compile_cost: dict[str, float], search_cost: dict[str, float]) -> None:
+        self.now = 100.0
+        self.compile_cost = compile_cost
+        self.search_cost = search_cost
+        self.searches: list[tuple[str, float | None]] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def compiled(self, pattern: str) -> object:
+        import regex
+
+        self.now += self.compile_cost.get(pattern, 0.0)
+        return regex.compile(pattern, regex.VERSION0)
+
+    def search(self, compiled: object, rel_path: str, timeout: float | None) -> object:
+        pattern = compiled.pattern  # type: ignore[attr-defined]
+        self.searches.append((pattern, timeout))
+        cost = self.search_cost.get(pattern, 0.0)
+        if timeout is not None and cost > timeout:
+            self.now += timeout
+            raise TimeoutError("regex timed out")
+        self.now += cost
+        return compiled.search(rel_path)  # type: ignore[attr-defined]
+
+    def install(self, patch: pytest.MonkeyPatch) -> None:
+        patch.setattr(metadata, "_clock", self.clock)
+        patch.setattr(metadata, "_compiled", self.compiled)
+        patch.setattr(metadata, "_search", self.search)
+
+
+def test_each_regex_rule_is_given_what_is_left_of_the_path_budget__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each regex rule's search is given what is left of the one budget of the path, after its
+    compile: 1 s, then 0.75 s. A rule whose compile uses up the budget counts as timed out
+    without a search; a rule reached with nothing left is not run, never searched with a
+    timeout of 0 or less (the `regex` library reads a negative timeout as none). A rule that
+    cannot apply, or whose glob does not match, uses no budget; a glob rule still applies."""
+    engine = _FakeEngine(compile_cost={"x4": 0.5}, search_cost={"^docs/(?P<v>[a-z]+)": 0.25})
+    engine.search_cost["x2"] = 0.25
+    rules = [
+        {"regex": "^docs/(?P<v>[a-z]+)", "key": "k0", "value": r"\g<v>"},  # 0: matches
+        {"glob": "zzz/*", "regex": "never", "key": "k1", "value": "v"},  # 1: glob misses
+        {"regex": "x2", "key": "k2", "value": "v"},  # 2: no match
+        {"regex": "x3", "key": "k3"},  # 3: cannot apply (no value)
+        {"regex": "x4", "key": "k4", "value": "v"},  # 4: its compile spends the rest
+        {"regex": "docs", "key": "k5", "value": "v"},  # 5: not run
+        {"glob": "docs/*", "key": "g", "value": "glob"},  # 6: applies
+        {"regex": "docs", "key": "k7", "value": "v"},  # 7: not run
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "PATH_RULE_BUDGET_S", 1.0)
+        engine.install(patch)
+        m = run("", rel_path="docs/note.md", settings=settings(ingest__scope__path_rules=rules))
+    assert engine.searches == [("^docs/(?P<v>[a-z]+)", 1.0), ("x2", 0.75)]
+    assert hints_of(m) == {"k0": ("note", "path"), "g": ("glob", "path")}
+    assert m.warnings == ("scope_rule_timeout=timed_out:4;not_run:2",)
+    assert m.failures == {"scope_rule": 1, "scope_rule_timeout": 3}
+    # Restored: the real clock, compile and search again.
+    assert metadata._clock is not engine.clock and metadata._search is not engine.search
+
+
+def test_the_budget_is_per_path_and_a_timed_out_rule_is_no_match__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The budget is per path, not per run: a second path gets the whole budget again after the
+    first spent it. A search that runs out of time gives no hint, even for a rule that would
+    match, and the warning names it; with nothing timed out and nothing skipped there is no
+    warning and no count."""
+    engine = _FakeEngine(compile_cost={}, search_cost={"docs": 5.0})
+    rules = [
+        {"glob": "docs/*", "regex": "docs", "key": "k0", "value": "v"},  # matches, too slowly
+        {"regex": "note", "key": "k1", "value": "v"},
+    ]
+    conf = settings(ingest__scope__path_rules=rules)
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "PATH_RULE_BUDGET_S", 1.0)
+        engine.install(patch)
+        first = run("", rel_path="docs/note.md", settings=conf)
+        second = run("", rel_path="docs/other.md", settings=conf)
+        quick = run("", rel_path="notes/note.md", settings=conf)  # the glob misses: no search
+    assert engine.searches[:2] == [("docs", 1.0), ("docs", 1.0)]
+    for m in (first, second):
+        assert m.scope_hints == {}
+        assert m.warnings == ("scope_rule_timeout=timed_out:0;not_run:1",)
+        assert m.failures == {"scope_rule_timeout": 2}
+    assert hints_of(quick) == {"k1": ("v", "path")}
+    assert quick.warnings == () and quick.failures == {}
+
+
 # --- ING-183 -------------------------------------------------------------------------------------
 
 
@@ -1076,16 +1247,20 @@ def test_dateparser_and_langid_errors_leave_null__DAT_031(
 def test_scope_rule_errors_outside_the_listed_ones_propagate__ING_181(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A path rule's errors are counted only when they are the listed ones (`regex.error`,
+    `IndexError` from the template, `TimeoutError` from the budget); any other error of the
+    search propagates."""
+
     def boom(*args: object, **kwargs: object) -> None:
         raise RuntimeError("defect")
 
-    stub = types.SimpleNamespace(search=boom, error=re.error, split=re.split)
     conf = settings(ingest__scope__path_rules=[VERSION_RULE])
+    search = metadata._search
     with monkeypatch.context() as patch:
-        patch.setattr(metadata, "re", stub)
+        patch.setattr(metadata, "_search", boom)
         with pytest.raises(RuntimeError):
             run("", rel_path="docs/v1/a.md", settings=conf)
-    assert metadata.re is re
+    assert metadata._search is search
     assert hints_of(run("", rel_path="docs/v1/a.md", settings=conf)) == {"version": ("1", "path")}
 
 

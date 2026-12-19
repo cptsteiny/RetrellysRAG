@@ -29,6 +29,8 @@ dependencies = [
     "puremagic>=2.3,<3",
     "py3langid>=0.4.0,<0.5",  # 0.4.0 loads its model without pickle (SEC-110)
     "dateparser>=1.5,<2",
+    # Path-rule regexes are matched with it, under a time budget (ING-181; D-115 for its licence).
+    "regex>=2026.12.2,<2028",
     "tokenizers>=0.23,<0.24",
     # Code chunking (spec 03 section 12): the runtime and one wheel per bundled grammar.
     "tree-sitter>=0.26,<1",

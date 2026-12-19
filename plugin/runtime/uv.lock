@@ -990,6 +990,7 @@ dependencies = [
     { name = "python-frontmatter" },
     { name = "python-oxmsg" },
     { name = "python-pptx" },
+    { name = "regex" },
     { name = "ruamel-yaml" },
     { name = "striprtf" },
     { name = "tokenizers" },

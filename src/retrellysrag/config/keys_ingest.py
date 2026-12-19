@@ -33,6 +33,8 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+import regex
+
 from retrellysrag import __version__
 from retrellysrag.config.keys import KeyType
 from retrellysrag.config.registry import (
@@ -232,12 +234,108 @@ def _feature_expected(feature: str) -> str:
 def _refused_feature(pattern: str) -> str | None:
     """The first feature of ``pattern`` outside `_PATH_REGEX_OPS`, named, or None. A node the
     set does not hold and `_PATH_REGEX_FEATURES` does not name is refused too, as a feature
-    outside the list: the check names what it accepts. ``pattern`` compiles."""
+    outside the list: the check names what it accepts. Then the text forms `re` and the `regex`
+    library read differently (`_engine_feature`). ``pattern`` compiles."""
     for op, _ in _nodes(pattern):
         name = str(op)
         if name not in _PATH_REGEX_OPS:
             return _PATH_REGEX_FEATURES.get(name, "feature outside that list")
+    return _engine_feature(pattern)
+
+
+# Text the matching engine, the `regex` library under VERSION0, reads otherwise than `re`, whose
+# parse the limits read (FB-U15f): after an item, a brace that is not a count is a fuzzy-matching
+# constraint in `regex` (`(?:docs){e<=1}`) and literal text in `re`; inside a character class, a
+# `[` opens a POSIX class (`[[:alpha:]]`) or a nested set in `regex`.
+_BRACE = "brace that is not a count {n}, {n,}, {,m} or {n,m} (write a literal brace as \\{)"
+_CLASS_BRACKET = "[ inside a character class (write it as \\[)"
+_COUNT_RE = re.compile(r"\{(?:\d+|\d*,\d*)\}")
+_CHAR_NAME_RE = re.compile(r"\{[A-Za-z0-9 -]*\}")
+
+
+def _engine_feature(pattern: str) -> str | None:
+    """`_BRACE` when ``pattern`` holds an unescaped `{` that does not start a count, or any
+    unescaped `{` inside a character class; `_CLASS_BRACKET` when it holds an unescaped `[`
+    inside a class; else None. The scan reads escapes (`\\N{name}` with a name of letters,
+    digits, spaces and hyphens only) and classes as both engines do, and reads a comment
+    (`(?#...)`, or `#` under `(?x)`) as regex text, so a brace or bracket in a comment is refused
+    too: a comment can then never hide a `{` from the scan (known limit, tested)."""
+    i, n, in_class = 0, len(pattern), False
+    while i < n:
+        char = pattern[i]
+        if char == "\\":
+            if pattern.startswith("N{", i + 1):
+                name = _CHAR_NAME_RE.match(pattern, i + 2)
+                if name is None:
+                    return _BRACE
+                i = name.end()
+            else:
+                i += 2
+        elif in_class:
+            if char == "[":
+                return _CLASS_BRACKET
+            if char == "{":
+                return _BRACE
+            in_class = char != "]"
+            i += 1
+        elif char == "[":
+            in_class = True
+            i += 1
+            if pattern.startswith("^", i):
+                i += 1
+            if pattern.startswith("]", i):  # a `]` first in a class is a member
+                i += 1
+        elif char == "{":
+            count = _COUNT_RE.match(pattern, i)
+            if count is None:
+                return _BRACE
+            i = count.end()
+        else:
+            i += 1
     return None
+
+
+# [CAL] The `regex` library writes a counted repeat out in full when it compiles it, where `re`
+# keeps a count: `a{1000000}` took 280 MB and `a{100000000}` 26 GB on the development machine. So
+# a path-rule regex's counts, each times the counts of the repeats around it, added up over the
+# regex, are at most this, checked before `regex` compiles it (FB-U15f). At the cap a compile
+# takes a few milliseconds and a few megabytes; every accepted form of the timing tests fits.
+_SIZE_CAP = 16384
+_SCOPE_SIZE_EXPECTED = (
+    f"list of tables whose regex's counts expand to at most {_SIZE_CAP} characters: each count "
+    "times the counts of the repeats around it, added up over the regex, a capturing group "
+    "counting one more; use a glob rule instead"
+)
+
+
+def _expanded_size(pattern: str) -> int:
+    """How many items the `regex` library writes out for ``pattern`` (`_SIZE_CAP`): a repeat
+    counts its minimum, plus one when its count can vary, at least once, times its body; a
+    capturing group counts one more than its contents; any other node 1 plus what it holds.
+    ``pattern`` compiles with `re`."""
+    from re import _parser as parser  # type: ignore[attr-defined]
+
+    return _items_size(parser.parse(pattern))
+
+
+def _items_size(items: Any) -> int:
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    repeats = {
+        getattr(constants, name)
+        for name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")
+        if hasattr(constants, name)
+    }
+    total = 0
+    for op, av in items:
+        if op in repeats:
+            low, high, body = av
+            total += max(low + (high != low), 1) * _items_size(body)
+        elif op == constants.SUBPATTERN:
+            total += (av[0] is not None) + _items_size(av[3])
+        else:
+            total += 1 + sum(_items_size(sub) for sub in _subpatterns(av))
+    return total
 
 
 # The work limit (the owner's choice A, 2026-12-18; FB-U15d's open invariant). A search tries
@@ -246,8 +344,10 @@ def _refused_feature(pattern: str) -> str | None:
 # of that tail. Work: the characters each way of the alternation groups tests after the repeat,
 # added up (never more than the ways times the widest match), times the ways of the groups
 # before it. [CAL] At 16, the slowest regex FB-U15e could build, `(.)*(?:a{2}|a)(?:a{2}|a)!`,
-# searched a 4,096-character path in 0.35 s on the development machine (macOS, Python 3.13);
-# the forms FB-U15d measured at 0.4 to 2.5 s have work 30 to 4,004.
+# searched a 4,096-character path in 0.35 s under `re` on the development machine (macOS, 3.13);
+# the forms FB-U15d measured at 0.4 to 2.5 s have work 30 to 4,004. A branch inside a fixed count
+# of one adds the tail once, not once per way (U15-E4): `(.)*(?:a{3}|a{2}|a|b){1}!`, work 14,
+# took 0.47 s, the slowest accepted form found; kept, since the time budget is the bound.
 _WORK_LIMIT = 16
 # [CAL] A character class, `\b` or `\B`, or a cased letter under `(?i)`, counts this many
 # characters: per character tested, `\w` and `\B` took about 8 times a literal in a counted
@@ -484,21 +584,25 @@ def _nodes(pattern: str) -> list[tuple[object, Any]]:
 
 def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
-    and `value` and no other field, each text; a `regex` compiles, passes SEC-065's check (no
-    nested quantifier, no alternation under a repeat), the one `ingest.secrets.*` regexes pass,
-    holds at most one repeat whose count can vary (U15-R1), its alternation groups allow at most
+    and `value` and no other field, each text; a `regex` compiles with `re`, its counts expand
+    to at most `_SIZE_CAP` (`_expanded_size`), it compiles with the `regex` library under
+    VERSION0, the engine that matches the rules, passes SEC-065's check (no nested quantifier,
+    no alternation under a repeat), the one `ingest.secrets.*` regexes pass, holds at most one
+    repeat whose count can vary (U15-R1), its alternation groups allow at most
     `_ALTERNATION_LIMIT` ways together (U15-R4), it holds only the plain features of
-    `_PATH_REGEX_OPS` (the owner's allow-list), and after a repeat that can run past
-    `_WORK_SPAN` characters it has at most `_WORK_LIMIT` work (`_work_after_repeat`, the owner's
-    work limit) unless it is anchored at its start (`_start_anchored`): the rules run in the
-    worker over every relative path, outside any parse timeout. The limits are checked in that
-    order and the first broken one is named. Each refusal says what is wrong.
+    `_PATH_REGEX_OPS` and no text the two engines read differently (`_engine_feature`; the
+    owner's allow-list), and after a repeat that can run past `_WORK_SPAN` characters it has at
+    most `_WORK_LIMIT` work (`_work_after_repeat`, the owner's work limit) unless it is anchored
+    at its start (`_start_anchored`). The limits are checked in that order and the first broken
+    one is named. Each refusal says what is wrong.
 
-    The invariant these limits keep: a search of an accepted regex over a 4,096-character path
-    takes at most the per-path bound of the timing tests of `tests/config/test_keys_ingest.py`
-    (1 s; the slowest form FB-U15e could build took 0.35 s on the development machine). Those
-    tests are its evidence for the forms they list; the check is a heuristic over the parse,
-    and its weights are calibrated on CPython 3.12 and 3.13's engine."""
+    These limits are a first line, read from `re`'s parse and calibrated on `re`'s engine: the
+    accepted forms of the timing tests of `tests/config/test_keys_ingest.py` search a
+    4,096-character path within 1 s under `re` (the slowest, `(.)*(?:a{3}|a{2}|a|b){1}!`, 0.47 s;
+    U15-E4), but U15-E1 and U15-E2 built accepted forms that take longer, and the `regex`
+    library has slow forms of its own (`(.)*a{14}!`: about 1 s). The bound is
+    the metadata step's time budget, shared by all the regex rules of one path
+    (`ingest/metadata.py`, `PATH_RULE_BUDGET_S`; the owner's choice, 2026-12-19)."""
     from retrellysrag.security.secrets import nested_quantifier, repeated_alternation
 
     assert isinstance(value, list)
@@ -514,14 +618,23 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
         if pattern is not None:
             try:
                 re.compile(pattern)
+                size = _expanded_size(pattern)
+            # RecursionError and OverflowError: a pattern nested or counted beyond what the
+            # parser holds. Anything else is a defect and propagates.
+            except (re.error, RecursionError, OverflowError):
+                return "list of tables whose regex compiles"
+            if size > _SIZE_CAP:
+                return _SCOPE_SIZE_EXPECTED
+            try:
+                # The engine that matches the rules (`ingest/metadata.py`), so that a rule
+                # accepted here compiles there.
+                regex.compile(pattern, regex.VERSION0)
                 refused = nested_quantifier(pattern) or repeated_alternation(pattern)
                 varying = _varying_repeats(pattern)
                 ways = _alternation_ways(pattern)
                 feature = _refused_feature(pattern)
                 work = 0 if _start_anchored(pattern) else _work_after_repeat(pattern)
-            # RecursionError and OverflowError: a pattern nested or counted beyond what the
-            # parser holds. Anything else is a defect and propagates.
-            except (re.error, RecursionError, OverflowError):
+            except (re.error, regex.error, RecursionError, OverflowError):
                 return "list of tables whose regex compiles"
             if refused is not None:
                 return _SCOPE_REGEX_EXPECTED

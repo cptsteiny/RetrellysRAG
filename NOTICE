@@ -48,9 +48,9 @@ the licence texts of the bundled libraries.
 - lxml (BSD-3-Clause). Its binary wheels statically link libiconv (LGPL-2.1), libxml2
   and libxslt (MIT) and zlib. A release that ships a bundle containing the wheel carries
   the LGPL-2.1 text and the offer of libiconv's source. Decision D-108.
-- regex (Apache-2.0 AND CNRI-Python), a dependency of dateparser. The code derived from
-  CPython's re module is under the CNRI Python 1.6 licence (CNRI-Python); the additions
-  are Apache-2.0. Decision D-115.
+- regex (Apache-2.0 AND CNRI-Python), which matches path rules and is a dependency of
+  dateparser. The code derived from CPython's re module is under the CNRI Python 1.6
+  licence (CNRI-Python); the additions are Apache-2.0. Decision D-115.
 - pypdfium2 (BSD-3-Clause or Apache-2.0). Its wheels bundle PDFium and the libraries it
   builds with, each under the licence in the wheel's BUILD_LICENSES directory: PDFium
   (BSD-3-Clause), abseil and highway (Apache-2.0), FreeType (FreeType License), libjpeg-turbo
