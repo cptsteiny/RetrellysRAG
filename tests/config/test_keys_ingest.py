@@ -1166,15 +1166,15 @@ def test_scope_path_rules_refuse_more_than_one_varying_repeat__ING_181__SEC_065(
 
 @pytest.mark.parametrize(
     "probe",
-    [_written_out(r"[\w/.]{0,64}", 10), "(?:aa|a)" * 22 + "!"],
-    ids=["two-varying-repeats", "over-the-alternation-cap"],
+    [_written_out(r"[\w/.]{0,64}", 10), "(?:aa|a)" * 22 + "!", r".*(?:\w{62}|\w{61})!"],
+    ids=["two-varying-repeats", "over-the-alternation-cap", "over-the-work-limit"],
 )
 def test_scope_path_rules_over_a_limit_ignored_at_load__ING_181__CFG_110(
     data_home: Path, probe: str
 ) -> None:
-    """A stored path rule over a limit (U15-R1's and U15-R4's probes) is an invalid value at
-    load, in the user file and in the corpus layer (CFG-110): the layer's list is ignored, other
-    keys load."""
+    """A stored path rule over a limit (U15-R1's and U15-R4's probes, and a tail over the work
+    limit) is an invalid value at load, in the user file and in the corpus layer (CFG-110): the
+    layer's list is ignored, other keys load."""
     write_config(
         data_home,
         f"[[ingest.scope.path_rules]]\nregex = '{probe}'\nkey = 'k'\nvalue = 'v'\n"
@@ -1342,33 +1342,54 @@ def test_scope_path_rules_check_is_an_allow_list__ING_181__SEC_065(
     assert default_registry().validate(scope, rule, "user") == rule  # restored
 
 
-# Accepted path-rule regexes timed over a long path: one varying repeat, greedy or lazy, before
-# alternation groups at the cap of 4 ways, with anchors, classes, flags and fixed counts. The
-# slowest took 0.27 s on a 4,096-character path on the development machine (macOS, Python
-# 3.13); the forms the check accepts that take longer are `_WIDE_AFTER_A_VARYING_REPEAT`'s.
+# Accepted path-rule regexes timed over a long path: the worst forms the four limits let through
+# that FB-U15d and FB-U15e could build. A varying repeat that can run the whole path, greedy or
+# lazy, over a cheap or a costly class, before a tail at the work limit of 16 (alternation groups
+# at the cap of 4 ways, literal, `.` and class runs); a repeat that can run at most 3 characters
+# before 4 ways of wide case-folded classes; no varying repeat at all; anchors, flags and fixed
+# counts before and after the repeat. The slowest took 0.35 s on a 4,096-character path on the
+# development machine (macOS, Python 3.13); FB-U15e's report lists every form and its time.
 _TIMED_ACCEPTED = [
     r".*(?:a|aa|aaa|aaaa)!",
     r".*(?:aa|a)(?:aa|a)!",
     r".*?(?:.|..|...|....)!",
-    r"(?i).*(?:A|AA|AAA|AAAA)!",
     r"^.*(?:aa|a)(?:aa|a)$",
-    r"\b.*\b(?:aa|a)(?:aa|a)\b!",
-    r".*\B(?:a\B|aa\B)\B(?:a|aa)!",
     r"[^/]*(?:ab|a)(?:b|ab)!",
-    r".*.{100}!",
-    r".*\w{30}!",
     r"(?:\w{4000}|\w{3000}|\w{2000}|b).*!",
     r"(?:a{3}){100}.*!",
+    r".*(?:a{2}|a)(?:a{2}|a)!",  # 0.28 s: a counted repeat in each branch
+    r"(?i:[a-z])*(?:a{2}|a)(?:a{2}|a)!",  # 0.32 s: a case-folded class as the repeat
+    r"(.)*(?:a{2}|a)(?:a{2}|a)!",  # 0.35 s: a captured repeat runs a pass at a time
+    r"([^/])+(?:a{2}|a)(?:a{2}|a)!",  # 0.35 s
+    r"(.)*(?:a{2}){2}!",  # 0.30 s
+    r"(?i:[^\d\s])*(?:a{2}|a)(?:a{2}|a)!",  # 0.30 s
+    r".*?(?:[^/]{2}|[^/])(?:[^/]{2}|[^/])!",  # 0.29 s
+    r".{0,4096}(?:.{2}|.)(?:.{2}|.)!",  # 0.27 s
+    r"(?i:[a-z])*(?:a{3}|a{2}|a|b)!",
+    r"(?i:[a-z])*(?:[^\d\s]|[^\d\s])(?:[^\d\s]|[^\d\s])!",  # 0.27 s: work 16
+    r".*a{14}!",  # work 16: a counted repeat counts one step more
+    r".*\w{3}!",  # a class counts 4: work 14
+    r"(?i:[a-z])*(?i:[a-z]){3}!",
+    r".*(?:a{2}){2}!",  # a counted group after the repeat, 4 a pass: work 15
+    r".*(?:ab){2}!",
+    r"a{2000}.*(?:aa|a)(?:aa|a)!",  # a wide fixed match before the repeat
+    r".{0,3}(?:(?:(?i:[a-z]){64}){32}|(?:(?i:[a-z]){64}){31}|(?:(?i:[a-z]){63}){32}|(?i:[a-z]){2000})!",
+    r"\w{0,3}(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
+    r"(?:a{2}|a).{0,3}?(?:(?i:[a-z]){2048}|(?i:[a-z]){2047})!",
+    r"(?:a{2}|a)(?:a{2}|a).{0,3}(?i:[a-z]){2048}!",
+    r"(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
 ]
 
 
-@pytest.mark.slow  # about 3 s: twelve forms over four paths, F8's probes from 16 chars
+@pytest.mark.slow  # about 10 s: the worst accepted forms over four paths, refused ones from 16
 def test_plain_path_rule_regexes_search_a_long_path_within_the_bound__ING_181__SEC_065() -> None:
-    """Evidence for the allow-list (the owner's choice, 2026-12-18): the accepted forms of
-    `_TIMED_ACCEPTED` each search a 4,096-character adversarial path within `_SEARCH_BOUND_S`,
-    and a form of `_REFUSED_FEATURES` is timed too whenever the check accepts it, from a
-    16-character path that grows by a quarter, so that F8's backreference `(.+)\\1x` (1.6 s at
-    4,096 characters) fails here once let through."""
+    """Evidence of the invariant of the four limits (the owner's allow-list and work limit,
+    2026-12-18): the accepted forms of `_TIMED_ACCEPTED` each search a 4,096-character
+    adversarial path within `_SEARCH_BOUND_S`, and a form of `_REFUSED_FEATURES` or
+    `_OVER_THE_WORK_LIMIT` is timed too whenever the check accepts it, from a 16-character path
+    that grows by a quarter, so that F8's backreference `(.+)\\1x` (1.6 s at 4,096 characters)
+    and the wide tails after a long repeat (`.*(?:\\w{62}|\\w{61}|\\w{60}|\\w{59})!`, 2.3 s) fail
+    here once let through."""
     import time
 
     registry = default_registry()
@@ -1380,8 +1401,9 @@ def test_plain_path_rule_regexes_search_a_long_path_within_the_bound__ING_181__S
             return False
         return True
 
-    assert all(accepted(p) for p in _TIMED_ACCEPTED)
-    let_through = [p for p, _ in _REFUSED_FEATURES if accepted(p)]
+    assert [p for p in _TIMED_ACCEPTED if not accepted(p)] == []
+    refused = [p for p, _ in _REFUSED_FEATURES] + _OVER_THE_WORK_LIMIT
+    let_through = [p for p in refused if accepted(p)]
     paths = ("docs/" + "a" * 4091, "a/" * 2048, "docs/" + "1." * 2045 + "x", "ab" * 2048)
     assert {len(path) for path in paths} == {4096}
     for pattern in _TIMED_ACCEPTED + let_through:
@@ -1398,35 +1420,114 @@ def test_plain_path_rule_regexes_search_a_long_path_within_the_bound__ING_181__S
                 length = min(len(path), length * 5 // 4 + 1)
 
 
-# Path-rule regexes that pass every limit and still take longer than `_SEARCH_BOUND_S`, or more
-# than 0.3 s, too close to it for a runner twice as slow, on a 4,096-character path
-# (development machine): a wide fixed-width or class match, or
-# class repeats inside the alternation, after a repeat that can run the whole path. The search
-# tries the alternation at every start and every place the repeat can stop: time quadratic in
-# the path times the work of one try. Open: FB-U15d's report puts the limit that would refuse
-# them to the owner.
-_WIDE_AFTER_A_VARYING_REPEAT = [
+# Path-rule regexes over the work limit (the owner's choice A, 2026-12-18): one repeat that can
+# run past 3 characters, then a tail whose work, the characters each way of the alternation
+# groups tests after that repeat, added up, with a character class, `\b`, `\B` or a cased letter
+# under `(?i)` counting 4, a counted repeat `{n}` one more and a pass of a counted group 4 more,
+# is over 16. The search tries the tail at every start and every place
+# the repeat can stop: time quadratic in the path times that work. Times are the longest search
+# over the four paths of the timing test on the development machine. The first nine were
+# FB-U15d's known limit.
+_OVER_THE_WORK_LIMIT = [
     r".*(?:\w{62}|\w{61}|\w{60}|\w{59})!",  # 2.3 s
     r"[^/]*(?:[a-z]{62}|[a-z]{61}|[a-z]{60}|[a-z]{59})!",  # 2.3 s
     r".*(?:a{256}|a{255}|a{254}|a{253})!",  # 1.5 s
     r".*(?:.{64}){16}!",  # 1.4 s
     r".*(?:.{1000}|.{999}|.{998}|.{997})!",  # 2.3 s
-    r".*(?:\w{4}|\w{3})(?:\w{4}|\w{3})!",  # 0.53 s
+    r".*(?:\w{4}|\w{3})(?:\w{4}|\w{3})!",  # 0.53 s: class repeats in each branch
     r".*(?:\w{8}|\w{7}|\w{6}|\w{5})!",  # 0.47 s
     r".*(?:.{62}|.{61}|.{60}|.{59})!",  # 0.42 s
     r".*(?:[a-z]{30}|b)!",  # 0.39 s
+    r".*(?:a{8}|a{7}|a{6}|a{5})!",  # each way counts: 34, where the widest way is 10
+    r".*a{2}a{2}a{2}a{2}a{2}a{2}a{2}!",  # a counted repeat is one step more: 22, else 15
+    r".*a{15}!",  # 17, where `.*a{14}!` (16) passes
+    r".*(?:a{2}){16}!",  # 1.2 s: a pass of a counted group counts 4 (0.07 s a pass)
+    r".*(?:a{3}){5}!",
+    r"(?i:[a-z])*(?:a{2}){5}!",  # 0.43 s at work 11 if a pass counted nothing
+    r"(?i:[^\d\s])*(?:.{2}){5}/{2}x",  # 0.45 s at work 13 likewise
+    r".*.{100}!",  # 0.10 s: one way, 101 characters
+    r".*\w{30}!",  # 0.27 s
+    r".*\w{4}!",  # a class counts 4: work 18, where `.*a{14}!` (16) passes
+    r".*(?:\w{4}|\w{3}|\w{2}|\w)!",  # 0.32 s at work 14 if a class counted 1
+    r"(?i).*(?:A|AA|AAA|AAAA)!",  # a cased letter under (?i) counts 4: work 32
+    r".*\B(?:a\B|aa\B)\B(?:a|aa)!",  # \b and \B count 4: work 30
+    r"\b.*\b(?:aa|a)(?:aa|a)\b!",
+    r"(?i).*(?:A{62}|A{61}|A{60}|A{59})!",  # 2.3 s
+    r"\w*(?:\w{62}|\w{61}|\w{60}|\w{59})!",  # 2.2 s
+    r".*?(?:.{256}|.{255}|.{254}|.{253})!",  # lazy: 0.92 s
+    r".{0,4096}(?:a{62}|a{61}|a{60}|a{59})!",  # bounded but long: 0.64 s
+    r".*(?:a{62}|a{61}|a{60}|a{59})$",
+    r".*\b(?:\w{256}|\w{255}|\w{254}|\w{253})\b!",
+    r".*(?:.{128}|.{127})(?:.{128}|.{127})!",  # 0.88 s
+    r".*(?:(?:a|b){31}|a{30})(?:a{30}|a{29})!",  # 0.92 s
+    r"(?:a{31}|a{30}).*(?:a{30}|a{29})!",  # ways before the repeat count too: 0.43 s
+    r"(?:aa|a)(?:aa|a).*\w{3}!",  # 4 ways before times 13
+    r"(.*)\w{30}!",  # the repeat inside a group: the tail runs on after it
+    r"(?:x(?:y.*))\w{30}!",  # nested two deep
+    r"(?:x|.*)(?:\w{8}|\w{7})!",  # inside a branch
+    r".*?\w{30}!",
+    r"(?:ab){0,2}\w{30}!",  # can run 4 characters: two of two
+    r".{0,4}\w{30}!",
+    r".{0,16}(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",  # 1.2 s
+    r".{0,64}(?:(?i:[a-z]){1000}|(?i:[a-z]){999}|(?i:[a-z]){998}|(?i:[a-z]){997})!",  # 3.3 s
 ]
+# Common path rules and edge forms the work limit keeps: a short tail after a long repeat, a
+# repeat that can run at most 3 characters before a wide tail, no varying repeat at all.
+_WITHIN_THE_WORK_LIMIT = [
+    r"objects/[0-9a-f]{64}/",
+    r"^docs/.*\.md$",
+    r"(?:drafts|notes)/[^/]+\.txt$",
+    r"^(docs|notes|guides|api)/[^/]+\.md$",  # 4 ways times 4
+    r"docs/v(?P<version>[0-9.]+)/",
+    r"[\w.-]+\.(?:md|txt)$",
+    r"(?i)^releases/(?P<year>\d{4})/",
+    r"x?[0-9a-f]{64}/",
+    r"v[0-9]{1,3}/[0-9a-f]{64}/",
+    r"(?:abc)?\w{2000}!",
+    r".*a{14}!",
+    r".*\w{3}!",
+    r".{0,3}(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
+]
+_WORK_SAYS = "at most 16 work"
 
 
-def test_known_limit_wide_match_after_a_varying_repeat_passes__ING_181__SEC_065() -> None:
-    """Known limit of the path-rule check (FB-U15d, open): the forms of
-    `_WIDE_AFTER_A_VARYING_REPEAT` hold one varying repeat, at most 4 ways and plain features
-    only, so the check accepts them, though a search over a 4,096-character path takes 0.4 to
-    2.3 s. A limit that refuses them makes this test fail, and the forms move to a refused
-    list and the timing test."""
+def test_scope_path_rules_refuse_work_over_the_limit_after_a_long_repeat__ING_181__SEC_065() -> (
+    None
+):
+    """A path-rule regex whose one varying repeat can run past 3 characters has at most 16 work
+    after it: the characters each way of the alternation groups tests after that repeat, added
+    up, a character class, `\\b`, `\\B` or a cased letter under `(?i)` counting 4, a counted
+    repeat `{n}` one more and each pass of a counted group 4 more, and the ways before the
+    repeat multiplying it (the owner's choice A, 2026-12-18; FB-U15d's open
+    invariant). The repeat may sit in a group, nested groups or a branch, greedy or lazy. A
+    repeat that can run at most 3 characters, and a regex with no varying repeat, have no work
+    limit. The refusal names the limit and suggests a glob rule, never echoes the regex
+    (CFG-123), and is the same on the user and the corpus layer. The earlier limits are checked
+    first: a regex over two limits is refused with the earlier one's text."""
     registry = default_registry()
-    rules = [{"regex": p, "key": "k", "value": "v"} for p in _WIDE_AFTER_A_VARYING_REPEAT]
-    assert registry.validate("ingest.scope.path_rules", rules, "corpus") == rules
+    scope = "ingest.scope.path_rules"
+    rules = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_WORK_LIMIT]
+    for layer in ("user", "corpus"):
+        assert registry.validate(scope, rules, layer) == rules
+    for bad in _OVER_THE_WORK_LIMIT:
+        for layer in ("user", "corpus"):
+            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+            expected = str(err.detail["expected"])
+            assert _WORK_SAYS in expected and "glob rule" in expected, (bad, expected)
+            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
+    # The check reads every entry: the third is the one refused.
+    _refused(scope, [rules[0], rules[1], {"regex": r".*\w{30}!", "key": "k", "value": "v"}])
+    # Over the work limit and an earlier one: the earlier limit's text, unchanged.
+    for bad, says in (
+        (r"(.+)+\w{30}!", "no repeat of varying count inside a repeat"),
+        (r".*.*\w{30}!", _COUNT_LIMIT_SAYS),
+        (r".*(?:ab|cd)(?:ef|gh)(?:ij|kl)\w{30}!", _CAP_SAYS),
+        (r"(?=x).*\w{30}!", "no lookahead or lookbehind"),
+    ):
+        expected = str(
+            _refused(scope, [{"regex": bad, "key": "k", "value": "v"}]).detail["expected"]
+        )
+        assert says in expected and _WORK_SAYS not in expected, (bad, expected)
 
 
 def test_tag_path_rules_refuse_other_fields_and_non_text__ING_183__CFG_121() -> None:

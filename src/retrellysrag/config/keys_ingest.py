@@ -172,7 +172,7 @@ _SCOPE_COUNT_EXPECTED = (
 # branch counts (U15-R4). [CAL] At 4, one `.*` with groups of short branches that match the
 # same text searched a 4,096-character path in about 0.26 s on the development machine (macOS,
 # Python 3.13); at 8 it took 0.56 s and at 16 1.1 s, over the 1 s bound of the timing test.
-# Wider branches take longer at 4 ways: see the known limit of `_scope_rules_problem`.
+# Wider branches take longer at 4 ways: the work limit below bounds them.
 _ALTERNATION_LIMIT = 4
 _SCOPE_BRANCH_EXPECTED = (
     f"list of tables whose regex's alternation groups (a|b) allow at most {_ALTERNATION_LIMIT} "
@@ -240,6 +240,175 @@ def _refused_feature(pattern: str) -> str | None:
     return None
 
 
+# The work limit (the owner's choice A, 2026-12-18; FB-U15d's open invariant). A search tries
+# what follows the one varying repeat at every start and every place the repeat can stop, so a
+# repeat that can run the whole path costs time quadratic in the path times the work of one try
+# of that tail. Work: the characters each way of the alternation groups tests after the repeat,
+# added up (never more than the ways times the widest match), times the ways of the groups
+# before it. [CAL] At 16, the slowest regex FB-U15e could build, `(.)*(?:a{2}|a)(?:a{2}|a)!`,
+# searched a 4,096-character path in 0.35 s on the development machine (macOS, Python 3.13);
+# the forms FB-U15d measured at 0.4 to 2.5 s have work 30 to 4,004.
+_WORK_LIMIT = 16
+# [CAL] A character class, `\b` or `\B`, or a cased letter under `(?i)`, counts this many
+# characters: per character tested, `\w` and `\B` took about 8 times a literal in a counted
+# repeat, a case-folded class about 20 times (`(?i:[a-z]){8}`: 0.31 s after `.*`). At 2, a
+# class tail at work 15 took 0.39 s; at 4 the slowest tail is the branch form above. A counted
+# repeat `{n}` is one step more, and a counted group `(?:ab){n}` this many more each pass: `re`
+# runs a longer body a pass at a time (`.*(?:a{2}){16}!`: 1.2 s, about 0.07 s a pass).
+_CLASS_WEIGHT = 4
+# [CAL] A varying repeat that can run at most this many characters has no work limit: the
+# search then tries the tail at most this many times plus one per start, and a tail with no
+# repeat before it costs at most 0.075 s (4 ways of 2,048 case-folded class characters). At 3
+# the slowest such regex took 0.30 s; at 16 1.2 s and at 64 3.3 s, over the 1 s bound
+# (FB-U15e's report).
+_WORK_SPAN = 3
+_SCOPE_WORK_EXPECTED = (
+    f"list of tables whose regex has at most {_WORK_LIMIT} work after a repeat that can run past "
+    f"{_WORK_SPAN} characters: the characters each way of its alternation groups tests after "
+    f"that repeat, added up, a character class, \\b, \\B or a letter under (?i) counting "
+    f"{_CLASS_WEIGHT}, a counted repeat {{n}} one more and each pass of a counted group "
+    f"{_CLASS_WEIGHT} more; use a glob rule instead, or drop a leading .* (a search tries every "
+    "start)"
+)
+
+
+def _work_after_repeat(pattern: str) -> int:
+    """The work after the varying repeats of ``pattern`` that can run past `_WORK_SPAN`
+    characters, the largest if there are several, or 0 when there is none. A repeat's tail is
+    what follows it at its own depth and at every enclosing one; the work of one try of the tail
+    adds up the characters each way tests (`_tail_work`), and the alternation groups before the
+    repeat multiply it. ``pattern`` compiles and holds no repeat inside a repeat with a count
+    above 1 (SEC-065), so every tail is of fixed width."""
+    from re import _parser as parser  # type: ignore[attr-defined]
+
+    parsed = parser.parse(pattern)
+    found: list[int] = []
+    _visit(list(parsed), 1, 0, parsed.state.flags, found)
+    return max(found, default=0)
+
+
+def _visit(items: list[Any], before: int, after: int, flags: int, found: list[int]) -> None:
+    """Record in ``found`` the work after each long varying repeat in ``items``: ``before`` is
+    the ways of the groups before ``items``, ``after`` the work of what follows them."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    tails = [0] * len(items)
+    work = after
+    for i in reversed(range(len(items))):
+        tails[i] = work
+        if not _holds_varying(*items[i]):
+            work = _tail_work(items[i], work, flags)
+    ways = before
+    for i, (op, av) in enumerate(items):
+        if _is_varying(op, av):
+            if _span(av) > _WORK_SPAN:
+                found.append(ways * tails[i])
+        elif _holds_varying(op, av):
+            if op == constants.SUBPATTERN:
+                _visit(list(av[3]), ways, tails[i], (flags | av[1]) & ~av[2], found)
+            elif op == constants.BRANCH:
+                for branch in av[1]:
+                    _visit(list(branch), ways, tails[i], flags, found)
+        else:
+            ways *= _branch_ways(op, av)
+
+
+def _tail_work(node: tuple[Any, Any], after: int, flags: int) -> int:
+    """The work of one try of ``node`` followed by what has work ``after``, every way: a
+    character or an anchor adds its weight, an alternation adds up each branch followed by
+    ``after``, a fixed count `{n}` adds n times its body (branch-free under SEC-065's check)
+    and one step for a one-character body, or `_CLASS_WEIGHT` a pass for a longer one."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    op, av = node
+    if op == constants.SUBPATTERN:
+        flags = (flags | av[1]) & ~av[2]
+        return _sequence_work(av[3], after, flags)
+    if op == constants.BRANCH:
+        return sum(_sequence_work(branch, after, flags) for branch in av[1])
+    if op in (constants.MAX_REPEAT, constants.MIN_REPEAT):
+        body = _sequence_work(av[2], 0, flags)
+        if _one_character(av[2]):
+            return av[1] * body + 1 + after
+        return av[1] * (body + _CLASS_WEIGHT) + after
+    if op == constants.IN:
+        return _CLASS_WEIGHT + after
+    if op in (constants.LITERAL, constants.NOT_LITERAL):
+        char = chr(av)
+        cased = flags & re.IGNORECASE and char.lower() != char.upper()
+        return (_CLASS_WEIGHT if cased else 1) + after
+    if op == constants.AT and av in (constants.AT_BOUNDARY, constants.AT_NON_BOUNDARY):
+        return _CLASS_WEIGHT + after
+    # `.` and the other anchors. A node outside the allow-list is refused before this counts.
+    return 1 + after
+
+
+def _one_character(body: Any) -> bool:
+    """Whether a repeat's body is one character, through non-capturing groups: `re` then runs
+    the repeat as one loop, where a longer body costs a step per pass (`re._compiler._simple`)."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    items = list(body)
+    if len(items) != 1:
+        return False
+    op, av = items[0]
+    if op == constants.SUBPATTERN:
+        return av[0] is None and _one_character(av[3])
+    return op in (constants.LITERAL, constants.NOT_LITERAL, constants.ANY, constants.IN)
+
+
+def _sequence_work(items: Any, after: int, flags: int) -> int:
+    work = after
+    for node in reversed(list(items)):
+        work = _tail_work(node, work, flags)
+    return work
+
+
+def _is_varying(op: object, av: Any) -> bool:
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    return op in (constants.MAX_REPEAT, constants.MIN_REPEAT) and av[0] != av[1]
+
+
+def _holds_varying(op: object, av: Any) -> bool:
+    if _is_varying(op, av):
+        return True
+    return any(_holds_varying(o, a) for sub in _subpatterns(av) for o, a in sub)
+
+
+def _branch_ways(op: object, av: Any) -> int:
+    """The product of the branch counts of the alternation groups in one node, at any depth."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    ways = len(av[1]) if op == constants.BRANCH else 1
+    for sub in _subpatterns(av):
+        for o, a in sub:
+            ways *= _branch_ways(o, a)
+    return ways
+
+
+def _span(av: Any) -> int:
+    """The most characters a repeat `(low, high, body)` can match: its count times the body's
+    widest match, `MAXREPEAT` when either is unbounded."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    high, body = av[1], av[2]
+    width = body.getwidth()[1]
+    if high >= constants.MAXREPEAT or width >= constants.MAXREPEAT:
+        return int(constants.MAXREPEAT)
+    return int(high * width)
+
+
+def _subpatterns(av: object) -> list[Any]:
+    from re import _parser as parser  # type: ignore[attr-defined]
+
+    if isinstance(av, parser.SubPattern):
+        return [av]
+    if isinstance(av, tuple | list):
+        return [sub for item in av for sub in _subpatterns(item)]
+    return []
+
+
 def _varying_repeats(pattern: str) -> int:
     """The number of repeats in ``pattern`` whose count can vary (`*`, `+`, `?`, `{n,}`, `{n,m}`
     with m > n; greedy, lazy or possessive), wherever they sit: groups, alternations,
@@ -298,17 +467,18 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     and `value` and no other field, each text; a `regex` compiles, passes SEC-065's check (no
     nested quantifier, no alternation under a repeat), the one `ingest.secrets.*` regexes pass,
     holds at most one repeat whose count can vary (U15-R1), its alternation groups allow at
-    most `_ALTERNATION_LIMIT` ways together (U15-R4), and it holds only the plain features of
-    `_PATH_REGEX_OPS` (the owner's allow-list): the rules run in the worker over every relative
-    path, outside any parse timeout. The limits are checked in that order and the first broken
-    one is named. Each refusal says what is wrong.
+    most `_ALTERNATION_LIMIT` ways together (U15-R4), it holds only the plain features of
+    `_PATH_REGEX_OPS` (the owner's allow-list), and after a repeat that can run past
+    `_WORK_SPAN` characters it has at most `_WORK_LIMIT` work (`_work_after_repeat`, the owner's
+    work limit): the rules run in the worker over every relative path, outside any parse
+    timeout. The limits are checked in that order and the first broken one is named. Each
+    refusal says what is wrong.
 
-    The invariant these limits are meant to keep: a search of an accepted regex over a path
-    costs a bounded time, so no regex an agent can write stalls the worker. The timing tests of
-    `tests/config/test_keys_ingest.py` are its evidence for the forms they list. Known limit
-    (FB-U15d's report, open): a wide fixed-width or class match after an unbounded repeat,
-    `.*(?:\\w{62}|\\w{61}|\\w{60}|\\w{59})!`, passes every limit and takes about 2 s on a
-    4,096-character path (`test_known_limit_wide_match_after_a_varying_repeat_passes`)."""
+    The invariant these limits keep: a search of an accepted regex over a 4,096-character path
+    takes at most the per-path bound of the timing tests of `tests/config/test_keys_ingest.py`
+    (1 s; the slowest form FB-U15e could build took 0.35 s on the development machine). Those
+    tests are its evidence for the forms they list; the check is a heuristic over the parse,
+    and its weights are calibrated on CPython 3.12 and 3.13's engine."""
     from retrellysrag.security.secrets import nested_quantifier, repeated_alternation
 
     assert isinstance(value, list)
@@ -328,6 +498,7 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 varying = _varying_repeats(pattern)
                 ways = _alternation_ways(pattern)
                 feature = _refused_feature(pattern)
+                work = _work_after_repeat(pattern)
             # RecursionError and OverflowError: a pattern nested or counted beyond what the
             # parser holds. Anything else is a defect and propagates.
             except (re.error, RecursionError, OverflowError):
@@ -340,6 +511,8 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 return _SCOPE_BRANCH_EXPECTED
             if feature is not None:
                 return _feature_expected(feature)
+            if work > _WORK_LIMIT:
+                return _SCOPE_WORK_EXPECTED
     return None
 
 
