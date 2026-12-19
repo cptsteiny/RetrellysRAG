@@ -16,11 +16,16 @@ frame: an 8-byte big-endian length, then that many bytes of UTF-8 JSON.
    other exception (a `RagError` of another code included) `ING_PARSE_FAILED` with the cause
    `exception`. No exception text crosses: it may hold document text, and so may a cause
    that is not on the list (U16-F9).
-3. The answer is encoded a piece at a time (`JSONEncoder.iterencode`) and its UTF-8 bytes counted
-   as they are made: past `ANSWER_LIMIT_BYTES` (the pool's bound, 64 MiB `[CAL]`) the child stops
-   and answers `ING_PARSE_FAILED`, cause `answer_too_large`, before the whole answer exists, so a
-   small document whose blocks repeat a long heading cannot make it build hundreds of megabytes
-   (U17-R1). The pool refuses a larger frame at its header too.
+3. The answer is bounded by `ANSWER_LIMIT_BYTES` (64 MiB `[CAL]`, the pool's bound) twice
+   (owner, U17-S1). The parse runs inside a `blocks.output_budget` of that size: every block,
+   cell and other part is charged its size in the answer as the parser makes it, repeated
+   fields included (a heading path, column names, an EPUB member name), and past the bound the
+   parse fails `ING_PARSE_FAILED`, cause `answer_too_large`, before more is built, even when the
+   parser caught the error. The answer is then written by `blocks.encode_json`, one block at a
+   time with no copy of the whole result, each piece counted, escapes included, before it is
+   built (U17-S4); past the bound it fails the same way. So a small document whose blocks repeat
+   a long field cannot make the child build gigabytes. The pool refuses a larger frame at its
+   header too.
 
 It never outlives its parent by more than its watchdog's bound:
 
@@ -62,7 +67,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import io
 import json
 import os
 import queue
@@ -75,7 +79,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import BinaryIO, NoReturn
 
-from retrellysrag.ingest.blocks import ParseResult, to_json
+from retrellysrag.ingest.blocks import ParseResult, encode_json, output_budget
 from retrellysrag.ingest.formats import ParseOptions
 from retrellysrag.ingest.parsers import Parser, choose_parser
 from retrellysrag.model.errors import RagError, make_error
@@ -103,9 +107,8 @@ __all__ = [
 
 FRAME_HEADER = struct.Struct(">Q")
 REQUEST_LIMIT_BYTES = 1024 * 1024  # a request is a format id, a path and the parse options
-# [CAL] plan choice 4 (CH-101): the most bytes of an answer frame's body. The pool reads the same
-# value (`parse_pool.ANSWER_LIMIT_BYTES`); it cannot be imported from there, since the pool
-# imports this module.
+# [CAL] plan choice 4 (CH-101): the most bytes of an answer frame's body, and the output budget
+# of one parse. Defined here once; the pool takes it from this module (`parse_pool` imports it).
 ANSWER_LIMIT_BYTES = 64 * 1024**2
 # [CAL] plan choice 4: the child ends parse_timeout_s plus this into a request
 WATCHDOG_GRACE_S = 10.0
@@ -203,13 +206,22 @@ def run_request(
 ) -> ParseResult:
     """Parse `data` as `format_id`. `extra_parsers` (format id to parser) is empty in
     production; only a test's child script passes it (plan choice 4). The warnings of the
-    parser choice (an extra passed over, a pin not available) come first in the result's."""
+    parser choice (an extra passed over, a pin not available) come first in the result's. The
+    parse runs inside an output budget of `ANSWER_LIMIT_BYTES` (module docstring); past it,
+    raises `RagError` `ING_PARSE_FAILED`, `answer_too_large`, whatever the parser did with the
+    error."""
     parser = extra_parsers.get(format_id)
     warnings: tuple[str, ...] = ()
     if parser is None:
         choice = choose_parser(format_id, options)
         parser, warnings = choice.parser, choice.warnings
-    result = parser.parse(data, options)
+    with output_budget(ANSWER_LIMIT_BYTES) as budget:
+        try:
+            result = parser.parse(data, options)
+        finally:
+            tripped = budget.tripped
+    if tripped:
+        raise make_error("ING_PARSE_FAILED", detail={"cause": "answer_too_large"})
     if not isinstance(result, ParseResult):
         raise TypeError("a parser returned something other than a ParseResult")
     if warnings:
@@ -230,21 +242,14 @@ def _encode(payload: dict[str, object]) -> bytes:
     return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
-def _encode_answer(payload: dict[str, object]) -> bytes:
-    """`payload` as the answer's bytes, the same as `_encode` gives, built a piece at a time;
-    raises `RagError` `answer_too_large` as soon as the bytes pass `ANSWER_LIMIT_BYTES`, before
-    the rest is encoded (module docstring)."""
-    limit = ANSWER_LIMIT_BYTES
-    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False)
-    out = io.BytesIO()
-    size = 0
-    for piece in encoder.iterencode(payload):
-        data = piece.encode("utf-8")
-        size += len(data)
-        if size > limit:
-            raise make_error("ING_PARSE_FAILED", detail={"cause": "answer_too_large"})
-        out.write(data)
-    return out.getvalue()
+_ANSWER_HEAD = b'{"ok": true, "result": '
+
+
+def _encode_answer(result: ParseResult) -> bytes:
+    """The success answer's bytes for `result`, the same as `_encode` gives for `{"ok": true,
+    "result": to_json(result)}`; raises `RagError` `answer_too_large` before a piece that would
+    pass `ANSWER_LIMIT_BYTES` is built (module docstring)."""
+    return encode_json(result, limit=ANSWER_LIMIT_BYTES, head=_ANSWER_HEAD, tail=b"}")
 
 
 def _answer(body: bytes, extra_parsers: Mapping[str, Parser]) -> bytes:
@@ -258,7 +263,7 @@ def _answer(body: bytes, extra_parsers: Mapping[str, Parser]) -> bytes:
             raise ValueError("format_id and path must be text")
         options = ParseOptions.from_json(request["options"])
         result = run_request(format_id, Path(path).read_bytes(), options, extra_parsers)
-        return _encode_answer({"ok": True, "result": to_json(result)})
+        return _encode_answer(result)
     except Exception as exc:  # any failure of the parse is that document's (ING-103)
         code, name, cause = failure_of(exc)
         return _encode({"ok": False, "code": code, "exception": name, "cause": cause})

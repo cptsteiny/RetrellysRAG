@@ -23,7 +23,9 @@ is `malformed_rtf`. Any other exception keeps its own type, and the parse child 
 `ING_PARSE_FAILED` without its text (ING-103). A file whose groups do not balance (the usual
 sign of a truncated file) is read as far as the library reads it, with the warning
 `rtf_unbalanced_groups`. Escaped braces, hex escapes and the raw bytes of `\\binN` are not
-groups, in the balance check and in the hidden-text walk (U17-R8). Bytes the library's code page
+groups, in the balance check and in the hidden-text walk (U17-R8); inside hidden text those bytes
+are dropped with the run and count as its text (U17-S3). Control words are case-sensitive, as in
+RTF: `\\BIN` is an unknown word, not `\\bin`. Bytes the library's code page
 cannot decode become U+FFFD and join the count of `decode_replaced=<n>` (ING-104).
 """
 
@@ -32,9 +34,9 @@ from __future__ import annotations
 import importlib.metadata
 import re
 from bisect import bisect_right
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
-from retrellysrag.ingest.blocks import Block, ParseResult
+from retrellysrag.ingest.blocks import Block, ParseResult, superseded
 from retrellysrag.ingest.decode import decode
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
 from retrellysrag.ingest.parsers.text import _paragraphs
@@ -42,7 +44,7 @@ from retrellysrag.model.errors import RagError, make_error
 
 __all__ = ["RtfParser", "create_parser"]
 
-PARSER_REVISION = "3"
+PARSER_REVISION = "4"
 FLAG_HIDDEN = "hidden_text_dropped"  # ING-095
 _HEADER = re.compile(r"\{\\rtf")
 _WORD = re.compile(r"([A-Za-z]+)(-?\d{1,10})?")
@@ -138,11 +140,18 @@ def _drop_hidden(text: str, sentinel: str) -> tuple[str, int]:
         )  # `(.)` takes any character but a line break, which `[\r\n]+` takes
         pos = token.end()
         word, arg, hex_, symbol, brace, _, char = token.groups()
-        if word is not None and word.lower() == "bin" and arg is not None:
-            # `\binN`: the N characters after it are data, kept as they are and never groups
-            # or text, in hidden text as elsewhere (as `_balanced` reads them; U17-R8).
+        if word == "bin" and arg is not None:
+            # `\binN` (lower case only, as RTF and `_balanced` read it): the N characters after
+            # it are data, never groups (U17-R8). In hidden text they are dropped with the run
+            # and count as its text (U17-S3); elsewhere they are kept as they are.
             data_end = min(pos + max(int(arg), 0), n)
-            out.append(text[token.start() : data_end])
+            if hidden and not ignorable:
+                if run_at is None:
+                    run_at = len(out)
+                    out.append("")
+                run_text = run_text or data_end > pos
+            else:
+                out.append(text[token.start() : data_end])
             pos = data_end
             if not hidden:
                 close()
@@ -196,7 +205,7 @@ def _flagged(blocks: list[Block], marks: list[int]) -> list[Block]:
         else:
             hit.update(i for i in (at, at + 1) if 0 <= i < len(blocks))
     return [
-        replace(b, native={**b.native, "flags": [FLAG_HIDDEN]}) if i in hit else b
+        superseded(b, native={**b.native, "flags": [FLAG_HIDDEN]}) if i in hit else b
         for i, b in enumerate(blocks)
     ]
 

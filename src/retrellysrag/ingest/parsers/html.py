@@ -41,8 +41,10 @@ hidden only by a CSS class rule and unknown elements included (ING-333 names the
 `hidden` attribute, an `aria-hidden="true"`, or an inline `style` whose last `display` is `none`,
 last `visibility` `hidden`, last `font-size` or `opacity` zero, whose last `position` is
 `absolute` or `fixed` with a last `left` or `top` at or below -`OFFSCREEN_PX` CSS pixels, or whose
-last `text-indent` is at or below it (`px`, `pt` at 4/3, `em` and `rem` at 16 px, a bare number as
-pixels; owner, U17-F12, narrowed by the coordinator, U17-R5). A negative `bottom` or `right`, and
+last `text-indent` is at or below it (`px`; the absolute units `cm`, `mm`, `q`, `in`, `pt` and `pc`
+at CSS's 96 px to the inch; `em` and `rem` at 16 px; a bare number as pixels; a number may have an
+exponent, `-1e4px`; owner, U17-F12, narrowed by the coordinator, U17-R5 and U17-S5). Other units
+(`%`, `vw`, `ch`...) are read. A negative `bottom` or `right`, and
 any offset on a `relative` box, are read: that box can stand on the page (ING-333 names the
 limit). `!important` is read; comments are taken out by a linear scan, one left open running to
 the end of the style as CSS reads it (U17-R2). The element is dropped with its
@@ -86,10 +88,17 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from retrellysrag.ingest.blocks import Block, ParseResult, RawDate, TableCell, TableGrid
+from retrellysrag.ingest.blocks import (
+    Block,
+    ParseResult,
+    RawDate,
+    TableCell,
+    TableGrid,
+    superseded,
+)
 from retrellysrag.ingest.decode import decode
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
 from retrellysrag.ingest.parsers import safe_lxml
@@ -109,7 +118,7 @@ __all__ = [
     "read_page",
 ]
 
-PARSER_REVISION = "3"  # the logic of this module (`epub` builds on it); lxml's version is added
+PARSER_REVISION = "4"  # the logic of this module (`epub` builds on it); lxml's version is added
 FLAG_HIDDEN = "hidden_text_dropped"  # ING-095
 # [CAL] ING-103: the most positions (rows x columns) one table may have, and the most its cells'
 # spans may cover (counted with repeats). A table that size is a data dump; the cost of the
@@ -156,8 +165,20 @@ _LISTS = frozenset({"ul", "ol", "menu", "dir"})
 _SECTIONS = frozenset({"thead", "tbody", "tfoot"})
 _COLUMNS = frozenset({"colgroup", "col"})
 _ZERO = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-z]+|%)?")
-_LENGTH = re.compile(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))(px|em|rem|pt)?")
-_PX_PER = {"px": 1.0, "em": 16.0, "rem": 16.0, "pt": 4 / 3}
+# A CSS length: a number, an exponent allowed (U17-S5), and a unit; the value is in lower case.
+_LENGTH = re.compile(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(px|em|rem|pt|pc|in|cm|mm|q)?")
+# CSS pixels per unit: the absolute units at 96 px to the inch, `em` and `rem` at 16 px.
+_PX_PER = {
+    "px": 1.0,
+    "em": 16.0,
+    "rem": 16.0,
+    "in": 96.0,
+    "pt": 96 / 72,
+    "pc": 96 / 6,
+    "cm": 96 / 2.54,
+    "mm": 96 / 25.4,
+    "q": 96 / 101.6,
+}
 _POSITIONED = frozenset({"absolute", "fixed"})
 _OFFSETS = ("left", "top")
 
@@ -310,14 +331,14 @@ class Builder:
             native["flags"] = [FLAG_HIDDEN]
         self._flag_next = False
         self.dropped += dropped
-        self.blocks.append(replace(block, native=native))
+        self.blocks.append(superseded(block, native=native))  # charged once (U17-S1)
 
     def vanished(self, dropped: int) -> None:
         """A region held only hidden content: both neighbours carry the flag."""
         self.dropped += dropped
         if self.blocks:
             last = self.blocks[-1]
-            self.blocks[-1] = replace(last, native={**last.native, "flags": [FLAG_HIDDEN]})
+            self.blocks[-1] = superseded(last, native={**last.native, "flags": [FLAG_HIDDEN]})
         self._flag_next = True
 
     def heading(self, text: str, level: int, dom_path: str, dropped: int) -> None:

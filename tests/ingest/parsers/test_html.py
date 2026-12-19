@@ -670,15 +670,38 @@ OFFSCREEN_CASES = [
     ("left:-5000px;top:-5000px", False),  # no position
     ("position:absolute;left:5000px", False),
     ("position:absolute;left:-50%", False),
+    # U17-S5: exponent forms and the absolute units at CSS's 96 px to the inch
+    ("position:absolute;left:-1e4px", True),
+    ("position:absolute;left:-1E3PX", True),  # exactly the limit, upper case
+    ("position:absolute;top:-1e+4px", True),
+    ("position:absolute;left:-9.99e2px", False),
+    ("position:absolute;left:-1e4", True),  # a bare number with an exponent, as pixels
+    ("position:absolute;left:-1e4em", True),
+    ("position:absolute;left:-30cm", True),  # 1,134 px
+    ("position:absolute;left:-26cm", False),  # 983 px
+    ("position:absolute;left:-265mm", True),  # 1,002 px
+    ("position:absolute;left:-264mm", False),  # 998 px
+    ("position:absolute;left:-11in", True),  # 1,056 px
+    ("position:absolute;left:-10in", False),  # 960 px
+    ("position:absolute;left:-63pc", True),  # 1,008 px
+    ("position:absolute;left:-62pc", False),  # 992 px
+    ("position:absolute;left:-1059q", True),  # 1,000.6 px
+    ("position:absolute;left:-1058q", False),  # 999.7 px
+    ("position:absolute;left:-750pt", True),  # exactly 1,000 px
+    ("text-indent:-30cm", True),
+    ("text-indent:-1e4px", True),
+    ("position:absolute;left:-1e4vw", False),  # a viewport unit is not converted
 ]
 
 
 def test_html_offscreen_is_left_or_top_of_an_absolute_or_fixed_box__ING_095() -> None:
     """Coordinator decision on U17-R5 (narrowing owner option A, U17-F12): off-screen means
     `position` `absolute` or `fixed` with `left` or `top` at or below -`OFFSCREEN_PX` CSS pixels
-    (`px`, `pt` at 4/3, `em` and `rem` at 16, a bare number as pixels), or a `text-indent` at or
-    below it. A negative `bottom` or `right`, any offset on a `relative` box, an offset without a
-    position, a positive offset and a percentage are read: that text can be on the page."""
+    (`px`; the absolute units `cm`, `mm`, `q`, `in`, `pt` and `pc` at 96 px to the inch; `em`
+    and `rem` at 16; a bare number as pixels; any of them with an exponent, U17-S5), or a
+    `text-indent` at or below it. A negative `bottom` or `right`, any offset on a `relative`
+    box, an offset without a position, a positive offset, a percentage and a viewport unit are
+    read: that text can be on the page."""
     body = "".join(
         f'<p style="{style}">M{n}</p><p>SEP{n}</p>' for n, (style, _) in enumerate(OFFSCREEN_CASES)
     )
@@ -711,6 +734,7 @@ def test_html_unterminated_css_comment_is_linear__ING_103__ING_095() -> None:
         "color:red; /* display:none */": False,
         "display:none; /* a */ display:block": False,
         "display:none; /* a */ display:block; /* b": False,
+        "display:none; /*/ display:block": True,  # U17-S2 S-o: `/*/` opens, never closes
     }
     body = "".join(f'<p style="{s}">S{n}</p>' for n, s in enumerate(hides))
     texts = [b.text for b in _parse(_page(body)).blocks]
@@ -1074,6 +1098,9 @@ TOKENIZER_REFUSED = {
     "a script that leaves its double escape": '<script><!--<script></script><a b="</script>{bomb}"',
     "a script whose escape ends": "<script><!-- x -->y</script>{bomb}",
     "a script with an unknown inner tag": "<script><!--<scripts>x</script>{bomb}",
+    # U17-S2: `/` ends a raw-text element's end-tag name (faults S-f and S-h let these through)
+    "a script closed by </script/>": "<script>x</script/>{bomb}",
+    "a style closed by </style/>": "<style>x</style/>{bomb}",
 }
 # Pages where libxml2 reads the bomb as text, and so does the pre-scan.
 TOKENIZER_READ = {
@@ -1086,6 +1113,15 @@ TOKENIZER_READ = {
     "in a quoted value": '<p title="{bomb}">kept</p>',
     "in an end tag's value": '<p>kept</p a="{bomb}">',
     "in an unclosed script": "<p>kept</p><script>x</scriptx>{bomb}",
+    # U17-S2: the bomb stands in one attribute's value; each form once refused under a fault
+    "after an escape that ends at once": (
+        '<p>kept</p><script><!---><script></script><a b="</script>{bomb}">'
+    ),  # S-e: the dashes of `<!--` count towards `-->`
+    "after a double escape ended by -->": (
+        '<p>kept</p><script><!--<script>--></script><a b="</script>{bomb}">'
+    ),  # S-m: `-->` ends a double escape too
+    "in a plaintext body": "<p>kept</p><plaintext>{bomb}",  # S-g: text to the end
+    "after a form feed in a tag": '<p>kept</p><p\x0ca="x>{bomb}">',  # S-s: HTML5 white space
 }
 
 
@@ -1419,3 +1455,21 @@ def test_html_parses_in_the_real_pool_child__ING_103(tmp_path: Path) -> None:
         assert again.blocks == got.blocks
     finally:
         pool.close()
+
+
+def test_html_blocks_are_charged_once_as_they_are_built__ING_103() -> None:
+    """Owner, U17-S1: the parser charges each block to the parse's output budget once, even
+    while it sets the block's `native` or flags it (`blocks.superseded`): a page whose table
+    block is most of the answer parses under a budget a little over the answer's size, where
+    holding the old and the new block at once would pass it."""
+    from retrellysrag.ingest import blocks
+
+    rows = "".join(f"<tr><td>cell {r} {'w' * 40}</td><td>{r}</td></tr>" for r in range(3000))
+    page = _page(f"<p>before</p><table>{rows}</table><div><p hidden>gone</p></div><p>after</p>")
+    result = _parse(page)
+    assert _flags(result.blocks[1]) == [FLAG]  # the table block was flagged after it was made
+    size = blocks.json_size(result)
+    options = ParseOptions()
+    with blocks.output_budget(size * 5 // 4) as budget:
+        again = parser_for("html", options).parse(page.encode(), options)
+        assert budget.used == blocks.json_size(again) == size

@@ -187,7 +187,8 @@ def test_rtf_hidden_text_is_dropped_and_counted__ING_095() -> None:
 def test_rtf_bin_data_is_skipped_in_hidden_and_visible_text__ING_095() -> None:
     """U17-R8: the N bytes after `\\binN` are data, not groups, in the hidden-text walk as in
     the balance check: a brace among them neither ends a hidden group early nor leaves a
-    picture group open, so hidden text after a picture stays hidden."""
+    picture group open, so hidden text after a picture stays hidden. Inside hidden text the data
+    is dropped with the run (U17-S3), and `bin` matches in lower case only."""
     in_hidden = b"{\\rtf1 A {\\v {\\pict\\bin1 }} SECRET-ONE} B\\par}"
     result = _parse(in_hidden)
     assert result.text is not None and "SECRET-ONE" not in result.text
@@ -200,6 +201,19 @@ def test_rtf_bin_data_is_skipped_in_hidden_and_visible_text__ING_095() -> None:
     result = _parse(data_in_hidden)
     assert result.text is not None and "SECRET-THREE" not in result.text
     assert "hidden_dropped=1" in result.warnings
+    # U17-S3: the data of a `\\binN` inside hidden text is dropped and counted with the run,
+    # never handed to the library to print; a run of nothing but data is counted too.
+    data_is_hidden = b"{\\rtf1 A {\\v\\bin6 SECRET} B\\par}"
+    result = _parse(data_is_hidden)
+    assert result.text is not None and "SECRET" not in result.text
+    assert "hidden_dropped=1" in result.warnings
+    assert [b.native.get("flags") for b in result.blocks] == [[FLAG]]
+    # RTF's control words are case-sensitive: `\\BIN1` is an unknown word, so its `}` closes
+    # the hidden group and the text after it is read, as `_balanced` and the library read it.
+    upper = b"{\\rtf1 A {\\v\\BIN1 } SECRET B\\par}"
+    result = _parse(upper)
+    assert result.text is not None and "SECRET B" in result.text
+    assert result.warnings == ()
 
 
 def test_rtf_hidden_text_marks_survive_a_file_holding_private_use_characters__ING_095() -> None:
@@ -254,3 +268,20 @@ def test_rtf_hex_escaped_line_breaks_become_newlines__DAT_101() -> None:
     result = _parse(b"{\\rtf1 a\\'0d\\'0ab\\'0dc\\par}")
     assert result.text == "a\nb\nc\n"
     assert [b.text for b in result.blocks] == ["a\nb\nc"]
+
+
+def test_rtf_flagged_paragraph_is_charged_once__ING_103() -> None:
+    """Owner, U17-S1: a paragraph flagged after it was made (`blocks.superseded`) is charged to
+    the parse's output budget once: a file of 2,000 short paragraphs that each lost hidden text
+    parses under a budget a little over its answer's size, where holding each paragraph and its
+    flagged copy at once would pass it."""
+    from retrellysrag.ingest import blocks
+
+    data = ("{\\rtf1 " + "p {\\v h} x\\par\\par " * 2000 + "}").encode()
+    result = _parse(data)
+    assert [b.native.get("flags") for b in result.blocks] == [[FLAG]] * 2000
+    size = blocks.json_size(result)
+    options = ParseOptions()
+    with blocks.output_budget(size * 5 // 4) as budget:
+        again = parser_for("rtf", options).parse(data, options)
+        assert budget.used == blocks.json_size(again) == size

@@ -129,7 +129,7 @@ __all__ = [
 _log = logging.getLogger(__name__)
 
 DEFAULT_MEMORY_LIMIT_BYTES = 2 * 1024**3  # [CAL] plan choice 4
-ANSWER_LIMIT_BYTES = 64 * 1024**2  # [CAL] plan choice 4 (CH-101)
+ANSWER_LIMIT_BYTES = parse_child.ANSWER_LIMIT_BYTES  # [CAL] plan choice 4 (CH-101), the child's
 MAX_AUTO_WORKERS = 4  # [CAL] ING-103
 START_TIMEOUT_S = 60.0  # [CAL] a child's start-up, before it reports ready
 KILL_WAIT_S = 10.0  # [CAL] how long a killed child, and its reader, are waited on

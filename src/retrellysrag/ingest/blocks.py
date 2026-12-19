@@ -11,14 +11,38 @@ the assembler (`ingest.assemble`), never by a parser. A region's `char_start` an
 the range of the block's own text that the box covers; when the assembler turns the text's
 `\r\n` into `\n` it moves the range with it. `heading_path_source` is `heuristic` for a
 heading path the PDF parser derived from font sizes (ING-114 (6), DAT-123) and null otherwise.
+
+**The output budget** (ING-103; owner, U17-S1). While a parse runs inside `output_budget(limit)`
+(the parse child opens one per request, at `ANSWER_LIMIT_BYTES`), every object of this module is
+charged when it is made: its size in the answer's JSON (`json_size`, exact: escapes, UTF-8 and
+every repeated field counted, a heading path or `native.columns` on every block that holds it),
+less the charges of the parts it takes in that were still charged on their own (a table's cells,
+a block's grid, a result's blocks), so each object in the answer is counted once for each place
+it appears. An object that is dropped gives its charge back when it is freed; `superseded`
+gives it back before its replacement is made. Past `limit` the object is not made: the parse
+fails `ING_PARSE_FAILED`, cause `answer_too_large`, and so does every later charge in that
+budget, so a parser that catches the error cannot go on building. The parse's memory therefore
+follows what it keeps, not what its answer would repeat. Known limits: a part taken into an
+object that is then dropped, while the part lives on, is uncounted until it is taken in again.
+
+**The encoding** (`encode_json`) writes a result's JSON one block, then one field, at a time,
+the same bytes as one `json.dumps` of `to_json`, and counts each piece's exact size, escapes
+included, before it builds it: a piece that would pass the limit is never built.
 """
 
 from __future__ import annotations
 
+import io
+import json
 import math
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, fields
-from typing import Literal, get_args
+import re
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, fields, replace
+from typing import Any, Literal, get_args
+
+from retrellysrag.model.errors import RagError, make_error
 
 __all__ = [
     "BLOCK_KINDS",
@@ -30,6 +54,7 @@ __all__ = [
     "HeadingPathSource",
     "Box",
     "Figure",
+    "OutputBudget",
     "ParseResult",
     "ParseStatus",
     "RawDate",
@@ -37,7 +62,11 @@ __all__ = [
     "SourceKind",
     "TableCell",
     "TableGrid",
+    "encode_json",
     "from_json",
+    "json_size",
+    "output_budget",
+    "superseded",
     "to_json",
 ]
 
@@ -71,6 +100,12 @@ class Region:
     char_start: int | None = None  # the range of the block's text the box covers
     char_end: int | None = None
 
+    def __post_init__(self) -> None:
+        _charge(self)
+
+    def __del__(self) -> None:
+        _refund(self)
+
 
 @dataclass(frozen=True)
 class TableCell:
@@ -81,6 +116,12 @@ class TableCell:
     col_span: int = 1
     is_header: bool = False
     box: Box | None = None
+
+    def __post_init__(self) -> None:
+        _charge(self)
+
+    def __del__(self) -> None:
+        _refund(self)
 
 
 @dataclass(frozen=True)
@@ -93,6 +134,12 @@ class TableGrid:
     cells: tuple[TableCell, ...]
     caption: str | None = None
 
+    def __post_init__(self) -> None:
+        _charge(self)
+
+    def __del__(self) -> None:
+        _refund(self)
+
 
 @dataclass(frozen=True)
 class Figure:
@@ -101,6 +148,12 @@ class Figure:
     page: int | None = None
     box: Box | None = None
     image_ref: str | None = None
+
+    def __post_init__(self) -> None:
+        _charge(self)
+
+    def __del__(self) -> None:
+        _refund(self)
 
 
 @dataclass(frozen=True)
@@ -111,6 +164,12 @@ class RawDate:
     kind: str
     raw_text: str
     found_in: str
+
+    def __post_init__(self) -> None:
+        _charge(self)
+
+    def __del__(self) -> None:
+        _refund(self)
 
 
 @dataclass(frozen=True)
@@ -140,6 +199,12 @@ class Block:
     line_start: int | None = None  # assigned by the assembler
     line_end: int | None = None
 
+    def __post_init__(self) -> None:
+        _charge(self)
+
+    def __del__(self) -> None:
+        _refund(self)
+
 
 @dataclass(frozen=True)
 class ParseResult:
@@ -154,6 +219,189 @@ class ParseResult:
     warnings: tuple[str, ...] = ()
     parse_status: ParseStatus = "ok"
 
+    def __post_init__(self) -> None:
+        _charge(self)
+
+    def __del__(self) -> None:
+        _refund(self)
+
+
+# --- the output budget (module docstring) -------------------------------------------------------
+
+
+class OutputBudget:
+    """One parse's output budget: `used` bytes of JSON charged to the objects alive, against
+    `limit`; `tripped` once a charge passed it."""
+
+    __slots__ = ("_pending", "limit", "tripped", "used")
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.used = 0
+        self.tripped = False
+        self._pending: dict[int, int] = {}  # id of a charged object not yet taken in -> size
+
+
+_BUDGET: ContextVar[OutputBudget | None] = ContextVar("retrellysrag_output_budget", default=None)
+
+
+def _too_large() -> RagError:
+    return make_error("ING_PARSE_FAILED", detail={"cause": "answer_too_large"})
+
+
+@contextmanager
+def output_budget(limit: int) -> Iterator[OutputBudget]:
+    """Charge the objects of this module made inside the block to a new budget of `limit` bytes
+    (module docstring)."""
+    budget = OutputBudget(limit)
+    token = _BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _BUDGET.reset(token)
+
+
+def _charge(obj: object) -> None:
+    budget = _BUDGET.get()
+    if budget is None:
+        return
+    if budget.tripped:
+        raise _too_large()
+    pending = budget._pending
+    taken: dict[int, int] = {}
+    size = _object_size(obj, pending, taken)
+    used = budget.used + size - sum(taken.values())
+    if used > budget.limit:  # nothing is charged or taken in; the budget stays passed
+        budget.tripped = True
+        raise _too_large()
+    for part in taken:
+        del pending[part]
+    budget.used = used
+    pending[id(obj)] = size
+
+
+def _refund(obj: object) -> None:
+    try:
+        budget = _BUDGET.get()
+    except Exception:  # the interpreter is shutting down
+        return
+    if budget is not None:
+        size = budget._pending.pop(id(obj), None)
+        if size is not None:
+            budget.used -= size
+
+
+def superseded[T](old: T, **changes: Any) -> T:
+    """`dataclasses.replace(old, **changes)` for an `old` the caller drops: its charge is given
+    back first, so the two are never charged at once (module docstring)."""
+    _refund(old)
+    return replace(old, **changes)  # type: ignore[type-var]
+
+
+# --- sizes in the answer's JSON (`json.dumps(..., ensure_ascii=False)`, UTF-8) ------------------
+
+_ESCAPED = re.compile(r'["\\\x00-\x1f]')
+_SHORT_ESCAPES = '"\\\n\r\t\b\f'  # written as two characters
+_LONG_ESCAPES = "".join(chr(c) for c in range(32) if chr(c) not in _SHORT_ESCAPES)  # \u00XX
+_LONG = re.compile(f"[{re.escape(_LONG_ESCAPES)}]")
+_CHUNK = 1 << 20  # the most characters encoded at once to count a text's UTF-8 bytes
+
+
+def _text_size(text: str) -> int:
+    """The bytes of `text` in the answer, without its quotes; counted, never built."""
+    if text.isascii():
+        size = len(text)
+    elif len(text) <= _CHUNK:
+        size = len(text.encode("utf-8", "surrogatepass"))
+    else:
+        size = sum(
+            len(text[at : at + _CHUNK].encode("utf-8", "surrogatepass"))
+            for at in range(0, len(text), _CHUNK)
+        )
+    if _ESCAPED.search(text) is not None:
+        size += sum(text.count(c) for c in _SHORT_ESCAPES)
+        if _LONG.search(text) is not None:
+            size += 5 * sum(text.count(c) for c in _LONG_ESCAPES)
+    return size
+
+
+def _int_size(value: int) -> int:
+    try:
+        return len(int.__repr__(value))
+    except ValueError:  # past Python's digit limit: the encoding refuses it
+        return value.bit_length() * 3 // 10 + 2
+
+
+def _list_size(items: list[Any] | tuple[Any, ...], item: Callable[[Any], int]) -> int:
+    count = len(items)
+    if count == 0:
+        return 2
+    try:
+        joined = "".join(items)  # every item is text: count them at once
+    except TypeError:
+        return 2 * count + sum(item(v) for v in items)
+    return 4 * count + _text_size(joined)
+
+
+def _value_size(value: object) -> int:
+    """A JSON value's size, as `_json_value` copies it; 0 for what it refuses."""
+    if value is None:
+        return 4
+    if isinstance(value, str):
+        return _text_size(value) + 2
+    if isinstance(value, bool):
+        return 4 if value else 5
+    if isinstance(value, int):
+        return _int_size(value)
+    if isinstance(value, float):
+        return len(float.__repr__(value)) if math.isfinite(value) else 0
+    if isinstance(value, list | tuple):
+        return _list_size(value, _value_size)
+    if isinstance(value, Mapping):
+        if not value:
+            return 2
+        return 2 * len(value) + sum(
+            (_text_size(k) + 4 if isinstance(k, str) else 0) + _value_size(v)
+            for k, v in value.items()
+        )
+    return 0
+
+
+def _field_size(value: object, pending: dict[int, int] | None, taken: dict[int, int]) -> int:
+    """A field's size, as `_plain` copies it. An object of this module still charged on its own
+    (in `pending`) is taken in, once: it goes into `taken` with its charge."""
+    if isinstance(value, _MODEL_TYPES):
+        if pending is not None and id(value) not in taken:
+            size = pending.get(id(value))
+            if size is not None:
+                taken[id(value)] = size
+                return size
+        return _object_size(value, None, taken)
+    if isinstance(value, tuple):
+        return _list_size(value, lambda v: _field_size(v, pending, taken))
+    return _value_size(value)
+
+
+def _object_size(obj: object, pending: dict[int, int] | None, taken: dict[int, int]) -> int:
+    layout = _LAYOUT.get(type(obj))
+    names, overhead = layout if layout is not None else _layout(type(obj))
+    size = overhead
+    for name in names:
+        value = getattr(obj, name)
+        if name == "capabilities":
+            size += _list_size(sorted(value), _value_size)
+        else:
+            size += _field_size(value, pending, taken)
+    return size
+
+
+def json_size(obj: object) -> int:
+    """The bytes `obj` (an object of this module, or a JSON value) takes in the answer's JSON,
+    counted without building it; exact for every value `to_json` accepts."""
+    if isinstance(obj, _MODEL_TYPES):
+        return _object_size(obj, None, {})
+    return _value_size(obj)
+
 
 # --- the JSON form -------------------------------------------------------------------------------
 
@@ -161,6 +409,18 @@ class ParseResult:
 CAPABILITY_NAMES: frozenset[str] = frozenset(
     {"has_page", "has_regions", "has_char_offsets", "has_tables", "has_headings"}
 )
+
+_MODEL_TYPES = (Region, TableCell, TableGrid, Figure, RawDate, Block, ParseResult)
+
+
+def _layout(cls: type) -> tuple[tuple[str, ...], int]:
+    """A class's field names and the bytes its JSON object takes beyond the values: braces,
+    keys, `: ` and `, `."""
+    names = tuple(f.name for f in fields(cls))
+    return names, 2 + sum(len(name) + 4 for name in names) + 2 * (len(names) - 1)
+
+
+_LAYOUT: dict[type, tuple[tuple[str, ...], int]] = {cls: _layout(cls) for cls in _MODEL_TYPES}
 
 
 def _json_value(value: object, where: str) -> object:
@@ -206,6 +466,52 @@ def to_json(result: ParseResult) -> dict[str, object]:
         else:
             out[f.name] = _plain(value, f.name)
     return out
+
+
+def _dumps(value: object) -> bytes:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def encode_json(result: ParseResult, *, limit: int, head: bytes = b"", tail: bytes = b"") -> bytes:
+    """`head`, the JSON of `to_json(result)` and `tail`, the same bytes as one `json.dumps`,
+    written one block and one field at a time. Each piece's size is counted before it is built;
+    past `limit` bytes in all, raises `RagError` `ING_PARSE_FAILED`, `answer_too_large`. A value
+    that is not JSON raises what `to_json` or `json.dumps` raises (module docstring)."""
+    out = io.BytesIO()
+    size = 0
+
+    def room(more: int) -> None:
+        if size + more > limit:
+            raise _too_large()
+
+    def put(data: bytes) -> None:
+        nonlocal size
+        room(len(data))
+        size += len(data)
+        out.write(data)
+
+    put(head + b"{")
+    names = _LAYOUT[ParseResult][0]
+    for at, name in enumerate(names):
+        put(f'{", " if at else ""}"{name}": '.encode())
+        value = getattr(result, name)
+        if name == "blocks":
+            put(b"[")
+            for count, block in enumerate(value):
+                if count:
+                    put(b", ")
+                room(_field_size(block, None, {}))
+                put(_dumps(_plain(block, name)))
+            put(b"]")
+        elif name == "capabilities":
+            names_used = [_json_value(n, name) for n in sorted(value)]
+            room(_value_size(names_used))
+            put(_dumps(names_used))
+        else:
+            room(_field_size(value, None, {}))
+            put(_dumps(_plain(value, name)))
+    put(b"}" + tail)
+    return out.getvalue()
 
 
 # Shape checks. Each returns the typed value or raises ValueError naming the field.
