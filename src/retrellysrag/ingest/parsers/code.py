@@ -15,7 +15,10 @@ by a static import per bundled grammar (SEC-305). It returns:
   order with each parent before its children (spec 03 section 12, step 2). The parser sends
   them as the file block's `native.unit_table` (`codechunk.unit_table`), offsets and no text,
   and the parent rebuilds the blocks (`codechunk.expand_units`), so the answer stays within a
-  small multiple of the file (U18-F1). The units are:
+  small multiple of the file (U18-F1). The table is written row by row while a cursor walks
+  the syntax tree (`codechunk.UnitTableWriter`): no unit, member or child list of the whole
+  file is built, so the parse holds the tree, the text and the table's columns (U17-T2). The
+  units are:
 
   - at the root, the root's children: a **prelude** (the imports and statements before the
     first definition, its members as statement blocks when it has two or more), each
@@ -56,7 +59,11 @@ The fallback cases leave the unit blocks out (ING-243, ING-246): a file with a l
 `GENERATED_LINE_CHARS` characters is not parsed and is flagged `generated`, with the warning
 `generated`, for the caller to skip it (ING-245); a language with no grammar, or a grammar that
 cannot be imported, gives the warning `grammar_missing=<language>` (the notice of ING-246 is
-built from it by `ingest.codechunk`); nothing is ever downloaded. A file whose error nodes
+built from it by `ingest.codechunk`); nothing is ever downloaded. A file of more than
+`SYNTAX_MAX_BYTES` (2 MiB `[CAL]`) bytes is not parsed with its grammar, whose tree would take
+up to some 550 bytes a byte (owner, U17-T2): `grammar` and `error_fraction` stay null and the
+warning is `syntax_too_large`; the grammar check comes first, so a missing grammar is still
+reported. A file whose error nodes
 cover too much of it keeps its units: `ingest.code.max_error_fraction` is the chunker's to apply
 (`ingest.codechunk.chunk_code`), from `error_fraction`.
 
@@ -71,8 +78,8 @@ import codecs
 import re
 from array import array
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any, Final
 
 from retrellysrag.ingest.blocks import Block, ParseResult
@@ -86,14 +93,15 @@ from retrellysrag.ingest.codechunk import (
     NATIVE_LANGUAGE,
     NATIVE_UNIT_TABLE,
     NATIVE_UNITS,
+    SYNTAX_MAX_BYTES,
     UNIT_DEFINITION,
     UNIT_PRELUDE,
     UNIT_STATEMENT,
     WARNING_BYTES_UNAVAILABLE,
     WARNING_GENERATED,
-    UnitRow,
+    WARNING_SYNTAX_TOO_LARGE,
+    UnitTableWriter,
     grammar_warning,
-    unit_table,
 )
 from retrellysrag.ingest.decode import decode_with_codec
 from retrellysrag.ingest.formats import ParseOptions
@@ -267,9 +275,9 @@ class _ByteMap:
     def __init__(self, raw: str, codec: str, bom: int) -> None:
         self._raw = raw
         self._codec = codec
-        self._norm_starts = [0]
-        self._raw_starts = [0]
-        self._bytes = [bom]
+        self._norm_starts = array("q", [0])  # arrays, not lists of ints: 8 bytes a line (U17-T2)
+        self._raw_starts = array("q", [0])
+        self._bytes = array("q", [bom])
         pos_raw = pos_norm = 0
         at = bom
         for m in _BREAK.finditer(raw):
@@ -307,14 +315,15 @@ class _Chars:
 # --- units ---------------------------------------------------------------------------------------
 
 
-@dataclass
-class _Unit:
-    kind: str
+@dataclass(slots=True)
+class _Event:
+    """One unit of a container, as `units` finds it: a statement (`inner` None) or a definition
+    (`member` and `inner` set: its row and its members are written by `write`)."""
+
     start: int
     end: int
-    symbol: str | None
-    signature: tuple[int, int] | None = None
-    children: list[_Unit] = field(default_factory=list)
+    member: _Member | None = None
+    inner: Any = None
 
 
 @dataclass
@@ -325,10 +334,43 @@ class _Member:
 
 
 class _Builder:
-    def __init__(self, text: str, language: str, chars: _Chars) -> None:
+    """Writes the units of a syntax tree as rows of a unit table, in document order with each
+    parent before its children, while it walks the tree: no unit, member or child list of the
+    whole file is held, only the table's columns, one container's open run of comments and the
+    root's statements before its first definition (as two arrays of offsets) (U17-T2)."""
+
+    def __init__(
+        self,
+        text: str,
+        language: str,
+        chars: _Chars,
+        writer: UnitTableWriter,
+        byte_map: _ByteMap | None,
+    ) -> None:
         self.text = text
         self.definitions = _DEFINITIONS.get(language, frozenset())
         self.chars = chars
+        self.writer = writer
+        self.byte_map = byte_map
+
+    def row(
+        self,
+        kind: str,
+        start: int,
+        end: int,
+        symbol: str | None,
+        signature: tuple[int, int] | None = None,
+    ) -> None:
+        bm = self.byte_map
+        self.writer.add(
+            kind,
+            start,
+            end,
+            symbol,
+            signature,
+            None if bm is None else bm.byte_of(start),
+            None if bm is None else bm.byte_of(end),
+        )
 
     def span(self, node: Any) -> tuple[int, int]:
         return self.chars.of(node.start_byte), self.chars.of(node.end_byte)
@@ -393,23 +435,38 @@ class _Builder:
             e -= 1
         return s, e
 
-    def members(self, container: Any, *, delimited: bool) -> list[_Member]:
+    def members(self, container: Any, *, delimited: bool) -> Iterator[_Member]:
         """The named children of `container`, each extended over the tokens that follow it (a
         `;`); a delimited body's last token (its closing delimiter) is left out, and so is a
-        token before the first named child (in the root, `root_units` makes it a statement).
+        token before the first named child (in the root, `write_root` makes it a statement).
         A child of no width or of whitespace alone (an empty command, a missing node) is no
-        member."""
-        out: list[_Member] = []
-        children = container.children
-        for i, child in enumerate(children):
+        member. Read with a cursor, one child at a time: a member is given once the next named
+        child or the end shows where it stops, so no list of the children is built (U17-T2)."""
+        cursor = container.walk()
+        if not cursor.goto_first_child():
+            return
+        held: _Member | None = None
+        token_end: int | None = None  # a token after `held`, applied once a child follows it
+        while True:
+            child = cursor.node
+            if held is not None and token_end is not None:  # that token was not the last child
+                held.end = token_end
+                token_end = None
             s, e = self.trimmed(child)
-            if s == e:
-                continue
-            if child.is_named:
-                out.append(_Member(child, s, e))
-            elif out and not (delimited and i == len(children) - 1):
-                out[-1].end = e
-        return out
+            if s != e:
+                if child.is_named:
+                    if held is not None:
+                        yield held
+                    held = _Member(child, s, e)
+                elif held is not None:
+                    token_end = e
+            if not cursor.goto_next_sibling():
+                break
+        if held is None:
+            return
+        if token_end is not None and not delimited:
+            held.end = token_end
+        yield held
 
     def _starts_line(self, start: int) -> bool:
         line = self.text.rfind("\n", 0, start) + 1
@@ -419,81 +476,122 @@ class _Builder:
         kind = member.node.type
         return ("comment" in kind or kind in _LEADS) and self._starts_line(member.start)
 
-    def units(self, members: Sequence[_Member], path: str | None, depth: int) -> list[_Unit]:
-        """The units of one container's members (step 2): leads join the definition below."""
-        out: list[_Unit] = []
-        pending: list[_Member] = []
+    def units(self, members: Iterator[_Member], depth: int) -> Iterator[_Event]:
+        """The units of one container's members (step 2): leads join the definition below.
+        Leads are held as one run whose lines touch; a lead after a gap ends the run before it,
+        whose leads can then join no definition and are statements."""
+        starts: array[int] = array("q")  # the open run of leads
+        ends: array[int] = array("q")
+        last_row = -2  # the end row of the run's last lead
+
+        def run() -> Iterator[_Event]:
+            for s, e in zip(starts, ends, strict=True):
+                yield _Event(s, e)
+
         for m in members:
             if self._lead(m):
-                pending.append(m)
+                if starts and last_row < m.node.start_point.row - 1:
+                    yield from run()
+                    del starts[:], ends[:]
+                starts.append(m.start)
+                ends.append(m.end)
+                last_row = m.node.end_point.row
                 continue
             inner = self.definition(m.node) if depth < MAX_NESTING else None
-            leads: list[_Member] = []
-            if inner is not None and pending:
-                row = m.node.start_point.row
-                k = len(pending)
-                while k > 0 and pending[k - 1].node.end_point.row >= row - 1:
-                    row = pending[k - 1].node.start_point.row
-                    k -= 1
-                leads = pending[k:]
-                pending = pending[:k]
-            out.extend(_Unit(UNIT_STATEMENT, p.start, p.end, path) for p in pending)
-            pending = []
-            start = leads[0].start if leads else m.start
-            if inner is None:
-                out.append(_Unit(UNIT_STATEMENT, start, m.end, path))
+            start = m.start
+            if inner is not None and starts and last_row >= m.node.start_point.row - 1:
+                start = starts[0]
             else:
-                out.append(self.definition_unit(m, inner, start, path, depth))
-        out.extend(_Unit(UNIT_STATEMENT, p.start, p.end, path) for p in pending)
-        return out
+                yield from run()
+            del starts[:], ends[:]
+            if inner is None:
+                yield _Event(start, m.end)
+            else:
+                yield _Event(start, m.end, m, inner)
+        yield from run()
 
-    def definition_unit(
-        self, member: _Member, inner: Any, start: int, path: str | None, depth: int
-    ) -> _Unit:
+    def write(self, events: Iterator[_Event], path: str | None, depth: int) -> None:
+        """Write one container's units, each definition followed by its own."""
+        for event in events:
+            if event.inner is None:
+                self.row(UNIT_STATEMENT, event.start, event.end, path)
+            else:
+                self.write_definition(event, path, depth)
+
+    def write_definition(self, event: _Event, path: str | None, depth: int) -> None:
+        member, inner = event.member, event.inner
+        assert member is not None
         name = self.name(inner)
         symbol = name if path is None else (path if name is None else f"{path}.{name}")
         sig_start = self.span(inner)[0] if member.node.type == "decorated_definition" else None
         if sig_start is None:
             sig_start = member.start
         body = self.body(inner)
-        children: list[_Unit] = []
-        if body is not None:
-            children = self.units(self.members(body, delimited=True), symbol, depth + 1)
-        if children:
-            sig_end = children[0].start
+        # The signature runs up to the first member of the body, where the first unit starts.
+        first = None if body is None else next(self.members(body, delimited=True), None)
+        if first is not None:
+            sig_end = first.start
         else:
             line_end = self.text.find("\n", sig_start, member.end)
             sig_end = member.end if line_end < 0 else line_end
         sig_end = sig_start + len(self.text[sig_start:sig_end].rstrip())
         signature = (sig_start, sig_end) if sig_end > sig_start else None
-        return _Unit(UNIT_DEFINITION, start, member.end, symbol, signature, children)
+        self.row(UNIT_DEFINITION, event.start, member.end, symbol, signature)
+        if first is not None:
+            members = self.members(body, delimited=True)
+            self.write(self.units(members, depth + 1), symbol, depth + 1)
 
-    def root_units(self, root: Any) -> list[_Unit]:
+    def write_root(self, root: Any) -> None:
         """The root's units, tiling the text (U18-F6): text outside every unit that is not
         whitespace (a leading token no member takes, Ruby's `__END__` and the data after it)
-        is a statement of its own, so every character but whitespace is in a root unit."""
-        units: list[_Unit] = []
+        is a statement of its own, so every character but whitespace is in a root unit. The
+        statements before the first definition are the prelude: they are held (as offsets)
+        until that definition or the end, then written after the prelude's row, when there
+        are two or more."""
+        text = self.text
+        starts: array[int] = array("q")  # the prelude's statements
+        ends: array[int] = array("q")
+        defined = False
+
+        def statement(s: int, e: int) -> None:
+            if defined:
+                self.row(UNIT_STATEMENT, s, e, None)
+            else:
+                starts.append(s)
+                ends.append(e)
+
+        def prelude() -> None:
+            if not starts:
+                return
+            self.row(UNIT_PRELUDE, starts[0], ends[-1], None)
+            if len(starts) > 1:
+                for s, e in zip(starts, ends, strict=True):
+                    self.row(UNIT_STATEMENT, s, e, None)
+            del starts[:], ends[:]
+
         at = 0
-        for unit in [*self.units(self.members(root, delimited=False), None, 0), None]:
-            stop = len(self.text) if unit is None else unit.start
+        events = self.units(self.members(root, delimited=False), 0)
+        while True:
+            event = next(events, None)
+            stop = len(text) if event is None else event.start
             s, e = at, stop
-            while s < e and self.text[s].isspace():
+            while s < e and text[s].isspace():
                 s += 1
-            while e > s and self.text[e - 1].isspace():
+            while e > s and text[e - 1].isspace():
                 e -= 1
             if s < e:
-                units.append(_Unit(UNIT_STATEMENT, s, e, None))
-            if unit is not None:
-                units.append(unit)
-                at = max(at, unit.end)
-        first = next((i for i, u in enumerate(units) if u.kind == UNIT_DEFINITION), len(units))
-        if first == 0:
-            return units
-        members = units[:first]
-        prelude = _Unit(UNIT_PRELUDE, members[0].start, members[-1].end, None)
-        if len(members) > 1:
-            prelude.children = members
-        return [prelude, *units[first:]]
+                statement(s, e)
+            if event is None:
+                break
+            if event.inner is None:
+                statement(event.start, event.end)
+            else:
+                if not defined:
+                    prelude()
+                    defined = True
+                self.write_definition(event, None, 0)
+            at = max(at, event.end)
+        prelude()
 
 
 def _error_fraction(root: Any, total: int) -> float:
@@ -512,6 +610,37 @@ def _error_fraction(root: Any, total: int) -> float:
     return covered / total
 
 
+def _has_long_line(text: str) -> bool:
+    """Whether a line of `text` is over `GENERATED_LINE_CHARS` characters (ING-245), found
+    without a list of the lines."""
+    at = 0
+    while True:
+        stop = text.find("\n", at)
+        if (len(text) if stop < 0 else stop) - at > GENERATED_LINE_CHARS:
+            return True
+        if stop < 0:
+            return False
+        at = stop + 1
+
+
+def _write_units(
+    tree_sitter: Any,
+    grammar: Callable[[], object],
+    text: str,
+    language: str,
+    writer: UnitTableWriter,
+    byte_map: _ByteMap | None,
+) -> float:
+    """Parse `text` with `grammar`, write its units to `writer` and give the error fraction. The
+    tree is freed when this returns, before the file block is made."""
+    encoded = text.encode("utf-8")
+    parser = tree_sitter.Parser(tree_sitter.Language(grammar()))
+    root = parser.parse(encoded).root_node
+    fraction = _error_fraction(root, len(encoded))
+    _Builder(text, language, _Chars(text), writer, byte_map).write_root(root)
+    return fraction
+
+
 # --- the parser ----------------------------------------------------------------------------------
 
 
@@ -519,7 +648,7 @@ def _error_fraction(root: Any, total: int) -> float:
 class CodeParser:
     language: str
     name: str = "code"
-    version: str = "1"
+    version: str = "2"  # 2: files over SYNTAX_MAX_BYTES take the fallback (U17-T2)
 
     def parse(self, data: bytes, options: ParseOptions) -> ParseResult:
         raw, replaced, decoded_as = decode_with_codec(data)
@@ -539,8 +668,8 @@ class CodeParser:
             NATIVE_GRAMMAR: None,
             NATIVE_GENERATED: False,
         }
-        units: list[_Unit] = []
-        if max(len(line) for line in text.split("\n")) > GENERATED_LINE_CHARS:
+        writer = UnitTableWriter()
+        if _has_long_line(text):
             native[NATIVE_GENERATED] = True  # ING-245: not parsed; the caller skips the file
             warnings.append(WARNING_GENERATED)
         else:
@@ -553,33 +682,17 @@ class CodeParser:
             if grammar is None:
                 native[NATIVE_GRAMMAR] = "missing"  # ING-246: the fallback, nothing downloaded
                 warnings.append(grammar_warning(self.language))
+            elif len(data) > SYNTAX_MAX_BYTES:  # the fallback: its tree is too large (U17-T2)
+                warnings.append(WARNING_SYNTAX_TOO_LARGE)
             else:
                 native[NATIVE_GRAMMAR] = "ok"
-                encoded = text.encode("utf-8")
-                parser = tree_sitter.Parser(tree_sitter.Language(grammar()))
-                root = parser.parse(encoded).root_node
-                native[NATIVE_ERROR_FRACTION] = _error_fraction(root, len(encoded))
-                units = _Builder(text, self.language, _Chars(text)).root_units(root)
-        byte_map = None if codec is None else _ByteMap(raw, codec, bom)
-        rows: list[UnitRow] = []
-        stack = list(reversed(units))
-        while stack:
-            unit = stack.pop()
-            rows.append(
-                UnitRow(
-                    unit.kind,
-                    unit.start,
-                    unit.end,
-                    unit.symbol,
-                    unit.signature,
-                    None if byte_map is None else byte_map.byte_of(unit.start),
-                    None if byte_map is None else byte_map.byte_of(unit.end),
+                byte_map = None if codec is None else _ByteMap(raw, codec, bom)
+                native[NATIVE_ERROR_FRACTION] = _write_units(
+                    tree_sitter, grammar, text, self.language, writer, byte_map
                 )
-            )
-            stack.extend(reversed(unit.children))
-        native[NATIVE_UNITS] = len(rows)
-        if rows:
-            native[NATIVE_UNIT_TABLE] = unit_table(rows)  # the parent rebuilds the unit blocks
+        native[NATIVE_UNITS] = len(writer)
+        if len(writer):
+            native[NATIVE_UNIT_TABLE] = writer.table()  # the parent rebuilds the unit blocks
         blocks = [
             Block(
                 "code",

@@ -24,8 +24,11 @@ What a request can end in (plan, "Error boundaries"):
   `ING_PARSE_TIMEOUT`, cause `timeout`. Fail the document, not retried.
 - The child exits or its pipe breaks before answering: `ING_PARSE_FAILED`, cause
   `child_exited`. Fail, not retried.
-- The child reports an exception (`MemoryError` at the memory limit included):
-  `ING_PARSE_FAILED`, or the child's `ING_UNSUPPORTED_FORMAT` or `ING_FILE_ENCRYPTED` (CH-116),
+- The child's resident memory passes the memory limit (below) while it parses:
+  `ING_PARSE_FAILED`, cause `document_too_large`. Fail, not retried.
+- The child reports an exception (`MemoryError` at the static limit, cause
+  `document_too_large`, included): `ING_PARSE_FAILED`, or the child's `ING_UNSUPPORTED_FORMAT`
+  or `ING_FILE_ENCRYPTED` (CH-116),
   with the child's cause: a parser's own listed cause (`parse_child.CHILD_CAUSES`, for example
   `archive_ratio`), else `exception` (U16-F9). Fail, not retried; `ING_FILE_ENCRYPTED` is
   recorded as skipped `encrypted` (ING-022).
@@ -40,6 +43,26 @@ What a request can end in (plan, "Error boundaries"):
 - Anything that is neither the child's nor the document's: an interrupt or `SystemExit` raised
   in the caller's thread while it waits, or a reader thread that cannot start (`RuntimeError`, a
   thread limit). It propagates unchanged (U12-R2).
+
+**The memory limit** (ING-103; owner, U17-T2), the same on every system. When a child reports
+ready, the pool takes the pid it reports (the child itself, or on Windows the interpreter the venv
+launcher starts under it; any other pid fails the start) and notes its resident memory. While a
+request runs, the waiting caller samples that resident memory every `MEMORY_POLL_S` (0.01 s
+`[CAL]`); past the memory as the request was sent plus `PARSE_MEMORY_BYTES` (8 times
+`ANSWER_LIMIT_BYTES`, 512 MiB `[CAL]`) plus the input file's size, the parse is ended. The
+parent samples, so a parser holding the GIL in a C call cannot stall the check. The overshoot is
+what the child allocates in one interval and the kill: a parser builds at most a few hundred MiB
+a second (about 1 to 5 MiB an interval), and a single C allocation written at memory speed
+(about 20 GiB a second measured) can pass the limit by up to some 200 MiB before it is seen.
+Resident memory counts what a child keeps of memory it freed, so a child idle with more than
+`HELD_MEMORY_BYTES` (128 MiB `[CAL]`) above its memory at ready is replaced before its next
+request, like a dead one (that memory is not the next document's). The static limit,
+`memory_limit_bytes` (2 GiB `[CAL]`: Linux's address space, the Windows job object's commit), is a
+backstop against an allocation faster than the sampling; it is at least twice what the sampled
+limit lets a child reach with a 100 MiB input, and a user who raises `ingest.limits.max_file_bytes`
+far past that meets it first, with the same failure. The pid sampled is checked at the start
+only: should the child die and its number be reused, a sample reads another process until the
+reader sees the pipe's end.
 
 After any outcome but a good answer the child is retired: taken from its slot, killed, its
 private directory removed; the next request starts a new child. A kill stops the child's process
@@ -118,7 +141,11 @@ __all__ = [
     "ANSWER_LIMIT_BYTES",
     "CHILD_CODES",
     "DEFAULT_MEMORY_LIMIT_BYTES",
+    "HELD_MEMORY_BYTES",
     "MAX_AUTO_WORKERS",
+    "MEMORY_CAP_MULTIPLE",
+    "MEMORY_POLL_S",
+    "PARSE_MEMORY_BYTES",
     "START_TIMEOUT_S",
     "InlineParseRunner",
     "ParsePool",
@@ -128,8 +155,20 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 
-DEFAULT_MEMORY_LIMIT_BYTES = 2 * 1024**3  # [CAL] plan choice 4
 ANSWER_LIMIT_BYTES = parse_child.ANSWER_LIMIT_BYTES  # [CAL] plan choice 4 (CH-101), the child's
+# The parse memory limit (owner, U17-T2; module docstring). A request may grow the child's
+# resident memory by PARSE_MEMORY_BYTES plus its input's size. [CAL] 8: the heaviest honest
+# documents measured with an answer near the cap grew 5.4 to 7.8 times it (an xlsx sheet, a PDF,
+# a generated Python module, whose syntax tree alone is 145 bytes a byte of input).
+MEMORY_CAP_MULTIPLE = 8
+PARSE_MEMORY_BYTES = MEMORY_CAP_MULTIPLE * ANSWER_LIMIT_BYTES
+# [CAL] a child holding more than this above where it stood when ready is replaced before its
+# next request; every parser library loaded holds about 66 MiB
+HELD_MEMORY_BYTES = 2 * ANSWER_LIMIT_BYTES
+MEMORY_POLL_S = 0.01  # [CAL] how often a busy child's memory is sampled
+# [CAL] plan choice 4: the static backstop (Linux address space, the Windows job object), at least
+# twice what the sampled limit lets a child reach with a 100 MiB input
+DEFAULT_MEMORY_LIMIT_BYTES = 2 * 1024**3
 MAX_AUTO_WORKERS = 4  # [CAL] ING-103
 START_TIMEOUT_S = 60.0  # [CAL] a child's start-up, before it reports ready
 KILL_WAIT_S = 10.0  # [CAL] how long a killed child, and its reader, are waited on
@@ -456,6 +495,10 @@ class _Child:
     proc: subprocess.Popen[bytes]
     work_dir: Path
     handle: psutil.Process | None = None  # POSIX: the child, watched without reaping it
+    # The interpreter whose memory is sampled (on Windows the venv launcher's child), and its
+    # resident memory when it reported ready.
+    process: psutil.Process | None = None
+    ready_rss: int = 0
     stop: threading.Event = field(default_factory=threading.Event)  # its reader leaves the pipe
     guard: threading.Lock = field(default_factory=threading.Lock)  # for the four flags below
     busy: bool = True  # a parse (or the start handshake) holds the child and uses its pipes
@@ -550,6 +593,54 @@ def _kill_child_tree(pid: int, *, group: bool) -> None:
         raise first
 
 
+def _watch(child: _Child, pid: object) -> bool:
+    """Take the process whose memory is sampled: the pid the child reported ready with, when it
+    is the child itself or a process under it (on Windows the venv launcher starts the
+    interpreter as its child); note its resident memory. False when it is neither, or is gone."""
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        return False
+    try:
+        if pid != child.proc.pid:
+            below = psutil.Process(child.proc.pid).children(recursive=True)
+            if pid not in {p.pid for p in below}:
+                return False
+        process = psutil.Process(pid)
+        child.ready_rss = process.memory_info().rss
+    except psutil.NoSuchProcess:
+        return False
+    child.process = process
+    return True
+
+
+def _resident(child: _Child) -> int | None:
+    """The child's resident memory now; None when it has none to sample (it is gone: its reader
+    then finds the end of its pipe). Any other `psutil` error propagates."""
+    if child.process is None:
+        return None
+    try:
+        return int(child.process.memory_info().rss)
+    except psutil.NoSuchProcess:
+        return None
+
+
+def _suspend(child: _Child) -> None:
+    """Stop the child's interpreter where it is, so it allocates nothing more while the pool
+    tells its reader to leave (up to `READ_POLL_S`) and kills its tree (`_kill`, which stops each
+    process before it kills it). `psutil` checks the process is still the one it found."""
+    if child.process is None:
+        return
+    try:
+        child.process.suspend()
+    except psutil.NoSuchProcess:
+        pass  # gone already
+
+
+def _holds_too_much(child: _Child) -> bool:
+    """Whether an idle child holds more than `HELD_MEMORY_BYTES` above its memory when ready."""
+    rss = _resident(child)
+    return rss is not None and rss - child.ready_rss > HELD_MEMORY_BYTES
+
+
 class ParsePool:
     """A `ParseRunner` over `workers` parse children (module docstring)."""
 
@@ -584,11 +675,15 @@ class ParsePool:
         if self._closed:
             raise RuntimeError("the parse pool is closed")
         request = _encode_request(format_id, Path(path), options)
+        try:
+            input_size = os.stat(path).st_size
+        except OSError:
+            input_size = 0  # the child cannot read it either, and answers so
         slot = self._idle.get()
         try:
             child = self._ready_child(slot, format_id)
             try:
-                return self._request(child, format_id, request)
+                return self._request(child, format_id, request, input_size)
             except BaseException:
                 self._retire(slot, child)  # every outcome but a good answer
                 raise
@@ -628,13 +723,22 @@ class ParsePool:
     # -- one request ----------------------------------------------------------------------------
 
     def _exchange(
-        self, child: _Child, *, name: str, limit: int, wait_s: float, request: bytes | None
+        self,
+        child: _Child,
+        *,
+        name: str,
+        limit: int,
+        wait_s: float,
+        request: bytes | None,
+        memory_limit: int | None = None,
     ) -> tuple[str, object] | None:
         """Start a reader of the child's stdout, send `request` if there is one, and wait up to
         `wait_s` from now for one frame: the reader's finding, or None when the wait ran out.
-        When the wait runs out or anything is raised, the reader is told to leave and waited
-        for (at most `KILL_WAIT_S`) before this returns or re-raises; the caller retires the
-        child. Only a parse holding the child (`busy`) calls this."""
+        With `memory_limit`, the child's resident memory is sampled every `MEMORY_POLL_S` while
+        it works, and past the limit the finding is ("memory", <bytes>). When the wait runs out,
+        the limit is passed or anything is raised, the reader is told to leave and waited for
+        (at most `KILL_WAIT_S`) before this returns or re-raises; the caller retires the child.
+        Only a parse holding the child (`busy`) calls this."""
         stdin, stdout = child.proc.stdin, child.proc.stdout
         assert stdin is not None and stdout is not None
         box = _Box()
@@ -651,24 +755,43 @@ class ParsePool:
                     parse_child.write_frame(stdin, request)  # type: ignore[arg-type]
                 except OSError:
                     pass  # the child is gone: the reader sees the end of its stdout
-            reader.join(max(0.0, deadline - time.monotonic()))
-            if not reader.is_alive():
-                return box.found or ("eof", None)  # a reader that died found nothing
+            over: int | None = None
+            while True:
+                left = deadline - time.monotonic()
+                if memory_limit is None:
+                    reader.join(max(0.0, left))
+                else:
+                    reader.join(max(0.0, min(left, MEMORY_POLL_S)))
+                if not reader.is_alive():
+                    return box.found or ("eof", None)  # a reader that died found nothing
+                if memory_limit is not None:
+                    rss = _resident(child)
+                    if rss is not None and rss > memory_limit:
+                        _suspend(child)  # before the reader is told to leave and the kill
+                        over = rss
+                        break
+                if time.monotonic() >= deadline:
+                    break
         except BaseException:
             _stop_reader(child, reader)
             raise
         _stop_reader(child, reader)
-        return None
+        return None if over is None else ("memory", over)
 
-    def _request(self, child: _Child, format_id: str, request: bytes) -> ParseResult:
+    def _request(
+        self, child: _Child, format_id: str, request: bytes, input_size: int
+    ) -> ParseResult:
         """One request to a ready child: its result, or the request's `RagError`. The caller
-        retires the child unless this returns."""
+        retires the child unless this returns. The memory limit counts from the child's resident
+        memory as the request is sent (module docstring)."""
+        start = _resident(child)
         found = self._exchange(
             child,
             name="parse-answer",
             limit=ANSWER_LIMIT_BYTES,
             wait_s=self._timeout_s,
             request=request,
+            memory_limit=None if start is None else start + PARSE_MEMORY_BYTES + input_size,
         )
         if found is None:
             raise make_error(
@@ -676,6 +799,8 @@ class ParsePool:
                 detail={"format_id": format_id, "cause": "timeout", "timeout_s": self._timeout_s},
             )
         kind, value = found
+        if kind == "memory":
+            raise _failed(format_id, "document_too_large")
         if kind != "answer":
             raise _failed(format_id, "answer_too_large" if kind == "too_large" else "child_exited")
         try:
@@ -697,6 +822,9 @@ class ParsePool:
             child = slot.child
             if child is not None and _has_ended(child):  # not reaped: see `_kill`
                 _log.debug("parse child found dead before a request; replaced")
+                dead, slot.child, child = child, None, None
+            elif child is not None and _holds_too_much(child):
+                _log.debug("parse child holding memory from earlier requests; replaced")
                 dead, slot.child, child = child, None, None
             if child is not None:
                 with child.guard:
@@ -788,7 +916,9 @@ class ParsePool:
             hello = json.loads(found[1])  # type: ignore[arg-type]
         except ValueError:
             return False
-        return isinstance(hello, dict) and hello.get("ready") is True
+        if not isinstance(hello, dict) or hello.get("ready") is not True:
+            return False
+        return _watch(child, hello.get("pid"))
 
     def _retire(self, slot: _Slot, child: _Child) -> None:
         """Kill `child` unless `close` has taken it (and kills it itself)."""

@@ -1473,3 +1473,28 @@ def test_html_blocks_are_charged_once_as_they_are_built__ING_103() -> None:
     with blocks.output_budget(size * 5 // 4) as budget:
         again = parser_for("html", options).parse(page.encode(), options)
         assert budget.used == blocks.json_size(again) == size
+
+
+def test_html_vanished_leaves_a_flagged_block_alone__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """U17-T1: a region that holds only hidden content flags the block before it once; when that
+    block already carries the flag, later such regions make no new block (the replacement would
+    be equal), so their cost does not grow with the block."""
+    from retrellysrag.ingest.parsers import html
+
+    made: list[int] = []
+    real = html.superseded
+
+    def counting(old: Block, **changes: object) -> Block:
+        made.append(1)
+        return real(old, **changes)
+
+    monkeypatch.setattr(html, "superseded", counting)
+    counts = []
+    for hidden in (1, 40):
+        made.clear()
+        result = _parse(_page("<p>kept</p>" + "<p><b hidden>x</b></p>" * hidden))
+        assert [(b.text, _flags(b)) for b in result.blocks] == [("kept", [FLAG])]
+        counts.append(len(made))
+    assert counts[0] == counts[1], counts

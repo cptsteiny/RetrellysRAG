@@ -22,6 +22,8 @@ from retrellysrag.ingest.assemble import assemble
 from retrellysrag.ingest.blocks import Block, ParseResult, from_json, to_json
 from retrellysrag.ingest.codechunk import (
     GENERATED_LINE_CHARS,
+    SYNTAX_MAX_BYTES,
+    WARNING_SYNTAX_TOO_LARGE,
     expand_units,
     nested_unit,
     skip_reason,
@@ -327,36 +329,98 @@ def test_code_answer_within_three_times_the_input__ING_103() -> None:
 SQL_ROW = "INSERT INTO public.items VALUES ({i}, 'item {i}', 'a short note', {i}.5, true);\n"
 
 
+def _sql_dump(size: int) -> tuple[bytes, list[str]]:
+    """A dump of one `INSERT` a line, then one comment line that brings it to exactly `size`
+    bytes; and its rows."""
+    rows: list[str] = []
+    total = i = 0
+    while total + len(SQL_ROW.format(i=i)) + 4 <= size:
+        rows.append(SQL_ROW.format(i=i))
+        total += len(rows[-1])
+        i += 1
+    pad = "--" + "x" * (size - total - 3) + "\n"
+    data = ("".join(rows) + pad).encode("utf-8")
+    assert len(data) == size
+    return data, rows
+
+
+def _pooled(tmp_path: Path, data: bytes) -> ParseResult:
+    """`data` parsed as `code:sql` in a real pool child. The child is started through
+    `parse_fakes.py`, which runs the production loop and parsers of this test's own tree (a
+    scratch worktree's too; `python -I -m` would import the installed tree)."""
+    from tests.support import parse_fakes
+
+    path = tmp_path / "dump.sql"
+    path.write_bytes(data)
+    pool = ParsePool(
+        workers=1,
+        timeout_s=PARSE_GENEROUS_TIMEOUT_S,
+        work_dir=tmp_path / "work",
+        _test_parser_files=[parse_fakes.THIS_FILE],
+    )
+    try:
+        return pool.parse("code:sql", path, ParseOptions())
+    finally:
+        pool.close()
+
+
 @pytest.mark.slow
 def test_large_code_file_parses_within_the_answer_bound__ING_103(tmp_path: Path) -> None:
     """A 20 MiB SQL file of short statements (a dump with one row a statement) parses through
-    the real pool into its units: its answer stays under the 64 MiB bound (U18-F1; it failed
-    `answer_too_large` from about 7.8 MB)."""
-    rows: list[str] = []
-    size = i = 0
-    while size < 20 * 1024 * 1024:
-        row = SQL_ROW.format(i=i)
-        rows.append(row)
-        size += len(row)
-        i += 1
-    data = "".join(rows).encode("utf-8")
-    path = tmp_path / "dump.sql"
-    path.write_bytes(data)
-    pool = ParsePool(workers=1, timeout_s=PARSE_GENEROUS_TIMEOUT_S, work_dir=tmp_path / "work")
-    try:
-        result = pool.parse("code:sql", path, ParseOptions())
-    finally:
-        pool.close()
+    the real pool, within its answer bound (64 MiB) and its memory limit: past the syntax bound
+    it is not parsed with its grammar but read for the fallback (ING-243), so it has no unit
+    blocks and the warning `syntax_too_large` (owner, U17-T2; its tree alone would be about
+    850 MiB). It failed `answer_too_large` from about 7.8 MB before the wire form (U18-F1)."""
+    data, _ = _sql_dump(20 * 1024 * 1024)
+    result = _pooled(tmp_path, data)
     assert result.text is not None and len(result.text) == len(data)
+    root = _root(result)
+    assert (root.char_start, root.char_end) == (0, len(data))
+    assert (root.byte_start, root.byte_end) == (0, len(data))
+    assert root.native["units"] == 0 and root.native["grammar"] is None
+    assert root.native["error_fraction"] is None and "unit_table" not in root.native
+    assert _units(result) == [] and WARNING_SYNTAX_TOO_LARGE in result.warnings
+    assert ANSWER_LIMIT_BYTES == 64 * 1024**2
+
+
+@pytest.mark.slow
+def test_code_file_at_the_syntax_bound_is_parsed_into_units__ING_243__ING_103(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file of exactly `SYNTAX_MAX_BYTES` (2 MiB) is parsed with its grammar into its units
+    through the real pool, each with its text and its byte range, and stays well under the
+    memory limit: it parses with half the room (an honest dump at the bound grows about 100 MiB;
+    the room is 512 MiB)."""
+    from retrellysrag.ingest import parse_pool
+
+    monkeypatch.setattr(parse_pool, "PARSE_MEMORY_BYTES", parse_pool.PARSE_MEMORY_BYTES // 2)
+    data, rows = _sql_dump(SYNTAX_MAX_BYTES)
+    result = _pooled(tmp_path, data)
+    assert result.text is not None and len(result.text) == len(data)
+    assert WARNING_SYNTAX_TOO_LARGE not in result.warnings
     units = _units(result)
     statements = [b for b in units if b.native["unit"] == "statement"]
-    assert len(statements) == len(rows)
-    assert _root(result).native["units"] == len(units) == len(rows) + 1  # and the prelude
+    assert len(statements) == len(rows) + 1  # and the comment line
+    assert _root(result).native["units"] == len(units) == len(rows) + 2  # and the prelude
+    assert _root(result).native["grammar"] == "ok"
     for k in (0, len(rows) // 2, len(rows) - 1):
         b = statements[k]
         assert b.text == rows[k].rstrip("\n")
         assert data[b.byte_start : b.byte_end].decode("utf-8") == b.text
-    assert ANSWER_LIMIT_BYTES == 64 * 1024**2
+
+
+def test_code_file_just_over_the_syntax_bound_takes_the_fallback__ING_243__ING_103() -> None:
+    """One byte over `SYNTAX_MAX_BYTES` the grammar is not run: the file block holds the whole
+    text with its exact ranges and no units, `grammar` and `error_fraction` are null (not
+    tried), and the warning `syntax_too_large` says why (ING-243's fallback chunks it)."""
+    data, _ = _sql_dump(SYNTAX_MAX_BYTES + 1)
+    result = _parse("sql", data)
+    root = _root(result)
+    assert root.text == data.decode("utf-8") and (root.byte_start, root.byte_end) == (0, len(data))
+    assert root.native["units"] == 0 and _units(result) == []
+    assert root.native["grammar"] is None and root.native["error_fraction"] is None
+    assert root.native["generated"] is False
+    assert result.warnings == (WARNING_SYNTAX_TOO_LARGE,)
 
 
 # --- ING-104: one encoding detection per file (U18 reading 5) --------------------------------
@@ -419,3 +483,35 @@ def test_zero_width_nodes_give_no_unit__ING_243(language: str, source: str) -> N
     for b in units:
         assert b.char_start is not None and b.char_end is not None
         assert b.char_start < b.char_end and b.text.strip(), b
+
+
+@pytest.mark.slow
+def test_code_parser_holds_little_beyond_its_syntax_tree__ING_103() -> None:
+    """U17-T2: the parser writes its unit table while it walks the tree, so besides the syntax
+    tree (which `tree-sitter` builds through Python's allocator, about 150 bytes a byte of this
+    file) it holds the text, the table's columns and a few arrays: about 17 bytes a byte of a
+    file of 100,000 one-line statements, bounded at 24 (a list of the root's children alone
+    adds about 11). Building the unit tree, then a row list, then the columns took about 137
+    bytes a byte."""
+    import tracemalloc
+
+    import tree_sitter
+    import tree_sitter_python
+
+    data = b"x = 1\n" * 100_000
+    parser = parser_for("code:python", ParseOptions())
+    parser.parse(b"x = 1\n", ParseOptions())  # the grammar is loaded before the count
+    tracemalloc.start(1)
+    try:
+        tree = tree_sitter.Parser(tree_sitter.Language(tree_sitter_python.language())).parse(data)
+        tree_bytes = tracemalloc.get_traced_memory()[0]
+        del tree
+        tracemalloc.reset_peak()
+        base = tracemalloc.get_traced_memory()[0]
+        result = parser.parse(data, ParseOptions())
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
+    assert result.blocks[0].native["units"] == 100_001  # the prelude and its statements
+    assert tree_bytes > 100 * len(data)  # the tree is what it was measured to be
+    assert peak - tree_bytes < 24 * len(data), f"{(peak - tree_bytes) / len(data):.0f} a byte"

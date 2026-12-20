@@ -18,8 +18,11 @@ charged when it is made: its size in the answer's JSON (`json_size`, exact: esca
 every repeated field counted, a heading path or `native.columns` on every block that holds it),
 less the charges of the parts it takes in that were still charged on their own (a table's cells,
 a block's grid, a result's blocks), so each object in the answer is counted once for each place
-it appears. An object that is dropped gives its charge back when it is freed; `superseded`
-gives it back before its replacement is made. Past `limit` the object is not made: the parse
+it appears. An object that is dropped gives its charge back when it is freed. `superseded`
+charges a replacement only the change (the old charge, less the changed fields' old sizes, plus
+their new sizes), so a parser that sets one field of a large block again and again does not
+measure the block again each time (U17-T1); it gives the old charge back once the replacement
+exists (U17-T4). Past `limit` the object is not made: the parse
 fails `ING_PARSE_FAILED`, cause `answer_too_large`, and so does every later charge in that
 budget, so a parser that catches the error cannot go on building. The parse's memory therefore
 follows what it keeps, not what its answer would repeat. Known limits: a part taken into an
@@ -233,13 +236,14 @@ class OutputBudget:
     """One parse's output budget: `used` bytes of JSON charged to the objects alive, against
     `limit`; `tripped` once a charge passed it."""
 
-    __slots__ = ("_pending", "limit", "tripped", "used")
+    __slots__ = ("_pending", "_precharged", "limit", "tripped", "used")
 
     def __init__(self, limit: int) -> None:
         self.limit = limit
         self.used = 0
         self.tripped = False
         self._pending: dict[int, int] = {}  # id of a charged object not yet taken in -> size
+        self._precharged = False  # `superseded` charges the object being made itself
 
 
 _BUDGET: ContextVar[OutputBudget | None] = ContextVar("retrellysrag_output_budget", default=None)
@@ -264,6 +268,9 @@ def output_budget(limit: int) -> Iterator[OutputBudget]:
 def _charge(obj: object) -> None:
     budget = _BUDGET.get()
     if budget is None:
+        return
+    if budget._precharged:
+        budget._precharged = False
         return
     if budget.tripped:
         raise _too_large()
@@ -292,10 +299,45 @@ def _refund(obj: object) -> None:
 
 
 def superseded[T](old: T, **changes: Any) -> T:
-    """`dataclasses.replace(old, **changes)` for an `old` the caller drops: its charge is given
-    back first, so the two are never charged at once (module docstring)."""
-    _refund(old)
-    return replace(old, **changes)  # type: ignore[type-var]
+    """`dataclasses.replace(old, **changes)` for an `old` the caller drops at once, the two never
+    charged together (module docstring).
+
+    While `old` is still charged on its own, the replacement's charge is the old charge less the
+    changed fields' old sizes plus their new sizes: its other fields are the same objects, so
+    the cost is that of the changed fields, never the whole block (U17-T1). A part still charged
+    on its own in a changed field is taken in, as `_charge` does. The check comes before the
+    replacement is made; the old charge is given back only once the replacement exists, so the
+    count never falls below what is alive (U17-T4). From then until the caller drops `old`,
+    `old` is alive and uncounted: one object of this module, whose parts the replacement shares
+    (RTF's `_flagged` holds the old blocks until its new list is made). An `old` not charged on
+    its own (made outside the budget, or taken in) gives a replacement charged in full."""
+    budget = _BUDGET.get()
+    old_size = None if budget is None else budget._pending.get(id(old))
+    layout = _LAYOUT.get(type(old))
+    if budget is None or old_size is None or layout is None or not set(changes) <= set(layout[0]):
+        return replace(old, **changes)  # type: ignore[type-var]
+    if budget.tripped:
+        raise _too_large()
+    pending = budget._pending
+    taken: dict[int, int] = {}
+    size = old_size
+    for name, value in changes.items():
+        size += _member_size(name, value, pending, taken)
+        size -= _member_size(name, getattr(old, name), None, {})
+    if budget.used + size - old_size - sum(taken.values()) > budget.limit:
+        budget.tripped = True
+        raise _too_large()
+    budget._precharged = True
+    try:
+        new = replace(old, **changes)  # type: ignore[type-var]
+    finally:
+        budget._precharged = False
+    for part in taken:
+        del pending[part]
+    del pending[id(old)]
+    pending[id(new)] = size
+    budget.used += size - old_size - sum(taken.values())
+    return new
 
 
 # --- sizes in the answer's JSON (`json.dumps(..., ensure_ascii=False)`, UTF-8) ------------------
@@ -382,16 +424,21 @@ def _field_size(value: object, pending: dict[int, int] | None, taken: dict[int, 
     return _value_size(value)
 
 
+def _member_size(
+    name: str, value: object, pending: dict[int, int] | None, taken: dict[int, int]
+) -> int:
+    """One field's size in its object (a result's capabilities are written sorted)."""
+    if name == "capabilities":
+        return _list_size(sorted(value), _value_size)  # type: ignore[call-overload]
+    return _field_size(value, pending, taken)
+
+
 def _object_size(obj: object, pending: dict[int, int] | None, taken: dict[int, int]) -> int:
     layout = _LAYOUT.get(type(obj))
     names, overhead = layout if layout is not None else _layout(type(obj))
     size = overhead
     for name in names:
-        value = getattr(obj, name)
-        if name == "capabilities":
-            size += _list_size(sorted(value), _value_size)
-        else:
-            size += _field_size(value, pending, taken)
+        size += _member_size(name, getattr(obj, name), pending, taken)
     return size
 
 

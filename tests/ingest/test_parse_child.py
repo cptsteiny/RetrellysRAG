@@ -3,8 +3,9 @@
 The child encodes its answer a piece at a time and counts the UTF-8 bytes as it goes: an answer
 past `ANSWER_LIMIT_BYTES` is answered `ING_PARSE_FAILED`, cause `answer_too_large`, before the whole
 string exists, so a small page whose blocks repeat a long heading cannot make the child build
-hundreds of megabytes (macOS sets the child no memory limit). These tests call the child's own
-answer function in this process; no child is started.
+hundreds of megabytes before the pool's memory limit ends it. These tests call the child's own
+answer function in this process; no child is started. The tests at the end hold the budget's
+give-back to the cost of what changed (U17-T1), its timing (U17-T4) and its sizes (U17-T3).
 """
 
 from __future__ import annotations
@@ -589,3 +590,201 @@ def test_shared_parts_are_charged_once_for_each_place_they_appear__ING_103() -> 
         heads = [Block(kind="paragraph", text="p", heading_path=path) for _ in range(5)]
         assert budget.used == 2 * blocks.json_size(first) + 5 * blocks.json_size(heads[0])
         assert blocks.json_size(heads[0]) > 10_000
+
+
+# --- U17-T1, T3 and T4: the cost and the timing of the give-back -------------------------------
+
+
+def _spy_walks(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[int]]:
+    """Record each object of the block model the budget measures (its type name) and the length
+    of each text it measures."""
+    walked: list[str] = []
+    texts: list[int] = []
+    object_size, text_size = blocks._object_size, blocks._text_size
+
+    def spy_object(obj: object, pending: object, taken: object) -> int:
+        walked.append(type(obj).__name__)
+        return object_size(obj, pending, taken)  # type: ignore[arg-type]
+
+    def spy_text(text: str) -> int:
+        texts.append(len(text))
+        return text_size(text)
+
+    monkeypatch.setattr(blocks, "_object_size", spy_object)
+    monkeypatch.setattr(blocks, "_text_size", spy_text)
+    return walked, texts
+
+
+def test_superseded_charges_only_the_change__ING_103(monkeypatch: pytest.MonkeyPatch) -> None:
+    """U17-T1: `superseded` of a block still charged on its own charges the old charge, less the
+    changed fields' old sizes, plus their new sizes. The fields it keeps (a table's cells, a long
+    text) are the same objects and are not measured again, and the count stays exact; a part
+    still charged on its own in a changed field is taken in once. A block made outside the
+    budget is charged in full."""
+    from retrellysrag.ingest.blocks import TableCell, TableGrid
+
+    with blocks.output_budget(64 * MIB) as budget:
+        cells = tuple(TableCell(r, 0, "c" * 100) for r in range(1000))
+        grid = TableGrid(rows=1000, columns=1, header_rows=0, cells=cells)
+        block = Block(kind="table", text="t" * MIB, table=grid)
+        del cells, grid
+        walked, texts = _spy_walks(monkeypatch)
+        newer = blocks.superseded(block, native={"flags": ["x"]})
+        del block
+        assert walked == [] and all(n < 100 for n in texts), (walked[:3], texts[:3])
+        monkeypatch.undo()
+        assert budget.used == blocks.json_size(newer)
+        walked, texts = _spy_walks(monkeypatch)
+        newest = blocks.superseded(newer, text="u" * 10)
+        del newer
+        assert walked == [] and texts.count(MIB) <= 1, (walked[:3], texts)  # the old text, once
+        monkeypatch.undo()
+        assert budget.used == blocks.json_size(newest)
+        cell = TableCell(0, 0, "z" * 1000)
+        swapped = blocks.superseded(newest, table=TableGrid(1, 1, 0, (cell,)))
+        del newest, cell
+        assert budget.used == blocks.json_size(swapped)
+    outside = Block(kind="paragraph", text="o" * 1000)
+    with blocks.output_budget(64 * MIB) as budget:
+        inside = blocks.superseded(outside, native={"k": "v"})
+        assert budget.used == blocks.json_size(inside)
+
+
+def test_superseded_gives_the_old_charge_back_after_the_replacement_exists__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """U17-T4: while the replacement is being made the old block is still counted, so the count
+    never falls below what is alive; once it exists, the old charge is given back."""
+    seen: list[int] = []
+    real = blocks.replace
+
+    with blocks.output_budget(64 * MIB) as budget:
+
+        def spy(obj: object, **changes: object) -> object:
+            seen.append(budget.used)
+            return real(obj, **changes)  # type: ignore[type-var]
+
+        block = Block(kind="paragraph", text="b" * MIB)
+        before = budget.used
+        monkeypatch.setattr(blocks, "replace", spy)
+        newer = blocks.superseded(block, native={"flags": ["x"]})
+        assert seen == [before]
+        del block
+        assert budget.used == blocks.json_size(newer)
+
+
+class _DroppingParts:
+    """Makes `count` table cells, then `count` regions, of 1 MiB each, one after another, and
+    drops each before the next; returns a small result."""
+
+    name = "dropping-parts"
+    version = "1"
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+
+    def parse(self, data: bytes, options: ParseOptions) -> ParseResult:
+        from retrellysrag.ingest.blocks import Region, TableCell
+
+        for n in range(self.count):
+            TableCell(0, n, "c" * MIB)
+        for n in range(self.count):
+            Region(n, 0.0, 0.0, 1.0, 1.0, "r" * MIB, "pt")
+        return ParseResult(blocks=(Block(kind="paragraph", text="small"),))
+
+
+def test_dropped_cells_and_regions_give_their_charge_back__ING_103(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """U17-T3: a table cell or a region made and dropped before anything takes it in (HTML drops
+    the cells of a table that holds only hidden content) gives its charge back, so 16 of each,
+    1 MiB apiece, made one after another under a 4 MiB cap still give a small answer."""
+    monkeypatch.setattr(parse_child, "ANSWER_LIMIT_BYTES", 4 * MIB)
+    path = tmp_path / "any.bin"
+    path.write_bytes(b"x")
+    answer = json.loads(_answer("test:p", path, {"test:p": _DroppingParts(16)}))
+    assert answer["ok"] is True, answer
+
+
+def test_long_text_outside_ascii_is_counted_in_bytes__ING_103() -> None:
+    """U17-T3: a text of more than a slice (1 MiB characters) outside ASCII is counted in its
+    UTF-8 bytes, not its characters: its size is the encoder's exactly, and a block of 1.5
+    million emoji (6 MiB) fails a 4 MiB budget before it is made."""
+    from retrellysrag.model.errors import RagError
+
+    for text in ("é" * 1_500_000, "😀" * 1_500_000, "a" + "é" * 1_200_000 + '"\x01'):
+        result = ParseResult(blocks=(Block(kind="paragraph", text=text),), text=text)
+        assert blocks.json_size(result) == len(_old_encoding(result)) - len(_WRAPPER)
+    with blocks.output_budget(4 * MIB), pytest.raises(RagError) as caught:
+        Block(kind="paragraph", text="😀" * 1_500_000)
+    assert caught.value.detail == {"cause": "answer_too_large"}
+
+
+def _hidden_after(big: str, hidden: int) -> bytes:
+    return ("<html><body>" + big + "<p><b hidden>x</b></p>" * hidden + "</body></html>").encode()
+
+
+@pytest.mark.slow
+def test_html_hidden_regions_after_a_large_table_cost_linear_time__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """U17-T1: the re-review's 2.3 MiB probe, a table of 50,000 rows of 4 cells and then 400
+    paragraphs that hold only hidden content, parses with each of its 200,000 cells measured
+    once. Before the fix every hidden paragraph superseded the table block again and measured
+    all of it (119 s). A paragraph of a million characters is likewise measured as often after
+    200 hidden paragraphs as after one."""
+    table = "<table>" + "<tr><td>a</td><td>b</td><td>c</td><td>d</td></tr>" * 50_000 + "</table>"
+    page = _hidden_after(table, 400)
+    assert 2 * MIB < len(page) < 3 * MIB
+    walked, texts = _spy_walks(monkeypatch)
+    cells = [0]
+    object_size = blocks._object_size
+
+    def counting(obj: object, pending: object, taken: object) -> int:
+        if type(obj).__name__ == "TableCell":
+            cells[0] += 1
+            if cells[0] > 200_000:
+                raise AssertionError("a table cell was measured twice")
+        return object_size(obj, pending, taken)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(blocks, "_object_size", counting)
+    result = parse_child.run_request("html", page, ParseOptions(), {})
+    assert cells[0] == 200_000
+    assert result.blocks[0].native.get("flags") == ["hidden_text_dropped"]
+    monkeypatch.undo()
+    counts = []
+    for hidden in (1, 200):
+        walked, texts = _spy_walks(monkeypatch)
+        result = parse_child.run_request(
+            "html", _hidden_after("<p>" + "w" * MIB + "</p>", hidden), ParseOptions(), {}
+        )
+        monkeypatch.undo()
+        assert result.blocks[0].native.get("flags") == ["hidden_text_dropped"]
+        counts.append(texts.count(MIB))
+    assert counts[0] == counts[1], counts
+
+
+def test_office_hidden_paragraphs_after_a_long_one_cost_linear_time__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """U17-T1, through `blocks.superseded` alone (the Office parser is not changed): a Word
+    paragraph of a million characters, then paragraphs that hold only hidden runs; the long
+    paragraph is measured as often after 100 hidden paragraphs as after one."""
+    from tests.support import office_builder as ob
+
+    long = "".join(random.Random(7).choices("abcdefghijklmnopqrstuvwxyz ", k=MIB))
+    counts = []
+    for hidden in (1, 100):
+
+        def fill(doc: object, hidden: int = hidden) -> None:
+            doc.add_paragraph(long)  # type: ignore[attr-defined]
+            for _ in range(hidden):
+                doc.add_paragraph().add_run("x").font.hidden = True  # type: ignore[attr-defined]
+
+        data = ob.docx_bytes(fill)
+        walked, texts = _spy_walks(monkeypatch)
+        result = parse_child.run_request("docx", data, ParseOptions(), {})
+        monkeypatch.undo()
+        assert result.blocks[0].native.get("flags") == ["hidden_text_dropped"]
+        counts.append(texts.count(MIB))
+    assert counts[0] == counts[1], counts

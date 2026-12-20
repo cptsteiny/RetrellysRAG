@@ -361,7 +361,7 @@ def test_timeout_fails_document_and_kills_tree__ING_103(
 
 CRASHES = [
     ("test:exit", "child_exited"),  # os._exit(3)
-    ("test:memory_error", "exception"),
+    ("test:memory_error", "document_too_large"),  # a memory failure (U17-T2)
     ("test:not_json", "malformed_answer"),
     ("test:wrong_shape", "malformed_answer"),
     ("test:foreign_code", "malformed_answer"),  # an error code a parse child may not send
@@ -518,24 +518,19 @@ def test_answers_are_decoded_one_at_a_time__ING_103(
 
 @pytest.mark.slow
 def test_child_memory_limit__ING_103(make_pool: Callable[..., ParsePool], plain: Path) -> None:
+    """A parse past the memory limit fails `document_too_large` on every system (U17-T2): one
+    allocation of 1.5 GiB passes the static limit of 1 GiB on Linux (`RLIMIT_AS`) and Windows
+    (the job object), and the sampled limit on every system; the pool goes on."""
     limit = 1024 * MIB
     pool = make_pool(memory_limit_bytes=limit)
     alloc = ParseOptions(settings={"test.alloc_bytes": limit + limit // 2})
     probe = pool.parse("test:probe", plain, ParseOptions()).properties
-    if sys.platform == "darwin":
-        # The stated gap (plan choice 4): macOS enforces no limit, so none is set.
-        assert probe["rlimit_as"] is None
-        try:
-            result = pool.parse("test:alloc", plain, alloc)
-        except RagError as error:  # a machine short of memory may still fail it
-            assert error.code == "ING_PARSE_FAILED"
-        else:
-            assert result.properties["allocated"] == limit + limit // 2
-    else:
-        if sys.platform.startswith("linux"):
-            assert probe["rlimit_as"] == limit
-        error = _parse_error(pool, "test:alloc", plain, alloc)
-        assert error.code == "ING_PARSE_FAILED"
+    if sys.platform.startswith("linux"):
+        assert probe["rlimit_as"] == limit
+    elif sys.platform == "darwin":
+        assert probe["rlimit_as"] is None  # macOS: the sampled limit alone
+    error = _parse_error(pool, "test:alloc", plain, alloc)
+    assert (error.code, error.detail.get("cause")) == ("ING_PARSE_FAILED", "document_too_large")
     _assert_plain(pool.parse("text", plain, ParseOptions()))  # the pool goes on
 
 

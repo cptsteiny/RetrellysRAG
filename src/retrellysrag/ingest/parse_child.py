@@ -12,8 +12,9 @@ frame: an 8-byte big-endian length, then that many bytes of UTF-8 JSON.
    answers `{"ok": true, "result": <blocks.to_json>}`, or `{"ok": false, "code": <code>,
    "exception": <type name>, "cause": <cause>}` when the parse raises (`failure_of`): for a
    `RagError` whose code a child may send (`CHILD_CODES`), that code, and its
-   `detail["cause"]` when the cause is on the list `CHILD_CAUSES`, else `exception`; for any
-   other exception (a `RagError` of another code included) `ING_PARSE_FAILED` with the cause
+   `detail["cause"]` when the cause is on the list `CHILD_CAUSES`, else `exception`; for a
+   `MemoryError` (the static memory limit below) `ING_PARSE_FAILED`, `document_too_large`; for
+   any other exception (a `RagError` of another code included) `ING_PARSE_FAILED` with the cause
    `exception`. No exception text crosses: it may hold document text, and so may a cause
    that is not on the list (U16-F9).
 3. The answer is bounded by `ANSWER_LIMIT_BYTES` (64 MiB `[CAL]`, the pool's bound) twice
@@ -53,10 +54,15 @@ the child's reach. A child that does not lead its group (started by hand) ends o
 Its threads are not daemon threads (MST-020): every way out of the loop, a failure to set the
 loop up included, ends the process with `os._exit`, so no thread is left to keep it alive.
 
-On Linux it sets its own address-space limit (`RLIMIT_AS`, soft and hard) to `--memory-limit`
-before it reports ready, so a parser cannot raise it again; on Windows the pool's job object
-holds the limit; macOS enforces no such limit (a known gap, plan choice 4). An allocation past
-the limit raises `MemoryError`, which is answered like any exception.
+Its memory is held to one limit on every system by the pool, which samples the child's resident
+memory while a request runs (`parse_pool`, U17-T2): a parse that grows past a multiple of
+`ANSWER_LIMIT_BYTES` plus its input's size is ended there and fails `document_too_large`. The
+sampling runs in the parent, so a parser that holds the GIL in one C call cannot stall it. A
+static limit stays as a backstop for one allocation faster than the sampling: on Linux the
+child sets its own address-space limit (`RLIMIT_AS`, soft and hard) to `--memory-limit` before
+it reports ready, so a parser cannot raise it again; on Windows the pool's job object holds it;
+macOS has the sampled limit alone. An allocation past the static limit raises `MemoryError`,
+answered `ING_PARSE_FAILED`, cause `document_too_large`.
 
 The protocol keeps private copies of the standard streams; file descriptors 0 and 1 are pointed
 at the null device and at stderr, so a library that reads stdin or prints cannot corrupt a frame.
@@ -137,7 +143,7 @@ CHILD_CAUSES = frozenset(
         "malformed_xml",
         "missing_part",
         "table_too_large",
-        "document_too_large",
+        "document_too_large",  # also a `MemoryError` at the memory limit (U17-T2)
         # PDF (`parsers.pdf`): PDFium needs a password (`ING_FILE_ENCRYPTED`)
         "password_required",
         # RTF, JSON and YAML (`parsers.rtf`, `parsers.structured`)
@@ -231,6 +237,8 @@ def run_request(
 
 def failure_of(exc: BaseException) -> tuple[str, str, str]:
     """The (code, exception type name, cause) a child answers for `exc` (module docstring)."""
+    if isinstance(exc, MemoryError):  # the static memory limit (U17-T2)
+        return "ING_PARSE_FAILED", type(exc).__name__, "document_too_large"
     if isinstance(exc, RagError) and exc.code in CHILD_CODES:
         cause = exc.detail.get("cause")
         listed = cause if isinstance(cause, str) and cause in CHILD_CAUSES else "exception"

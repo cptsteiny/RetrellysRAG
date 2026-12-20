@@ -25,6 +25,7 @@ from retrellysrag.ingest.codechunk import (
     GENERATED_LINE_CHARS,
     GRAMMAR_EXTRA,
     SKIP_GENERATED,
+    SYNTAX_MAX_BYTES,
     UNIT_STATEMENT,
     UnitRow,
     chunk_code,
@@ -997,3 +998,16 @@ def test_byte_ranges_exact_after_masking__ING_113() -> None:
             continue
         original = assembled.text[d.char_start : d.char_end]
         assert data[p.byte_start : p.byte_end].decode("utf-8") == original, d.text
+
+
+def test_code_file_over_the_syntax_bound_is_chunked_by_the_fallback__ING_243() -> None:
+    """A file over `SYNTAX_MAX_BYTES` has no units, so it is chunked by ING-243's fallback: runs
+    of non-blank lines packed to the target, every chunk an exact span with no symbol path."""
+    para = "def f(x):\n    return x + 1\n\n"
+    data = (para * (SYNTAX_MAX_BYTES // len(para) + 1)).encode()
+    assert len(data) > SYNTAX_MAX_BYTES
+    drafts, assembled, result = _chunk(data, target=200, maximum=400)
+    assert _file_block(assembled).native["units"] == 0
+    assert drafts and all(d.placement.symbol_path is None for d in drafts)
+    assert all(d.index_header == "src/m.py" for d in drafts)
+    _check_spans(drafts, assembled.text)

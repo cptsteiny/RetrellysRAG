@@ -334,9 +334,10 @@ class Builder:
         self.blocks.append(superseded(block, native=native))  # charged once (U17-S1)
 
     def vanished(self, dropped: int) -> None:
-        """A region held only hidden content: both neighbours carry the flag."""
+        """A region held only hidden content: both neighbours carry the flag. A block that
+        carries it already is left as it is (U17-T1)."""
         self.dropped += dropped
-        if self.blocks:
+        if self.blocks and self.blocks[-1].native.get("flags") != [FLAG_HIDDEN]:
             last = self.blocks[-1]
             self.blocks[-1] = superseded(last, native={**last.native, "flags": [FLAG_HIDDEN]})
         self._flag_next = True

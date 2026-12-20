@@ -87,7 +87,9 @@ __all__ = [
     "GRAMMAR_EXTRA",
     "MAX_NESTING",
     "SKIP_GENERATED",
+    "SYNTAX_MAX_BYTES",
     "UnitRow",
+    "UnitTableWriter",
     "chunk_code",
     "expand_units",
     "grammar_notice_message",
@@ -100,6 +102,11 @@ __all__ = [
 ]
 
 GENERATED_LINE_CHARS: Final = 10_000  # ING-245 [CAL]: a longer line marks a generated file
+# [CAL] (owner, U17-T2) a larger file is not parsed with its grammar and takes the fallback
+# (ING-243): the syntax tree alone takes up to 145 bytes a byte of dense code and 545 for the
+# densest measured, which no small multiple of the answer cap holds for a large file. Honest code
+# at this size grew the parse 44 to 122 MiB, under a quarter of the 512 MiB memory room.
+SYNTAX_MAX_BYTES: Final = 2 * 1024 * 1024
 # Definitions nested deeper than this are statements (the parser's bound on the recursion of a
 # hostile file); so units nest at most `MAX_NESTING` + 1 deep, which `expand_units` holds a
 # child's table to (U18-R2).
@@ -111,6 +118,7 @@ GRAMMAR_EXTRA: Final = "codepack"  # the extra that adds grammars (spec 03 secti
 WARNING_GENERATED: Final = "generated"
 WARNING_GRAMMAR_MISSING: Final = "grammar_missing"  # `grammar_missing=<language>`
 WARNING_BYTES_UNAVAILABLE: Final = "byte_offsets_unavailable"
+WARNING_SYNTAX_TOO_LARGE: Final = "syntax_too_large"  # over SYNTAX_MAX_BYTES: the fallback
 
 # `native` keys of the file block and the unit blocks.
 NATIVE_LANGUAGE: Final = "language"
@@ -193,6 +201,73 @@ class UnitRow:
     byte_end: int | None
 
 
+class UnitTableWriter:
+    """Builds a `native.unit_table` one row at a time (`add`), so the parser never holds its
+    units as objects: only the table's columns grow (U17-T2). `table` gives the table
+    `unit_table` describes."""
+
+    def __init__(self) -> None:
+        self._with_bytes: bool | None = None  # set by the first row
+        self._symbols: dict[str, int] = {}
+        self._kinds: list[str] = []
+        self._starts: list[int] = []
+        self._lengths: list[int] = []
+        self._symbol_ids: list[int] = []
+        self._signatures: list[int] = []
+        self._shifts: list[int] = []
+        self._extras: list[int] = []
+        self._prev_start = self._prev_shift = 0
+
+    def __len__(self) -> int:
+        return len(self._kinds)
+
+    def add(
+        self,
+        kind: str,
+        start: int,
+        end: int,
+        symbol: str | None,
+        signature: tuple[int, int] | None,
+        byte_start: int | None,
+        byte_end: int | None,
+    ) -> None:
+        """One row, in document order, each parent before its children."""
+        if self._with_bytes is None:
+            self._with_bytes = byte_start is not None
+        with_bytes = self._with_bytes
+        self._kinds.append(_KIND_CODES[kind])
+        self._starts.append(start - self._prev_start)
+        self._prev_start = start
+        self._lengths.append(end - start)
+        symbols = self._symbols
+        self._symbol_ids.append(
+            0 if symbol is None else symbols.setdefault(symbol, len(symbols) + 1)
+        )
+        if kind == UNIT_DEFINITION:
+            sig = signature
+            self._signatures += [0, 0] if sig is None else [sig[0] - start, sig[1] - sig[0]]
+        if (byte_start is None) != (not with_bytes) or (byte_end is None) != (not with_bytes):
+            raise ValueError("every unit has a byte range or none does")
+        if byte_start is not None and byte_end is not None:
+            shift = byte_start - start
+            self._shifts.append(shift - self._prev_shift)
+            self._prev_shift = shift
+            self._extras.append((byte_end - byte_start) - (end - start))
+
+    def table(self) -> dict[str, object]:
+        with_bytes = bool(self._with_bytes)
+        return {
+            "kind": "".join(self._kinds),
+            "start": self._starts,
+            "length": self._lengths,
+            "symbol": self._symbol_ids,
+            "symbols": list(self._symbols),
+            "signature": self._signatures,
+            "byte_shift": self._shifts if with_bytes else None,
+            "byte_extra": self._extras if with_bytes else None,
+        }
+
+
 def unit_table(rows: Sequence[UnitRow]) -> dict[str, object]:
     """The `native.unit_table` of a file block: `rows` (in document order, each parent before
     its children) as columns. `kind` is one letter a unit (`p`, `d`, `s`); `start` each unit's
@@ -201,42 +276,10 @@ def unit_table(rows: Sequence[UnitRow]) -> dict[str, object]:
     (0 for none); `byte_shift` the change, from the unit before, of byte start less character
     start, and `byte_extra` byte length less character length, both null when no unit has a
     byte range. Every row has a byte range or none does."""
-    with_bytes = bool(rows) and rows[0].byte_start is not None
-    symbols: dict[str, int] = {}
-    kinds: list[str] = []
-    starts: list[int] = []
-    lengths: list[int] = []
-    symbol_ids: list[int] = []
-    signatures: list[int] = []
-    shifts: list[int] = []
-    extras: list[int] = []
-    prev_start = prev_shift = 0
+    writer = UnitTableWriter()
     for r in rows:
-        kinds.append(_KIND_CODES[r.kind])
-        starts.append(r.start - prev_start)
-        prev_start = r.start
-        lengths.append(r.end - r.start)
-        symbol_ids.append(0 if r.symbol is None else symbols.setdefault(r.symbol, len(symbols) + 1))
-        if r.kind == UNIT_DEFINITION:
-            sig = r.signature
-            signatures += [0, 0] if sig is None else [sig[0] - r.start, sig[1] - sig[0]]
-        if (r.byte_start is None) != (not with_bytes) or (r.byte_end is None) != (not with_bytes):
-            raise ValueError("every unit has a byte range or none does")
-        if r.byte_start is not None and r.byte_end is not None:
-            shift = r.byte_start - r.start
-            shifts.append(shift - prev_shift)
-            prev_shift = shift
-            extras.append((r.byte_end - r.byte_start) - (r.end - r.start))
-    return {
-        "kind": "".join(kinds),
-        "start": starts,
-        "length": lengths,
-        "symbol": symbol_ids,
-        "symbols": list(symbols),
-        "signature": signatures,
-        "byte_shift": shifts if with_bytes else None,
-        "byte_extra": extras if with_bytes else None,
-    }
+        writer.add(r.kind, r.start, r.end, r.symbol, r.signature, r.byte_start, r.byte_end)
+    return writer.table()
 
 
 def _ints(value: object, size: int, what: str) -> list[int]:
