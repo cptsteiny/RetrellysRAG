@@ -298,21 +298,35 @@ def _engine_feature(pattern: str) -> str | None:
 # [CAL] The `regex` library writes a counted repeat out in full when it compiles it, where `re`
 # keeps a count: `a{1000000}` took 280 MB and `a{100000000}` 26 GB on the development machine. So
 # a path-rule regex's counts, each times the counts of the repeats around it, added up over the
-# regex, are at most this, checked before `regex` compiles it (FB-U15f). At the cap a compile
-# takes a few milliseconds and a few megabytes; every accepted form of the timing tests fits.
+# regex, are at most this, checked before `regex` compiles it (FB-U15f). A character class weighs
+# its members, since `regex` writes them out once for every count (`[<2,000 CJK characters>]
+# {16000}`: 131 MB; U15-G1). At the cap a compile takes a few milliseconds and at most about
+# 3 MB (`(.){8191}`, the largest accepted form measured; a class member costs about 4 bytes, a
+# literal about 108); every accepted form of the timing tests fits.
 _SIZE_CAP = 16384
 _SCOPE_SIZE_EXPECTED = (
     f"list of tables whose regex's counts expand to at most {_SIZE_CAP} characters: each count "
     "times the counts of the repeats around it, added up over the regex, a capturing group "
-    "counting one more; use a glob rule instead"
+    "counting one more and a character class one for each member, range and category; use a "
+    "glob rule instead"
+)
+# [CAL] The longest path-rule regex, in characters, checked before either engine compiles it
+# (U15-G1). An honest rule is under 200 characters (the longest accepted form in the tests is
+# under 200); 4,096 is twenty times that. It bounds what the size cap does not model: the time of
+# the parse and of the checks' scans, which read the text a few times, and the members of a class
+# (at most 4,094, about 120 KB compiled at the size cap: `[<4,000 CJK characters>]{4}`).
+_LENGTH_CAP = 4096
+_SCOPE_LENGTH_EXPECTED = (
+    f"list of tables whose regex is at most {_LENGTH_CAP} characters long; use a glob rule instead"
 )
 
 
 def _expanded_size(pattern: str) -> int:
     """How many items the `regex` library writes out for ``pattern`` (`_SIZE_CAP`): a repeat
     counts its minimum, plus one when its count can vary, at least once, times its body; a
-    capturing group counts one more than its contents; any other node 1 plus what it holds.
-    ``pattern`` compiles with `re`."""
+    capturing group counts one more than its contents; a character class counts each of its
+    members (a literal, a range, a category such as `\\w`, a negation), at least 1; any other
+    node 1 plus what it holds. ``pattern`` compiles with `re`."""
     from re import _parser as parser  # type: ignore[attr-defined]
 
     return _items_size(parser.parse(pattern))
@@ -333,6 +347,8 @@ def _items_size(items: Any) -> int:
             total += max(low + (high != low), 1) * _items_size(body)
         elif op == constants.SUBPATTERN:
             total += (av[0] is not None) + _items_size(av[3])
+        elif op == constants.IN:  # `regex` keeps the members for every count (U15-G1)
+            total += max(len(av), 1)
         else:
             total += 1 + sum(_items_size(sub) for sub in _subpatterns(av))
     return total
@@ -584,17 +600,19 @@ def _nodes(pattern: str) -> list[tuple[object, Any]]:
 
 def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
-    and `value` and no other field, each text; a `regex` compiles with `re`, its counts expand
-    to at most `_SIZE_CAP` (`_expanded_size`), it compiles with the `regex` library under
-    VERSION0, the engine that matches the rules, passes SEC-065's check (no nested quantifier,
-    no alternation under a repeat), the one `ingest.secrets.*` regexes pass, holds at most one
-    repeat whose count can vary (U15-R1), its alternation groups allow at most
-    `_ALTERNATION_LIMIT` ways together (U15-R4), it holds only the plain features of
-    `_PATH_REGEX_OPS` and no text the two engines read differently (`_engine_feature`; the
-    owner's allow-list), and after a repeat that can run past `_WORK_SPAN` characters it has at
-    most `_WORK_LIMIT` work (`_work_after_repeat`, the owner's work limit) unless it is anchored
-    at its start (`_start_anchored`). The limits are checked in that order and the first broken
-    one is named. Each refusal says what is wrong.
+    and `value` and no other field, each text; a `regex` is at most `_LENGTH_CAP` characters,
+    compiles with `re`, its counts expand to at most `_SIZE_CAP` (`_expanded_size`, a class
+    weighing its members), it compiles with the `regex` library under VERSION0, the engine that
+    matches the rules, passes SEC-065's check (no nested quantifier, no alternation under a
+    repeat), the one `ingest.secrets.*` regexes pass, holds at most one repeat whose count can
+    vary (U15-R1), its alternation groups allow at most `_ALTERNATION_LIMIT` ways together
+    (U15-R4), it holds only the plain features of `_PATH_REGEX_OPS` and no text the two engines
+    read differently (`_engine_feature`; the owner's allow-list), and after a repeat that can run
+    past `_WORK_SPAN` characters it has at most `_WORK_LIMIT` work (`_work_after_repeat`, the
+    owner's work limit) unless it is anchored at its start (`_start_anchored`). The limits are
+    checked in that order and the first broken one is named. Each refusal says what is wrong.
+    The length cap comes before either compile and the size cap before `regex`'s, so that
+    validating a rule costs bounded time and memory.
 
     These limits are a first line, read from `re`'s parse and calibrated on `re`'s engine: the
     accepted forms of the timing tests of `tests/config/test_keys_ingest.py` search a
@@ -616,6 +634,8 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 return f"list of tables whose {field} is text"
         pattern = entry.get("regex")
         if pattern is not None:
+            if len(pattern) > _LENGTH_CAP:
+                return _SCOPE_LENGTH_EXPECTED
             try:
                 re.compile(pattern)
                 size = _expanded_size(pattern)
@@ -627,8 +647,9 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 return _SCOPE_SIZE_EXPECTED
             try:
                 # The engine that matches the rules (`ingest/metadata.py`), so that a rule
-                # accepted here compiles there.
-                regex.compile(pattern, regex.VERSION0)
+                # accepted here compiles there; outside the library's own cache of 500, so that
+                # a process that validates keeps no compiled rule (U15-G2).
+                regex.compile(pattern, regex.VERSION0, cache_pattern=False)
                 refused = nested_quantifier(pattern) or repeated_alternation(pattern)
                 varying = _varying_repeats(pattern)
                 ways = _alternation_ways(pattern)

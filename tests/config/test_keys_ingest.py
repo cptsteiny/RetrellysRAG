@@ -981,12 +981,26 @@ def test_pattern_keys_refuse_values_that_do_not_compile__CFG_103() -> None:
         [{"regex": "[a-", "key": "k", "value": "v"}],
         [{"regex": 5, "key": "k", "value": "v"}],
         [{"glob": 5, "key": "k", "value": "v"}],
-        [{"regex": "(" * 5000, "key": "k", "value": "v"}],  # RecursionError
+        [{"regex": "(" * 5000, "key": "k", "value": "v"}],  # over the length cap
+        [{"regex": "(" * 1000, "key": "k", "value": "v"}],  # RecursionError, within it
         [{"regex": "a{99999999999}", "key": "k", "value": "v"}],  # OverflowError
         ["docs/**"],
     ):
         err = _refused(scope, bad)
         assert MARK not in err.message and MARK not in str(err.detail)
+
+
+def test_scope_path_rules_validator_refuses_an_entry_that_is_not_a_table__ING_181() -> None:
+    """The registry refuses a list item that is not a table before the validator runs (the
+    key's `item_type`); the validator refuses one on its own all the same, so that it is safe
+    wherever it is called."""
+    from retrellysrag.config.keys_ingest import _scope_rules_problem
+
+    rule = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": "1"}
+    view = None  # this validator reads no other key
+    for bad in (["docs/**"], [rule, 5], [None]):
+        assert _scope_rules_problem(bad, view) == "list of tables", bad  # type: ignore[arg-type]
+    assert _scope_rules_problem([rule], view) is None  # type: ignore[arg-type]
 
 
 def test_scope_path_rules_refuse_unknown_fields_and_nested_quantifiers__ING_181__SEC_065() -> None:
@@ -1571,10 +1585,9 @@ _TIMED_ANCHORED = [
     r"\A[^/]*(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
     r"^[^/]*(?:[^/]{62}|[^/]{61}|[^/]{60}|[^/]{59})!",
     r"(?i)^.*(?:A{62}|A{61}|A{60}|A{59})!",
-    # 0.18 s
-    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){2048}|((?i:[^\d\s])){2047}|((?i:[^\d\s])){2046}|((?i:[^\d\s])){2045})!",
-    # 0.17 s
-    r"(?i)^([^\d\s])*?(?:([^\d\s]){2048}|([^\d\s]){2047}|([^\d\s]){2046}|([^\d\s]){2045})!",
+    # A class of three members at the size cap (U15-G1; FB-U15e's forms at {2048} are now over it)
+    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){1025}|((?i:[^\d\s])){1024}|((?i:[^\d\s])){1023}|((?i:[^\d\s])){1022})!",
+    r"(?i)^([^\d\s])*?(?:([^\d\s]){1025}|([^\d\s]){1024}|([^\d\s]){1023}|([^\d\s]){1022})!",
 ]
 # Anchored-looking forms the exemption does not cover, each over the work limit: a multiline
 # flag, global or scoped, anywhere (`^` then matches after every newline); `^` inside a
@@ -1643,6 +1656,11 @@ _ENGINES_DIFFER = [
     (r"[[:digit:]]", "[ inside a character class"),
     (r"[[a-z]]", "[ inside a character class"),
     (r"[a-z--[aeiou]]", "[ inside a character class"),
+    # A `]` first in a class is a member, after an optional `^` (U15-G3): `re` reads
+    # `[][:alpha:]]` as one class of `]`, `[`, `:` and the letters of `alpha`, `regex` as `]` and
+    # the POSIX class; on `b]` the first finds no match under `re` and a match under `regex`.
+    (r"[][:alpha:]]", "[ inside a character class"),
+    (r"[^][:alpha:]]", "[ inside a character class"),
 ]
 # Forms both engines read alike, kept.
 _ENGINES_AGREE = [
@@ -1710,7 +1728,11 @@ def test_scope_path_rules_compile_with_the_matching_engine__ING_181__SEC_065() -
 # The size cap (FB-U15f): the `regex` library writes a counted repeat out in full when it
 # compiles it (`a{1000000}`: 280 MB, `a{100000000}`: 26 GB), where `re` keeps a count. A regex's
 # counts, each times the counts of the repeats around it, added up over the regex, are at most
-# 16,384 `[CAL]`, checked before `regex` compiles it.
+# 16,384 `[CAL]`, checked before `regex` compiles it. A character class weighs its members:
+# each literal, range, category and negation (U15-G1), since `regex` writes the class's members
+# out once for every count (`[<2,000 CJK characters>]{16000}`: 131 MB).
+_CJK = "".join(chr(0x4E00 + 2 * i) for i in range(5000))  # every other code point: no ranges
+_NON_BMP = "".join(chr(0x20000 + 2 * i) for i in range(1000))
 _OVER_THE_SIZE_CAP = [
     r"a{16385}",
     r"a{1000000}",
@@ -1722,6 +1744,17 @@ _OVER_THE_SIZE_CAP = [
     r"(?:a{20000}){0}",  # a repeat counts its body at least once
     r"(?:\w{4000}|\w{3000}|\w{2000}|\w{8000})",
     r"(?:(?:a{128}){128}){2}",
+    # Over the cap only by a class's members (U15-G1): literals, a negation, ranges, categories.
+    r"[ab]{8193}",
+    r"[^ab]{5462}",
+    r"[a-z0-9]{8193}",
+    r"[\w\d]{8193}",
+    f"[{_CJK[:4000]}]{{16000}}",  # the review's form, within the length cap
+    f"[{_NON_BMP}]{{16000}}",
+    f"[{_CJK[:4000]}]{{5}}",
+    # FB-U15e's slowest start-anchored forms, accepted before classes weighed their members
+    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){2048}|((?i:[^\d\s])){2047}|((?i:[^\d\s])){2046}|((?i:[^\d\s])){2045})!",
+    r"(?i)^([^\d\s])*?(?:([^\d\s]){2048}|([^\d\s]){2047}|([^\d\s]){2046}|([^\d\s]){2045})!",
 ]
 _WITHIN_THE_SIZE_CAP = [
     r"a{16384}",
@@ -1730,6 +1763,11 @@ _WITHIN_THE_SIZE_CAP = [
     r"(?:a{2}){8192}",
     r"(?:\w{4000}|\w{3000}|\w{2000}|b).*!",
     r"(?:(?:a{128}){128})",
+    r"[ab]{8192}",
+    r"[^ab]{5461}",
+    r"[a-z0-9]{8192}",
+    f"[{_CJK[:4000]}]{{4}}",
+    f"[{_NON_BMP}]{{16}}",
 ]
 _SIZE_SAYS = "counts expand to at most 16384"
 
@@ -1770,6 +1808,75 @@ def test_scope_path_rules_refuse_counts_over_the_size_cap__ING_181__SEC_065(
         assert registry.validate(scope, kept, "user") == kept
         assert compiled == _WITHIN_THE_SIZE_CAP
     assert regex.compile is real  # restored
+
+
+# The length cap (U15-G1): a path-rule regex is at most 4,096 characters `[CAL]`, checked before
+# either engine compiles it. It bounds what the size cap does not model: the parse and the scans
+# of the checks, and a class's members (the review's `[<5,000 CJK characters>]{16000}`).
+_OVER_THE_LENGTH_CAP = [
+    "a" * 4097,
+    f"[{_CJK}]{{16000}}",
+    "(" * 5000,
+    "docs/" * 820,
+]
+_WITHIN_THE_LENGTH_CAP = ["a" * 4096, f"[{_CJK[:4094]}]", "docs/" * 819 + "x"]
+_LENGTH_SAYS = "regex is at most 4096 characters"
+
+
+def test_scope_path_rules_refuse_regex_text_over_the_length_cap__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A path-rule regex longer than 4,096 characters is refused with the length cap's text
+    before `re` or the `regex` library compiles it; regexes of 4,096 characters are kept. The
+    refusal never echoes the regex (CFG-123)."""
+    import regex
+
+    from retrellysrag.config import keys_ingest
+
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    real_re, real_regex = re.compile, regex.compile
+
+    def never(pattern: object, *args: object, **kwargs: object) -> object:
+        if isinstance(pattern, str) and len(pattern) > 4096:
+            raise AssertionError("compiled before the length cap")
+        return real_re(pattern, *args, **kwargs)  # type: ignore[call-overload]
+
+    def never_regex(pattern: str, *args: object, **kwargs: object) -> object:
+        raise AssertionError("regex.compile called before the length cap")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(keys_ingest.re, "compile", never)
+        patch.setattr(keys_ingest.regex, "compile", never_regex)
+        for bad in _OVER_THE_LENGTH_CAP:
+            for layer in ("user", "corpus"):
+                err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+                expected = str(err.detail["expected"])
+                assert _LENGTH_SAYS in expected and "glob rule" in expected, expected
+                assert bad not in err.message and bad not in str(err.detail)
+    assert re.compile is real_re and regex.compile is real_regex  # restored
+    kept = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_LENGTH_CAP]
+    assert registry.validate(scope, kept, "corpus") == kept
+
+
+def test_scope_path_rule_validation_leaves_the_regex_cache_alone__ING_181__SEC_065() -> None:
+    """Validating a path rule compiles it with the `regex` library and throws the result away,
+    so it does not enter that library's own cache of 500 compiled regexes (U15-G2): no process
+    that validates keeps a compiled rule."""
+    import uuid
+
+    import regex
+    import regex._main as regex_main
+
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    pattern = f"docs/{uuid.uuid4().hex}/(?P<v>[a-z]+)"
+    rule = [{"regex": pattern, "key": "k", "value": r"\g<v>"}]
+    assert registry.validate(scope, rule, "corpus") == rule
+    assert not any(pattern in key for key in list(regex_main._cache)), "kept in regex's cache"
+    regex.compile(pattern, regex.VERSION0)  # the probe sees a cached compile
+    assert any(pattern in key for key in list(regex_main._cache))
+    regex.purge()
 
 
 def test_tag_path_rules_refuse_other_fields_and_non_text__ING_183__CFG_121() -> None:

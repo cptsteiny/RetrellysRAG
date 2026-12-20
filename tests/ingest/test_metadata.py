@@ -1034,6 +1034,169 @@ def test_the_budget_is_per_path_and_a_timed_out_rule_is_no_match__ING_181__SEC_0
     assert quick.warnings == () and quick.failures == {}
 
 
+def _unique_rules(n: int) -> list[dict[str, str]]:
+    """``n`` path rules of the same shape that no other test compiles (a comment makes each
+    one unique) and that match every path of `_PATHS`, each giving its key the value `p`."""
+    import uuid
+
+    tag = uuid.uuid4().hex[:12]
+    return [
+        {"regex": f"^docs/(?P<v>[a-z]+)(?#{tag}{i:03d})", "key": f"k{i}", "value": r"\g<v>"}
+        for i in range(n)
+    ]
+
+
+def _count_compiles(patch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Count the `regex` library's compiles by pattern, through ``patch``."""
+    import regex
+
+    counts: dict[str, int] = {}
+    real = regex.compile
+
+    def spy(pattern: str, *args: object, **kwargs: object) -> object:
+        counts[pattern] = counts.get(pattern, 0) + 1
+        return real(pattern, *args, **kwargs)  # type: ignore[arg-type]
+
+    patch.setattr(metadata.regex, "compile", spy)
+    return counts
+
+
+_PATHS = [f"docs/p{i}/note.md" for i in range(50)]
+
+
+def test_each_path_rule_regex_compiles_once_over_many_paths__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list of 33 regex rules, more than the 32 compiled regexes the step once kept, searched
+    over 50 paths in list order, compiles each rule once (U15-G4): an LRU of 32 walked in the
+    same order on every path evicted each rule just before it was needed, so every path
+    recompiled every rule and spent its time budget compiling."""
+    import regex
+
+    rules = _unique_rules(33)
+    conf = settings(ingest__scope__path_rules=rules)
+    with monkeypatch.context() as patch:
+        counts = _count_compiles(patch)
+        results = [run("", rel_path=path, settings=conf) for path in _PATHS]
+    assert {rule["regex"]: counts.get(rule["regex"], 0) for rule in rules} == {
+        rule["regex"]: 1 for rule in rules
+    }
+    assert all(m.warnings == () and m.failures == {} for m in results)
+    assert all(hints_of(m) == {r["key"]: ("p", "path") for r in rules} for m in results)
+    assert metadata.regex.compile is regex.compile  # restored
+
+
+def _kept_bytes() -> int:
+    import sys
+
+    return sum(sys.getsizeof(compiled) for compiled, _ in metadata._kept.entries.values())
+
+
+def test_compiled_path_rules_kept_stay_within_their_byte_limit__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The compiled regexes kept between paths hold at most `_KEPT_BYTES` (U15-G4, U15-G1): the
+    rules of the current list that fit compile once over many paths, and the ones past the limit
+    are compiled for each path, never by evicting a rule of the current list."""
+    import sys
+
+    import regex
+
+    rules = _unique_rules(33)
+    sizes = [sys.getsizeof(regex.compile(r["regex"], regex.VERSION0)) for r in rules]
+    regex.purge()
+    limit = sum(sizes[:10]) + min(sizes) // 2  # the first 10 fit, not 11
+    conf = settings(ingest__scope__path_rules=rules)
+    original = metadata._kept
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "_KEPT_BYTES", limit)
+        patch.setattr(metadata, "_kept", metadata._KeptRules())
+        counts = _count_compiles(patch)
+        results = [run("", rel_path=path, settings=conf) for path in _PATHS]
+        kept = set(metadata._kept.entries)
+        held = _kept_bytes()
+    assert metadata._kept is original and metadata._KEPT_BYTES == 64 * 2**20  # restored
+    assert held <= limit, (held, limit)
+    assert kept == {rule["regex"] for rule in rules[:10]}
+    assert [counts.get(rule["regex"], 0) for rule in rules] == [1] * 10 + [len(_PATHS)] * 23
+    assert all(m.warnings == () and m.failures == {} for m in results)
+    assert hints_of(results[0])["k32"] == ("p", "path")
+
+
+def test_a_new_rule_list_replaces_the_compiled_rules_of_the_old__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the kept regexes fill their limit, the rules of a new list (another corpus's, or a
+    changed setting) replace those of the old one, so the new list's rules compile once over
+    many paths."""
+    import sys
+
+    import regex
+
+    old, new = _unique_rules(5), _unique_rules(5)
+    sizes = [sys.getsizeof(regex.compile(r["regex"], regex.VERSION0)) for r in old + new]
+    regex.purge()
+    limit = max(sum(sizes[:5]), sum(sizes[5:])) + min(sizes) // 2  # one list fits, not two
+    original = metadata._kept
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "_KEPT_BYTES", limit)
+        patch.setattr(metadata, "_kept", metadata._KeptRules())
+        counts = _count_compiles(patch)
+        for path in _PATHS[:3]:
+            run("", rel_path=path, settings=settings(ingest__scope__path_rules=old))
+        assert set(metadata._kept.entries) == {rule["regex"] for rule in old}
+        for path in _PATHS:
+            run("", rel_path=path, settings=settings(ingest__scope__path_rules=new))
+        kept = set(metadata._kept.entries)
+        held = _kept_bytes()
+    assert metadata._kept is original and metadata._KEPT_BYTES == 64 * 2**20  # restored
+    assert kept == {rule["regex"] for rule in new}
+    assert held <= limit
+    assert [counts.get(rule["regex"], 0) for rule in old + new] == [1] * 10
+
+
+def test_rule_lists_that_fit_together_are_both_kept__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A regex of another list is dropped only to make room: two lists that fit together within
+    `_KEPT_BYTES` both stay kept, so a worker that turns from one corpus to another and back
+    compiles nothing again."""
+    import sys
+
+    import regex
+
+    first, second = _unique_rules(5), _unique_rules(5)
+    sizes = [sys.getsizeof(regex.compile(r["regex"], regex.VERSION0)) for r in first + second]
+    regex.purge()
+    original = metadata._kept
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "_KEPT_BYTES", sum(sizes) + min(sizes) // 2)
+        patch.setattr(metadata, "_kept", metadata._KeptRules())
+        counts = _count_compiles(patch)
+        for rules in (first, second, first, second):
+            for path in _PATHS[:3]:
+                run("", rel_path=path, settings=settings(ingest__scope__path_rules=rules))
+        kept = set(metadata._kept.entries)
+    assert metadata._kept is original and metadata._KEPT_BYTES == 64 * 2**20  # restored
+    assert kept == {rule["regex"] for rule in first + second}
+    assert [counts.get(rule["regex"], 0) for rule in first + second] == [1] * 10
+
+
+def test_matching_leaves_the_regex_library_cache_alone__ING_181__SEC_065() -> None:
+    """The metadata step compiles a path rule outside the `regex` library's own cache of 500
+    compiled regexes, so that only the step's byte-limited store keeps one (U15-G2)."""
+    import regex
+    import regex._main as regex_main
+
+    (rule,) = _unique_rules(1)
+    m = run("", rel_path="docs/v/note.md", settings=settings(ingest__scope__path_rules=[rule]))
+    assert hints_of(m) == {"k0": ("v", "path")}
+    assert not any(rule["regex"] in key for key in list(regex_main._cache)), "in regex's cache"
+    regex.compile(rule["regex"], regex.VERSION0)  # the probe sees a cached compile
+    assert any(rule["regex"] in key for key in list(regex_main._cache))
+    regex.purge()
+
+
 # --- ING-183 -------------------------------------------------------------------------------------
 
 

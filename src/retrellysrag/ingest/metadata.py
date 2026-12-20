@@ -82,9 +82,9 @@ from __future__ import annotations
 
 import calendar
 import fnmatch
-import functools
 import lzma
 import re
+import sys
 import time
 import typing
 import zipfile
@@ -157,7 +157,13 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # U15-E1, U15-E2, U15-E5): the registry's static limits are a first line, this is the bound.
 PATH_RULE_BUDGET_S = 1.0
 _clock = time.monotonic  # the budget's clock; tests replace it through monkeypatch
-_COMPILED_KEPT = 32  # compiled path-rule regexes kept, each at most a few MB (`_SIZE_CAP`)
+# [CAL] The bytes (`sys.getsizeof`, which counts what the `regex` library allocates) of the
+# compiled path-rule regexes kept between paths (U15-G4). A rule at the registry's size cap is at
+# most about 3 MB (`(.){8191}`; `a{16384}` 1.8 MB), so 64 MiB keeps a list of 20 to 35 of them
+# and thousands of honest rules (a few KB each). The rules of the list being matched are never
+# evicted for each other: a rule past the limit is compiled for each path, its compile counted
+# in the path's budget, instead of every rule being recompiled in turn.
+_KEPT_BYTES = 64 * 2**20
 
 
 # --- the types -------------------------------------------------------------------------------
@@ -634,8 +640,14 @@ def _scope_hints(
         if value is not None:
             hints[key] = ScopeHint(value, "metadata")
     rules = ctx.settings.get("ingest.scope.path_rules", [])
+    rules = rules if isinstance(rules, list) else []
     budget = _Budget(_clock() + PATH_RULE_BUDGET_S)  # one per path
-    for index, rule in enumerate(rules if isinstance(rules, list) else []):
+    budget.current = frozenset(
+        rule["regex"]
+        for rule in rules
+        if isinstance(rule, Mapping) and isinstance(rule.get("regex"), str)
+    )
+    for index, rule in enumerate(rules):
         key, value = _path_rule(rule, index, ctx.rel_path, failures, budget)
         if key is not None and value and key not in hints:
             hints[key] = ScopeHint(value, "path")
@@ -649,18 +661,52 @@ def _scope_hints(
 @dataclass
 class _Budget:
     """The path-rule time budget of one path: its deadline on `_clock`, the indexes of the
-    rules that ran out of it and the number of rules not run."""
+    rules that ran out of it, the number of rules not run, and the regexes of the rule list
+    (which `_kept` does not drop for each other)."""
 
     deadline: float
     timed_out: list[int] = field(default_factory=list)
     not_run: int = 0
+    current: frozenset[str] = frozenset()
 
 
-@functools.lru_cache(maxsize=_COMPILED_KEPT)
 def _compiled(pattern: str) -> regex.Pattern[str]:
-    """``pattern`` compiled as the registry compiles it at write (VERSION0). Kept here, not in
-    the library's own cache of 500, so that at most `_COMPILED_KEPT` stay in memory."""
+    """``pattern`` compiled as the registry compiles it at write (VERSION0), outside the
+    library's own cache of 500 (U15-G2), so that only `_kept` keeps a compiled rule."""
     return regex.compile(pattern, regex.VERSION0, cache_pattern=False)
+
+
+class _KeptRules:
+    """The compiled path-rule regexes kept between paths, at most `_KEPT_BYTES` in all, oldest
+    first (U15-G4). A regex not kept is compiled and kept when it fits; to make room, the oldest
+    regexes that the rule list being matched does not hold are dropped, never one it holds, so
+    that each rule of the list compiles once over many paths, and a rule that still does not
+    fit is compiled again for each path. Each step is one dictionary operation, so a thread
+    that interleaves at most compiles a regex twice or keeps one past the limit until the next
+    insert; the list's total is read again at each insert."""
+
+    def __init__(self) -> None:
+        self.entries: dict[str, tuple[regex.Pattern[str], int]] = {}
+
+    def get(self, pattern: str, current: frozenset[str]) -> regex.Pattern[str]:
+        kept = self.entries.get(pattern)
+        if kept is not None:
+            return kept[0]
+        compiled = _compiled(pattern)
+        size = sys.getsizeof(compiled)
+        held = sum(bytes_ for _, bytes_ in list(self.entries.values()))
+        for old in list(self.entries):
+            if held + size <= _KEPT_BYTES:
+                break
+            if old not in current:
+                dropped = self.entries.pop(old, None)
+                held -= dropped[1] if dropped is not None else 0
+        if held + size <= _KEPT_BYTES:
+            self.entries[pattern] = (compiled, size)
+        return compiled
+
+
+_kept = _KeptRules()
 
 
 def _search(compiled: regex.Pattern[str], rel_path: str, timeout: float) -> regex.Match[str] | None:
@@ -696,7 +742,7 @@ def _path_rule(
         budget.not_run += 1
         return None, None
     try:
-        compiled = _compiled(pattern)
+        compiled = _kept.get(pattern, budget.current)
         left = budget.deadline - _clock()
         if left <= 0:  # the compile spent the rest
             budget.timed_out.append(index)
