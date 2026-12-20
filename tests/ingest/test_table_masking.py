@@ -17,6 +17,7 @@ import csv
 import io
 import random
 import string
+import time
 import tracemalloc
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -64,10 +65,17 @@ def _real_mask(text: str) -> str:
     return mask_secrets(text, _scan(text))
 
 
+def _secrets(
+    done: Assembled, scan: Callable[[str], Sequence[ScanFinding]] = _scan
+) -> list[tables.SecretPlaces]:
+    """The version's secrets as Task 27 finds them (`tables.scan_with_table_context`)."""
+    return tables.scan_with_table_context(done.text, done.blocks, scan)
+
+
 def _with_context(done: Assembled, scan: Callable[[str], Sequence[ScanFinding]] = _scan) -> str:
-    """The version's masked text as Task 27 builds it: the text's findings and those of each
-    table's header rows read with its body rows (`tables.scan_with_table_context`)."""
-    return mask_secrets(done.text, tables.scan_with_table_context(done.text, done.blocks, scan))
+    """The version's masked text as Task 27 builds it: every place of every secret the text's
+    scan, its tables' header contexts and every place of a masked cell give."""
+    return mask_secrets(done.text, tables.masking_findings(_secrets(done, scan)))
 
 
 def _grid(rows: Sequence[Sequence[str]], header_rows: int = 1) -> TableGrid:
@@ -107,7 +115,9 @@ def _csv(rows: Sequence[Sequence[str]], delimiter: str = ",") -> Assembled:
 
 def _chunk(done: Assembled, masked: str, settings: ChunkSettings | None = None) -> TableChunks:
     blocks = [b for b in done.blocks if b.table_id == "t1"]
-    return chunk_table(blocks, masked, WORDS, settings or _settings(), mask=_real_mask)
+    return chunk_table(
+        blocks, masked, WORDS, settings or _settings(), mask=_real_mask, unmasked=done.text
+    )
 
 
 def _stored(result: TableChunks) -> list[str]:
@@ -251,14 +261,15 @@ def _long_header_csv(
     return _csv([[TOKEN, "word " * 600], *body])
 
 
-def test_header_context_reaches_every_row__SEC_060__ING_142() -> None:
-    """Past the budget for single-row contexts (twice the table's text plus 64 Ki characters) the
-    header is read with the remaining rows in groups, so a keyword in the last of 3,000 rows
-    still masks the header's token. A row read in a group is no context for another row: a
-    keyword-less token two rows before the keyword stays as the text has it. A row holding the
-    allow marker (the row before the keyword's) is left out of the groups: on a group's line
-    it would drop every finding of the line."""
-    done = _long_header_csv(3000, keyword_row=2999, token2_row=2997, marker_row=2998)
+@pytest.mark.parametrize("at", [2999, 1500])
+def test_header_context_reaches_every_row__SEC_060__ING_142(at: int) -> None:
+    """Past the allowance for single-row contexts (twice the tables' text plus 64 Ki characters)
+    the header is read with the remaining rows in groups, so a keyword in the last of 3,000 rows
+    (or in a group in the middle) still masks the header's token. A row read in a group is no
+    context for another row: a keyword-less token two rows before the keyword stays as the text
+    has it. A row holding the allow marker (the row before the keyword's) is left out of the
+    groups: on a group's line it would drop every finding of the line."""
+    done = _long_header_csv(3000, keyword_row=at, token2_row=at - 2, marker_row=at - 1)
     masked = _with_context(done)
     assert TOKEN not in masked
     assert TOKEN2 in masked  # rows in a group do not mask each other
@@ -377,7 +388,7 @@ def test_no_stored_string_holds_a_finding_the_masked_text_masks__ING_144__SEC_07
         done = _random_table(rng, form)
         if not any(b.table_id == "t1" for b in done.blocks):
             continue  # the CSV parser read the text as paragraphs
-        findings = tables.scan_with_table_context(done.text, done.blocks, _scan)
+        findings = tables.masking_findings(_secrets(done))
         masked = mask_secrets(done.text, findings)
         result = _chunk(done, masked, _settings(target=20, maximum=400))
         stored = _stored(result)
@@ -401,13 +412,16 @@ def test_no_stored_string_holds_a_finding_the_masked_text_masks__ING_144__SEC_07
 
 def test_a_row_the_text_does_not_hold_is_masked_by_its_cells__ING_144__SEC_071() -> None:
     """A row whose text does not have the grid's form (no place for its cells) never shows more
-    than the text: when the row's masked text holds a `*`, each of its cells is starred whole;
-    when it holds none, each cell is masked alone and as one line (its line breaks a space)."""
+    than the text: when the masked text hid something in the row (it differs from the unmasked
+    text there), each of its cells is starred whole; when it hid nothing, each cell is masked
+    alone and as one line (its line breaks a space). A `*` the unmasked text holds is not a mask
+    (U18-T3): the third row's text has one and its cells are only masked alone."""
     grid = _grid([["k", "v"], ["api_key", TOKEN], ["password:\nhunter2hunter2", "z"]])
-    rows = ["| k | v |", "| something | else **** |", "| other | text |"]
+    rows = ["| k | v |", "| something | else 1234 |", "| other | rated *** |"]
     block = Block(kind="table", text="\n".join(rows), table_id="t1", table=grid)
     done = assemble(ParseResult(blocks=(block,)))
-    result = _chunk(done, done.text)
+    masked = done.text.replace("1234", "****")
+    result = _chunk(done, masked)
     got = [[c.text for c in result.plan.grid.cells if c.row == r] for r in range(3)]
     assert got == [["k", "v"], ["*******", "*" * 24], ["password:\n**************", "z"]]
 
@@ -447,11 +461,11 @@ def test_a_caption_with_no_place_is_masked_alone_and_as_its_summary_line__ING_14
             [["a", "b"], [f"x://u:{TOKEN[:8]}", f"{TOKEN[8:]}@h"]],
             ["x://u:" + "*" * 8, "*" * 16 + "@h"],
         ),
-        # A quoted field with doubled quotes and a line break; the keyword on the record's
-        # second line, so the text's own scan misses the token and the header context finds it.
+        # A quoted field with doubled quotes and a line break; the column is named `token` (a
+        # whole word), so the header context masks the token on the record's first line.
         (
-            [["k", "v"], [f'say "{TOKEN}"\nnext', "api_key"]],
-            ['say "' + "*" * 24 + '"\nnext', "api_key"],
+            [["k", "token"], [f'say "{TOKEN}"\nnext', "v"]],
+            ['say "' + "*" * 24 + '"\nnext', "v"],
         ),
     ],
 )
@@ -579,7 +593,7 @@ def test_csv_alignments_that_meet_join_their_stars__ING_144() -> None:
         table=grid,
         native={"row_range": [1, 1]},
     )
-    result = chunk_table([block], '**,"**', WORDS, _settings(), mask=lambda t: t)
+    result = chunk_table([block], '**,"**', WORDS, _settings(), mask=lambda t: t, unmasked=text)
     assert [c.text for c in result.plan.grid.cells] == ["**", "*"]
 
 
@@ -604,7 +618,7 @@ def test_a_table_whose_text_lacks_a_row_masks_its_cells_alone__ING_144() -> None
         )
         for n, (at, line) in enumerate([(0, "k,v"), (4, "a,b")])
     ]
-    result = chunk_table(blocks, text, WORDS, _settings(), mask=_real_mask)
+    result = chunk_table(blocks, text, WORDS, _settings(), mask=_real_mask, unmasked=text)
     assert result.plan.grid.cells[6].text == "password:\n" + "*" * 14
     assert result.plan.grid.cells[8].text == "*" * 45 + long_cell[45:]
 
@@ -626,18 +640,18 @@ def test_a_grid_far_larger_than_its_text_is_not_walked__ING_103(shape: str) -> N
     done = assemble(ParseResult(blocks=(block,)))
     tracemalloc.start()
     try:
-        tables._masked(grid, done.blocks, done.text, lambda t: t, wide_columns=12)
+        tables._masked(grid, done.blocks, done.text, done.text, lambda t: t, wide_columns=12)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
     assert peak < 4 * 1024**2, peak
 
 
-def test_a_record_read_many_ways_gives_up_early__ING_103(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A record of 2,000 empty fields whose text is all `*` can be read in as many ways as it
-    has fields (each field plain, or quoted by two starred quotes). At most four readings are
-    followed at once, so the work stays linear in the fields; past that the row has no place
-    (its cells, empty, stay empty)."""
+def test_a_masked_record_is_read_once__ING_103(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A record of 2,000 empty quoted fields (`"",""...`) whose masked text is all `*`: read in
+    the masked text alone it has as many readings as fields (each field plain, or quoted by two
+    starred quotes). It is read in the unmasked text, which has one reading, so each field is
+    read once and the work is linear in the fields; its cells, empty, stay empty."""
     fields = 2000
     calls = [0]
     real = tables._csv_field
@@ -653,19 +667,20 @@ def test_a_record_read_many_ways_gives_up_early__ING_103(monkeypatch: pytest.Mon
         header_rows=0,
         cells=tuple(TableCell(0, c, "") for c in range(fields)),
     )
-    stars = "*" * (2 * fields)
+    text = ",".join(['""'] * fields)
+    stars = "*" * len(text)
     block = Block(
         kind="table",
-        text=stars,
+        text=text,
         char_start=0,
-        char_end=len(stars),
+        char_end=len(text),
         table_id="t1",
         table=grid,
         native={"row_range": [1, 1]},
     )
-    result = chunk_table([block], stars, WORDS, _settings(), mask=lambda t: t)
+    result = chunk_table([block], stars, WORDS, _settings(), mask=lambda t: t, unmasked=text)
     assert all(c.text == "" for c in result.plan.grid.cells)
-    assert calls[0] <= 2 * 4 * 2 * len(tables._CSV_DELIMITERS) + 16, calls[0]
+    assert calls[0] <= fields + 2 * len(tables._CSV_DELIMITERS) + 16, calls[0]
 
 
 def test_overlapping_cells_take_the_last_as_the_serial_form_does__ING_141() -> None:
@@ -684,3 +699,374 @@ def test_overlapping_cells_take_the_last_as_the_serial_form_does__ING_141() -> N
     assert "| wide | api_key | " in done.text
     result = _chunk(done, _real_mask(done.text))
     assert [c.text for c in result.plan.grid.cells] == ["k", "v", "w", "wide", "api_key", "*" * 24]
+
+
+# --- FB-U18d: cost, header keywords, literal stars, one finding a secret --------------------------
+
+
+def _ambiguous_csv(repeats: int) -> Assembled:
+    """U18-T1's file: a header of `h`s over a record of the four fields `""` (two quotes),
+    `@x://u:p:`, `b` and `Password=p:`, repeated. A URL credential's value stars delimiters and
+    quotes and a connection string's stars delimiters, so the masked record read alone has two
+    readings that split at one field and meet at the next, all the way along."""
+    record = ['""', "@x://u:p:", "b", "Password=p:"] * repeats
+    return _csv([["h"] * len(record), record])
+
+
+@pytest.mark.parametrize("case", ["csv_18", "csv_60", "matcher_40"])
+def test_an_ambiguous_masked_record_costs_linear_memory__ING_103(case: str) -> None:
+    """U18-T1: a 702-byte CSV (18 repeats) took 542 MB, its star lists doubling every two
+    columns; 60 repeats would take far more. Placing a record's cells costs memory and time
+    linear in the record: the version's scan and `chunk_table` together trace a peak under
+    8 MB and finish in under 10 s, and no cell holds more stars than characters. The matcher
+    case is the review's 119-character record of 40 one-character fields whose masked text is
+    `**"**,` repeated (4,194,300 stars before), through `chunk_table` with an identity mask."""
+    tracemalloc.start()
+    began = time.perf_counter()
+    try:
+        if case == "matcher_40":
+            text = ('"a",a,' * 20)[:119]
+            masked = ('**"**,' * 20)[:119]
+            plain = TableGrid(
+                rows=1,
+                columns=40,
+                header_rows=0,
+                cells=tuple(TableCell(0, c, "a") for c in range(40)),
+            )
+            block = Block(
+                kind="table",
+                text=text,
+                char_start=0,
+                char_end=len(text),
+                table_id="t1",
+                table=plain,
+                native={"row_range": [1, 1]},
+            )
+            result = chunk_table(
+                [block], masked, WORDS, _settings(), mask=lambda t: t, unmasked=text
+            )
+        else:
+            done = _ambiguous_csv(int(case.split("_")[1]))
+            plain = next(b.table for b in done.blocks if b.table is not None)
+            masked = _with_context(done)
+            assert "*" in masked
+            result = _chunk(done, masked)
+        took = time.perf_counter() - began
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 * 1024**2, peak
+    assert took < 10.0, took
+    assert [len(c.text) for c in result.plan.grid.cells] == [len(c.text) for c in plain.cells]
+    if case == "matcher_40":  # the text hid every `a`
+        assert [c.text for c in result.plan.grid.cells] == ["*"] * 40
+
+
+def test_csv_readings_that_meet_star_only_what_the_text_hid__ING_144__SEC_071() -> None:
+    """U18-T5 (the join of meeting readings): the masked record `*,****` of the cells `,,` and
+    `a` (text `",,",a`) can be read two ways that star different characters of the first cell
+    before they meet. The record is read in the unmasked text, so the cell's second comma, which
+    the text hid, is starred (a join that dropped one reading's stars left it in clear), and its
+    first comma, which the text did not hide, is not (the union of readings starred it)."""
+    text, masked = '",,",a', "*,****"
+    grid = TableGrid(
+        rows=1, columns=2, header_rows=0, cells=(TableCell(0, 0, ",,"), TableCell(0, 1, "a"))
+    )
+    block = Block(
+        kind="table",
+        text=text,
+        char_start=0,
+        char_end=len(text),
+        table_id="t1",
+        table=grid,
+        native={"row_range": [1, 1]},
+    )
+    result = chunk_table([block], masked, WORDS, _settings(), mask=lambda t: t, unmasked=text)
+    cells = [c.text for c in result.plan.grid.cells]
+    assert cells[0][1] == "*" and cells[1] == "*"  # every character the text hid is starred
+    assert cells == [",*", "*"]  # and nothing else
+
+
+_HASHES = [
+    "3f786850e387550fdab836ed7e6dc881de23001b",
+    "89e6c98d92887913cadf06b2adb97f26cde4849b",
+    "2b66fd261ee5c6cfc8de7fa466bab3fd0a18c5bb",
+]
+
+
+@pytest.mark.parametrize("name", ["Author", "tokens", "Secretary", "Authority"])
+@pytest.mark.parametrize("form", ["markdown", "csv"])
+def test_a_header_keyword_inside_a_word_masks_no_body_row__SEC_060__U18_D3(
+    name: str, form: str
+) -> None:
+    """U18-T2 (owner, 2026-12-19): a header cell's keyword keeps findings in the body rows only
+    when it stands as a whole word or is the whole column name. `auth` in `Author`, `token` in
+    `tokens` and `secret` in `Secretary` do not: a changelog of 40-hex commit hashes under them
+    is not masked anywhere (the text's own scan finds nothing, and neither does the context)."""
+    rows = [[name, "Commit", "Note"], *[[f"dev{i}", h, "fix"] for i, h in enumerate(_HASHES)]]
+    if form == "csv":
+        done = _csv(rows)
+    else:
+        lines = ["| " + " | ".join(r) + " |" for r in rows]
+        lines.insert(1, "|---|---|---|")
+        done = _parsed("markdown", "# Log\n\n" + "\n".join(lines) + "\n")
+    assert _real_mask(done.text) == done.text
+    assert _secrets(done) == []
+    result = _chunk(done, _with_context(done))
+    assert {c.text for c in result.plan.grid.cells} >= set(_HASHES)
+
+
+def _entropy_token(rng: random.Random) -> str:
+    """24 distinct letters and digits (entropy log2 24, above every minimum), one a digit and
+    one upper case: a finding beside a keyword, never alone."""
+    alphabet = string.ascii_letters + string.digits
+    while True:
+        t = "".join(rng.sample(alphabet, 24))
+        if any(ch.isdigit() for ch in t) and any(ch.isupper() for ch in t):
+            return t
+
+
+@pytest.mark.parametrize(
+    ("name", "masked"),
+    [
+        ("api_key", True),
+        ("API Key", True),
+        ("apiKey", True),
+        ("APIKEY", True),
+        ("token", True),
+        ("password", True),
+        ("access_token", True),
+        ("accessToken", True),
+        ("Client Secret", True),
+        ("Author", False),
+        ("tokens", False),
+        ("Secretary", False),
+    ],
+)
+def test_a_whole_word_header_keyword_masks_its_body_rows__SEC_060__ING_144(
+    name: str, masked: bool
+) -> None:
+    """U18-T2 (owner): a column whose header cell holds a keyword of the secret rules as a whole
+    word, or as the whole name (case and the separators ` `, `_` and `-` aside, a lower-to-upper
+    letter change a word break), masks a token in each body row below it; a keyword inside
+    another word does not."""
+    rng = random.Random(f"fb-u18d-{name}")
+    tokens = [_entropy_token(rng) for _ in range(3)]
+    done = _csv([[name, "user"], *[[t, f"u{i}"] for i, t in enumerate(tokens)]])
+    text = _with_context(done)
+    assert [t not in text for t in tokens] == [masked] * 3, text
+    result = _chunk(done, text)
+    assert [any(t in s for s in _stored(result)) for t in tokens] == [not masked] * 3
+
+
+def test_a_whole_word_header_keyword_reaches_the_last_of_3000_rows__SEC_060__ING_103() -> None:
+    """U18-T2 (b): the header `api_key,user,<200 characters>` over 3,000 rows, each a unique
+    token under the `api_key` column. Before, body findings were kept only while header-and-row
+    lines fit the allowance, so the tokens from about row 1,100 on stayed in clear. Each body
+    row is now scanned with the header's keyword only, so the cost is linear and there is no
+    cut-off: every token is masked, the last row's included, in the text and every stored
+    string."""
+    rng = random.Random("fb-u18d-3000")
+    filler = ("lorem ipsum dolor " * 12)[:200]
+    tokens = [_entropy_token(rng) for _ in range(3000)]
+    done = _csv([["api_key", "user", filler], *[[t, "ann", "x"] for t in tokens]])
+    masked = _with_context(done)
+    assert [t for t in tokens if t in masked] == []
+    result = _chunk(done, masked, _settings(target=2000, maximum=4000))
+    stored = " ".join(_stored(result))
+    assert [t for t in tokens if t in stored] == []
+
+
+def test_header_keywords_are_the_rule_file_keywords__SEC_060() -> None:
+    """The context step reads the keyword list of the secret rules (`secret_rules.toml`,
+    `keywords`, SEC-060's `secret.assigned` names) without changing the shared rules; its copy
+    is the same list, so a keyword the rules gain is a header keyword too."""
+    import importlib.resources
+    import tomllib
+
+    resource = importlib.resources.files("retrellysrag.security") / "secret_rules.toml"
+    keywords = tomllib.loads(resource.read_text(encoding="utf-8"))["keywords"]
+    assert tuple(k.lower() for k in keywords) == tables._KEYWORDS
+
+
+@pytest.mark.parametrize("form", ["markdown_quote", "markdown", "csv", "office"])
+def test_a_literal_star_in_a_table_masks_nothing__ING_144__SEC_071(form: str) -> None:
+    """U18-T3: a star counts as masking only where the unmasked text had none. A Markdown table
+    inside a block quote has no place for its rows (its delimiter line starts with `>`) and its
+    text holds `**done**`: nothing was hidden, so every cell and the summary are as the table
+    has them (before, every cell was starred). The same cell placed in a Markdown, CSV or Office
+    table's text is not starred either."""
+    rows = [["Item", "Status"], ["build", "**done**"], ["docs", "open"]]
+    if form == "csv":
+        done = _csv(rows)
+    elif form == "office":
+        done = _office(_grid(rows))
+    else:
+        lines = ["| " + " | ".join(r) + " |" for r in rows]
+        lines.insert(1, "|---|---|")
+        quote = "> " if form == "markdown_quote" else ""
+        done = _parsed("markdown", "# Tasks\n\n" + "\n".join(quote + x for x in lines) + "\n")
+    plain = next(b.table for b in done.blocks if b.table is not None)
+    assert [c.text for c in plain.cells] == [t for r in rows for t in r]
+    masked = _with_context(done)
+    assert masked == done.text
+    result = _chunk(done, masked)
+    assert [c.text for c in result.plan.grid.cells] == [c.text for c in plain.cells]
+    assert result.plan.summary == tables.summary_text(plain, summary_rows=3, wide_columns=12)
+
+
+def _small_tables(count: int, keyword: str) -> Assembled:
+    """`count` Markdown tables as the Markdown parser gives them (the file's lines, a delimiter
+    row under the header; built directly, since parsing 400 tables takes seconds): a header of
+    about 360 characters (`keyword` its first cell) over 180 one-cell rows."""
+    header = [keyword, *(f"column number {i:02d} name" for i in range(15))]
+    blocks: list[Block] = []
+    for n in range(count):
+        body = [f"r{n}x{i}" for i in range(180)]
+        lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+        lines += [f"| {t} |" for t in body]
+        cells = [TableCell(0, c, t, is_header=True) for c, t in enumerate(header)]
+        cells += [TableCell(r + 1, 0, t) for r, t in enumerate(body)]
+        grid = TableGrid(rows=181, columns=len(header), header_rows=1, cells=tuple(cells))
+        blocks.append(Block(kind="table", text="\n".join(lines), table_id=f"t{n}", table=grid))
+    return assemble(ParseResult(blocks=tuple(blocks)))
+
+
+@pytest.mark.parametrize("keyword", ["name", "token"])
+def test_header_contexts_share_one_allowance_over_many_tables__SEC_065__ING_103(
+    keyword: str,
+) -> None:
+    """U18-T4: 400 small tables. The single-row header contexts share one allowance for the
+    whole text (twice the tables' text plus 64 Ki characters), not one a table, so the context
+    lines cost a small multiple of the tables' text (46 times before). With a whole-word keyword
+    in the header, each body row's line adds the keyword and a space."""
+    done = _small_tables(400, keyword)
+    size = sum(
+        (b.char_end or 0) - (b.char_start or 0) for b in done.blocks if b.table_id is not None
+    )
+    sizes: list[int] = []
+
+    def spy(text: str) -> list[ScanFinding]:
+        sizes.append(len(text))
+        return _scan(text)
+
+    tables.scan_with_table_context(done.text, done.blocks, spy)
+    contexts = sum(sizes) - len(done.text)
+    bound = 5 * size if keyword == "name" else 6 * size
+    assert 0 < contexts <= bound + (1 << 17), (contexts, size)
+
+
+def test_a_second_header_row_is_read_with_the_body__SEC_060__U18_D3() -> None:
+    """U18-T5: a table with two header rows, the token in the second and the keyword in a body
+    row far down (past the single-row allowance, so that row is read in a group). Both header
+    rows are the header of every context line, so the token is masked in the text and stored
+    nowhere (read as a body row, the second header row would keep it in clear)."""
+    first = ["word " * 600, "g"]
+    rows = [first, [TOKEN, "h"], *[[str(i), "x"] for i in range(3000)]]
+    rows[-1] = ["api_key", "x"]
+    done = _office(_grid(rows, header_rows=2))
+    assert TOKEN in _real_mask(done.text)
+    masked = _with_context(done)
+    assert TOKEN not in masked
+    result = _chunk(done, masked, _settings(target=2000, maximum=4000))
+    assert all(TOKEN not in s for s in _stored(result))
+
+
+_BEGIN, _END = "-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----"
+
+
+def test_a_context_finding_is_clipped_to_its_part__SEC_070__U18_D3() -> None:
+    """U18-T5: a private-key block whose `BEGIN` line is in the header pairs, in the text, with
+    the first `END` line after it (row 1's). On the context line of the header and row 2, it
+    pairs with row 2's `END` line instead: one finding crossing from the header into the row.
+    It is clipped to the header's part, which the text already masks, so the context adds
+    nothing; unclipped, it would run on past the header into row 1's `END` line."""
+    rows = [[f"{_BEGIN} abc", "h"], [f"x {_END}", "v"], [f"a longer prefix here {_END}", "w"]]
+    done = _csv(rows)
+    plain = _real_mask(done.text)
+    assert f"x {_END},v" not in plain and f"{_END},v" in plain  # the text's own pair
+    masked = _with_context(done)
+    assert masked == plain
+    assert len(_secrets(done)) == 1  # the clipped finding overlaps the text's: one secret
+
+
+def test_overlapping_findings_of_one_rule_are_one_secret__ING_094() -> None:
+    """U18-T6: the same case in a table whose lines are not its grid's rows (no cell has a
+    place, so no cell links the findings): the text's finding and the clipped context finding
+    overlap under one rule, and are one secret."""
+    lines = [f"{_BEGIN} abc", f"x {_END}", f"a longer prefix here {_END}"]
+    grid = _grid([["h"], ["r1"], ["r2"]])
+    block = Block(kind="table", text="\n".join(lines), table_id="t1", table=grid)
+    done = assemble(ParseResult(blocks=(block,)))
+    found = _secrets(done)
+    assert len(found) == 1, found
+    assert len(found[0].places) == 2  # the text's span and the clipped span within it
+
+
+@pytest.mark.parametrize("form", ["csv", "markdown", "office"])
+def test_a_cell_is_starred_wherever_the_masked_text_differs__ING_144(form: str) -> None:
+    """A cell's character is starred where the masked text differs from the unmasked text, not
+    only where it holds a `*`: a caller's mask that writes another character still hides the
+    cell (each matcher: the CSV record, the Markdown line, the serial row)."""
+    rows = [["k", "v"], ["api_key", TOKEN], ["b", "c"]]
+    if form == "csv":
+        done = _csv(rows)
+    elif form == "office":
+        done = _office(_grid(rows))
+    else:
+        lines = ["| " + " | ".join(r) + " |" for r in rows]
+        lines.insert(1, "|---|---|")
+        done = _parsed("markdown", "# T\n\n" + "\n".join(lines) + "\n")
+    masked = done.text.replace(TOKEN, "#" * 24)
+    result = _chunk(done, masked)
+    assert [c.text for c in result.plan.grid.cells if c.row == 1] == ["api_key", "*" * 24]
+
+
+def _wide_header_token(body: int) -> Assembled:
+    """A wide table (13 columns) whose first column is named by the token; the keyword is in
+    the first body row; `body` body rows. The name stands once on the header line as a value and
+    once a line as a name, header line included."""
+    names = [TOKEN, *(f"c{i}" for i in range(12))]
+    rows = [names, ["x", "api_key", *("v" * 11)], *[["y", *("w" * 12)] for _ in range(body - 1)]]
+    return _office(_grid(rows))
+
+
+@pytest.mark.parametrize("body", [10, 40])
+def test_a_secret_is_one_finding_with_every_place__ING_094__SEC_071(body: int) -> None:
+    """U18-T6: `scan_with_table_context` returns one finding a secret, with every place the
+    text masks for it; the number of findings follows the secrets, not the table's length. The
+    token naming a wide table's column stands on the header line twice and on every body line
+    once: one finding, `body + 2` places. Masking every place masks the token everywhere and
+    keeps the text's length."""
+    done = _wide_header_token(body)
+    found = _secrets(done)
+    of_token = [s for s in found if done.text[s.finding.start : s.finding.end] == TOKEN]
+    assert len(of_token) == 1, found
+    places = of_token[0].places
+    assert len(places) == body + 2
+    assert all(done.text[a:b] == TOKEN for a, b in places)
+    assert places == tuple(sorted(places))
+    assert (of_token[0].finding.start, of_token[0].finding.end) == places[0]
+    assert len(found) == 1
+    masked = _with_context(done)
+    assert TOKEN not in masked and len(masked) == len(done.text)
+
+
+def test_a_merged_cell_is_one_finding_with_a_place_a_row__ING_094__SEC_071() -> None:
+    """U18-T6: a token in a cell merged over ten rows, its keyword on two rows' lines only: one
+    finding with ten places, one on each row's line. A second token beside the keyword on the
+    fifth row is a secret of its own, though the first token's findings began before it."""
+    cells = [TableCell(0, 0, "k", is_header=True), TableCell(0, 1, "v", is_header=True)]
+    cells += [TableCell(1, 0, "api_key"), TableCell(1, 1, TOKEN, row_span=10)]
+    cells += [TableCell(r, 0, f"api_key {TOKEN2}" if r == 5 else f"r{r}") for r in range(2, 11)]
+    done = _office(TableGrid(rows=11, columns=2, header_rows=1, cells=tuple(cells)))
+    found = _secrets(done)
+    assert len(found) == 2, found
+    (merged,) = [s for s in found if done.text[s.finding.start : s.finding.end] == TOKEN]
+    assert len(merged.places) == 10
+    assert all(done.text[a:b] == TOKEN for a, b in merged.places)
+    (other,) = [s for s in found if s is not merged]
+    assert [done.text[a:b] for a, b in other.places] == [TOKEN2]
+    assert tables.masking_findings([merged]) == [
+        ScanFinding(a, b, merged.finding.rule_id) for a, b in merged.places
+    ]

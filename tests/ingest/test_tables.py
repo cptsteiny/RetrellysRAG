@@ -103,6 +103,7 @@ def _chunk(
         WORDS,
         settings or _settings(),
         mask=_keep,
+        unmasked=done.text,
         summary_rows=summary_rows,
         section=2,
     )
@@ -164,7 +165,7 @@ def test_grid_taken_from_the_first_block_that_has_one__ING_140() -> None:
         Block(kind="table", text="1,a", char_start=8, char_end=11, table_id="t1"),
         Block(kind="table", text="2,b", char_start=12, char_end=15, table_id="t1"),
     )
-    plan = chunk_table(blocks, text, WORDS, _settings(), mask=_keep).plan
+    plan = chunk_table(blocks, text, WORDS, _settings(), mask=_keep, unmasked=text).plan
     assert plan.grid == grid and plan.table_id == "t1"
 
 
@@ -654,7 +655,9 @@ def test_ragged_csv_grid_is_bounded__ING_103__ING_144() -> None:
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.reset_peak()
         began = time.perf_counter()
-        result = chunk_table(blocks, text, WORDS, _settings(target=200, maximum=400), mask=_keep)
+        result = chunk_table(
+            blocks, text, WORDS, _settings(target=200, maximum=400), mask=_keep, unmasked=text
+        )
         chunk_took = time.perf_counter() - began
         _, chunk_peak = tracemalloc.get_traced_memory()
     finally:
@@ -685,7 +688,12 @@ def test_secrets_in_cells_and_caption_are_masked_in_summary_and_grid__ING_144() 
     assert secret in done.text and secret not in masked
     blocks = [b for b in done.blocks if b.table_id == "t1"]
     result = chunk_table(
-        blocks, masked, WORDS, _settings(target=8, maximum=20, minimum=0), mask=_star_secret
+        blocks,
+        masked,
+        WORDS,
+        _settings(target=8, maximum=20, minimum=0),
+        mask=_star_secret,
+        unmasked=done.text,
     )
     assert len(result.drafts) >= 2
     for d in result.drafts:
@@ -697,9 +705,12 @@ def test_secrets_in_cells_and_caption_are_masked_in_summary_and_grid__ING_144() 
     assert all(secret not in c.text for c in plan_grid.cells)
     assert {(c.row, c.column) for c in plan_grid.cells} == {(c.row, c.column) for c in grid.cells}
     assert [c.text for c in plan_grid.cells if c.row == 1] == ["1", "a ************ b"]
-    # The mask is required: a call that forgets it fails instead of storing clear text.
+    # The mask and the unmasked text are required: a call that forgets one fails instead of
+    # storing clear text.
     with pytest.raises(TypeError):
-        chunk_table(blocks, masked, WORDS, _settings())  # type: ignore[call-arg]
+        chunk_table(blocks, masked, WORDS, _settings(), unmasked=done.text)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        chunk_table(blocks, masked, WORDS, _settings(), mask=_star_secret)  # type: ignore[call-arg]
 
 
 def _real_mask(text: str, settings: dict[str, object] | None = None) -> str:
@@ -766,7 +777,12 @@ def test_cell_secrets_masked_in_their_row_context__ING_144__SEC_071(case: str) -
         assert masked.count(secret) < done.text.count(secret)
     blocks = [b for b in done.blocks if b.table_id == "t1"]
     result = chunk_table(
-        blocks, masked, WORDS, _settings(target=8, maximum=40, minimum=0), mask=_real_mask
+        blocks,
+        masked,
+        WORDS,
+        _settings(target=8, maximum=40, minimum=0),
+        mask=_real_mask,
+        unmasked=done.text,
     )
     for d in result.drafts:
         assert d.text == masked[d.char_start : d.char_end]
@@ -818,7 +834,9 @@ def test_cell_secrets_masked_in_a_sparse_csv_grid__ING_144__SEC_071() -> None:
     text, blocks = _csv_table(lines, grid)
     masked = _real_mask(text)
     assert TOKEN in text and TOKEN not in masked and PASSWORD in masked
-    result = chunk_table(blocks, masked, WORDS, _settings(target=200, maximum=400), mask=_real_mask)
+    result = chunk_table(
+        blocks, masked, WORDS, _settings(target=200, maximum=400), mask=_real_mask, unmasked=text
+    )
     assert all(TOKEN not in d.text for d in result.drafts)
     assert TOKEN not in result.plan.summary
     assert all(TOKEN not in c.text for c in result.plan.grid.cells)
@@ -843,7 +861,9 @@ def test_cell_secrets_masked_in_the_exact_row_form__ING_144__SEC_063() -> None:
     masked = masker(done.text)
     assert "| KEYNAME |  |  | qwertyuiop |" in done.text and "qwertyuiop" not in masked
     blocks = [b for b in done.blocks if b.table_id == "t1"]
-    result = chunk_table(blocks, masked, WORDS, _settings(target=40, maximum=60), mask=masker)
+    result = chunk_table(
+        blocks, masked, WORDS, _settings(target=40, maximum=60), mask=masker, unmasked=done.text
+    )
     assert [c.text for c in result.plan.grid.cells if c.row == 1] == ["KEYNAME", "", "", "*" * 10]
 
 
@@ -866,7 +886,12 @@ def test_a_cell_secret_on_a_long_row_is_masked_alone__ING_144__SEC_071() -> None
     pipe = "| " + " | ".join(fields) + " |"
     assert len(pipe) > 100_000 and token in _real_mask(pipe)  # the pipe form alone misses it
     result = chunk_table(
-        blocks, masked, WORDS, _settings(target=50_000, maximum=60_000), mask=_real_mask
+        blocks,
+        masked,
+        WORDS,
+        _settings(target=50_000, maximum=60_000),
+        mask=_real_mask,
+        unmasked=text,
     )
     assert result.plan.grid.cells[-1].text == "*" * 45
 
@@ -879,7 +904,25 @@ def test_a_mask_that_changes_the_length_is_refused__ING_144() -> None:
     done = _version(grid)
     blocks = [b for b in done.blocks if b.table_id == "t1"]
     with pytest.raises(ValueError, match="length"):
-        chunk_table(blocks, done.text, WORDS, _settings(), mask=lambda t: t.replace(TOKEN, "*"))
+        chunk_table(
+            blocks,
+            done.text,
+            WORDS,
+            _settings(),
+            mask=lambda t: t.replace(TOKEN, "*"),
+            unmasked=done.text,
+        )
+
+
+def test_an_unmasked_text_of_another_length_is_refused__ING_144() -> None:
+    """A cell's characters are read in the unmasked text and starred where the masked text
+    differs from it, offset for offset (SEC-070); two texts of different lengths are a caller's
+    bug (`ValueError`), never a grid starred at the wrong offsets."""
+    grid, _, _ = _context_case("narrow_key_value")
+    done = _version(grid)
+    blocks = [b for b in done.blocks if b.table_id == "t1"]
+    with pytest.raises(ValueError, match="length"):
+        chunk_table(blocks, done.text, WORDS, _settings(), mask=_keep, unmasked=done.text + "x")
 
 
 # --- DAT-148: the summary's support ---------------------------------------------------------------
@@ -1083,19 +1126,31 @@ def test_chunk_table_refuses_what_is_not_a_table__ING_140() -> None:
     done = assemble(ParseResult(blocks=(block,)))
     good = done.blocks[0]
     with pytest.raises(ValueError, match="table blocks"):
-        chunk_table([], done.text, WORDS, _settings(), mask=_keep)
+        chunk_table([], done.text, WORDS, _settings(), mask=_keep, unmasked=done.text)
     with pytest.raises(ValueError, match="table blocks"):
-        chunk_table([Block(kind="paragraph", text="x")], "x", WORDS, _settings(), mask=_keep)
-    with pytest.raises(ValueError, match="grid"):
         chunk_table(
-            [Block(kind="table", text="x", table_id="t1")], "x", WORDS, _settings(), mask=_keep
+            [Block(kind="paragraph", text="x")], "x", WORDS, _settings(), mask=_keep, unmasked="x"
         )
     with pytest.raises(ValueError, match="grid"):
         chunk_table(
-            [Block(kind="table", text="x", table=grid)], "x", WORDS, _settings(), mask=_keep
+            [Block(kind="table", text="x", table_id="t1")],
+            "x",
+            WORDS,
+            _settings(),
+            mask=_keep,
+            unmasked="x",
+        )
+    with pytest.raises(ValueError, match="grid"):
+        chunk_table(
+            [Block(kind="table", text="x", table=grid)],
+            "x",
+            WORDS,
+            _settings(),
+            mask=_keep,
+            unmasked="x",
         )
     with pytest.raises(ValueError, match="range"):
-        chunk_table([good], done.text[:3], WORDS, _settings(), mask=_keep)
+        chunk_table([good], done.text[:3], WORDS, _settings(), mask=_keep, unmasked=done.text[:3])
     with pytest.raises(ValueError, match="range"):
         chunk_table(
             [Block(kind="table", text="", table_id="t1", table=grid)],
@@ -1103,6 +1158,7 @@ def test_chunk_table_refuses_what_is_not_a_table__ING_140() -> None:
             WORDS,
             _settings(),
             mask=_keep,
+            unmasked="",
         )
 
 
