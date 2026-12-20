@@ -1371,7 +1371,7 @@ _TIMED_ACCEPTED = [
     r".*?(?:.|..|...|....)!",
     r"^.*(?:aa|a)(?:aa|a)$",
     r"[^/]*(?:ab|a)(?:b|ab)!",
-    r"(?:\w{4000}|\w{3000}|\w{2000}|b).*!",
+    r"(?:\w{3625}|\w{2725}|\w{1825}|b).*!",  # FB-U15h: {4000}, {3000}, {2000} are over the size cap
     r"(?:a{3}){100}.*!",
     r".*(?:a{2}|a)(?:a{2}|a)!",  # 0.28 s: a counted repeat in each branch
     r"(?i:[a-z])*(?:a{2}|a)(?:a{2}|a)!",  # 0.32 s: a case-folded class as the repeat
@@ -1389,11 +1389,13 @@ _TIMED_ACCEPTED = [
     r".*(?:a{2}){2}!",  # a counted group after the repeat, 4 a pass: work 15
     r".*(?:ab){2}!",
     r"a{2000}.*(?:aa|a)(?:aa|a)!",  # a wide fixed match before the repeat
-    r".{0,3}(?:(?:(?i:[a-z]){64}){32}|(?:(?i:[a-z]){64}){31}|(?:(?i:[a-z]){63}){32}|(?i:[a-z]){2000})!",
-    r"\w{0,3}(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
-    r"(?:a{2}|a).{0,3}?(?:(?i:[a-z]){2048}|(?i:[a-z]){2047})!",
-    r"(?:a{2}|a)(?:a{2}|a).{0,3}(?i:[a-z]){2048}!",
-    r"(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
+    # The wide tails below are cut to the size cap, which weighs the text a count covers
+    # (FB-U15h); FB-U15e timed them at {2048} and {64}{32}.
+    r".{0,3}(?:(?:(?i:[a-z]){16}){10}|(?:(?i:[a-z]){16}){9}|(?:(?i:[a-z]){15}){10}|(?i:[a-z]){1100})!",
+    r"\w{0,3}(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
+    r"(?:a{2}|a).{0,3}?(?:(?i:[a-z]){818}|(?i:[a-z]){817})!",
+    r"(?:a{2}|a)(?:a{2}|a).{0,3}(?i:[a-z]){1634}!",
+    r"(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
     r"(.)*(?:a{3}|a{2}|a|b){1}!",  # 0.47 s, the slowest found (U15-E4): the tail counted once
 ]
 
@@ -1491,8 +1493,9 @@ _OVER_THE_WORK_LIMIT = [
     r".*?\w{30}!",
     r"(?:ab){0,2}\w{30}!",  # can run 4 characters: two of two
     r".{0,4}\w{30}!",
-    r".{0,16}(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",  # 1.2 s
-    r".{0,64}(?:(?i:[a-z]){1000}|(?i:[a-z]){999}|(?i:[a-z]){998}|(?i:[a-z]){997})!",  # 3.3 s
+    # 1.2 s and 3.3 s at {2048} and {1000}, now over the size cap (FB-U15h)
+    r".{0,16}(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
+    r".{0,64}(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
     # U15-E3: each fails when one calibrated guard alone is removed (P1 to P4).
     r".*(.){14}!",  # P1: a capturing group is not one character (0.55 s if let through)
     r".*(?:(.)(.)){7}!",  # P2: a longer body costs a pass (0.37 s)
@@ -1514,7 +1517,7 @@ _WITHIN_THE_WORK_LIMIT = [
     r"(?:abc)?\w{2000}!",
     r".*a{14}!",
     r".*\w{3}!",
-    r".{0,3}(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
+    r".{0,3}(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
 ]
 _WORK_SAYS = "at most 16 work"
 
@@ -1572,22 +1575,25 @@ _ANCHORED_EXEMPT = [
     r"\A.*\w{30}!",
 ]
 # The worst start-anchored forms built (FB-U15e's report): wide case-folded and captured tails,
-# counted groups of 1,000 passes, lazy, `(?s:.)`, ways before the repeat. The slowest took 0.18 s
-# on the eight paths of the timing test (development machine).
+# counted groups of many passes, lazy, `(?s:.)`, ways before the repeat. The slowest took 0.18 s
+# on the eight paths of the timing test (development machine) at the counts FB-U15e built
+# ({2048}, {1000}); the counts are now cut to the size cap, which weighs the text a count covers
+# (FB-U15h).
 _TIMED_ANCHORED = [
-    r"^.*(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
-    r"^[^/]*(?:(?:(?i:[a-z]){64}){32}|(?:(?i:[a-z]){64}){31}|(?:(?i:[a-z]){63}){32}|(?i:[a-z]){2000})!",
-    r"^[^/]*(?:(.){2048}|(.){2047}|(.){2046}|(.){2045})!",  # 0.10 s
-    r"^[^/]*?(?:(.){2048}|(.){2047}|(.){2046}|(.){2045})!",
-    r"^(?s:.)*(?:(?:.{2}){1000}|(?:.{2}){999}|(?:.{2}){998}|(?:.{2}){997})!",
-    r"^[^/]*(?:(?:a{2}){1000}|(?:a{2}){999}|(?:a{2}){998}|(?:a{2}){997})!",
+    r"^.*(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
+    r"^[^/]*(?:(?:(?i:[a-z]){16}){10}|(?:(?i:[a-z]){16}){9}|(?:(?i:[a-z]){15}){10}|(?i:[a-z]){1100})!",
+    r"^[^/]*(?:(.){1363}|(.){1362}|(.){1361}|(.){1360})!",
+    r"^[^/]*?(?:(.){1363}|(.){1362}|(.){1361}|(.){1360})!",
+    r"^(?s:.)*(?:(?:.{2}){455}|(?:.{2}){454}|(?:.{2}){453}|(?:.{2}){452})!",
+    r"^[^/]*(?:(?:a{2}){455}|(?:a{2}){454}|(?:a{2}){453}|(?:a{2}){452})!",
     r"^(?:ab|a)[^/]*(?:(.){2048}|(.){2047})!",
-    r"\A[^/]*(?:(?i:[a-z]){2048}|(?i:[a-z]){2047}|(?i:[a-z]){2046}|(?i:[a-z]){2045})!",
+    r"\A[^/]*(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
     r"^[^/]*(?:[^/]{62}|[^/]{61}|[^/]{60}|[^/]{59})!",
     r"(?i)^.*(?:A{62}|A{61}|A{60}|A{59})!",
-    # A class of three members at the size cap (U15-G1; FB-U15e's forms at {2048} are now over it)
-    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){1025}|((?i:[^\d\s])){1024}|((?i:[^\d\s])){1023}|((?i:[^\d\s])){1022})!",
-    r"(?i)^([^\d\s])*?(?:([^\d\s]){1025}|([^\d\s]){1024}|([^\d\s]){1023}|([^\d\s]){1022})!",
+    # A class of three members at the size cap (U15-G1, FB-U15h; FB-U15e's forms at {2048} and
+    # FB-U15g's at {1025} are now over it)
+    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){293}|((?i:[^\d\s])){292}|((?i:[^\d\s])){291}|((?i:[^\d\s])){290})!",
+    r"(?i)^([^\d\s])*?(?:([^\d\s]){455}|([^\d\s]){454}|([^\d\s]){453}|([^\d\s]){452})!",
 ]
 # Anchored-looking forms the exemption does not cover, each over the work limit: a multiline
 # flag, global or scoped, anywhere (`^` then matches after every newline); `^` inside a
@@ -1636,6 +1642,78 @@ def test_scope_path_rules_start_anchored_regex_has_no_work_limit__ING_181__SEC_0
         assert says in expected, (bad, expected)
 
 
+# Capturing groups whose body is empty: `regex` takes time quadratic in a run of them when it
+# compiles (`(){8189}`, at the size cap: 0.3 s; `(?P<n>){4000}`: 71 ms; FB-U15h), and no path
+# rule needs one. A body is empty when it holds nothing but empty groups, repeats and
+# alternations of them: a comment, white space under (?x) or `(?:)` is no item. Refused as a
+# feature outside the allow-list, wherever the group sits.
+_EMPTY_GROUPS = [
+    r"()",
+    r"(){8189}",
+    r"docs/()x",
+    r"(?P<n>)",
+    r"(?P<n>){2339}",
+    r"((?:))",
+    r"((?i:))",  # a scoped flag group with nothing inside is no item
+    r"(?:()){2729}",
+    r"(?i:()){2339}",
+    r"((?#a comment)){1091}",
+    "(?x)( ){5458}",
+    r"((?:){3}){963}",
+    r"(|)",
+    r"(?:()|a)",
+    r"(()){100}",
+    r"x(?:a|(?P<v>))",
+]
+# Groups with an item in their body, and non-capturing empty groups, which `regex` compiles
+# fast (`(?:){4094}`: 0.1 ms), are kept.
+_NOT_EMPTY_GROUPS = [
+    r"(?:){4094}",
+    r"(?:(?:){2}){1091}",
+    r"(?i:){3275}",
+    r"(\b){4094}",
+    r"(^)x",
+    r"(a{0})x",
+    r"(a{0}){2729}",
+    r"(?P<n>x){2047}",
+]
+_EMPTY_SAYS = "no empty capturing group"
+
+
+def test_scope_path_rules_refuse_empty_capturing_groups__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A path-rule regex holds no capturing group, plain or named, whose body is empty
+    (FB-U15h): `regex` compiles a run of them in time quadratic in its length, up to 0.3 s within
+    the size cap. The refusal names the feature, suggests a glob rule, never echoes the regex
+    (CFG-123), is the same on the user and the corpus layer, and comes before `regex` is asked
+    to compile. A group with an item in its body, and an empty non-capturing group, are kept."""
+    import regex
+
+    from retrellysrag.config import keys_ingest
+
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    real = regex.compile
+
+    def never(pattern: str, *args: object, **kwargs: object) -> object:
+        raise AssertionError(f"regex.compile called on an empty group: {pattern[:40]}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(keys_ingest.regex, "compile", never)
+        for bad in _EMPTY_GROUPS:
+            for layer in ("user", "corpus"):
+                err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+                expected = str(err.detail["expected"])
+                assert _EMPTY_SAYS in expected, (bad, expected)
+                assert _FEATURE_SAYS in expected and "glob rule" in expected, expected
+                assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
+    assert regex.compile is real  # restored
+    kept = [{"regex": p, "key": "k", "value": "v"} for p in _NOT_EMPTY_GROUPS]
+    for layer in ("user", "corpus"):
+        assert registry.validate(scope, kept, layer) == kept
+
+
 # Path-rule regexes that `re` and the `regex` library (VERSION0, which matches the rules) read
 # differently, each refused as a feature outside the allow-list with the word its refusal names:
 # a brace that is not a count is a fuzzy-matching constraint in `regex` (`{e<=1}`) and a literal
@@ -1676,15 +1754,18 @@ _ENGINES_AGREE = [
     r"docs/\{draft\}/",
     "(?x) docs / v{2} # a comment",
 ]
-# Forms `re` compiles and the `regex` library refuses: a constraint after a repeat.
+# Forms `re` compiles and the `regex` library refuses: a constraint after a repeat. The scan of
+# `_engine_feature` refuses them before `regex` is asked (U15-H1).
 _REGEX_REFUSES = [r"a*{e<=1}", r"a{2}{e<=1}", r"(?:ab)+{e<=1}"]
 
 
 def test_scope_path_rules_compile_with_the_matching_engine__ING_181__SEC_065() -> None:
     """A path-rule regex is accepted only when the engine that matches it, the `regex` library
     under VERSION0, compiles it (the owner's choice, 2026-12-19), so a rule accepted at write
-    compiles at match time: a form `re` compiles and `regex` refuses is refused as a regex that
-    does not compile. A form the two engines read differently is refused as a feature outside
+    compiles at match time: the known forms `re` compiles and `regex` refuses are refused before
+    `regex` is asked, as text the engines read differently (U15-H1; the refusal of a form that
+    `regex` alone refuses is tested with a stub). A form the two engines read differently is
+    refused as a feature outside
     the allow-list (fuzzy constraints, POSIX classes and nested sets), never echoing the regex
     (CFG-123); forms they read alike are kept, and every accepted rule compiles with `regex`."""
     import regex
@@ -1695,10 +1776,12 @@ def test_scope_path_rules_compile_with_the_matching_engine__ING_181__SEC_065() -
         re.compile(bad)  # `re` compiles it
         with pytest.raises(regex.error):
             regex.compile(bad, regex.VERSION0)
+        # Refused before `regex` is asked (U15-H1): the brace after the repeat is text the two
+        # engines read differently.
         expected = str(
             _refused(scope, [{"regex": bad, "key": "k", "value": "v"}]).detail["expected"]
         )
-        assert expected == "list of tables whose regex compiles", (bad, expected)
+        assert "no brace" in expected and _FEATURE_SAYS in expected, (bad, expected)
     for bad, feature in _ENGINES_DIFFER:
         for layer in ("user", "corpus"):
             err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
@@ -1725,49 +1808,95 @@ def test_scope_path_rules_compile_with_the_matching_engine__ING_181__SEC_065() -
         regex.compile(pattern, regex.VERSION0)
 
 
-# The size cap (FB-U15f): the `regex` library writes a counted repeat out in full when it
-# compiles it (`a{1000000}`: 280 MB, `a{100000000}`: 26 GB), where `re` keeps a count. A regex's
-# counts, each times the counts of the repeats around it, added up over the regex, are at most
-# 16,384 `[CAL]`, checked before `regex` compiles it. A character class weighs its members:
-# each literal, range, category and negation (U15-G1), since `regex` writes the class's members
-# out once for every count (`[<2,000 CJK characters>]{16000}`: 131 MB).
+# The size cap (FB-U15f, FB-U15h): the `regex` library writes a counted repeat out in full when
+# it compiles it (`a{1000000}`: 280 MB, `a{100000000}`: 26 GB), where `re` keeps a count. The size
+# is read from the regex's own text, never from a parser's view (U15-H1: `re`'s parse merges
+# duplicate class members and folds single-character alternatives into a class, both of which
+# `regex` writes out): each character counts once for every copy the repeats around it make (a
+# count's minimum, one more when it can vary, at least one), and the sum is at most 16,384
+# `[CAL]`, checked before `regex` compiles the regex. So `a{16377}` (16,377 for the `a` and 7 for
+# the count's own text) is at the cap.
 _CJK = "".join(chr(0x4E00 + 2 * i) for i in range(5000))  # every other code point: no ranges
 _NON_BMP = "".join(chr(0x20000 + 2 * i) for i in range(1000))
+_W, _D, _E9 = "\\w", "\\d", "\\xe9"
 _OVER_THE_SIZE_CAP = [
+    r"a{16378}",  # one over: 16,378 and the count's 7 characters
     r"a{16385}",
     r"a{1000000}",
     r"a{4294967294}",
     r"(?:a{2}){8193}",
     r"(?:ab){8193}",
-    r"a{16384,}",  # a count that can vary counts one more: 16,385
-    r"(.){8193}",  # a capturing group counts one more: 16,386
+    r"a{16384,}",  # a count that can vary counts one more
+    r"a{16376,}",  # 16,377 for the `a`, one more as the count varies, and 8 for `{16376,}`
+    r"(?:a){4000}",  # a group's text, `(?:` and `)` included, is copied with it
+    r"(?:a|b){2400}",  # `|` is text too
+    r"(.){8193}",
     r"(?:a{20000}){0}",  # a repeat counts its body at least once
     r"(?:\w{4000}|\w{3000}|\w{2000}|\w{8000})",
     r"(?:(?:a{128}){128}){2}",
-    # Over the cap only by a class's members (U15-G1): literals, a negation, ranges, categories.
     r"[ab]{8193}",
     r"[^ab]{5462}",
     r"[a-z0-9]{8193}",
     r"[\w\d]{8193}",
-    f"[{_CJK[:4000]}]{{16000}}",  # the review's form, within the length cap
+    f"[{_CJK[:4000]}]{{16000}}",  # U15-G1's form, within the length cap
     f"[{_NON_BMP}]{{16000}}",
     f"[{_CJK[:4000]}]{{5}}",
-    # FB-U15e's slowest start-anchored forms, accepted before classes weighed their members
+    # FB-U15e's slowest start-anchored forms, and FB-U15g's replacements at {1025}
     r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){2048}|((?i:[^\d\s])){2047}|((?i:[^\d\s])){2046}|((?i:[^\d\s])){2045})!",
     r"(?i)^([^\d\s])*?(?:([^\d\s]){2048}|([^\d\s]){2047}|([^\d\s]){2046}|([^\d\s]){2045})!",
+    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){1025}|((?i:[^\d\s])){1024}|((?i:[^\d\s])){1023}|((?i:[^\d\s])){1022})!",
+    r"(?i)^([^\d\s])*?(?:([^\d\s]){1025}|([^\d\s]){1024}|([^\d\s]){1023}|([^\d\s]){1022})!",
+    # U15-H1: what `re`'s parse merges and `regex` writes out. Duplicate class members (`re`
+    # keeps one `\w`; 4.3 GB to compile), and single-character alternatives `re` folds into a
+    # class (3.7 GB), each of size 16,000 or less by `re`'s parse.
+    f"[{_W * 2040}]{{16000}}",
+    f"docs/[{_D * 2040}]{{3000}}x",
+    f"[{_W * 2040}]{{2000}}",
+    f"[{'a-b' * 1360}]{{1000}}",
+    f"[{'a' * 4086}]{{16000}}",
+    f"[{_E9 * 1000}]{{16000}}",
+    f"[{'é' * 1000}]{{16000}}",
+    f"(?i)[{'aA' * 2000}]{{16}}",  # one member under case folding
+    "(?:" + "|".join(["a"] * 2000) + "){8000}",
+    "(?:" + "|".join([_W] * 1360) + "){8000}",
+    "(?:" + "|".join(_CJK[:2000]) + "){8000}",  # distinct single characters: one class
+    "(?:" + "|".join("a" + c for c in _CJK[:1300]) + "){4000}",  # a shared first character
+    # The text a count covers is delimited as both engines read it: an escape is all of its
+    # characters, a class ends at its first unescaped `]` that is not its first member, a comment
+    # `(?#...)` at its first unescaped `)`, and under (?x) a count follows white space and `#`
+    # comments to the item before them; global and scoped (?x) and (?-x) are both read.
+    r"\x41{4096}",
+    r"\N{LATIN SMALL LETTER A}{700}",
+    r"[]abcdefgh]{4000}",
+    r"[^]abcdefgh]{4000}",
+    r"[\]abcdefgh]{4000}",
+    r"(?:a(?#\))aaa){3000}",
+    r"(?:aaaa)(?#a comment){4000}",
+    r"(?:aaaaaaaaaaaa)(?#){1500}",  # the count covers the group, not the comment before it
+    r"a(?#cc){16377}",  # the comment counts once
+    "(?x)(?:aaaa) {4000}",
+    "(?x)(?:aaaa) # a comment\n{4000}",
+    "(?x)(?:aaaa#)\n){2000}",
+    "#(?:aaaaaaa){1000}\n(?x:(?:aaaaaa) {1000})",
+    "(?x)(?-x:#(?:aaaaaaa){1000}\n)(?:aaaaaa) {1000}",
 ]
 _WITHIN_THE_SIZE_CAP = [
-    r"a{16384}",
+    r"a{16377}",
     r"a{0,4294967294}",  # a varying count is not written out
     r".{0,100000}",
-    r"(?:a{2}){8192}",
-    r"(?:\w{4000}|\w{3000}|\w{2000}|b).*!",
-    r"(?:(?:a{128}){128})",
-    r"[ab]{8192}",
-    r"[^ab]{5461}",
-    r"[a-z0-9]{8192}",
+    r"(?:a{2}){1819}",
+    r"(?:\w{3625}|\w{2725}|\w{1825}|b).*!",
+    r"(?:(?:a{20}){40})",
+    r"[ab]{4094}",
+    r"[^ab]{3275}",
+    r"[a-z0-9]{2047}",
+    r"(.){5459}",
     f"[{_CJK[:4000]}]{{4}}",
     f"[{_NON_BMP}]{{16}}",
+    f"[{_W * 2040}]{{4}}",
+    "(?:" + "|".join(_CJK[:2000]) + "){4}",  # `re` folds it into a class: no alternation
+    r"(?:aaaa)(?#a comment){1600}",
+    "(?x)(?:aaaa) # a comment\n{2000}",
 ]
 _SIZE_SAYS = "counts expand to at most 16384"
 
@@ -1775,10 +1904,12 @@ _SIZE_SAYS = "counts expand to at most 16384"
 def test_scope_path_rules_refuse_counts_over_the_size_cap__ING_181__SEC_065(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A path-rule regex whose counts, each times the counts of the repeats around it, added up,
-    expand past 16,384 is refused with the size cap's text, after `re` compiles it and before
-    the `regex` library is asked to (which would write the counts out); regexes at the cap are
-    kept. The refusal never echoes the regex (CFG-123)."""
+    """A path-rule regex whose text, each character counted once for every copy the repeats
+    around it make, adds up past 16,384 is refused with the size cap's text, after `re` compiles
+    it and before the `regex` library is asked to (which would write the counts out); regexes at
+    the cap are kept. The size is read from the text, so what `re`'s parse merges (duplicate
+    class members, single-character alternatives folded into a class) still counts (U15-H1). The
+    refusal never echoes the regex (CFG-123)."""
     import regex
 
     from retrellysrag.config import keys_ingest
@@ -1808,6 +1939,73 @@ def test_scope_path_rules_refuse_counts_over_the_size_cap__ING_181__SEC_065(
         assert registry.validate(scope, kept, "user") == kept
         assert compiled == _WITHIN_THE_SIZE_CAP
     assert regex.compile is real  # restored
+
+
+def test_scope_path_rules_refused_forms_never_reach_the_regex_compile__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The `regex` library compiles a path-rule regex only after every other check has passed
+    (U15-H1), so that a refused rule never costs that compile: each refused form of the lists
+    above, whichever check refuses it, is refused with `regex.compile` replaced by a stub that
+    fails the test when called. The forms `re` compiles and `regex` refuses are among them: the
+    scan of the text forms the two engines read differently refuses them first."""
+    import regex
+
+    from retrellysrag.config import keys_ingest
+
+    scope = "ingest.scope.path_rules"
+    real = regex.compile
+
+    def never(pattern: str, *args: object, **kwargs: object) -> object:
+        raise AssertionError(f"regex.compile called on a refused rule: {pattern[:40]}")
+
+    nested = [r"^(a+)+$", r"(a*)*b", r"(?:\w+\.)+$", r"^(a|a)*$", r"(?:ab|cd)+"]
+    refused = (
+        nested
+        + _TWO_OR_MORE_VARYING
+        + _OVER_THE_ALTERNATION_CAP
+        + [p for p, _ in _REFUSED_FEATURES]
+        + _OVER_THE_WORK_LIMIT
+        + _ANCHORED_NOT_EXEMPT
+        + [p for p, _ in _ENGINES_DIFFER]
+        + _REGEX_REFUSES
+        + _EMPTY_GROUPS
+        + _OVER_THE_SIZE_CAP
+        + _OVER_THE_LENGTH_CAP
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(keys_ingest.regex, "compile", never)
+        for bad in refused:
+            _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], "corpus")
+    assert regex.compile is real  # restored
+
+
+def test_scope_path_rules_refuse_a_regex_the_matching_engine_refuses__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last check is the `regex` library's compile: a rule that passes every other check
+    and that `regex` refuses is refused as a regex that does not compile, never propagated. No
+    real form is known that passes every check and that `regex` refuses (the forms `re` compiles
+    and `regex` refuses are refused earlier as text the engines read differently), so a stub
+    raises `regex.error` for one accepted rule."""
+    import regex
+
+    from retrellysrag.config import keys_ingest
+
+    scope = "ingest.scope.path_rules"
+    rule = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "k", "value": "v"}
+    real = regex.compile
+
+    def refuses(pattern: str, *args: object, **kwargs: object) -> object:
+        raise regex.error("refused by the stub")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(keys_ingest.regex, "compile", refuses)
+        for layer in ("user", "corpus"):
+            expected = str(_refused(scope, [rule], layer).detail["expected"])
+            assert expected == "list of tables whose regex compiles", expected
+    assert regex.compile is real  # restored
+    assert default_registry().validate(scope, [rule], "user") == [rule]
 
 
 # The length cap (U15-G1): a path-rule regex is at most 4,096 characters `[CAL]`, checked before

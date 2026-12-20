@@ -234,13 +234,47 @@ def _feature_expected(feature: str) -> str:
 def _refused_feature(pattern: str) -> str | None:
     """The first feature of ``pattern`` outside `_PATH_REGEX_OPS`, named, or None. A node the
     set does not hold and `_PATH_REGEX_FEATURES` does not name is refused too, as a feature
-    outside the list: the check names what it accepts. Then the text forms `re` and the `regex`
-    library read differently (`_engine_feature`). ``pattern`` compiles."""
-    for op, _ in _nodes(pattern):
+    outside the list: the check names what it accepts. Then a capturing group whose body is
+    empty (`_EMPTY_GROUP`), and the text forms `re` and the `regex` library read differently
+    (`_engine_feature`). ``pattern`` compiles."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    nodes = _nodes(pattern)
+    for op, _ in nodes:
         name = str(op)
         if name not in _PATH_REGEX_OPS:
             return _PATH_REGEX_FEATURES.get(name, "feature outside that list")
+    for op, av in nodes:
+        if op == constants.SUBPATTERN and av[0] is not None and _empty_body(av[3]):
+            return _EMPTY_GROUP
     return _engine_feature(pattern)
+
+
+# A capturing group whose body is empty: `regex` compiles a run of them in time quadratic in its
+# length (`(){1000}`: 3.7 ms, `(){8189}`, at the size cap: 0.3 s; `(?P<n>){4000}`: 71 ms), where a
+# body with an item compiles in linear time (`(\b){4094}`: 0.6 ms) and so does an empty
+# non-capturing group (`(?:){4094}`: 0.1 ms; FB-U15h). No path rule needs one.
+_EMPTY_GROUP = "empty capturing group (a capturing group, named or not, with nothing inside)"
+
+
+def _empty_body(items: Any) -> bool:
+    """Whether a parsed body holds no item: nothing but groups, repeats and alternations whose
+    bodies hold none. `re`'s parse has already dropped comments, white space under (?x) and
+    flags, and reads a plain non-capturing group as its contents."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    for op, av in items:
+        if op == constants.SUBPATTERN:
+            inner = [av[3]]
+        elif op in (constants.MAX_REPEAT, constants.MIN_REPEAT):
+            inner = [av[2]]
+        elif op == constants.BRANCH:
+            inner = list(av[1])
+        else:
+            return False
+        if not all(_empty_body(sub) for sub in inner):
+            return False
+    return True
 
 
 # Text the matching engine, the `regex` library under VERSION0, reads otherwise than `re`, whose
@@ -297,61 +331,226 @@ def _engine_feature(pattern: str) -> str | None:
 
 # [CAL] The `regex` library writes a counted repeat out in full when it compiles it, where `re`
 # keeps a count: `a{1000000}` took 280 MB and `a{100000000}` 26 GB on the development machine. So
-# a path-rule regex's counts, each times the counts of the repeats around it, added up over the
-# regex, are at most this, checked before `regex` compiles it (FB-U15f). A character class weighs
-# its members, since `regex` writes them out once for every count (`[<2,000 CJK characters>]
-# {16000}`: 131 MB; U15-G1). At the cap a compile takes a few milliseconds and at most about
-# 3 MB (`(.){8191}`, the largest accepted form measured; a class member costs about 4 bytes, a
-# literal about 108); every accepted form of the timing tests fits.
+# a path-rule regex's text, each character counted once for every copy the repeats around it make
+# (`_expanded_size`), is at most this, checked before `regex` compiles it (FB-U15f). The size is
+# read from the text, never from a parser's view: `re`'s parse merges duplicate class members and
+# folds single-character alternatives into a class, and `regex` writes both out (U15-H1: a
+# `[<\w 2,040 times>]{16000}` of size 16,000 by `re`'s parse took 4.3 GB). Each counted
+# character cost `regex` at most about 130 bytes in FB-U15h's probes, so a rule at the cap
+# compiles in at most about 2 MB and, with empty capturing groups refused (`_EMPTY_GROUP`), in at
+# most about 8 ms in those probes. Every accepted form of the timing tests fits.
 _SIZE_CAP = 16384
 _SCOPE_SIZE_EXPECTED = (
-    f"list of tables whose regex's counts expand to at most {_SIZE_CAP} characters: each count "
-    "times the counts of the repeats around it, added up over the regex, a capturing group "
-    "counting one more and a character class one for each member, range and category; use a "
-    "glob rule instead"
+    f"list of tables whose regex's counts expand to at most {_SIZE_CAP} characters of its text: "
+    "each character counted once for every copy the repeats around it make (a count's minimum, "
+    "one more when it can vary, at least one); use a glob rule instead"
 )
 # [CAL] The longest path-rule regex, in characters, checked before either engine compiles it
 # (U15-G1). An honest rule is under 200 characters (the longest accepted form in the tests is
 # under 200); 4,096 is twenty times that. It bounds what the size cap does not model: the time of
-# the parse and of the checks' scans, which read the text a few times, and the members of a class
-# (at most 4,094, about 120 KB compiled at the size cap: `[<4,000 CJK characters>]{4}`).
+# the parse and of the checks' scans, which read the text a few times.
 _LENGTH_CAP = 4096
 _SCOPE_LENGTH_EXPECTED = (
     f"list of tables whose regex is at most {_LENGTH_CAP} characters long; use a glob rule instead"
 )
+# The scan of `_expanded_size`: white space that (?x) skips, a count's text (`{}`, a literal in
+# both engines, scans as a count of one, the same size), and the flag groups. A lazy `?` after a
+# count scans as a count of one too, the same size again.
+_VERBOSE_SPACE = " \t\n\r\v\f"
+_COUNT_PARTS_RE = re.compile(r"\{(\d*)(,?)(\d*)\}")
+_FLAG_GROUP_RE = re.compile(r"\(\?([aiLmsux]*)(?:-([aiLmsux]*))?([:)])")
+_ESCAPE_DIGITS = {"x": (2, "0123456789abcdefABCDEF"), "u": (4, "0123456789abcdefABCDEF")}
+_ESCAPE_DIGITS["U"] = (8, _ESCAPE_DIGITS["x"][1])
 
 
 def _expanded_size(pattern: str) -> int:
-    """How many items the `regex` library writes out for ``pattern`` (`_SIZE_CAP`): a repeat
-    counts its minimum, plus one when its count can vary, at least once, times its body; a
-    capturing group counts one more than its contents; a character class counts each of its
-    members (a literal, a range, a category such as `\\w`, a negation), at least 1; any other
-    node 1 plus what it holds. ``pattern`` compiles with `re`."""
-    from re import _parser as parser  # type: ignore[attr-defined]
+    """The size of ``pattern`` that `_SIZE_CAP` bounds, read from its text (U15-H1): each
+    character counts once for every copy the repeats around it make, a repeat making its
+    minimum count of copies, one more when its count can vary, at least one; the counts of
+    nested repeats multiply. A count's own text counts as text outside its body. So `a{3}` is 6
+    and `(?:ab){2}` 15. The result is at most `_SIZE_CAP` + 1, since only the comparison with the
+    cap matters.
 
-    return _items_size(parser.parse(pattern))
+    The scan delimits what a count covers as both engines read it: an escape is all its
+    characters (`\\x41`, `\\N{...}`, `\\0` and up to two more digits), a class ends at its first
+    unescaped `]` that is not its first member, a group at its matching `)`, a comment `(?#...)`
+    at its first unescaped `)`, and under (?x) a count reaches back over white space and `#`
+    comments to the item before them. Comments and that white space count once, outside the
+    body. Since a global (?x) may be read either way, the text is scanned with and without it
+    and the larger size is kept; scoped (?x:...) and (?-x:...) are followed. ``pattern``
+    compiles with `re`, so every count fits in a machine word."""
+    return max(_scan_size(pattern, False), _scan_size(pattern, True))
 
 
-def _items_size(items: Any) -> int:
-    from re import _constants as constants  # type: ignore[attr-defined]
+class _Frame:
+    """One group being scanned: ``done`` holds the size of its finished items, ``last`` that of
+    the item a count would cover (None when none can), ``gap`` the comments and skipped white
+    space since that item, ``opener`` the length of the group's opening text."""
 
-    repeats = {
-        getattr(constants, name)
-        for name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")
-        if hasattr(constants, name)
-    }
-    total = 0
-    for op, av in items:
-        if op in repeats:
-            low, high, body = av
-            total += max(low + (high != low), 1) * _items_size(body)
-        elif op == constants.SUBPATTERN:
-            total += (av[0] is not None) + _items_size(av[3])
-        elif op == constants.IN:  # `regex` keeps the members for every count (U15-G1)
-            total += max(len(av), 1)
+    __slots__ = ("done", "gap", "last", "opener", "verbose")
+
+    def __init__(self, verbose: bool, opener: int) -> None:
+        self.done, self.last, self.gap = 0, None, 0
+        self.verbose, self.opener = verbose, opener
+
+    def item(self, size: int, cap: int) -> None:
+        self.done = min(cap, self.done + (self.last or 0) + self.gap)
+        self.last, self.gap = min(cap, size), 0
+
+    def loose(self, size: int, cap: int) -> None:
+        if self.last is None:
+            self.done = min(cap, self.done + size)
         else:
-            total += 1 + sum(_items_size(sub) for sub in _subpatterns(av))
-    return total
+            self.gap += size
+
+    def total(self, cap: int) -> int:
+        return min(cap, self.done + (self.last or 0) + self.gap)
+
+
+def _scan_size(pattern: str, verbose: bool) -> int:
+    """`_expanded_size` with (?x) on or off at the start of ``pattern``."""
+    cap = _SIZE_CAP + 1
+    n = len(pattern)
+    stack = [_Frame(verbose, 0)]
+    i = 0
+    while i < n:
+        frame, char = stack[-1], pattern[i]
+        count = _COUNT_PARTS_RE.match(pattern, i) if char == "{" else None
+        if frame.verbose and char in _VERBOSE_SPACE:
+            frame.loose(1, cap)
+            i += 1
+        elif frame.verbose and char == "#":
+            end = pattern.find("\n", i)
+            end = n if end < 0 else end + 1
+            frame.loose(end - i, cap)
+            i = end
+        elif char == "\\":
+            end = _escape_end(pattern, i)
+            frame.item(end - i, cap)
+            i = end
+        elif char == "[":
+            end = _class_end(pattern, i)
+            frame.item(end - i, cap)
+            i = end
+        elif char in "*+?" or count is not None:
+            if count is not None:
+                low = int(count[1] or 0)
+                high = low if not count[2] else (int(count[3]) if count[3] else None)
+                end = count.end()
+            else:
+                low, high = {"*": (0, None), "+": (1, None), "?": (0, 1)}[char]
+                end = i + 1
+            if frame.last is None:
+                frame.loose(end - i, cap)
+            else:
+                copies = max(low + (high != low), 1)
+                frame.last = min(cap, frame.last * copies + frame.gap + end - i)
+                frame.gap = 0
+            i = end
+        elif char == "|":
+            frame.item(1, cap)
+            frame.done, frame.last = frame.total(cap), None
+            i += 1
+        elif char == "(":
+            i = _open_group(pattern, i, stack, cap)
+        elif char == ")" and len(stack) > 1:
+            group = stack.pop()
+            stack[-1].item(group.opener + group.total(cap) + 1, cap)
+            i += 1
+        else:
+            frame.item(1, cap)
+            i += 1
+    while len(stack) > 1:  # unclosed: `re` refuses it, so this only keeps the scan total
+        group = stack.pop()
+        stack[-1].item(group.opener + group.total(cap), cap)
+    return stack[0].total(cap)
+
+
+def _open_group(pattern: str, i: int, stack: list[_Frame], cap: int) -> int:
+    """Read the `(` at ``i``: a comment or a global flag group counts as loose text, a
+    backreference `(?P=name)` as an item, anything else opens a group on ``stack``. Returns
+    where the scan goes on."""
+    frame, n = stack[-1], len(pattern)
+    if pattern.startswith("(?#", i):
+        end = _comment_end(pattern, i)
+        frame.loose(end - i, cap)
+        return end
+    if pattern.startswith("(?P=", i):
+        close = pattern.find(")", i)
+        end = n if close < 0 else close + 1
+        frame.item(end - i, cap)
+        return end
+    verbose = frame.verbose
+    flags = _FLAG_GROUP_RE.match(pattern, i)
+    if flags is not None:
+        if flags[3] == ")":  # a global flag: (?x) is read both ways by `_expanded_size`
+            frame.loose(flags.end() - i, cap)
+            return flags.end()
+        verbose = (verbose or "x" in flags[1]) and "x" not in (flags[2] or "")
+        end = flags.end()
+    elif pattern.startswith(("(?P<", "(?("), i):
+        close = pattern.find(">" if pattern[i + 2] == "P" else ")", i)
+        end = n if close < 0 else close + 1
+    elif pattern.startswith(("(?<=", "(?<!"), i):
+        end = i + 4
+    elif pattern.startswith("(?", i):
+        end = min(n, i + 3)
+    else:
+        end = i + 1
+    stack.append(_Frame(verbose, end - i))
+    return end
+
+
+def _escape_end(pattern: str, i: int) -> int:
+    """Where the escape at ``i`` ends: `\\x` and two hex digits, `\\u` four, `\\U` eight,
+    `\\N{name}`, a digit and up to two more, else the backslash and one character."""
+    n = len(pattern)
+    end = i + 2
+    if end > n:
+        return n
+    kind = pattern[i + 1]
+    if kind == "N" and pattern.startswith("{", end):
+        close = pattern.find("}", end)
+        return n if close < 0 else close + 1
+    width, digits = _ESCAPE_DIGITS.get(kind, (2 if kind.isdigit() else 0, "0123456789"))
+    stop = min(n, end + width)
+    while end < stop and pattern[end] in digits:
+        end += 1
+    return end
+
+
+def _class_end(pattern: str, i: int) -> int:
+    """Where the class opened at ``i`` ends: after its first unescaped `]` that is not its first
+    member (after an optional `^`), reading escapes whole."""
+    n = len(pattern)
+    j = i + 1
+    if pattern.startswith("^", j):
+        j += 1
+    if pattern.startswith("]", j):
+        j += 1
+    while j < n:
+        if pattern[j] == "\\":
+            j = _escape_end(pattern, j)
+        elif pattern[j] == "]":
+            return j + 1
+        else:
+            j += 1
+    return n
+
+
+def _comment_end(pattern: str, i: int) -> int:
+    """Where the comment `(?#...)` at ``i`` ends: after its first `)` not escaped by a
+    backslash, as both engines read it."""
+    n = len(pattern)
+    j = i + 3
+    while j < n:
+        if pattern[j] == "\\":
+            j += 2
+        elif pattern[j] == ")":
+            return j + 1
+        else:
+            j += 1
+    return n
 
 
 # The work limit (the owner's choice A, 2026-12-18; FB-U15d's open invariant). A search tries
@@ -601,18 +800,19 @@ def _nodes(pattern: str) -> list[tuple[object, Any]]:
 def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
     and `value` and no other field, each text; a `regex` is at most `_LENGTH_CAP` characters,
-    compiles with `re`, its counts expand to at most `_SIZE_CAP` (`_expanded_size`, a class
-    weighing its members), it compiles with the `regex` library under VERSION0, the engine that
-    matches the rules, passes SEC-065's check (no nested quantifier, no alternation under a
+    compiles with `re`, its counts expand to at most `_SIZE_CAP` (`_expanded_size`, read from
+    its text), passes SEC-065's check (no nested quantifier, no alternation under a
     repeat), the one `ingest.secrets.*` regexes pass, holds at most one repeat whose count can
     vary (U15-R1), its alternation groups allow at most `_ALTERNATION_LIMIT` ways together
     (U15-R4), it holds only the plain features of `_PATH_REGEX_OPS` and no text the two engines
     read differently (`_engine_feature`; the owner's allow-list), and after a repeat that can run
     past `_WORK_SPAN` characters it has at most `_WORK_LIMIT` work (`_work_after_repeat`, the
-    owner's work limit) unless it is anchored at its start (`_start_anchored`). The limits are
-    checked in that order and the first broken one is named. Each refusal says what is wrong.
-    The length cap comes before either compile and the size cap before `regex`'s, so that
-    validating a rule costs bounded time and memory.
+    owner's work limit) unless it is anchored at its start (`_start_anchored`), and last it
+    compiles with the `regex` library under VERSION0, the engine that matches the rules. The
+    limits are checked in that order and the first broken one is named. Each refusal says what
+    is wrong. The length cap comes before either compile, and every other check before
+    `regex`'s (U15-H1), so that validating a rule costs bounded time and memory and a refused
+    rule is never compiled by `regex`.
 
     These limits are a first line, read from `re`'s parse and calibrated on `re`'s engine: the
     accepted forms of the timing tests of `tests/config/test_keys_ingest.py` search a
@@ -646,16 +846,12 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
             if size > _SIZE_CAP:
                 return _SCOPE_SIZE_EXPECTED
             try:
-                # The engine that matches the rules (`ingest/metadata.py`), so that a rule
-                # accepted here compiles there; outside the library's own cache of 500, so that
-                # a process that validates keeps no compiled rule (U15-G2).
-                regex.compile(pattern, regex.VERSION0, cache_pattern=False)
                 refused = nested_quantifier(pattern) or repeated_alternation(pattern)
                 varying = _varying_repeats(pattern)
                 ways = _alternation_ways(pattern)
                 feature = _refused_feature(pattern)
                 work = 0 if _start_anchored(pattern) else _work_after_repeat(pattern)
-            except (re.error, regex.error, RecursionError, OverflowError):
+            except (re.error, RecursionError, OverflowError):
                 return "list of tables whose regex compiles"
             if refused is not None:
                 return _SCOPE_REGEX_EXPECTED
@@ -667,6 +863,14 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
                 return _feature_expected(feature)
             if work > _WORK_LIMIT:
                 return _SCOPE_WORK_EXPECTED
+            try:
+                # Last, so that a rule refused above never reaches it (U15-H1): the engine that
+                # matches the rules (`ingest/metadata.py`), so that a rule accepted here
+                # compiles there; outside the library's own cache of 500, so that a process
+                # that validates keeps no compiled rule (U15-G2).
+                regex.compile(pattern, regex.VERSION0, cache_pattern=False)
+            except (regex.error, RecursionError, OverflowError):
+                return "list of tables whose regex compiles"
     return None
 
 
