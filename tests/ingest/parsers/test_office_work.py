@@ -15,22 +15,26 @@ as charged when it is:
 2. a `for` loop or a comprehension over a call of the streaming reader (`CHARGING_READERS`:
    `_events` and `_read_part`, which charge every element of a part before they yield it);
 3. a `for` or `while` loop whose body calls `charge` on the counter (the same receivers),
-   outside any function or class defined in the body;
+   outside any function, class or comprehension the body holds, and not with a literal number
+   of steps below 1 (`work.charge(0)` charges nothing);
 4. a loop over a fixed collection: a literal tuple, list, set or dict display in the loop
-   itself; a module-level name bound to a non-empty tuple display or to `frozenset` of a
-   display (both immutable), when the enclosing function does not bind that name itself (a
-   parameter or a local of that name shadows it); or `range` of an integer literal of at most
-   `MAX_FIXED_RANGE`;
+   itself, its items written out (a starred item `[*xs]` or a dict unpacking `{**m}` is not
+   fixed); a module-level name bound to a non-empty tuple display of that kind or to
+   `frozenset` of one (both immutable), when the enclosing function does not bind that name
+   itself (a parameter or a local of that name shadows it); or `range` of an integer literal of
+   at most `MAX_FIXED_RANGE`;
 5. any of the above wrapped in `enumerate`, `reversed`, `sorted`, `list`, `tuple` or `iter`.
 
 **No library lookup per item** (`lookups`; each form has a planted-source test below). The
 parser reads each part once into its own records and walks an element's children only through
 the charged loops above (owner, 2026-12-19). The scan refuses:
 
-- a call of an `lxml` search method (`LXML_SEARCHES`: `find`, `findall`, `findtext`, `iterfind`,
-  `xpath`, `iter` and the other `iter...` walks), each a C loop over an element's children or
-  descendants that no charge sees, and `iterchildren` with a tag (it skips the other children
-  in C: the parser walks every child, charged, and tests the tag itself);
+- a call of a method named as one of `lxml`'s searches and walks (`LXML_SEARCHES`: `find`,
+  `findall`, `findtext`, `iterfind`, `xpath`, `iter`, `iterdescendants`, `iterancestors`,
+  `itersiblings`, `getiterator`, `iterlinks`, `itertext`, `iterwalk`, `getchildren` and
+  `index`), each a C loop over an element's children, descendants or text that no charge sees,
+  and `iterchildren` with a tag (it skips the other children in C: the parser walks every child,
+  charged, and tests the tag itself);
 - an attribute named as one of the `python-docx` and `python-pptx` lookups the parser used to
   call per paragraph, run, table or shape (`LIBRARY_LOOKUPS`: `style`, `pPr`, `name_val`,
   `shape_id`, `shapes`, `text_frame`, `cells` and the rest);
@@ -44,12 +48,16 @@ the charged loops above (owner, 2026-12-19). The scan refuses:
 - the loop scan: a builtin that loops in C over a collection (`sum`, `sorted`, `max`,
   `str.join`, `set`, `map`, `in` on a list); recursion outside any loop; a charge that the body
   holds but does not run on every pass (under a condition, after a `continue`, or only in an
-  inner loop); a loop in another module (`tables.serialize_rows`, `security.zipcheck`);
+  inner loop); loops over fixed collections nested in one another (each is fixed, their product
+  is not counted: three nested `range(64)` are 262,144 passes); a loop in another module
+  (`tables.serialize_rows`, `security.zipcheck`);
 - the lookup scan: a library property reached through `getattr` with a string; a property whose
   name is also a field of the parser's own records (`text`, `table`, `rows`, `columns`), which
-  the list leaves out; a library method under a name not on the list; and what the entry points
-  do inside the library (opening the package builds every XML part into a tree, which the
-  parser charges element by element before the library opens it).
+  the list leaves out; a library method under a name not on the list; `len(element)` and
+  `element[i]`, each a C walk over an element's children, not told apart from the same forms on
+  a list or a string; and what the entry points do inside the library (opening the package
+  builds every XML part into a tree, which the parser counts node by node, within the package's
+  caps, before the library opens it).
 
 What the scans cannot check is the rule they stand for: a step that reads a library value reads
 only the item the loop charged, or a record built once per part. The probes of
@@ -92,12 +100,18 @@ def _fixed_names(tree: ast.Module) -> set[str]:
 
 
 def _display(node: ast.expr) -> bool:
-    return isinstance(node, ast.Tuple | ast.List | ast.Set | ast.Dict)
+    """A literal tuple, list, set or dict display whose items are written out: a starred item
+    (`[*xs]`) or a dict unpacking (`{**m}`) makes its length the length of another collection."""
+    if isinstance(node, ast.Dict):
+        return None not in node.keys
+    return isinstance(node, ast.Tuple | ast.List | ast.Set) and not any(
+        isinstance(item, ast.Starred) for item in node.elts
+    )
 
 
 def _immutable(node: ast.expr) -> bool:
     if isinstance(node, ast.Tuple):
-        return bool(node.elts)
+        return bool(node.elts) and _display(node)
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
@@ -123,6 +137,21 @@ def _counter_call(node: ast.AST, method: str, in_counter: bool = False) -> bool:
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == method
         and _is_counter(node.func.value, in_counter)
+    )
+
+
+def _charges(node: ast.AST, in_counter: bool = False) -> bool:
+    """A call of the counter's `charge` that charges: not with a literal number of steps below 1
+    (`work.charge(0)`)."""
+    if not _counter_call(node, "charge", in_counter):
+        return False
+    assert isinstance(node, ast.Call)
+    steps = node.args[0] if node.args else None
+    return not (
+        isinstance(steps, ast.Constant)
+        and isinstance(steps.value, int | float)
+        and not isinstance(steps.value, bool)
+        and steps.value < 1
     )
 
 
@@ -164,13 +193,15 @@ def _charged_iterable(node: ast.expr, fixed: set[str]) -> bool:
 
 
 def _calls_charge(body: list[ast.stmt], in_counter: bool = False) -> bool:
-    """A call of the counter's `charge` in `body`, outside functions and classes it defines."""
+    """A call of the counter's `charge` that charges (`_charges`) in `body`, outside the
+    functions, classes and comprehensions it holds (a comprehension's body runs once for each of
+    its own items, which may be none)."""
     pending: list[ast.AST] = list(body)
     while pending:
         node = pending.pop()
-        if isinstance(node, _SCOPES):
+        if isinstance(node, (*_SCOPES, *_COMPREHENSIONS)):
             continue
-        if _counter_call(node, "charge", in_counter):
+        if _charges(node, in_counter):
             return True
         pending.extend(ast.iter_child_nodes(node))
     return False
@@ -255,6 +286,10 @@ LXML_SEARCHES = frozenset(
         "itersiblings",
         "getiterator",
         "iterlinks",
+        "itertext",
+        "iterwalk",
+        "getchildren",
+        "index",
     }
 )
 # `python-docx` and `python-pptx` properties that look an item's values up in the library's
@@ -425,6 +460,18 @@ PLANTED_UNCHARGED = {
     "another_function_of_events": (
         "def f(source):\n    for event, element in parse_events(source):\n        print(event)\n"
     ),
+    # U16-V7: forms the scan of FB-U16e accepted.
+    "starred_item_in_a_display": (
+        "def f(el):\n    for c in [*el.iterchildren()]:\n        print(c)\n"
+    ),
+    "starred_item_in_a_fixed_name": (
+        "_ALL = (*range(10**9),)\ndef f():\n    for x in _ALL:\n        print(x)\n"
+    ),
+    "dict_unpacking_in_a_display": "def f(m):\n    for k in {**m}:\n        print(k)\n",
+    "charge_of_zero": "def f(work, xs):\n    for x in xs:\n        work.charge(0)\n",
+    "charge_in_a_comprehension_over_nothing": (
+        "def f(work, xs):\n    for x in xs:\n        [work.charge() for _ in ()]\n"
+    ),
 }
 
 
@@ -482,6 +529,10 @@ PLANTED_UNSEEN = {
     "charge_only_in_an_inner_loop": (
         "def f(work, xs):\n    for x in xs:\n        for y in x:\n            work.charge()\n"
     ),
+    "nested_literal_ranges": (
+        "def f():\n    for a in range(64):\n        for b in range(64):\n"
+        "            for c in range(64):\n                print(a, b, c)\n"
+    ),
 }
 
 
@@ -525,6 +576,14 @@ PLANTED_LOOKUPS = {
     "entry_point_other_name": (
         "def _parse_docx(data):\n    from docx.text.run import Run\n    return Run\n"
     ),
+    # U16-V7: walks the list of FB-U16e left out.
+    "lxml_itertext": "def f(el):\n    return ''.join(el.itertext())\n",
+    "lxml_iterwalk": (
+        "def f(work, el):\n    from lxml import etree\n"
+        "    return [e for e in work.each(etree.iterwalk(el))]\n"
+    ),
+    "lxml_getchildren": "def f(work, el):\n    return [c for c in work.each(el.getchildren())]\n",
+    "lxml_index": "def f(el, child):\n    return el.index(child)\n",
 }
 
 
@@ -556,6 +615,8 @@ PLANTED_LOOKUP_UNSEEN = {
         "def _parse_pptx(data):\n    from pptx import Presentation\n"
         "    return Presentation(data).slides\n"
     ),
+    "length_of_an_element": "def f(el):\n    return len(el)\n",
+    "child_by_position": "def f(el, i):\n    return el[i]\n",
 }
 
 

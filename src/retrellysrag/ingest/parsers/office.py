@@ -22,11 +22,16 @@ with the `lxml` options of SEC-091.
 too, is bounded by a charge to one work counter (`_Work`), so the work and memory of a document are
 bounded by `MAX_DOCUMENT_WORK` whatever the file's shape (owner, 2026-12-18 and 2026-12-19):
 
-- *Parts are charged as they are read.* `python-docx` and `python-pptx` build every XML part of
-  the package into a tree when they open it; before they do, each member of the archive is read
-  by a streaming pass (`lxml`'s `iterparse` with the options of SEC-091) that charges every
-  element, comment and processing instruction and frees each element once it ends, so a package
-  of more elements than the limit fails before any tree is built. The core properties, the
+- *Parts are counted before a library builds them.* `python-docx` and `python-pptx` build every
+  XML part of the package into a tree when they open it, and `python-docx`'s loader tests each
+  relationship against a list of the parts it visited. Before either opens a package, a package
+  of more than `MAX_PACKAGE_PARTS` members is refused, and each member is read by a streaming
+  pass (`lxml`'s `iterparse` with the options of SEC-091) that charges every element, comment
+  and processing instruction, frees each element once it ends, counts every node (attributes
+  included) against `MAX_LIBRARY_NODES` and every relationship against `MAX_RELATIONSHIPS`, and
+  refuses a relationships part that states one `Id` twice (`malformed_xml`); over a cap the
+  document is `document_too_large`, before any tree is built (U16-V3, U16-V4). The core
+  properties, the
   package relationships and every Excel part are read only by that streaming reader: Excel's
   content types, workbook, relationships, shared strings, styles, worksheets and table parts are
   read by the parser itself, not by `openpyxl` (whose row builder held a whole row, and every
@@ -45,6 +50,13 @@ bounded by `MAX_DOCUMENT_WORK` whatever the file's shape (owner, 2026-12-18 and 
   style, step along a `basedOn` chain, conditional format, row, cell, merge, shape, slide, sheet,
   paragraph), and one step for every `_CHARS_PER_STEP` characters a step scans or copies; the
   same test fails on any loop it cannot see charged and lists what it cannot see.
+- *A value is scanned where it is stated, not once per item that names it* (U16-V2): each Excel
+  relationship is resolved once (its type searched, its target resolved and looked up, its part
+  name normalized, one object for each name), and each `<sheet>` and `<tablePart>` entry reads
+  that record. A library function whose work grows faster than its input is given only a
+  bounded input (U16-V1): a number format code over `MAX_FORMAT_CODE` characters is neither a
+  date nor a duration and never reaches `openpyxl`'s check, and a code that does is charged a
+  step for each character.
 
 A part is read once however often the file lists it: a worksheet part that several `<sheet>`
 entries name, a table part that several `<tablePart>` entries name, a slide part that several
@@ -52,9 +64,9 @@ entries name, a table part that several `<tablePart>` entries name, a slide part
 position: an Excel sheet is read as the cells it stores (no merge, hyperlink or comment range is
 expanded), a used range and a named table's `ref` are clipped to the extent of the stored cells
 that hold text, a merge to its table, and a Word `w:gridSpan` to the columns of `w:tblGrid`. One
-element is built whole before it is charged (a start tag with its attributes, a text node up to
-`libxml2`'s 10 MB limit): that much is bounded by the part's size, not by the counter. Three
-limits:
+element is built whole before it is charged (a start tag with its attributes and namespace
+declarations, a text node up to `libxml2`'s 10 MB limit): that much is bounded by the part's
+size, not by the counter, and namespace declarations are not counted as nodes. Three limits:
 
 - *A table* of more than `MAX_TABLE_CELLS` positions, or whose cells' spans (an Excel table's
   merges) cover more than that many positions counted with repeats (spans that overlap), is
@@ -80,7 +92,8 @@ Over any document limit the document fails `ING_PARSE_FAILED` with `detail.cause
 **Errors.** A file the libraries cannot open is `ING_PARSE_FAILED` with `detail.cause` from an
 allow-list: `archive_total_size`, `archive_ratio`, `archive_member_name` (SEC-092), `not_a_zip`
 (`zipfile.BadZipFile`, which an encrypted Office file also is: it is a compound file),
-`malformed_xml` (`lxml.etree.XMLSyntaxError`, or the `xml.etree` `ParseError`) and `missing_part`
+`malformed_xml` (`lxml.etree.XMLSyntaxError`, or the `xml.etree` `ParseError`; also a Word or
+PowerPoint relationships part stating one `Id` twice) and `missing_part`
 (a `KeyError` raised while the package is opened); the list guards the library's open call only,
 and any other exception keeps its own type (the parse child then answers `ING_PARSE_FAILED`
 without its text, ING-103). A document over its budget is `document_too_large` (above).
@@ -158,7 +171,7 @@ if TYPE_CHECKING:
 
 __all__ = ["OfficeParser", "create_parser"]
 
-PARSER_REVISION = "6"  # the logic of this module; the library's version is added to it
+PARSER_REVISION = "7"  # the logic of this module; the library's version is added to it
 MAX_ARCHIVE_BYTES = 1024**3  # [CAL] SEC-092: `ingest.limits.max_archive_bytes` when not set
 MAX_ARCHIVE_RATIO = 100  # [CAL] SEC-092: `ingest.limits.max_archive_ratio` when not set
 # [CAL] ING-103, SEC-092: the most positions (rows x columns) one table or used range may have,
@@ -190,6 +203,29 @@ _CHARS_PER_STEP = 64  # the characters one step may scan or copy (a C loop over 
 # [LIT] ING-103 (U16-T2): Excel's columns, so the most cells one worksheet row can hold
 # (Microsoft, "Excel specifications and limits": 16,384 columns). A row of more is refused.
 MAX_ROW_CELLS = 16_384
+# [CAL] ING-103 (U16-V4; owner, 2026-12-19): the most nodes (elements, comments, processing
+# instructions and attributes) the XML members of a Word or PowerPoint package may hold, counted
+# before `python-docx` or `python-pptx` builds them into trees. Measured on one laptop (FB-U16f's
+# report): an opened package holds about 130 bytes resident an empty element and about 230 an
+# attribute (a million empty elements, 133 MB; 250,000 elements of three attributes, 208 MB), so
+# the trees stay near 100 MB, about 170 MB if every node but a few is an attribute. Honest
+# documents: Word, 3,000 paragraphs of four formatted runs, 222,000 nodes; 12,000 such paragraphs
+# (about 400 pages), 747,000 nodes, 142 MB opened; PowerPoint, 200 slides, 39,000 nodes.
+MAX_LIBRARY_NODES = 750_000
+# [CAL] ING-103 (U16-V3): the most members a Word or PowerPoint package may hold, and the most
+# relationships its members may state. `python-docx`'s loader tests each relationship against a
+# list of the parts it visited (about 7.5 ns a pair, measured) and holds about 1.2 KB for each
+# relationship while it loads: at both caps about 1.5 s and 35 MB, from a file of over 1 MB (a
+# member costs at least about 90 bytes of the zip's directories). A 200-slide deck holds 839
+# members and 1,035 relationships; a deck reaches the member cap at about 2,000 slides.
+MAX_PACKAGE_PARTS = 10_000
+MAX_RELATIONSHIPS = 20_000
+# [CAL] ING-103 (U16-V1): the longest number format code that is classified as a date or a
+# duration; a longer one is neither, and `openpyxl` never sees it. Its check is quadratic in a
+# code's length (measured: a code of 255 `[` 25 microseconds, of 1,024 250, of 100,000 1.7 s),
+# so a classified code is charged a step for each of its characters. Real codes run to tens of
+# characters (the longest of `openpyxl`'s built-in formats is 55).
+MAX_FORMAT_CODE = 255
 FLAG_HIDDEN = "hidden_text_dropped"  # ING-095
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -280,18 +316,49 @@ def _events(source: IO[bytes], work: _Work) -> Iterator[tuple[str, Element]]:
             parent.remove(element)
 
 
+_RELATIONSHIP = f"{{{_PR}}}Relationship"
+
+
 def _count_parts(archive: zipfile.ZipFile, work: _Work) -> None:
-    """Charge every element of every member before `python-docx` or `python-pptx` builds the
-    package's XML parts into trees (they parse each part they load whole): a package of more
-    elements than the work limit fails before any tree is built. A member that is not XML (a
-    picture) stops at its first error; the library refuses it in turn if it reads it as XML."""
+    """Count the package before `python-docx` or `python-pptx` opens it (they parse each XML part
+    they load whole into a tree, and `python-docx`'s loader is quadratic in relationships and
+    parts: U16-V3, U16-V4). A package of more than `MAX_PACKAGE_PARTS` members fails
+    `document_too_large` before any member is read. Then every member is streamed (`_events`),
+    each element, comment and processing instruction charged to the work counter, and every node
+    (each of those and each attribute) counted against `MAX_LIBRARY_NODES` and every relationship
+    against `MAX_RELATIONSHIPS`: over either the package fails `document_too_large`, before any
+    tree is built. A relationships member stating one `Id` twice breaks the `Id`'s uniqueness (an
+    `xsd:ID` in the Open Packaging Conventions' schema) and fails `malformed_xml`. A member that
+    is not XML (a picture) ends its own count at its first error; the library refuses it in turn
+    if it reads it as XML."""
     from lxml import etree
 
-    for name in work.each(archive.namelist()):
+    names = archive.namelist()
+    if len(names) > MAX_PACKAGE_PARTS:
+        raise _failed("document_too_large")
+    nodes = 0
+    relationships = 0
+    for name in work.each(names):
+        ids: set[str] = set()  # the relationship ids this member states
         with archive.open(name) as source:
             try:
-                for _ in _events(source, work):
-                    pass
+                for event, element in _events(source, work):
+                    if event == "end":
+                        continue
+                    nodes += 1
+                    if event == "start":
+                        nodes += len(element.attrib)
+                        if element.tag == _RELATIONSHIP:
+                            relationships += 1
+                            if relationships > MAX_RELATIONSHIPS:
+                                raise _failed("document_too_large")
+                            rel_id = element.get("Id") or ""
+                            work.chars(len(rel_id))  # hashed and compared once
+                            if rel_id in ids:
+                                raise _failed("malformed_xml")
+                            ids.add(rel_id)
+                    if nodes > MAX_LIBRARY_NODES:
+                        raise _failed("document_too_large")
             except etree.XMLSyntaxError:
                 continue
 
@@ -1679,14 +1746,35 @@ class _Rich:
         return "".join(parts)
 
 
-def _rich_text(rich: _Rich, parent: str, grandparent: str | None, element: Element) -> None:
+def _node_text(element: Element, work: _Work) -> str | None:
+    """The text of an ended element read by `_events`: its text, then the text after each entity
+    reference it holds (SEC-091 leaves a reference unexpanded, and the text after it is the
+    reference's tail; the reference itself reads as nothing, U16-V9). Its child elements,
+    comments and processing instructions were unlinked by `_events` before its end, their tails
+    with them, as `openpyxl` read only an element's `text`: a child left that is not an element
+    (its tag not a string) is an entity reference. None when it holds no text."""
+    if next(iter(element), None) is None:  # no child: the usual `<t>` and `<v>`
+        return element.text
+    pieces = [element.text] if element.text is not None else []
+    for child in work.each(element.iterchildren()):
+        if not isinstance(child.tag, str) and child.tail is not None:
+            pieces.append(child.tail)
+    if len(pieces) < 2:
+        return pieces[0] if pieces else None
+    work.chars(sum(len(piece) for piece in work.each(pieces)))
+    return "".join(pieces)
+
+
+def _rich_text(
+    rich: _Rich, parent: str, grandparent: str | None, element: Element, work: _Work
+) -> None:
     """Fold the end of `element` (under `parent`, itself under `grandparent`) into `rich`, the
     string being read: a `<t>` of the string itself or of one of its runs `<r>`."""
     tag = element.tag
     if tag == _s("t") and parent in (_s("si"), _s("is")):
-        rich.plain = element.text
+        rich.plain = _node_text(element, work)
     elif tag == _s("t") and parent == _s("r") and grandparent in (_s("si"), _s("is")):
-        rich.run = element.text
+        rich.run = _node_text(element, work)
     elif tag == _s("r") and parent in (_s("si"), _s("is")):
         rich.pieces.append(rich.run)
         rich.run = None
@@ -1710,7 +1798,8 @@ def _xlsx_strings(archive: zipfile.ZipFile, part: str, work: _Work) -> list[str]
                 strings.append(text.replace("x005F_", ""))
                 rich = None
             elif rich is not None and parents:
-                _rich_text(rich, parents[-1], parents[-2] if len(parents) > 1 else None, element)
+                grandparent = parents[-2] if len(parents) > 1 else None
+                _rich_text(rich, parents[-1], grandparent, element, work)
     return strings
 
 
@@ -1719,7 +1808,10 @@ def _xlsx_date_styles(
 ) -> tuple[set[int | str], set[int | str]]:
     """The cell styles (`cellXfs` indexes) whose number format is a date and a duration, from
     `xl/styles.xml` (none without it): a style's format is the workbook's own (`numFmts`, the
-    last of an id) or a built-in one. Each format is classified once."""
+    last of an id) or a built-in one. Each format is classified once, charged a step for each
+    character of its code (`openpyxl`'s check may scan the code once for each of its characters);
+    a code longer than `MAX_FORMAT_CODE` is neither a date nor a duration and is not classified
+    (U16-V1)."""
     from openpyxl.styles.numbers import builtin_format_code, is_date_format, is_timedelta_format
 
     if _STYLES_PART not in set(work.each(archive.namelist())):
@@ -1753,8 +1845,11 @@ def _xlsx_date_styles(
     for index, format_id in enumerate(work.each(xfs)):
         if format_id not in kinds:
             code = custom[format_id] if format_id in custom else builtin_format_code(format_id)
-            work.chars(len(code or ""))
-            kinds[format_id] = (is_date_format(code), is_timedelta_format(code))
+            if code is not None and len(code) > MAX_FORMAT_CODE:
+                kinds[format_id] = (False, False)
+            else:
+                work.charge(len(code or ""))
+                kinds[format_id] = (is_date_format(code), is_timedelta_format(code))
         is_date, is_duration = kinds[format_id]
         if is_date:
             dates.add(index)
@@ -1777,11 +1872,12 @@ class _Cells:
 
 
 def _xlsx_value(
-    cells: _Cells, cell: Element, value: str | None, inline: str | None
+    cells: _Cells, cell: Element, value: str | None, inline: str | None, work: _Work
 ) -> tuple[int, int, object]:
     """A cell's place and value as `openpyxl` reads them with `data_only`: its address `r` (else
     the row's number and the next column), its type `t`, its first `<v>` (or its `<is>` for an
-    inline string) and its style's date format."""
+    inline string) and its style's date format. The address and the value are charged for the
+    characters they are scanned (a few times each)."""
     from openpyxl.utils.cell import coordinate_to_tuple
     from openpyxl.utils.datetime import from_excel, from_ISO8601
 
@@ -1789,6 +1885,7 @@ def _xlsx_value(
     coordinate = cell.get("r")
     style: str | int = cell.get("s", 0)
     style_id = int(style) if style else style  # "" stays "", which names no style
+    work.chars(4 * (len(coordinate or "") + len(value or "")))
     if coordinate:
         row, cells.column = coordinate_to_tuple(coordinate)
     else:
@@ -1907,17 +2004,17 @@ def _xlsx_sheet(
         role = frame.role
         if role == "cell":
             text = frame.inline.content(work) if frame.inline is not None else None
-            row, column, value = _xlsx_value(cells, element, frame.value, text)
+            row, column, value = _xlsx_value(cells, element, frame.value, text, work)
             text = _cell_value(value)
             if work.strip(text):
                 cells.values[(row, column)] = text
         elif role == "value":
-            stack[-1].value = element.text or None
+            stack[-1].value = _node_text(element, work) or None
         elif role == "inline":
             stack[-1].inline = frame.inline
             inline = None
         elif inline is not None:  # inside an inline string
-            _rich_text(inline, tags[-1], tags[-2] if len(tags) > 1 else None, element)
+            _rich_text(inline, tags[-1], tags[-2] if len(tags) > 1 else None, element, work)
         elif tag == merge_tag and tags and tags[-1] == merges_tag:
             pending_merges.append(_xlsx_box(element.get("ref") or ""))
         elif tag == table_tag and tags and tags[-1] == tables_tag:
@@ -1929,32 +2026,59 @@ def _xlsx_sheet(
     return merges, table_ids
 
 
+@dataclass(frozen=True)
+class _Rel:
+    """One relationship of an Excel part, resolved once however many entries name it (U16-V2):
+    whether its type names a chartsheet, its target (the member name `openpyxl` resolves),
+    whether the archive holds that member, and the target's part name as the package compares it
+    (`_part_name`), one object for each name, so that finding a part already read compares no
+    characters."""
+
+    chartsheet: bool
+    target: str
+    present: bool
+    part: str
+
+
 def _xlsx_rels(
-    archive: zipfile.ZipFile, source: str, valid: set[str], work: _Work
-) -> dict[str, Any]:
+    archive: zipfile.ZipFile, source: str, valid: set[str], names: dict[str, str], work: _Work
+) -> dict[str, _Rel]:
     """The relationships of the part `source` (`<folder>/_rels/<name>.rels`), by id (the last of
-    an id), each `(Type, target)` with an internal target resolved as `openpyxl` resolves it:
-    from the package root after a leading `/`, else from the folder above the relationships'
-    folder. None of them when the part has no relationships part."""
+    an id), each resolved once into its record (`_Rel`): an internal target is resolved as
+    `openpyxl` resolves it, from the package root after a leading `/`, else from the folder above
+    the relationships' folder. `names` holds one object for each part name across the workbook's
+    relationships. A relationship's type and target are charged once, for the characters they
+    are scanned and copied. None of them when the part has no relationships part."""
     folder, name = posixpath.split(source)
     rels_part = posixpath.join(folder, "_rels", f"{name}.rels")
     if rels_part not in valid:
         return {}
     base = posixpath.split(posixpath.dirname(rels_part))[0]
-    rels: dict[str, Any] = {}
+    rels: dict[str, _Rel] = {}
     depth = 0
     for event, element in _read_part(archive, rels_part, work):
         if event == "start":
             depth += 1
         elif event == "end":
-            if depth == 2 and element.tag == f"{{{_PR}}}Relationship":
+            if depth == 2 and element.tag == _RELATIONSHIP:
+                rel_type = element.get("Type") or ""
                 target = element.get("Target") or ""
+                rel_id = element.get("Id") or ""
+                # the type searched once; the target resolved, looked up and normalized a few
+                # times; the id hashed once
+                work.chars(len(rel_type) + 4 * len(target) + len(rel_id))
                 if element.get("TargetMode") != "External":
                     if target.startswith("/"):
                         target = target[1:]
                     else:
                         target = posixpath.normpath(posixpath.join(base, target))
-                rels[element.get("Id") or ""] = (element.get("Type") or "", target)
+                part = _part_name(target)
+                rels[rel_id] = _Rel(
+                    chartsheet="chartsheet" in rel_type,
+                    target=target,
+                    present=target in valid,
+                    part=names.setdefault(part, part),
+                )
             depth -= 1
     return rels
 
@@ -2044,28 +2168,31 @@ def _read_xlsx(stream: io.BytesIO, work: _Work) -> list[_Sheet]:
         workbook_part, strings_part = _xlsx_manifest(archive, work)
         strings = _xlsx_strings(archive, strings_part, work) if strings_part else []
         date1904, entries = _xlsx_workbook(archive, workbook_part, work)
-        book_rels = _xlsx_rels(archive, workbook_part, valid, work)
+        names: dict[str, str] = {}  # one object for each part name (`_Rel.part`)
+        book_rels = _xlsx_rels(archive, workbook_part, valid, names, work)
         dates, durations = _xlsx_date_styles(archive, work)
         epoch = _xlsx_epoch(date1904)
         sheets: list[_Sheet] = []
-        read: set[str] = set()  # the worksheet and table parts read, by normalized part name
+        read: set[str] = set()  # the worksheet and table parts read, by `_Rel.part`
         for position, (name, state, rel_id) in enumerate(work.each(entries)):
-            rel_type, target = book_rels[rel_id]  # an unknown id is a KeyError: `missing_part`
-            if target not in valid or "chartsheet" in rel_type:
+            work.chars(len(rel_id))  # hashed and compared once
+            rel = book_rels[rel_id]  # an unknown id is a KeyError: `missing_part`
+            if not rel.present or rel.chartsheet:
                 continue
-            if _part_name(target) in read:  # one part listed as several sheets
+            if rel.part in read:  # one part listed as several sheets
                 continue
-            read.add(_part_name(target))
+            read.add(rel.part)
             cells = _Cells(strings, dates, durations, epoch)
-            merges, table_ids = _xlsx_sheet(archive, target, cells, work)
-            sheet_rels = _xlsx_rels(archive, target, valid, work)
+            merges, table_ids = _xlsx_sheet(archive, rel.target, cells, work)
+            sheet_rels = _xlsx_rels(archive, rel.target, valid, names, work)
             named: list[tuple[Box, str, int]] = []
             for table_id in work.each(table_ids):
-                table_target = sheet_rels[table_id][1]  # an unknown id is a KeyError
-                if _part_name(table_target) in read:  # one table part listed again
+                work.chars(len(table_id))  # hashed and compared once
+                table = sheet_rels[table_id]  # an unknown id is a KeyError
+                if table.part in read:  # one table part listed again
                     continue
-                read.add(_part_name(table_target))
-                named.append(_xlsx_table(archive, table_target, work))
+                read.add(table.part)
+                named.append(_xlsx_table(archive, table.target, work))
             sheets.append(_Sheet(position, name, state, cells.values, merges, named))
     return sheets
 

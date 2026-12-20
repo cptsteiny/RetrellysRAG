@@ -668,7 +668,7 @@ def test_office_parsers_declare_name_and_version_from_the_library__ING_100() -> 
         assert parser.name == dist
         # The library's version enters the fingerprint, so an upgrade marks documents stale; so
         # does the module's revision, 5 since FB-U16d changed what Office files give (ING-105).
-        assert parser.version == f"6+{importlib.metadata.version(dist)}"
+        assert parser.version == f"7+{importlib.metadata.version(dist)}"
     assert parser_for("xlsx", ParseOptions()).name == parser_for("xlsx", ParseOptions()).name
 
 
@@ -3309,3 +3309,689 @@ def test_office_blocks_are_charged_once_as_they_are_built__ING_103(format_id: st
     with blocks.output_budget(size * 5 // 4) as budget:
         again = parser_for(format_id, options).parse(data, options)
         assert budget.used == blocks.json_size(again) == size
+
+
+# --- FB-U16f: library work bounded by what it is charged; the package's caps and node budget;
+# the behaviour of the parser's own readers (U16-V1 to V9; owner, 2026-12-19) ----------------------
+
+REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+PACKAGE_RELATIONSHIP = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
+WORKBOOK_RELS = "xl/_rels/workbook.xml.rels"
+
+
+def _xlsx_members_edit(edit: Callable[[dict[str, bytes]], None]) -> bytes:
+    """A one-sheet workbook (`S`, `a` in A1) with its members edited, padded under SEC-092."""
+    return ob.pad_to_ratio(ob.edit_zip(_xlsx_cells({"A1": "a"}), edit))
+
+
+def _replace_member(members: dict[str, bytes], name: str, old: str, new: str) -> None:
+    text = members[name].decode()
+    assert old in text, (name, old)
+    members[name] = text.replace(old, new, 1).encode()
+
+
+def _number_formats(codes: list[str]) -> Callable[[dict[str, bytes]], None]:
+    """An edit giving the workbook one custom number format per code (ids from 200) and one cell
+    style per format, after the default style."""
+    from xml.sax.saxutils import quoteattr
+
+    def edit(members: dict[str, bytes]) -> None:
+        formats = "".join(
+            f"<numFmt numFmtId={quoteattr(str(200 + i))} formatCode={quoteattr(code)}/>"
+            for i, code in enumerate(codes)
+        )
+        styles = "".join(
+            f'<xf numFmtId="{200 + i}" fontId="0" fillId="0" borderId="0"/>'
+            for i in range(len(codes))
+        )
+        _replace_member(
+            members,
+            "xl/styles.xml",
+            '<numFmts count="0"/>',
+            f'<numFmts count="{len(codes)}">{formats}</numFmts>',
+        )
+        _replace_member(members, "xl/styles.xml", "</cellXfs>", f"{styles}</cellXfs>")
+
+    return edit
+
+
+def _long_number_format_code(length: int = 1_000_000) -> bytes:
+    """U16-V1: one number format code of `length` `[` and a cell style naming it. `openpyxl`'s
+    `is_date_format` is quadratic in a code's length: 64 s from 12 KB at 600,000 (4b80c43)."""
+    return _xlsx_members_edit(_number_formats(["[" * length]))
+
+
+def _sheet_entries(rel_ids: list[str], entries: int, names: list[str] | None = None) -> str:
+    """`entries` `<sheet>` entries naming `rel_ids` in turn (each named `S`, or by `names`)."""
+    entry = '<sheet xmlns:r="{ns}" name="{name}" sheetId="1" r:id="{rid}"/>'
+    return "".join(
+        entry.format(
+            ns=REL_NS,
+            name=names[i % len(names)] if names else "S",
+            rid=rel_ids[i % len(rel_ids)],
+        )
+        for i in range(entries)
+    )
+
+
+def _long_relationship_type(length: int = 2_000_000, entries: int = 16_000) -> bytes:
+    """U16-V2: a workbook relationship whose `Type` is `length` characters `t`, naming the real
+    sheet part, and `entries` `<sheet>` entries naming it. At 4b80c43 each entry searched the
+    type for `chartsheet`: 10.7 s from 67 KB (3,000,000 x 20,000)."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        rel = f'<Relationship Id="big" Type="{"t" * length}" Target="/{SHEET}"/>'
+        _replace_member(members, WORKBOOK_RELS, "</Relationships>", rel + "</Relationships>")
+        _replace_member(
+            members, "xl/workbook.xml", "</sheets>", _sheet_entries(["big"], entries) + "</sheets>"
+        )
+
+    return _xlsx_members_edit(edit)
+
+
+def _long_sheet_part_name(length: int = 60_000, entries: int = 60_000) -> bytes:
+    """U16-V2: the sheet part renamed to a member name of `length` characters, named by two
+    relationships, and `entries` `<sheet>` entries naming the two in turn. At 4b80c43 each entry
+    normalized the target's name again (3.8 s from 226 KB); resolved once per relationship, two
+    equal names must still be one object, or each entry compares them character by character.
+    (`python-pptx` renames every slide part `slide<n>.xml` when its slides are read, so a slide
+    part's name is never long.)"""
+    name = "xl/worksheets/" + "n" * length + ".xml"
+
+    def edit(members: dict[str, bytes]) -> None:
+        members[name] = members.pop(SHEET)
+        _replace_member(members, "[Content_Types].xml", f"/{SHEET}", f"/{name}")
+        _replace_member(members, WORKBOOK_RELS, f"/{SHEET}", f"/{name}")
+        second = f'<Relationship Id="again" Type="{ob.REL_WORKSHEET}" Target="/{name}"/>'
+        _replace_member(members, WORKBOOK_RELS, "</Relationships>", second + "</Relationships>")
+        _replace_member(
+            members,
+            "xl/workbook.xml",
+            "</sheets>",
+            _sheet_entries(["again", "rId1"], entries) + "</sheets>",
+        )
+
+    return _xlsx_members_edit(edit)
+
+
+def _docx_relationships(parts: int, rels: int, *, distinct: bool) -> bytes:
+    """U16-V3: `parts` empty parts `<n>.b` named by the document's relationships, then `rels`
+    relationships to the last of them (each its own `Id`, or all one `Id`). At 4b80c43
+    `python-docx`'s loader tested each relationship against the list of parts it visited: 16 s
+    and 1.2 GB from 1 MB (5,000 x 1,000,000, one `Id`)."""
+    rels_part = "word/_rels/document.xml.rels"
+
+    def edit(members: dict[str, bytes]) -> None:
+        _replace_member(
+            members,
+            "[Content_Types].xml",
+            "<Default ",
+            '<Default Extension="b" ContentType="x/b"/><Default ',
+        )
+        extra = "".join(f'<Relationship Id="p{i}" Type="x" Target="{i}.b"/>' for i in range(parts))
+        last = f"{parts - 1}.b"
+        if distinct:
+            extra += "".join(
+                f'<Relationship Id="q{i}" Type="x" Target="{last}"/>' for i in range(rels)
+            )
+        else:
+            extra += f'<Relationship Id="q" Type="x" Target="{last}"/>' * rels
+        _replace_member(members, rels_part, "</Relationships>", extra + "</Relationships>")
+        for i in range(parts):
+            members[f"word/{i}.b"] = b""
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.docx_bytes(lambda doc: None), edit))
+
+
+def _docx_attributes(elements: int = 250_000) -> bytes:
+    """U16-V4: `elements` empty elements of three attributes each in the Word body. Attributes
+    cost `python-docx` about 230 bytes resident each: 208 MB from 111 KB at 4b80c43."""
+    return _docx_with("", '<w:x a="" b="" c=""/>' * elements)
+
+
+def _expect_cause(cause: str) -> Callable[[object], None]:
+    def check(outcome: object) -> None:
+        assert isinstance(outcome, RagError), outcome
+        assert outcome.code == "ING_PARSE_FAILED" and _cause(outcome) == cause
+
+    return check
+
+
+# (format, builder, file-size bound, check): the probes of the re-review of FB-U16e. Every file
+# passes SEC-092 at the default limits; each finishes, or fails with its cause, inside the 2 s and
+# 100 MB watchdog of `_bounded_in_child`, resident memory included.
+LIBRARY_CASES: dict[str, tuple[str, Callable[[], bytes], int, Callable[[object], None]]] = {
+    "xlsx_long_number_format_code": (
+        "xlsx",
+        _long_number_format_code,
+        SMALL_FILE,
+        _expect_texts("S", "| a |"),
+    ),
+    "xlsx_sheet_entries_naming_a_long_relationship_type": (
+        "xlsx",
+        _long_relationship_type,
+        SMALL_FILE,
+        _expect_texts("S", "| a |"),
+    ),
+    "xlsx_sheet_entries_naming_a_long_part_name": (
+        "xlsx",
+        _long_sheet_part_name,
+        256 * 1024,
+        _expect_texts("S", "| a |"),
+    ),
+    "docx_relationships_to_many_parts": (
+        "docx",
+        lambda: _docx_relationships(300, 22_000, distinct=True),
+        128 * 1024,
+        _expect_document_too_large,
+    ),
+    "docx_one_relationship_id_repeated": (
+        "docx",
+        lambda: _docx_relationships(300, 90_000, distinct=False),
+        128 * 1024,
+        _expect_cause("malformed_xml"),
+    ),
+    "docx_million_empty_elements": (
+        "docx",
+        lambda: _unknown_in_part("docx", 1_000_000),
+        128 * 1024,
+        _expect_document_too_large,
+    ),
+    "pptx_million_empty_elements": (
+        "pptx",
+        lambda: _unknown_in_part("pptx", 1_000_000),
+        128 * 1024,
+        _expect_document_too_large,
+    ),
+    "docx_elements_of_many_attributes": (
+        "docx",
+        _docx_attributes,
+        128 * 1024,
+        _expect_document_too_large,
+    ),
+}
+
+
+@pytest.mark.slow  # each starts a Python process
+@pytest.mark.parametrize("case", list(LIBRARY_CASES))
+def test_office_library_work_is_bounded_by_its_charge__ING_103__SEC_092(
+    case: str, tmp_path: Path
+) -> None:
+    """Every step of an Office parse, inside a library too, costs at most a constant times what
+    it is charged, and memory is bounded before a library builds a tree (owner, 2026-12-19, the
+    audit of the re-review of FB-U16e): a number format code over `MAX_FORMAT_CODE` characters is
+    not classified (U16-V1); each relationship is resolved once, its type searched and its part
+    name normalized once, equal names one object (U16-V2); a Word or PowerPoint package over the
+    member or relationship cap, or repeating a relationship `Id`, is refused before
+    `python-docx` opens it (U16-V3); and one whose XML members hold more nodes (attributes
+    included) than `MAX_LIBRARY_NODES` fails `document_too_large` before a library builds them
+    (U16-V4). Each probe finishes or fails within 2 s and 100 MB in a fresh process."""
+    from retrellysrag.security.zipcheck import check_zip
+
+    format_id, build, size, check = LIBRARY_CASES[case]
+    data = build()
+    assert len(data) < size
+    check_zip(data, max_total_bytes=1024**3, max_ratio=100).close()  # not refused as a bomb
+    outcome, peak, elapsed = _bounded_in_child(format_id, data, tmp_path)
+    assert peak < PEAK_BYTES and elapsed < CASE_SECONDS
+    check(outcome)
+
+
+def _package_counts(data: bytes) -> tuple[int, int, int]:
+    """The test's own count of what a package holds: its members, the relationships its members
+    state, and the nodes of its XML members (elements, comments, processing instructions and
+    attributes)."""
+    import zipfile
+
+    from lxml import etree
+
+    nodes = relationships = 0
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = archive.namelist()
+        for name in names:
+            try:
+                events = etree.iterparse(
+                    archive.open(name), events=("start", "comment", "pi"), resolve_entities=False
+                )
+                for event, element in events:
+                    nodes += 1
+                    if event == "start":
+                        nodes += len(element.attrib)
+                        relationships += element.tag == PACKAGE_RELATIONSHIP
+            except etree.XMLSyntaxError:
+                continue
+    return len(names), relationships, nodes
+
+
+def _spy_opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record each call of `python-docx`'s `Document` and `python-pptx`'s `Presentation`."""
+    import docx
+    import pptx
+
+    opened: list[str] = []
+    for module, name in ((docx, "Document"), (pptx, "Presentation")):
+        real = getattr(module, name)
+
+        def spy(*args: Any, _real: Any = real, _name: str = name) -> Any:
+            opened.append(_name)
+            return _real(*args)
+
+        monkeypatch.setattr(module, name, spy)
+    return opened
+
+
+def _one_more_member(format_id: str, data: bytes) -> bytes:
+    return ob.with_member(data, f"{'word' if format_id == 'docx' else 'ppt'}/extra.bin", b"x")
+
+
+def _one_more_relationship(format_id: str, data: bytes) -> bytes:
+    part = "word/_rels/document.xml.rels" if format_id == "docx" else "_rels/.rels"
+    rel = f'<Relationship Id="zExtra" Type="x" Target="{REL_NS}" TargetMode="External"/>'
+    return ob.replace_in_part(data, part, "</Relationships>", rel + "</Relationships>")
+
+
+def _one_more_element(format_id: str, data: bytes) -> bytes:
+    return ob.replace_in_part(data, "docProps/app.xml", "</Properties>", "<x/></Properties>")
+
+
+def _one_more_attribute(format_id: str, data: bytes) -> bytes:
+    return ob.replace_in_part(data, "docProps/app.xml", "<Properties ", '<Properties extra="" ')
+
+
+# (cap, its index in `_package_counts`, the edit adding one): each cap pinned at its boundary.
+PACKAGE_CAPS = {
+    "members": ("MAX_PACKAGE_PARTS", 0, _one_more_member),
+    "relationships": ("MAX_RELATIONSHIPS", 1, _one_more_relationship),
+    "nodes_an_element": ("MAX_LIBRARY_NODES", 2, _one_more_element),
+    "nodes_an_attribute": ("MAX_LIBRARY_NODES", 2, _one_more_attribute),
+}
+
+
+@pytest.mark.parametrize("format_id", ["docx", "pptx"])
+@pytest.mark.parametrize("cap", list(PACKAGE_CAPS))
+def test_office_package_caps_are_counted_before_a_library_opens_it__ING_103(
+    cap: str, format_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Word or PowerPoint package holding as many members, relationships or nodes as a cap
+    allows is read; one more (an attribute counts as a node) fails `document_too_large` before
+    `python-docx` or `python-pptx` opens it (U16-V3, U16-V4). The caps are lowered to the
+    package's own counts, made by the test's own reader."""
+    from retrellysrag.ingest.parsers import office
+
+    name, index, grow = PACKAGE_CAPS[cap]
+    data = _wide_docx() if format_id == "docx" else _wide_pptx()
+    monkeypatch.setattr(office, name, _package_counts(data)[index])
+    assert isinstance(_parse(format_id, data), ParseResult)  # at the cap: read
+    bigger = grow(format_id, data)
+    assert _package_counts(bigger)[index] == _package_counts(data)[index] + 1
+    opened = _spy_opens(monkeypatch)
+    assert _cause(_fails(format_id, bigger)) == "document_too_large"
+    assert opened == []
+
+
+@pytest.mark.parametrize("format_id", ["docx", "pptx"])
+def test_office_repeated_relationship_id_is_refused_before_the_library__ING_103(
+    format_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relationships part stating one `Id` twice breaks the `Id`'s uniqueness (an `xsd:ID`
+    in the Open Packaging Conventions' schema) and is refused as `malformed_xml` before the
+    library opens it (U16-V3); the package with that relationship stated once is read."""
+    data = _wide_docx() if format_id == "docx" else _wide_pptx()
+    part = "word/_rels/document.xml.rels" if format_id == "docx" else "_rels/.rels"
+
+    def link(rel_id: str) -> str:
+        return f'<Relationship Id="{rel_id}" Type="x" Target="{REL_NS}" TargetMode="External"/>'
+
+    fine = ob.replace_in_part(data, part, "</Relationships>", link("zA") + "</Relationships>")
+    assert isinstance(_parse(format_id, fine), ParseResult)
+    repeated = ob.replace_in_part(fine, part, "</Relationships>", link("zA") + "</Relationships>")
+    opened = _spy_opens(monkeypatch)
+    assert _cause(_fails(format_id, repeated)) == "malformed_xml"
+    assert opened == []
+
+
+def _date_cell_with_code(code: str) -> bytes:
+    """A workbook whose A1 holds 45000 in a cell style of the number format `code`."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        _number_formats([code])(members)
+        _replace_member(
+            members,
+            SHEET,
+            '<c r="A1" t="inlineStr"><is><t>a</t></is></c>',
+            '<c r="A1" s="1"><v>45000</v></c>',
+        )
+
+    return ob.edit_zip(_xlsx_cells({"A1": "a"}), edit)
+
+
+def test_xlsx_number_format_code_over_the_bound_is_not_classified__ING_103() -> None:
+    """A date format code of `MAX_FORMAT_CODE` characters makes a date (`openpyxl` agrees); one
+    character more and the code is not classified, so the cell keeps its number (U16-V1: the
+    bound is checked before `openpyxl` sees the code)."""
+    from openpyxl.styles.numbers import is_date_format
+
+    from retrellysrag.ingest.parsers import office
+
+    def code(length: int) -> str:
+        return "yyyy-mm-dd" + '"' + "x" * (length - 12) + '"'
+
+    at, over = code(office.MAX_FORMAT_CODE), code(office.MAX_FORMAT_CODE + 1)
+    assert len(at) == office.MAX_FORMAT_CODE and is_date_format(at) and is_date_format(over)
+    assert _expect_texts("S", "| 2023-03-15 |")(_parse("xlsx", _date_cell_with_code(at))) is None
+    assert _expect_texts("S", "| 45000 |")(_parse("xlsx", _date_cell_with_code(over))) is None
+
+
+def _work_of(format_id: str, data: bytes, monkeypatch: pytest.MonkeyPatch) -> int:
+    """The steps one parse charges, read from its work counter."""
+    from retrellysrag.ingest.parsers import office
+
+    counters: list[Any] = []
+
+    class Recording(office._Work):
+        def __init__(self) -> None:
+            super().__init__()
+            counters.append(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(office, "_Work", Recording)
+        _parse(format_id, data)
+    (counter,) = counters
+    return int(counter.done)
+
+
+def test_xlsx_number_format_code_is_charged_for_each_character__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`openpyxl`'s check of a code may scan it once for each of its characters, so a code it
+    classifies is charged one step per character, not one per 64 (U16-V1): 100 distinct codes
+    of 255 characters cost at least 25,000 steps more than 100 codes of 4."""
+
+    def book(length: int) -> bytes:
+        codes = [f"{i:03d}" + "0" * (length - 3) for i in range(100)]
+        return ob.edit_zip(_xlsx_cells({"A1": "a"}), _number_formats(codes))
+
+    short, long = _work_of("xlsx", book(4), monkeypatch), _work_of("xlsx", book(255), monkeypatch)
+    assert long - short >= 100 * 250
+
+
+def test_xlsx_relationship_type_is_charged_once__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A relationship's type is scanned once, where it is stated, and charged once for its
+    characters (U16-V2): a type of 640,000 characters named by 1,000 `<sheet>` entries costs at
+    least the 10,000 steps of its characters and far less than once per entry."""
+    long = _work_of("xlsx", _long_relationship_type(640_000, 1_000), monkeypatch)
+    short = _work_of("xlsx", _long_relationship_type(0, 1_000), monkeypatch)
+    assert 640_000 // 64 <= long - short < 2 * 640_000 // 64
+
+
+def test_xlsx_part_already_read_is_found_without_comparing_names__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two relationships naming one part share one part-name object, so finding the part already
+    read compares no names (U16-V2: otherwise every entry compares two equal names character by
+    character, a scan no step charges). Each part name is counted when it is compared: 1,000
+    entries naming the two relationships in turn compare a handful of names, not one per entry."""
+    from retrellysrag.ingest.parsers import office
+
+    compared = [0]
+
+    class Counted(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            compared[0] += 1
+            return str.__eq__(self, other)
+
+    real = office._part_name
+    monkeypatch.setattr(office, "_part_name", lambda target: Counted(real(target)))
+    data = _long_sheet_part_name(length=10, entries=1_000)
+    assert _expect_texts("S", "| a |")(_parse("xlsx", data)) is None
+    assert compared[0] < 10
+
+
+def test_xlsx_cell_value_is_charged_for_its_characters__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cell's value is charged for the characters read to type and convert it, even when the
+    text it gives is short: 100 numbers of 6,402 characters cost at least 10,000 steps more than
+    100 numbers of 2 (a step for every 64 characters)."""
+
+    def book(digits: int) -> bytes:
+        rows = "".join(
+            f'<row r="{r}"><c r="A{r}"><v>1.{"1" * digits}</v></c></row>' for r in range(1, 101)
+        )
+
+        def edit(members: dict[str, bytes]) -> None:
+            sheet = members[SHEET].decode()
+            members[SHEET] = re.sub(
+                r"<sheetData>.*</sheetData>", f"<sheetData>{rows}</sheetData>", sheet
+            ).encode()
+
+        return ob.pad_to_ratio(ob.edit_zip(_xlsx_cells({"A1": "a"}), edit))
+
+    long, short = _work_of("xlsx", book(6_400), monkeypatch), _work_of("xlsx", book(0), monkeypatch)
+    assert long - short >= 100 * 6_400 // 64
+
+
+def test_xlsx_sheet_relationship_resolved_once_still_skips_and_reads__ING_147() -> None:
+    """Each workbook relationship is resolved once (U16-V2) and read as before: an entry whose
+    relationship names a missing member is skipped, an entry naming a chartsheet relationship is
+    skipped, and a part two relationships name (one through `./` and `..`) is read once, for the
+    first entry."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        rels = (
+            f'<Relationship Id="gone" Type="{ob.REL_WORKSHEET}" Target="worksheets/none.xml"/>'
+            f'<Relationship Id="chart" Type="{REL_NS}/chartsheet" Target="/{SHEET}"/>'
+            f'<Relationship Id="same" Type="{ob.REL_WORKSHEET}" '
+            'Target="./worksheets/../worksheets/sheet1.xml"/>'
+        )
+        _replace_member(members, WORKBOOK_RELS, "</Relationships>", rels + "</Relationships>")
+        names = ["GONE", "CHART", "SAME"]
+        entries = _sheet_entries(["gone", "chart", "same"], 3, names)
+        _replace_member(members, "xl/workbook.xml", "<sheets>", "<sheets>" + entries)
+
+    assert _expect_texts("SAME", "| a |")(_parse("xlsx", _xlsx_members_edit(edit))) is None
+
+
+# --- U16-V5: the readers that replaced the libraries keep the text honest documents carry ----
+
+
+def _oracle_cells(data: bytes) -> dict[str, object]:
+    """`openpyxl`'s cached values of the first sheet, by cell address (the oracle)."""
+    import openpyxl
+
+    sheet = openpyxl.load_workbook(io.BytesIO(data), data_only=True).worksheets[0]
+    return {c.coordinate: c.value for row in sheet.iter_rows() for c in row if c.value is not None}
+
+
+def _shared_strings(items: list[str], doctype: str = "") -> bytes:
+    """A workbook (`S`) whose shared strings part holds one `<si>` of each raw content of
+    `items`, `doctype` before its root, and whose cells A1, A2, ... name them in turn (`openpyxl`
+    writes inline strings, so the part is written here)."""
+    strings = "".join(f"<si>{item}</si>" for item in items)
+    part = f'{doctype}<sst xmlns="{ob.SML_NS}" count="{len(items)}">{strings}</sst>'
+    data = ob.add_part(
+        _xlsx_cells({"A1": "a"}),
+        "xl/sharedStrings.xml",
+        part,
+        content_type=ob.CT_SHARED_STRINGS,
+        relationship_type=ob.REL_SHARED_STRINGS,
+        relationships_part=WORKBOOK_RELS,
+        target="sharedStrings.xml",
+    )
+    rows = "".join(
+        f'<row r="{i}"><c r="A{i}" t="s"><v>{i - 1}</v></c></row>' for i in range(1, len(items) + 1)
+    )
+
+    def edit(members: dict[str, bytes]) -> None:
+        sheet = members[SHEET].decode()
+        members[SHEET] = re.sub(
+            r"<sheetData>.*</sheetData>", f"<sheetData>{rows}</sheetData>", sheet
+        ).encode()
+
+    return ob.edit_zip(data, edit)
+
+
+def test_xlsx_shared_string_runs_and_escapes_as_openpyxl_reads_them__ING_333() -> None:
+    """A shared string of formatted runs is the text of its runs in order, after its plain `<t>`
+    (faults F18, runs dropped); `_x005F_` is removed as `openpyxl` removes it (fault F20)."""
+    data = _shared_strings(
+        ["<t>lead </t><r><t>ab</t></r><r><rPr><b/></rPr><t>cd</t></r>", "<t>_x005F_x000D_ done</t>"]
+    )
+    assert _oracle_cells(data) == {"A1": "lead abcd", "A2": "_x000D_ done"}
+    assert _expect_texts("S", "| lead abcd |\n| _x000D_ done |")(_parse("xlsx", data)) is None
+
+
+def test_xlsx_rows_and_cells_without_an_address__ING_333() -> None:
+    """A row with no `r` is the row after the one before, a cell with no `r` the column after the
+    one before, as `openpyxl` reads them (faults F16 and F17)."""
+    rows = (
+        '<sheetData><row r="2"><c r="B2" t="inlineStr"><is><t>b2</t></is></c>'
+        '<c t="inlineStr"><is><t>c2</t></is></c></row>'
+        '<row><c t="inlineStr"><is><t>a3</t></is></c></row></sheetData>'
+    )
+
+    def edit(members: dict[str, bytes]) -> None:
+        sheet = members[SHEET].decode()
+        members[SHEET] = re.sub(r"<sheetData>.*</sheetData>", rows, sheet).encode()
+
+    data = ob.edit_zip(_xlsx_cells({"A1": "a"}), edit)
+    assert _oracle_cells(data) == {"B2": "b2", "C2": "c2", "A3": "a3"}
+    result = _parse("xlsx", data)
+    (table,) = [b for b in result.blocks if b.kind == "table"]
+    assert table.native["cell_range"] == "A2:C3"
+    assert table.text == "|  | b2 | c2 |\n| a3 |  |  |"
+
+
+def test_xlsx_dates_counted_from_1904__ING_333() -> None:
+    """A workbook that counts dates from 1904 (`date1904="1"`, as Excel and `openpyxl` write it)
+    reads its date cells from that epoch (fault F19)."""
+    import datetime
+
+    from openpyxl.utils.datetime import CALENDAR_MAC_1904
+
+    def fill(wb: Any) -> None:
+        wb.epoch = CALENDAR_MAC_1904
+        wb.active.title = "S"
+        wb.active["A1"] = datetime.datetime(2020, 1, 1)
+
+    data = ob.xlsx_bytes(fill)
+    assert b'date1904="1"' in ob.members_of(data)["xl/workbook.xml"]
+    assert _oracle_cells(data) == {"A1": datetime.datetime(2020, 1, 1)}
+    assert _expect_texts("S", "| 2020-01-01 |")(_parse("xlsx", data)) is None
+
+
+def test_docx_run_tab_and_a_paragraph_s_own_numbering__ING_333() -> None:
+    """A run's `w:tab` is a tab in its text, as `python-docx` reads it (fault W1); a paragraph
+    numbered by its own `w:numPr` (Word's list on `List Paragraph`) is a list item (fault W9)."""
+    from docx import Document
+    from docx.oxml import parse_xml
+
+    def fill(doc: Any) -> None:
+        doc.add_paragraph().add_run("left\tright")
+        item = doc.add_paragraph("ITEM", style="List Paragraph")
+        item._p.get_or_add_pPr().append(
+            parse_xml(
+                f'<w:numPr xmlns:w="{ob.W_NS}"><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+            )
+        )
+
+    data = ob.docx_bytes(fill)
+    oracle = [p.text for p in Document(io.BytesIO(data)).paragraphs]
+    assert oracle == ["left\tright", "ITEM"]
+    blocks = [(b.kind, b.text) for b in _parse("docx", data).blocks]
+    assert blocks == [("paragraph", "left\tright"), ("list_item", "ITEM")]
+
+
+def test_pptx_field_text_is_read__ING_333() -> None:
+    """A field (`a:fld`: a slide number, a date) is text of its paragraph, as `python-pptx`
+    reads it (fault W11)."""
+    from pptx import Presentation
+    from pptx.oxml import parse_xml
+    from pptx.util import Inches
+
+    def fill(prs: Any) -> None:
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+        box.text_frame.text = "Slide "
+        paragraph = box.text_frame.paragraphs[0]._p
+        field = (
+            f'<a:fld xmlns:a="{A_NS}" id="{{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}}" '
+            'type="slidenum"><a:t>7</a:t></a:fld>'
+        )
+        paragraph.append(parse_xml(field))
+
+    data = ob.pptx_bytes(fill)
+    (shape,) = Presentation(io.BytesIO(data)).slides[0].shapes
+    assert shape.text_frame.text == "Slide 7"
+    assert [b.text for b in _parse("pptx", data).blocks] == ["Slide 7"]
+
+
+# --- U16-V6, V8, V9 ----------------------------------------------------------------------------
+
+
+def test_office_parts_after_a_binary_member_are_counted__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member that is not XML (a picture) ends only its own count: the parts after it are
+    counted before the library opens the package (U16-V6, fault F1: counting stopped at the
+    first such member)."""
+    from retrellysrag.ingest.parsers import office
+
+    for format_id in ("docx", "pptx"):
+        members = ob.members_of(_unknown_in_part(format_id, 20_000))
+        picture = {f"{'word' if format_id == 'docx' else 'ppt'}/media/first.png": b"\x89PNG\r\n"}
+        data = ob.zip_of({**picture, **members})
+        assert next(iter(ob.members_of(data))).endswith("first.png")
+        assert isinstance(_parse(format_id, data), ParseResult)
+        with monkeypatch.context() as patch:
+            patch.setattr(office, "MAX_DOCUMENT_WORK", 15_000)
+            opened = _spy_opens(patch)
+            assert _cause(_fails(format_id, data)) == "document_too_large"
+            assert opened == []
+
+
+def test_comments_and_processing_instructions_are_charged__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The streaming reader charges a step for each comment and processing instruction, as for
+    an element (U16-V6, fault F12): a sheet of 20,000 of them fails a work limit its cells and
+    rows are far below."""
+    from retrellysrag.ingest.parsers import office
+
+    clean = _xlsx_cells({"A1": "a"})
+    noise = "</sheetData>" + "<!--c--><?p?>" * 10_000
+    noisy = ob.pad_to_ratio(ob.replace_in_part(clean, SHEET, "</sheetData>", noise))
+    monkeypatch.setattr(office, "MAX_DOCUMENT_WORK", 15_000)
+    assert _expect_texts("S", "| a |")(_parse("xlsx", clean)) is None
+    assert _cause(_fails("xlsx", noisy)) == "document_too_large"
+
+
+def test_xlsx_row_of_every_column_is_read_and_one_more_refused__ING_103() -> None:
+    """A row of Excel's 16,384 columns is read; a row of 16,385 cells is `document_too_large`
+    (U16-V8, fault F3: `>=` refused the full row)."""
+    from retrellysrag.ingest.parsers import office
+
+    full = _xlsx_row_of_empty_cells(office.MAX_ROW_CELLS)
+    assert _expect_texts("S", "| a |")(_parse("xlsx", full)) is None
+    over = _xlsx_row_of_empty_cells(office.MAX_ROW_CELLS + 1)
+    assert _cause(_fails("xlsx", over)) == "document_too_large"
+
+
+def test_xlsx_text_after_an_unexpanded_entity_is_kept__SEC_091() -> None:
+    """An entity reference stays unexpanded (SEC-091), and the text after it is kept: a shared
+    string and an inline string `x&e;y` read `xy` (U16-V9; at 4b80c43 they read `x`)."""
+
+    entity = '[<!ENTITY e "EXPANDED">]>'
+    data = _shared_strings(["<t>x&e;y</t>"], doctype=f"<!DOCTYPE sst {entity}")
+
+    def edit(members: dict[str, bytes]) -> None:
+        _replace_member(members, SHEET, "<worksheet", f"<!DOCTYPE worksheet {entity}<worksheet")
+        inline = '<c r="A2" t="inlineStr"><is><t>p&e;q&e;r</t></is></c>'
+        _replace_member(members, SHEET, "</row>", '</row><row r="2">' + inline + "</row>")
+
+    data = ob.edit_zip(data, edit)
+    assert _expect_texts("S", "| xy |\n| pqr |")(_parse("xlsx", data)) is None
