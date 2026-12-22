@@ -9,7 +9,7 @@ from __future__ import annotations
 import dataclasses
 import lzma
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -784,7 +784,7 @@ def test_language_needs_probability_of_one_half__ING_172(monkeypatch: pytest.Mon
 
 # --- ING-181, MST-202 ----------------------------------------------------------------------------
 
-VERSION_RULE = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": r"\g<version>"}
+VERSION_RULE = {"glob": "docs/v3.0/*", "key": "version", "value": "3.0"}
 
 
 def hints_of(m: metadata.Metadata) -> dict[str, tuple[str, str]]:
@@ -795,7 +795,7 @@ def test_scope_hint_sources_strongest_wins__ING_181__MST_202() -> None:
     rules = [
         VERSION_RULE,
         {"glob": "docs/*", "key": "project", "value": "FromPath"},
-        {"regex": r"^docs/", "key": "product", "value": "P"},
+        {"glob": "docs/*", "key": "product", "value": "P"},
     ]
     conf = settings(
         ingest__scope__path_rules=rules,
@@ -810,7 +810,7 @@ def test_scope_hint_sources_strongest_wins__ING_181__MST_202() -> None:
     assert hints_of(both)["custom"] == ("7", "metadata")  # named in `metadata_keys`
     assert hints_of(both)["product"] == ("P", "path")
     assert "items" not in both.scope_hints and "owner" not in both.scope_hints
-    # Without the metadata key the path rule gives the value, with its capture.
+    # Without the metadata key the path rule gives its value.
     path = run("", parsed(properties={}), rel_path="docs/v3.0/guide.md", settings=conf)
     assert hints_of(path) == {
         "version": ("3.0", "path"),
@@ -822,9 +822,9 @@ def test_scope_hint_sources_strongest_wins__ING_181__MST_202() -> None:
         assert {h.origin for h in m.scope_hints.values()} <= {"metadata", "path"}
     # The stored form of a hint is its value and origin.
     assert both.scope_hints["version"].as_json() == {"value": "2.1", "origin": "metadata"}
-    # A regex rule is searched for in the path, not anchored to its start.
-    inner = run("", rel_path="site/docs/v4.1/guide.md", settings=conf)
-    assert hints_of(inner)["version"] == ("4.1", "path")
+    # A glob is matched against the whole relative path, from its start.
+    inner = run("", rel_path="site/docs/v3.0/guide.md", settings=conf)
+    assert inner.scope_hints == {}
     # A path that no rule matches gives nothing.
     other = run("", parsed(properties={}), rel_path="notes/a.md", settings=conf)
     assert other.scope_hints == {}
@@ -845,356 +845,82 @@ def test_scope_hint_sources_strongest_wins__ING_181__MST_202() -> None:
     assert hints_of(narrow) == {"project": ("p", "metadata")}
 
 
+def test_a_glob_rule_value_is_used_as_written__ING_181() -> None:
+    """A glob rule's `value` is the hint as written: backslashes, `\\g<...>` and `\\U` escapes
+    are characters, never a template (regex rules, whose value was one, leave this release:
+    U15-D1)."""
+    written = [r"C:\docs\v1", r"\g<0>\1", r"\U00110000", "\\", r"a\nb"]
+    rules = [{"glob": "docs/*", "key": f"k{i}", "value": v} for i, v in enumerate(written)]
+    m = run("", rel_path="docs/a.md", settings=settings(ingest__scope__path_rules=rules))
+    assert hints_of(m) == {f"k{i}": (v, "path") for i, v in enumerate(written)}
+    assert "scope_rule" not in m.failures
+
+
 def test_scope_rules_that_cannot_apply_are_counted_not_fatal__ING_181() -> None:
     rules = [
-        {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "a", "value": r"\g<nope>"},  # IndexError
-        {"regex": r"docs/", "key": "b", "value": "\\q"},  # re.error: bad escape
-        {"regex": r"docs/", "key": "c"},  # no value
-        {"regex": r"docs/", "value": "v"},  # no key
-        {"regex": r"docs/", "key": "", "value": "v"},  # an empty key
-        {"key": "d", "value": "v"},  # neither glob nor regex
-        {"regex": 5, "key": "e", "value": "v"},
+        {"glob": "docs/*", "key": "c"},  # no value
+        {"glob": "docs/*", "value": "v"},  # no key
+        {"glob": "docs/*", "key": "", "value": "v"},  # an empty key
+        {"key": "d", "value": "v"},  # no glob
+        {"glob": 5, "key": "e", "value": "v"},
+        {"glob": "docs/*", "key": 5, "value": "v"},
         "docs/**",
-        {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": r"\1"},
+        {"glob": "docs/v1.2/*", "key": "version", "value": "1.2"},
     ]
     m = run("", rel_path="docs/v1.2/a.md", settings=settings(ingest__scope__path_rules=rules))
     assert hints_of(m) == {"version": ("1.2", "path")}
-    assert m.failures["scope_rule"] == 8
+    assert m.failures["scope_rule"] == 7
 
 
-# --- the path-rule time budget (the owner's choice, 2026-12-19; U15-E1, U15-E2, U15-E5) ---------
-
-# U15-E1's and U15-E2's probes: accepted by the registry's checks; 2.3 s and 5.7 s under `re`.
-E1_RULE = r"(?:.*){1}(?:\w{62}|\w{61}|\w{60}|\w{59})!"
-E2_RULE = "[^" + "".join(chr(0x10000 + 2 * i) for i in range(1000)) + "]*!"
-# Accepted rules that are slow under the `regex` engine: about 1 s each over a run of `a`.
-SLOW_RULES = (r"(.)*a{14}!", r"((.))*a{14}!", r"(.)+a{14}!", r"([^/])*a{14}!")
-LONG_PATH = "docs/v1.2/" + "a" * 4086
-_TIMEOUT_RE = re.compile(r"scope_rule_timeout=timed_out:(none|\d+(?:,\d+)*);not_run:(\d+)")
-
-
-def timeout_warning(m: metadata.Metadata) -> tuple[list[int], int] | None:
-    """The timed-out rule indexes and the not-run count of `m`'s budget warning, or None."""
-    found = [w for w in m.warnings if w.startswith("scope_rule_timeout=")]
-    if not found:
-        return None
-    assert len(found) == 1, m.warnings
-    match = _TIMEOUT_RE.fullmatch(found[0])
-    assert match, found[0]
-    timed_out = [] if match[1] == "none" else [int(i) for i in match[1].split(",")]
-    return timed_out, int(match[2])
+# Regex path rules leave this release (U15-D1). A stored rule with a `regex` field, from a layer
+# written before the registry refused one, is skipped and counted: U15-K1's forms (`(?R)` behind
+# a verbose comment raised `MemoryError` when searched; two flag pairs raised `ValueError` when
+# compiled) and U15-K2's values (`\U00110000` raised `ValueError` when expanded; `\g<0>` repeated
+# built a hint of hundreds of MB), with and without a glob that matches.
+SKIPPED_REGEX_RULES = [
+    {"regex": "(?x)#\\\n(?R)", "key": "k1", "value": "v"},
+    {"regex": "(?x)#\\\n(?u)(?a)a", "key": "k2", "value": "v"},
+    {"regex": "(?x)#\\\n(?V1)a", "key": "k3", "value": "v"},
+    {"regex": "docs/", "key": "k4", "value": "\\U00110000"},
+    {"regex": ".+", "key": "k5", "value": "\\g<0>" * 10000},
+    {"glob": "docs/*", "regex": "docs/", "key": "k6", "value": "\\U00110000"},
+    {"glob": "docs/*", "regex": ".+", "key": "k7", "value": "\\g<0>" * 10000},
+    {"glob": "docs/*", "regex": "(?x)#\\\n(?R)", "key": "k8", "value": "v"},
+    {"glob": "docs/*", "regex": 5, "key": "k9", "value": "v"},
+]
 
 
-@pytest.mark.parametrize(
-    "budget_s",
-    [0.5, pytest.param(None, marks=pytest.mark.slow, id="production-budget")],
-)
-def test_regex_path_rules_of_one_path_share_one_time_budget__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch, budget_s: float | None
-) -> None:
-    """All the regex path rules of one path share one time budget `[CAL]` (1 s): over a
-    4,096-character path, U15-E1's and U15-E2's probes and 100 accepted slow rules (about 1 s
-    each, 100 s together) finish within the budget plus a margin. The rule running when the
-    budget runs out is stopped and counts as no match; the rules after it are not run. One
-    warning names the
-    timed-out rule by its index and counts the rules not run, and never holds the path text. A
-    rule before the slow ones still gives its hint, and a glob rule after them still applies."""
-    import time
-
-    if budget_s is None:
-        assert metadata.PATH_RULE_BUDGET_S == 1.0  # the production value, [CAL]
-        budget_s = metadata.PATH_RULE_BUDGET_S
-    else:
-        monkeypatch.setattr(metadata, "PATH_RULE_BUDGET_S", budget_s)
-    slow = [
-        {"regex": SLOW_RULES[i % len(SLOW_RULES)], "key": "slow", "value": "x"} for i in range(100)
-    ]
-    rules = [
-        VERSION_RULE,  # 0: honest, before the slow ones
-        {"regex": E1_RULE, "key": "e1", "value": "x"},  # 1
-        {"regex": E2_RULE, "key": "e2", "value": "x"},  # 2
-        *slow,  # 3 to 102
-        {"regex": r"^docs/", "key": "late", "value": "x"},  # 103: honest, after the budget
-        {"glob": "docs/*", "key": "glob", "value": "g"},  # 104: a glob rule costs no budget
-    ]
-    conf = settings(ingest__scope__path_rules=rules)
-    start = time.perf_counter()
-    m = run("", rel_path=LONG_PATH, settings=conf)
-    elapsed = time.perf_counter() - start
-    # A generous margin for a loaded runner; without the budget the slow rules take 100 s.
-    assert elapsed < budget_s + 2.0, elapsed
-    assert hints_of(m) == {"version": ("1.2", "path"), "glob": ("g", "path")}
-    warning = timeout_warning(m)
-    assert warning is not None, m.warnings
-    timed_out, not_run = warning
-    # The budget runs out inside a slow rule (each takes about 1 s, rules 0 to 2 a few ms):
-    # inside the first at 0.5 s; at 1 s inside the first or, when that one ends just in time,
-    # the second. That rule is timed out and every regex rule after it is not run.
-    assert len(timed_out) == 1 and 3 <= timed_out[0] <= 102, warning
-    assert not_run == 103 - timed_out[0], warning
-    assert m.failures["scope_rule_timeout"] == 1 + not_run
-    assert "scope_rule" not in m.failures
-    assert not any("docs" in w or "aaaa" in w for w in m.warnings), m.warnings
-
-
-class _FakeEngine:
-    """A clock and a regex engine whose time the test controls: compiling a pattern costs
-    `compile_cost[pattern]` and searching costs `search_cost[pattern]` (default 0); a search
-    whose cost is over its `timeout` advances the clock by the timeout and raises
-    `TimeoutError`, as the `regex` library does. Every search's pattern and timeout is kept."""
-
-    def __init__(self, compile_cost: dict[str, float], search_cost: dict[str, float]) -> None:
-        self.now = 100.0
-        self.compile_cost = compile_cost
-        self.search_cost = search_cost
-        self.searches: list[tuple[str, float | None]] = []
-
-    def clock(self) -> float:
-        return self.now
-
-    def compiled(self, pattern: str) -> object:
-        import regex
-
-        self.now += self.compile_cost.get(pattern, 0.0)
-        return regex.compile(pattern, regex.VERSION0)
-
-    def search(self, compiled: object, rel_path: str, timeout: float | None) -> object:
-        pattern = compiled.pattern  # type: ignore[attr-defined]
-        self.searches.append((pattern, timeout))
-        cost = self.search_cost.get(pattern, 0.0)
-        if timeout is not None and cost > timeout:
-            self.now += timeout
-            raise TimeoutError("regex timed out")
-        self.now += cost
-        return compiled.search(rel_path)  # type: ignore[attr-defined]
-
-    def install(self, patch: pytest.MonkeyPatch) -> None:
-        patch.setattr(metadata, "_clock", self.clock)
-        patch.setattr(metadata, "_compiled", self.compiled)
-        patch.setattr(metadata, "_search", self.search)
-
-
-def test_each_regex_rule_is_given_what_is_left_of_the_path_budget__ING_181__SEC_065(
+def test_a_regex_rule_is_skipped_never_compiled_or_expanded__ING_181(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each regex rule's search is given what is left of the one budget of the path, after its
-    compile: 1 s, then 0.75 s. A rule whose compile uses up the budget counts as timed out
-    without a search; a rule reached with nothing left is not run, never searched with a
-    timeout of 0 or less (the `regex` library reads a negative timeout as none). A rule that
-    cannot apply, or whose glob does not match, uses no budget; a glob rule still applies."""
-    engine = _FakeEngine(compile_cost={"x4": 0.5}, search_cost={"^docs/(?P<v>[a-z]+)": 0.25})
-    engine.search_cost["x2"] = 0.25
-    rules = [
-        {"regex": "^docs/(?P<v>[a-z]+)", "key": "k0", "value": r"\g<v>"},  # 0: matches
-        {"glob": "zzz/*", "regex": "never", "key": "k1", "value": "v"},  # 1: glob misses
-        {"regex": "x2", "key": "k2", "value": "v"},  # 2: no match
-        {"regex": "x3", "key": "k3"},  # 3: cannot apply (no value)
-        {"regex": "x4", "key": "k4", "value": "v"},  # 4: its compile spends the rest
-        {"regex": "docs", "key": "k5", "value": "v"},  # 5: not run
-        {"glob": "docs/*", "key": "g", "value": "glob"},  # 6: applies
-        {"regex": "docs", "key": "k7", "value": "v"},  # 7: not run
-    ]
-    with monkeypatch.context() as patch:
-        patch.setattr(metadata, "PATH_RULE_BUDGET_S", 1.0)
-        engine.install(patch)
-        m = run("", rel_path="docs/note.md", settings=settings(ingest__scope__path_rules=rules))
-    assert engine.searches == [("^docs/(?P<v>[a-z]+)", 1.0), ("x2", 0.75)]
-    assert hints_of(m) == {"k0": ("note", "path"), "g": ("glob", "path")}
-    assert m.warnings == ("scope_rule_timeout=timed_out:4;not_run:2",)
-    assert m.failures == {"scope_rule": 1, "scope_rule_timeout": 3}
-    # Restored: the real clock, compile and search again.
-    assert metadata._clock is not engine.clock and metadata._search is not engine.search
-
-
-def test_the_budget_is_per_path_and_a_timed_out_rule_is_no_match__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The budget is per path, not per run: a second path gets the whole budget again after the
-    first spent it. A search that runs out of time gives no hint, even for a rule that would
-    match, and the warning names it; with nothing timed out and nothing skipped there is no
-    warning and no count."""
-    engine = _FakeEngine(compile_cost={}, search_cost={"docs": 5.0})
-    rules = [
-        {"glob": "docs/*", "regex": "docs", "key": "k0", "value": "v"},  # matches, too slowly
-        {"regex": "note", "key": "k1", "value": "v"},
-    ]
-    conf = settings(ingest__scope__path_rules=rules)
-    with monkeypatch.context() as patch:
-        patch.setattr(metadata, "PATH_RULE_BUDGET_S", 1.0)
-        engine.install(patch)
-        first = run("", rel_path="docs/note.md", settings=conf)
-        second = run("", rel_path="docs/other.md", settings=conf)
-        quick = run("", rel_path="notes/note.md", settings=conf)  # the glob misses: no search
-    assert engine.searches[:2] == [("docs", 1.0), ("docs", 1.0)]
-    for m in (first, second):
-        assert m.scope_hints == {}
-        assert m.warnings == ("scope_rule_timeout=timed_out:0;not_run:1",)
-        assert m.failures == {"scope_rule_timeout": 2}
-    assert hints_of(quick) == {"k1": ("v", "path")}
-    assert quick.warnings == () and quick.failures == {}
-
-
-def _unique_rules(n: int) -> list[dict[str, str]]:
-    """``n`` path rules of the same shape that no other test compiles (a comment makes each
-    one unique) and that match every path of `_PATHS`, each giving its key the value `p`."""
-    import uuid
-
-    tag = uuid.uuid4().hex[:12]
-    return [
-        {"regex": f"^docs/(?P<v>[a-z]+)(?#{tag}{i:03d})", "key": f"k{i}", "value": r"\g<v>"}
-        for i in range(n)
-    ]
-
-
-def _count_compiles(patch: pytest.MonkeyPatch) -> dict[str, int]:
-    """Count the `regex` library's compiles by pattern, through ``patch``."""
+    """A path rule with a `regex` field is skipped and counted `scope_rule` (U15-D1), even when
+    its glob matches: its regex never reaches `re` or the `regex` library (each replaced by a
+    stub that fails the test when given one) and its value is never expanded (the values here
+    would raise, or build a hint 10,000 times the match, if they were). The glob rules beside it
+    apply."""
     import regex
 
-    counts: dict[str, int] = {}
-    real = regex.compile
+    texts = {r["regex"] for r in SKIPPED_REGEX_RULES if isinstance(r["regex"], str)}
+    real_re, real_regex = re.compile, regex.compile
 
-    def spy(pattern: str, *args: object, **kwargs: object) -> object:
-        counts[pattern] = counts.get(pattern, 0) + 1
-        return real(pattern, *args, **kwargs)  # type: ignore[arg-type]
+    def guarded(real: Callable[..., object]) -> Callable[..., object]:
+        def call(pattern: object, *args: object, **kwargs: object) -> object:
+            if isinstance(pattern, str) and pattern in texts:
+                raise AssertionError(f"a regex rule was compiled: {pattern[:20]!r}")
+            return real(pattern, *args, **kwargs)
 
-    patch.setattr(metadata.regex, "compile", spy)
-    return counts
+        return call
 
-
-_PATHS = [f"docs/p{i}/note.md" for i in range(50)]
-
-
-def test_each_path_rule_regex_compiles_once_over_many_paths__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A list of 33 regex rules, more than the 32 compiled regexes the step once kept, searched
-    over 50 paths in list order, compiles each rule once (U15-G4): an LRU of 32 walked in the
-    same order on every path evicted each rule just before it was needed, so every path
-    recompiled every rule and spent its time budget compiling."""
-    import regex
-
-    rules = _unique_rules(33)
-    conf = settings(ingest__scope__path_rules=rules)
+    glob = {"glob": "docs/*", "key": "g", "value": "glob"}
+    rules = [glob, *SKIPPED_REGEX_RULES]
     with monkeypatch.context() as patch:
-        counts = _count_compiles(patch)
-        results = [run("", rel_path=path, settings=conf) for path in _PATHS]
-    assert {rule["regex"]: counts.get(rule["regex"], 0) for rule in rules} == {
-        rule["regex"]: 1 for rule in rules
-    }
-    assert all(m.warnings == () and m.failures == {} for m in results)
-    assert all(hints_of(m) == {r["key"]: ("p", "path") for r in rules} for m in results)
-    assert metadata.regex.compile is regex.compile  # restored
-
-
-def _kept_bytes() -> int:
-    import sys
-
-    return sum(sys.getsizeof(compiled) for compiled, _ in metadata._kept.entries.values())
-
-
-def test_compiled_path_rules_kept_stay_within_their_byte_limit__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The compiled regexes kept between paths hold at most `_KEPT_BYTES` (U15-G4, U15-G1): the
-    rules of the current list that fit compile once over many paths, and the ones past the limit
-    are compiled for each path, never by evicting a rule of the current list."""
-    import sys
-
-    import regex
-
-    rules = _unique_rules(33)
-    sizes = [sys.getsizeof(regex.compile(r["regex"], regex.VERSION0)) for r in rules]
-    regex.purge()
-    limit = sum(sizes[:10]) + min(sizes) // 2  # the first 10 fit, not 11
-    conf = settings(ingest__scope__path_rules=rules)
-    original = metadata._kept
-    with monkeypatch.context() as patch:
-        patch.setattr(metadata, "_KEPT_BYTES", limit)
-        patch.setattr(metadata, "_kept", metadata._KeptRules())
-        counts = _count_compiles(patch)
-        results = [run("", rel_path=path, settings=conf) for path in _PATHS]
-        kept = set(metadata._kept.entries)
-        held = _kept_bytes()
-    assert metadata._kept is original and metadata._KEPT_BYTES == 64 * 2**20  # restored
-    assert held <= limit, (held, limit)
-    assert kept == {rule["regex"] for rule in rules[:10]}
-    assert [counts.get(rule["regex"], 0) for rule in rules] == [1] * 10 + [len(_PATHS)] * 23
-    assert all(m.warnings == () and m.failures == {} for m in results)
-    assert hints_of(results[0])["k32"] == ("p", "path")
-
-
-def test_a_new_rule_list_replaces_the_compiled_rules_of_the_old__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """When the kept regexes fill their limit, the rules of a new list (another corpus's, or a
-    changed setting) replace those of the old one, so the new list's rules compile once over
-    many paths."""
-    import sys
-
-    import regex
-
-    old, new = _unique_rules(5), _unique_rules(5)
-    sizes = [sys.getsizeof(regex.compile(r["regex"], regex.VERSION0)) for r in old + new]
-    regex.purge()
-    limit = max(sum(sizes[:5]), sum(sizes[5:])) + min(sizes) // 2  # one list fits, not two
-    original = metadata._kept
-    with monkeypatch.context() as patch:
-        patch.setattr(metadata, "_KEPT_BYTES", limit)
-        patch.setattr(metadata, "_kept", metadata._KeptRules())
-        counts = _count_compiles(patch)
-        for path in _PATHS[:3]:
-            run("", rel_path=path, settings=settings(ingest__scope__path_rules=old))
-        assert set(metadata._kept.entries) == {rule["regex"] for rule in old}
-        for path in _PATHS:
-            run("", rel_path=path, settings=settings(ingest__scope__path_rules=new))
-        kept = set(metadata._kept.entries)
-        held = _kept_bytes()
-    assert metadata._kept is original and metadata._KEPT_BYTES == 64 * 2**20  # restored
-    assert kept == {rule["regex"] for rule in new}
-    assert held <= limit
-    assert [counts.get(rule["regex"], 0) for rule in old + new] == [1] * 10
-
-
-def test_rule_lists_that_fit_together_are_both_kept__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A regex of another list is dropped only to make room: two lists that fit together within
-    `_KEPT_BYTES` both stay kept, so a worker that turns from one corpus to another and back
-    compiles nothing again."""
-    import sys
-
-    import regex
-
-    first, second = _unique_rules(5), _unique_rules(5)
-    sizes = [sys.getsizeof(regex.compile(r["regex"], regex.VERSION0)) for r in first + second]
-    regex.purge()
-    original = metadata._kept
-    with monkeypatch.context() as patch:
-        patch.setattr(metadata, "_KEPT_BYTES", sum(sizes) + min(sizes) // 2)
-        patch.setattr(metadata, "_kept", metadata._KeptRules())
-        counts = _count_compiles(patch)
-        for rules in (first, second, first, second):
-            for path in _PATHS[:3]:
-                run("", rel_path=path, settings=settings(ingest__scope__path_rules=rules))
-        kept = set(metadata._kept.entries)
-    assert metadata._kept is original and metadata._KEPT_BYTES == 64 * 2**20  # restored
-    assert kept == {rule["regex"] for rule in first + second}
-    assert [counts.get(rule["regex"], 0) for rule in first + second] == [1] * 10
-
-
-def test_matching_leaves_the_regex_library_cache_alone__ING_181__SEC_065() -> None:
-    """The metadata step compiles a path rule outside the `regex` library's own cache of 500
-    compiled regexes, so that only the step's byte-limited store keeps one (U15-G2)."""
-    import regex
-    import regex._main as regex_main
-
-    (rule,) = _unique_rules(1)
-    m = run("", rel_path="docs/v/note.md", settings=settings(ingest__scope__path_rules=[rule]))
-    assert hints_of(m) == {"k0": ("v", "path")}
-    assert not any(rule["regex"] in key for key in list(regex_main._cache)), "in regex's cache"
-    regex.compile(rule["regex"], regex.VERSION0)  # the probe sees a cached compile
-    assert any(rule["regex"] in key for key in list(regex_main._cache))
-    regex.purge()
+        patch.setattr(re, "compile", guarded(real_re))
+        patch.setattr(regex, "compile", guarded(real_regex))
+        m = run("", rel_path="docs/a.md", settings=settings(ingest__scope__path_rules=rules))
+    assert re.compile is real_re and regex.compile is real_regex  # restored
+    assert hints_of(m) == {"g": ("glob", "path")}
+    assert m.failures == {"scope_rule": len(SKIPPED_REGEX_RULES)}
+    assert m.warnings == ()
 
 
 # --- ING-183 -------------------------------------------------------------------------------------
@@ -1405,51 +1131,6 @@ def test_dateparser_and_langid_errors_leave_null__DAT_031(
         with pytest.raises(RuntimeError):
             run(ENGLISH, format_id="text")
     assert metadata._IDENTIFIER is original
-
-
-def test_scope_rule_errors_outside_the_listed_ones_propagate__ING_181(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A path rule's errors are counted only when they are the listed ones (`regex.error`,
-    `IndexError` from the template, `RecursionError` from a deep compile, `TimeoutError` from
-    the budget); any other error of the search propagates."""
-
-    def boom(*args: object, **kwargs: object) -> None:
-        raise RuntimeError("defect")
-
-    conf = settings(ingest__scope__path_rules=[VERSION_RULE])
-    search = metadata._search
-    with monkeypatch.context() as patch:
-        patch.setattr(metadata, "_search", boom)
-        with pytest.raises(RuntimeError):
-            run("", rel_path="docs/v1/a.md", settings=conf)
-    assert metadata._search is search
-    assert hints_of(run("", rel_path="docs/v1/a.md", settings=conf)) == {"version": ("1", "path")}
-
-
-def test_a_rule_whose_compile_recurses_too_deep_is_counted__ING_181(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A regex path rule whose compile raises `RecursionError` (a nesting the registry would
-    refuse, or a matching stack deeper than the validating one: U15-J2) counts as `scope_rule`
-    like a regex the library refuses; the document goes on and the other rules apply."""
-    import uuid
-
-    real = metadata._compiled
-    nested = f"(?#{uuid.uuid4().hex})x(y)"  # unique: never kept by an earlier test
-
-    def deep(pattern: str) -> object:
-        if pattern == nested:
-            raise RecursionError("maximum recursion depth exceeded")
-        return real(pattern)
-
-    rules = [{"regex": nested, "key": "k", "value": "v"}, VERSION_RULE]
-    with monkeypatch.context() as patch:
-        patch.setattr(metadata, "_compiled", deep)
-        m = run("", rel_path="docs/v1/a.md", settings=settings(ingest__scope__path_rules=rules))
-    assert m.failures == {"scope_rule": 1}
-    assert hints_of(m) == {"version": ("1", "path")}
-    assert metadata._compiled is real  # restored
 
 
 def test_metadata_is_a_pure_function_of_its_inputs__ING_181() -> None:

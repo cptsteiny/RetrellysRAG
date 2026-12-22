@@ -972,9 +972,9 @@ def test_pattern_keys_refuse_values_that_do_not_compile__CFG_103() -> None:
     ):
         err = _refused(extra, bad)
         assert MARK not in err.message and MARK not in str(err.detail)
-    # --- ingest.scope.path_rules (ING-181): a regular expression over the relative path ----
+    # --- ingest.scope.path_rules (ING-181): glob rules only in this release (U15-D1) -------
     scope = "ingest.scope.path_rules"
-    rule = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": "1"}
+    rule = {"glob": "docs/v1/*", "key": "version", "value": "1"}
     assert registry.validate(scope, [rule], "user") == [rule]
     assert registry.validate(scope, [{"glob": "docs/**", "key": "k", "value": "v"}], "corpus")
     for bad in (
@@ -982,9 +982,7 @@ def test_pattern_keys_refuse_values_that_do_not_compile__CFG_103() -> None:
         [{"regex": "[a-", "key": "k", "value": "v"}],
         [{"regex": 5, "key": "k", "value": "v"}],
         [{"glob": 5, "key": "k", "value": "v"}],
-        [{"regex": "(" * 5000, "key": "k", "value": "v"}],  # over the length cap
-        [{"regex": "(" * 1000, "key": "k", "value": "v"}],  # over the nesting cap
-        [{"regex": "a{99999999999}", "key": "k", "value": "v"}],  # OverflowError
+        [{"glob": f"docs/{MARK}", "key": "k", "value": "v", "x": MARK}],
         ["docs/**"],
     ):
         err = _refused(scope, bad)
@@ -997,214 +995,132 @@ def test_scope_path_rules_validator_refuses_an_entry_that_is_not_a_table__ING_18
     wherever it is called."""
     from retrellysrag.config.keys_ingest import _scope_rules_problem
 
-    rule = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": "1"}
+    rule = {"glob": "docs/v1/*", "key": "version", "value": "1"}
     view = None  # this validator reads no other key
     for bad in (["docs/**"], [rule, 5], [None]):
         assert _scope_rules_problem(bad, view) == "list of tables", bad  # type: ignore[arg-type]
     assert _scope_rules_problem([rule], view) is None  # type: ignore[arg-type]
 
 
-def test_scope_path_rules_refuse_unknown_fields_and_nested_quantifiers__ING_181__SEC_065() -> None:
-    """ING-181's entry fields are `glob` or `regex`, `key` and `value` (T9-2); a regex with a
-    nested quantifier is refused with SEC-065's hint (U4-F3), through the check of
-    `security.secrets` that the secret rules use."""
+def test_scope_path_rules_refuse_unknown_fields_and_non_text__ING_181() -> None:
+    """ING-181's entry fields are `glob`, `key` and `value`, each text (T9-2); any other field
+    is refused, on the user and the corpus layer. A missing field is not refused here: the rule
+    is skipped and counted at extraction."""
     registry = default_registry()
     scope = "ingest.scope.path_rules"
-    rule = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": "1"}
     ok = [
-        rule,
-        {"glob": "docs/*", "key": "k", "value": "v"},
-        {"regex": r"(?:[0-9a-f]{4}-){3}", "key": "k", "value": "v"},  # a fixed inner count
-        {"regex": r"^(?:[0-9]{3}-)?x", "key": "k", "value": "v"},  # one `?` over a fixed count
+        {"glob": "docs/v1/*", "key": "version", "value": "1"},
+        {"glob": "docs/*", "key": "k", "value": r"C:\docs\v1 \g<0> \U00110000"},  # as written
+        {"glob": "docs/*", "key": "k"},  # no value: skipped at extraction
     ]
     for layer in ("user", "corpus"):
         assert registry.validate(scope, ok, layer) == ok
     for field in ("tags", "extra", "id", "reason", "Key"):
         err = _refused(scope, [{"glob": "a", "key": "k", "value": "v", field: "x"}])
-        assert "glob" in str(err.detail["expected"]) and "value" in str(err.detail["expected"])
+        assert str(err.detail["expected"]) == _SCOPE_FIELDS_SAYS, field
     for bad in (
         {"glob": "a", "key": 5, "value": "v"},
         {"glob": "a", "key": "k", "value": ["v"]},
-        {"regex": 7, "key": "k", "value": "v"},
+        {"glob": 7, "key": "k", "value": "v"},
     ):
         _refused(scope, [bad])
-    hint = "spell the group out or use a character class"
-    for bad in (
-        r"^(a+)+$",
-        r"(a*)*b",
-        r"(?:\w+\.)+$",
-        r"^(a|a)*$",  # an alternation under a repeat
-        r"(?:ab|cd)+",
-    ):
-        for layer in ("user", "corpus"):
-            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-            assert hint in str(err.detail["expected"]), bad
-            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
-    # The second entry is the one refused: the check reads every entry.
-    _refused(scope, [rule, {"regex": "^(a+)+$", "key": "k", "value": "v"}])
+    # The check reads every entry: the second is the one refused.
+    _refused(scope, [ok[0], {"glob": "a", "key": "k", "value": "v", "x": "y"}])
 
 
-# One repeat written out `n` times before a `!` the path lacks: the probes of U4-F3, U15-F2 and
-# U15-R1.
-def _written_out(atom: str, n: int) -> str:
-    return atom * n + "!"
-
-
-# Path-rule regexes the check refuses for holding more than one repeat whose count can vary
-# (U15-R1, the owner's limit of one): the probes of every earlier round, varying repeats in
-# groups, alternations, lookarounds and conditionals, `?`, `{n,m}`, lazy and possessive forms.
-_TWO_OR_MORE_VARYING = [
-    _written_out(r"[\w/.]*", 6),  # U4-F3 and U15-F2
-    _written_out(r"[\w/.]{0,255}", 6),  # U15-R1
-    _written_out(r"[\w/.]{0,64}", 10),  # U15-R1
-    _written_out(r"[^/]{0,4096}", 6),  # U15-R1
-    _written_out(r".{0,9999}", 6),  # U15-R1
-    r"[^/]{0,4096}[^/]{0,4096}x",  # FB-U15's known limit
-    r"^v[0-9]{1,4}\.[0-9]{1,4}/.*",
-    r"docs/.*/.*\.md",
-    r"a+b+",
-    r"x{2,}y*",
-    r"a?b?",  # `?` varies: 0 or 1
-    r"a??b+",  # lazy `?`
-    r"a*+b++",  # possessive
-    r"a{2,3}b{1,}",
-    r"docs/.*?/.*?x",  # lazy
-    r"docs/(?:.*)/(?P<v>[^/]+)",  # one inside a group
-    r"(?=.*draft).*\.md",  # one inside a lookahead
-    r"(?!.*draft)[^/]+\.md",  # one inside a negative lookahead
-    r"(?:ab|c+)d*",  # one inside an alternation
-    r"(x)?(?(1)a|b*)",  # one inside a conditional
-    r"(?>a*)b*",  # one inside an atomic group
-    r"(?:a|b)*c+",  # a single-character alternation is a class: still two repeats
-    r"(?P<p>[^/]+)/(?P=p)/.+",
-    r"^(?:a+)?$",  # an outer `?` over a repeat: SEC-065 passes it, the count does not
-]
-# Path-rule regexes with at most one varying repeat; a fixed count `{n}` or `{n,n}` is not
-# counted, however large.
-_AT_MOST_ONE_VARYING = [
-    r"docs/v(?P<version>[0-9.]+)/",
-    r"^docs/[^/]+/",
-    r"(?:[0-9a-f]{4}-){3}",
-    r"(?i)^releases/(?P<year>\d{4})/q(?P<quarter>[1-4])/",
-    r"docs/",
-    r"^v[0-9]{1,4}\.x",
-    r"a{3}b{2,2}c*",
-    r"docs/.*?x",
-    r"x?",
-    r"(?:ab){2}[^/]*",
-    r"[\w/.]{0,65535}!",
-    r"(?:a{3}){100}.*!",
-    r"a{3}b{3}c{3}d{3}e{3}f{3}!",
-    # At the alternation cap of 4 with the one varying repeat (U15-R4): the worst cases.
-    r".*(?:aa|a)(?:aa|a)!",
-    r"(?:aa|a).*(?:aa|a)!",
-    r"[^/]*(?:aa|a)(?:aa|a)!",
-    r".*?(?:ab|ab)(?:ab|ab)!",
-    r".{0,4096}(?:aa|a)(?:aa|a)!",
-    r".*(?:a|aa|aaa|aaaa)!",
-    r".*(?:.|..|...|....)!",
-]
-_COUNT_LIMIT_SAYS = "at most one repeat whose count can vary"
-
-# Path-rule regexes whose alternation groups allow more than 4 ways together (the product of
-# their branch counts, U15-R4), wherever the groups sit; none has more than one varying repeat.
-_OVER_THE_ALTERNATION_CAP = [
-    "(?:aa|a)" * 22 + "!",  # U15-R4's probes
-    "(?:ab|ab)" * 22 + "!",
-    "(?:aa|a)" * 3 + "!",  # three two-way groups: 8
-    ".*(?:aa|a)(?:aa|a)(?:aa|a)!",
-    r"^(docs|notes|guides|api|blog)/",  # one five-way group
-    "(?:" + "|".join("a" * k for k in range(1, 6)) + ")!",
-    r"^(docs|notes|guides|api)/(?:ab|cd)",  # four ways times two
-    r"(?:a(?:bb|cd)|ef)(?:gh|ij)",  # a group inside a group: 2 x 2 x 2
-    r"(?=(?:ab|cd))(?:ef|gh)(?:ij|kl)",  # one inside a lookahead
-    r"(?:ab|cd)?(?:ef|gh)(?:ij|kl)",  # one under `?`
-    r"(?>(?:ab|cd))(?:ef|gh)(?:ij|kl)",  # one inside an atomic group
-    r"(?:ab|cd)(?:ef|gh)(?P<x>ij|kl)",  # a capturing group counts too
-]
-# Path-rule regexes at or under the cap.
-_AT_THE_ALTERNATION_CAP = [
-    r"^(docs|notes)/[^/]+\.md$",
-    r"^(docs|notes|guides|api)/[^/]+\.md$",  # one four-way group
-    "(?:aa|a)(?:aa|a)!",  # two two-way groups: 4
-    r"(?:a|b)(?:c|d)(?:e|f)(?:g|h)(?:i|j)",  # single characters: classes, no alternation
-    r"(?:ab|ac)(?:ad|ae)(?:af|ag)",  # a shared first character: classes after it
-]
-_CAP_SAYS = "at most 4 ways together"
-
-
-def test_scope_path_rules_refuse_alternation_product_over_the_cap__ING_181__SEC_065() -> None:
-    """The alternation groups of a path-rule regex allow at most 4 ways together: the product
-    of their branch counts, counted wherever the groups sit (U15-R4). Groups whose branches can
-    match the same text backtrack through every combination with no repeat at all
-    (`(?:aa|a)` 22 times: seconds on a 200-character path). An alternation the parser turns
-    into a character class (single characters, a shared first character) is no group. The
-    refusal names the limit and suggests a glob rule or separate rules, and never echoes the
-    regex (CFG-123); it is the same on the user and the corpus layer."""
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    rules = [{"regex": p, "key": "k", "value": "v"} for p in _AT_THE_ALTERNATION_CAP]
-    for layer in ("user", "corpus"):
-        assert registry.validate(scope, rules, layer) == rules
-    for bad in _OVER_THE_ALTERNATION_CAP:
-        for layer in ("user", "corpus"):
-            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-            expected = str(err.detail["expected"])
-            assert _CAP_SAYS in expected, (bad, expected)
-            assert "glob rule" in expected and "separate rules" in expected, expected
-            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
-    # The check reads every entry: the third is the one refused.
-    _refused(scope, [rules[0], rules[1], {"regex": "(?:ab|cd)" * 3, "key": "k", "value": "v"}])
-
-
-def test_scope_path_rules_refuse_more_than_one_varying_repeat__ING_181__SEC_065() -> None:
-    """A path-rule regex holds at most one repeat whose count can vary (`*`, `+`, `?`, `{n,}`,
-    `{n,m}` with m > n; greedy, lazy or possessive), wherever it sits; a fixed count `{n}` is not
-    counted (U15-R1, the owner's limit). Adjacent varying repeats cost time polynomial in the
-    path with a degree that grows with their number, bounded or not, and the rules run in the
-    worker over every path. The refusal names the limit and suggests a glob rule, and never
-    echoes the regex (CFG-123); it is the same on the user and the corpus layer."""
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    rules = [{"regex": p, "key": "k", "value": "v"} for p in _AT_MOST_ONE_VARYING]
-    for layer in ("user", "corpus"):
-        assert registry.validate(scope, rules, layer) == rules
-    for bad in _TWO_OR_MORE_VARYING:
-        for layer in ("user", "corpus"):
-            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-            expected = str(err.detail["expected"])
-            assert _COUNT_LIMIT_SAYS in expected and "glob rule" in expected, (bad, expected)
-            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
-    # The check reads every entry: the third is the one refused.
-    _refused(scope, [rules[0], rules[1], {"regex": r"a*b?", "key": "k", "value": "v"}])
-
-
-@pytest.mark.parametrize(
-    "probe",
-    [_written_out(r"[\w/.]{0,64}", 10), "(?:aa|a)" * 22 + "!", r".*(?:\w{62}|\w{61})!"],
-    ids=["two-varying-repeats", "over-the-alternation-cap", "over-the-work-limit"],
+_SCOPE_FIELDS_SAYS = "list of tables whose only fields are glob, key and value, each text"
+_NO_REGEX_SAYS = (
+    "list of tables whose only fields are glob, key and value, each text; regex rules are not "
+    "available in this release"
 )
-def test_scope_path_rules_over_a_limit_ignored_at_load__ING_181__CFG_110(
-    data_home: Path, probe: str
+# Regex path rules leave M1 (U15-D1; the owner's decision of 2026-12-21): an entry holding a
+# `regex` field is refused whatever its text, before any engine reads it. Among the forms: an
+# honest rule, U15-K1's (a backslash before the newline that ends a verbose comment hides the
+# rest of the line from `re` but not from `regex`: `(?R)` then raised `MemoryError` when matched,
+# and two flag pairs raised `ValueError` when validated), U15-K2's values (`\U00110000` raised
+# `ValueError` when expanded; `\g<0>` repeated built a hint of hundreds of MB), U15-J1's wide
+# ranges (1.8 s in `re.compile`) and U15-J2's deep nesting, a `regex` that is not text, and one
+# beside a `glob`.
+_REGEX_RULES = [
+    {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "version", "value": r"\g<version>"},
+    {"regex": "(?x)#\\\n(?R)", "key": "k", "value": "v"},
+    {"regex": "(?x:#\\\n(?R)\n)", "key": "k", "value": "v"},
+    {"regex": "(?x)#\\\n(?u)(?a)a", "key": "k", "value": "v"},
+    {"regex": "(?x)#\\\n(?V1)a", "key": "k", "value": "v"},
+    {"regex": "(?u)(?a)a", "key": "k", "value": "v"},
+    {"regex": "(?V1)a", "key": "k", "value": "v"},
+    {"regex": "docs/", "key": "k", "value": "\\U00110000"},
+    {"regex": ".+", "key": "k", "value": "\\g<0>" * 10000},
+    {"regex": "[" + "".join(chr(0x100 + i) + "-\uffff" for i in range(1364)) + "]"},
+    {"regex": "(" * 330 + "a" + ")" * 330, "key": "k", "value": "v"},
+    {"regex": "(", "key": "k", "value": "v"},
+    {"regex": 5, "key": "k", "value": "v"},
+    {"glob": "docs/*", "regex": "docs", "key": "k", "value": "v"},
+]
+
+
+def test_scope_path_rules_refuse_regex_rules__ING_181__CFG_123(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A stored path rule over a limit (U15-R1's and U15-R4's probes, and a tail over the work
-    limit) is an invalid value at load, in the user file and in the corpus layer (CFG-110): the
-    layer's list is ignored, other keys load."""
+    """An `ingest.scope.path_rules` entry holding a `regex` field is refused at write on the user
+    and the corpus layer, with the text that says regex rules are not available in this release
+    (U15-D1), whatever the regex and whatever else the entry holds. The check comes first: no
+    regex text reaches `re` or the `regex` library (each replaced by a stub that fails the test
+    when given one). The refusal never echoes the value (CFG-123), and a list with one regex
+    entry among glob entries is refused."""
+    import regex
+
+    texts = {r["regex"] for r in _REGEX_RULES if isinstance(r["regex"], str)}
+    real_re, real_parse, real_regex = re.compile, re._parser.parse, regex.compile  # type: ignore[attr-defined]
+
+    def guarded(real: Callable[..., object]) -> Callable[..., object]:
+        def call(pattern: object, *args: object, **kwargs: object) -> object:
+            if isinstance(pattern, str) and pattern in texts:
+                raise AssertionError(f"a regex rule reached an engine: {pattern[:20]!r}")
+            return real(pattern, *args, **kwargs)
+
+        return call
+
+    scope = "ingest.scope.path_rules"
+    glob = {"glob": "docs/*", "key": "k", "value": "v"}
+    with monkeypatch.context() as patch:
+        patch.setattr(re, "compile", guarded(real_re))
+        patch.setattr(re._parser, "parse", guarded(real_parse))  # type: ignore[attr-defined]
+        patch.setattr(regex, "compile", guarded(real_regex))
+        for rule in _REGEX_RULES:
+            for layer in ("user", "corpus"):
+                err = _refused(scope, [rule], layer)
+                assert str(err.detail["expected"]) == _NO_REGEX_SAYS, rule
+                shown = str(rule["regex"])
+                assert shown not in err.message and shown not in str(err.detail)  # CFG-123
+                value = rule.get("value", "")
+                assert len(value) < 8 or value not in str(err.detail)  # CFG-123
+            err = _refused(scope, [glob, rule, glob], "corpus")
+            assert str(err.detail["expected"]) == _NO_REGEX_SAYS, rule
+    assert re.compile is real_re and regex.compile is real_regex  # restored
+    assert re._parser.parse is real_parse  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("index", range(len(_REGEX_RULES)))
+def test_scope_path_rules_with_a_regex_ignored_at_load__ING_181__CFG_110(
+    data_home: Path, index: int
+) -> None:
+    """A stored path rule with a `regex` field (written before regex rules left this release)
+    is an invalid value at load, in the user file and in the corpus layer (CFG-110): the layer's
+    list is ignored and other keys load. A list of glob rules loads."""
+    rule = _REGEX_RULES[index]
+    fields = "".join(f"{name} = {json.dumps(value)}\n" for name, value in rule.items())
     write_config(
         data_home,
-        f"[[ingest.scope.path_rules]]\nregex = '{probe}'\nkey = 'k'\nvalue = 'v'\n"
-        "[ingest.chunk]\ntarget_tokens = 400\n",
+        f"[[ingest.scope.path_rules]]\n{fields}[ingest.chunk]\ntarget_tokens = 400\n",
     )
     snap = ConfigService(data_home / "config.toml", default_registry(), NoticeLog()).snapshot()
     found = {(i.key, i.layer, i.reason) for i in snap.user_layer.ignored}
     assert found == {("ingest.scope.path_rules", "user", "invalid_value")}
     assert snap.get("ingest.scope.path_rules") == []
     assert snap.get("ingest.chunk.target_tokens") == 400
-    one = json.dumps([{"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "k", "value": "v"}])
-    for value, ignored in (
-        (json.dumps([{"regex": probe, "key": "k", "value": "v"}]), True),
-        (one, False),
-    ):
+    globs = json.dumps([{"glob": "docs/v1/*", "key": "k", "value": "C:\\docs"}])
+    for value, ignored in ((json.dumps([rule]), True), (globs, False)):
         layer = _corpus([("ingest.scope.path_rules", value), ("ingest.chunk.target_tokens", "400")])
         reasons = {(i.key, i.reason) for i in layer.ignored}  # type: ignore[attr-defined]
         if ignored:
@@ -1212,1030 +1128,7 @@ def test_scope_path_rules_over_a_limit_ignored_at_load__ING_181__CFG_110(
             assert "ingest.scope.path_rules" not in layer.values  # type: ignore[attr-defined]
         else:
             assert reasons == set()
-            assert layer.values["ingest.scope.path_rules"] == json.loads(one)  # type: ignore[attr-defined]
-
-
-# The bound on one search of an accepted path-rule regex over a path (U15-R1's and U15-R4's
-# invariant). The slowest search, a worst case at the alternation cap, took about 0.17 s on the
-# development machine; the bound leaves room for a loaded runner and is not under 1 s.
-_SEARCH_BOUND_S = 1.0
-
-
-@pytest.mark.slow  # about 2 s: the worst cases at the alternation cap over four paths
-def test_accepted_path_rule_regexes_search_a_long_path_quickly__ING_181__SEC_065() -> None:
-    """Evidence of the invariant (U15-R1, U15-R4): each regex of the lists above that the
-    registry accepts, the worst cases at the alternation cap among them, searches a
-    4,096-character adversarial path, a long run with no `!`, within `_SEARCH_BOUND_S`. The path
-    grows by a quarter at each step, so a regex of polynomial or exponential cost that the check
-    let through fails at a short path, not after minutes; a pattern of the accepted lists is
-    searched over the whole path at once."""
-    import time
-
-    registry = default_registry()
-    accepted = []
-    candidates = (
-        _AT_MOST_ONE_VARYING
-        + _TWO_OR_MORE_VARYING
-        + _AT_THE_ALTERNATION_CAP
-        + _OVER_THE_ALTERNATION_CAP
-    )
-    for pattern in candidates:
-        try:
-            registry.validate("ingest.scope.path_rules", [{"regex": pattern}], "corpus")
-        except RagError:
-            continue
-        accepted.append(pattern)
-    assert set(_AT_MOST_ONE_VARYING + _AT_THE_ALTERNATION_CAP) <= set(accepted)
-    paths = ("docs/" + "a" * 4091, "a/" * 2048, "docs/" + "1." * 2045 + "x", "ab" * 2048)
-    assert {len(path) for path in paths} == {4096}
-    known = set(_AT_MOST_ONE_VARYING + _AT_THE_ALTERNATION_CAP)
-    for pattern in accepted:
-        compiled = re.compile(pattern)
-        for path in paths:
-            # A pattern of the refused lists is here only when the check let it through: it
-            # starts short, so its blow-up fails the test in seconds.
-            length = len(path) if pattern in known else 16
-            while True:
-                start = time.perf_counter()
-                compiled.search(path[:length])
-                elapsed = time.perf_counter() - start
-                assert elapsed < _SEARCH_BOUND_S, (pattern, length, elapsed)
-                if length == len(path):
-                    break
-                length = min(len(path), length * 5 // 4 + 1)
-
-
-# Path-rule regexes that pass the three limits but use a feature outside the allow-list (the
-# owner's choice, 2026-12-18; the spec review's F8), each with the word its refusal names. The
-# features sit at the top, inside groups and inside alternations. The first is F8's probe: 1.6 s
-# on a 4,096-character path.
-_REFUSED_FEATURES = [
-    (r"(.+)\1x", "backreference"),
-    (r"(.*)\1x", "backreference"),
-    (r"(a)\1", "backreference"),
-    (r"(?P<p>[^/]+)/(?P=p)/", "backreference"),
-    (r"(a)(?:b(?:c\1))", "backreference"),  # inside nested groups
-    (r"(a)(?:x|\1)", "backreference"),  # inside an alternation
-    (r"(?=.*draft)", "lookahead or lookbehind"),
-    (r"(?!draft)[^/]+", "lookahead or lookbehind"),
-    (r"(?<=docs/)[^/]+", "lookahead or lookbehind"),
-    (r"(?<!x)y", "lookahead or lookbehind"),
-    (r"(?!)", "lookahead or lookbehind"),  # the parser's FAILURE node
-    (r"(?:a|(?=b))c", "lookahead or lookbehind"),  # inside an alternation
-    (r"(?:x(?:y(?<=y)))", "lookahead or lookbehind"),  # inside nested groups
-    (r"(?=.*(?:aa|a)(?:aa|a)!)", "lookahead or lookbehind"),
-    (r"(x)?(?(1)a|b)", "conditional"),
-    (r"(x)?(?(1)ab|cd)(?(1)ef|gh)(?(1)ij|kl)", "conditional"),
-    (r"(x)?(?:docs|(?(1)a|b))", "conditional"),  # inside an alternation
-    (r"(?>a*)b", "atomic group"),
-    (r"(?:docs|(?>notes))/", "atomic group"),  # inside an alternation
-    (r"a*+b", "possessive repeat"),
-    (r"(?:x[^/]++)", "possessive repeat"),  # inside a group
-]
-# Plain features the allow-list keeps: literals, escapes, classes, the anchors, every kind of
-# group, alternation, repeats (greedy and lazy) and inline flags.
-_PLAIN_FEATURES = [
-    r"\Adocs/v(?P<version>[0-9.]+)/",
-    r"^docs/[^/]+\.md$",
-    r"\bdraft\b",
-    r"\Bx\B",
-    r"notes\Z",
-    r"(?:docs|notes)/(\d{4})-\d{2}",
-    r"[\w.-]+\.(?:md|txt)$",
-    r"\.\/\-\\",
-    r"(?i)^releases/(?P<year>\d{4})/",
-    r"(?i:docs)/(?-i:Notes)",
-    r"(?x) docs / v (?P<v> [0-9]+ )  # a comment",
-    r"(?s)a.b",
-    r"(?#a comment)docs/",
-    r"[^/]*?x",
-    r"\d\D\s\S\w\W",
-    r"(?P<a>x)(?:y)(z)",
-]
-_FEATURE_SAYS = "a path-rule regex holds only literal characters"
-
-
-def test_scope_path_rules_refuse_features_outside_the_allow_list__ING_181__SEC_065() -> None:
-    """A path-rule regex holds only plain features: literal characters, character classes and
-    their escapes, anchors, groups, alternation and repeats, inline flags too; a backreference,
-    a lookahead or lookbehind, a conditional, an atomic group or a possessive repeat is refused
-    wherever it sits (the owner's allow-list, 2026-12-18; the spec review's F8). A
-    backreference passes the three limits and still costs time cubic in the path. The refusal
-    names the feature and suggests a glob rule, never echoes the regex (CFG-123), and is the
-    same on the user and the corpus layer."""
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    plain = [{"regex": p, "key": "k", "value": "v"} for p in _PLAIN_FEATURES]
-    for layer in ("user", "corpus"):
-        assert registry.validate(scope, plain, layer) == plain
-    for bad, feature in _REFUSED_FEATURES:
-        for layer in ("user", "corpus"):
-            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-            expected = str(err.detail["expected"])
-            assert f"no {feature}" in expected, (bad, expected)
-            assert _FEATURE_SAYS in expected and "glob rule" in expected, expected
-            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
-    # The check reads every entry: the third is the one refused.
-    _refused(scope, [plain[0], plain[1], {"regex": r"(a)\1", "key": "k", "value": "v"}])
-
-
-def test_scope_path_rules_check_is_an_allow_list__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The check names what it accepts, not what it refuses: a parse node outside the allowed
-    set is refused even when no refused feature is known for it, here a literal once literals
-    are taken off the set. Its refusal says the regex holds a feature outside the list."""
-    from retrellysrag.config import keys_ingest
-
-    scope = "ingest.scope.path_rules"
-    rule = [{"regex": "docs/[^/]+", "key": "k", "value": "v"}]
-    assert default_registry().validate(scope, rule, "user") == rule
-    with monkeypatch.context() as patch:
-        patch.setattr(keys_ingest, "_PATH_REGEX_OPS", keys_ingest._PATH_REGEX_OPS - {"LITERAL"})
-        expected = str(_refused(scope, rule).detail["expected"])
-        assert "no feature outside that list" in expected and "glob rule" in expected, expected
-    assert default_registry().validate(scope, rule, "user") == rule  # restored
-
-
-# Accepted path-rule regexes timed over a long path: the worst forms the four limits let through
-# that FB-U15d and FB-U15e could build. A varying repeat that can run the whole path, greedy or
-# lazy, over a cheap or a costly class, before a tail at the work limit of 16 (alternation groups
-# at the cap of 4 ways, literal, `.` and class runs); a repeat that can run at most 3 characters
-# before 4 ways of wide case-folded classes; no varying repeat at all; anchors, flags and fixed
-# counts before and after the repeat. The slowest took 0.47 s on a 4,096-character path on the
-# development machine (macOS, Python 3.13; U15-E4); FB-U15e's report lists the others. These times
-# are `re`'s: the rules are matched with the `regex` library under a time budget per path
-# (`tests/ingest/test_metadata.py`), which is the bound; the limits are a first line.
-_TIMED_ACCEPTED = [
-    r".*(?:a|aa|aaa|aaaa)!",
-    r".*(?:aa|a)(?:aa|a)!",
-    r".*?(?:.|..|...|....)!",
-    r"^.*(?:aa|a)(?:aa|a)$",
-    r"[^/]*(?:ab|a)(?:b|ab)!",
-    r"(?:\w{3625}|\w{2725}|\w{1825}|b).*!",  # FB-U15h: {4000}, {3000}, {2000} are over the size cap
-    r"(?:a{3}){100}.*!",
-    r".*(?:a{2}|a)(?:a{2}|a)!",  # 0.28 s: a counted repeat in each branch
-    r"(?i:[a-z])*(?:a{2}|a)(?:a{2}|a)!",  # 0.32 s: a case-folded class as the repeat
-    r"(.)*(?:a{2}|a)(?:a{2}|a)!",  # 0.35 s: a captured repeat runs a pass at a time
-    r"([^/])+(?:a{2}|a)(?:a{2}|a)!",  # 0.35 s
-    r"(.)*(?:a{2}){2}!",  # 0.30 s
-    r"(?i:[^\d\s])*(?:a{2}|a)(?:a{2}|a)!",  # 0.30 s
-    r".*?(?:[^/]{2}|[^/])(?:[^/]{2}|[^/])!",  # 0.29 s
-    r".{0,4096}(?:.{2}|.)(?:.{2}|.)!",  # 0.27 s
-    r"(?i:[a-z])*(?:a{3}|a{2}|a|b)!",
-    r"(?i:[a-z])*(?:[^\d\s]|[^\d\s])(?:[^\d\s]|[^\d\s])!",  # 0.27 s: work 16
-    r".*a{14}!",  # work 16: a counted repeat counts one step more
-    r".*\w{3}!",  # a class counts 4: work 14
-    r"(?i:[a-z])*(?i:[a-z]){3}!",
-    r".*(?:a{2}){2}!",  # a counted group after the repeat, 4 a pass: work 15
-    r".*(?:ab){2}!",
-    r"a{2000}.*(?:aa|a)(?:aa|a)!",  # a wide fixed match before the repeat
-    # The wide tails below are cut to the size cap, which weighs the text a count covers
-    # (FB-U15h); FB-U15e timed them at {2048} and {64}{32}.
-    r".{0,3}(?:(?:(?i:[a-z]){16}){10}|(?:(?i:[a-z]){16}){9}|(?:(?i:[a-z]){15}){10}|(?i:[a-z]){1100})!",
-    r"\w{0,3}(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
-    r"(?:a{2}|a).{0,3}?(?:(?i:[a-z]){818}|(?i:[a-z]){817})!",
-    r"(?:a{2}|a)(?:a{2}|a).{0,3}(?i:[a-z]){1634}!",
-    r"(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
-    r"(.)*(?:a{3}|a{2}|a|b){1}!",  # 0.47 s, the slowest found (U15-E4): the tail counted once
-]
-
-
-@pytest.mark.slow  # about 15 s: the worst accepted forms over four or eight paths
-def test_plain_path_rule_regexes_search_a_long_path_within_the_bound__ING_181__SEC_065() -> None:
-    """Evidence of the invariant of the four limits (the owner's allow-list and work limit,
-    2026-12-18): the accepted forms of `_TIMED_ACCEPTED` each search a 4,096-character
-    adversarial path within `_SEARCH_BOUND_S`, and the start-anchored forms of `_TIMED_ANCHORED`,
-    which have no work limit, do so on paths with newlines too. A form of `_REFUSED_FEATURES`,
-    `_OVER_THE_WORK_LIMIT` or `_ANCHORED_NOT_EXEMPT` is timed too whenever the check accepts
-    it, from a 16-character path
-    that grows by a quarter, so that F8's backreference `(.+)\\1x` (1.6 s at 4,096 characters)
-    and the wide tails after a long repeat (`.*(?:\\w{62}|\\w{61}|\\w{60}|\\w{59})!`, 2.3 s) fail
-    here once let through."""
-    import time
-
-    registry = default_registry()
-
-    def accepted(pattern: str) -> bool:
-        try:
-            registry.validate("ingest.scope.path_rules", [{"regex": pattern}], "corpus")
-        except RagError:
-            return False
-        return True
-
-    timed = _TIMED_ACCEPTED + _TIMED_ANCHORED
-    assert [p for p in timed if not accepted(p)] == []
-    refused = [p for p, _ in _REFUSED_FEATURES] + _OVER_THE_WORK_LIMIT + _ANCHORED_NOT_EXEMPT
-    let_through = [p for p in refused if accepted(p)]
-    paths = ("docs/" + "a" * 4091, "a/" * 2048, "docs/" + "1." * 2045 + "x", "ab" * 2048)
-    # Paths with newlines, where `^` under (?m) matches after each one.
-    lines = ("a\n" * 2048, "\n" + "a" * 4095, "docs/" + "a\n" * 2045 + "x", "\n" * 4096)
-    assert {len(path) for path in paths + lines} == {4096}
-    for pattern in timed + let_through:
-        compiled = re.compile(pattern)
-        anchored = pattern in _TIMED_ANCHORED or pattern in _ANCHORED_NOT_EXEMPT
-        for path in paths + lines if anchored else paths:
-            length = len(path) if pattern in timed else 16
-            while True:
-                start = time.perf_counter()
-                compiled.search(path[:length])
-                elapsed = time.perf_counter() - start
-                assert elapsed < _SEARCH_BOUND_S, (pattern, length, elapsed)
-                if length == len(path):
-                    break
-                length = min(len(path), length * 5 // 4 + 1)
-
-
-# Path-rule regexes over the work limit (the owner's choice A, 2026-12-18): one repeat that can
-# run past 3 characters, then a tail whose work, the characters each way of the alternation
-# groups tests after that repeat, added up, with a character class, `\b`, `\B` or a cased letter
-# under `(?i)` counting 4, a counted repeat `{n}` one more and a pass of a counted group 4 more,
-# is over 16. The search tries the tail at every start and every place
-# the repeat can stop: time quadratic in the path times that work. Times are the longest search
-# over the four paths of the timing test on the development machine. The first nine were
-# FB-U15d's known limit.
-_OVER_THE_WORK_LIMIT = [
-    r".*(?:\w{62}|\w{61}|\w{60}|\w{59})!",  # 2.3 s
-    r"[^/]*(?:[a-z]{62}|[a-z]{61}|[a-z]{60}|[a-z]{59})!",  # 2.3 s
-    r".*(?:a{256}|a{255}|a{254}|a{253})!",  # 1.5 s
-    r".*(?:.{64}){16}!",  # 1.4 s
-    r".*(?:.{1000}|.{999}|.{998}|.{997})!",  # 2.3 s
-    r".*(?:\w{4}|\w{3})(?:\w{4}|\w{3})!",  # 0.53 s: class repeats in each branch
-    r".*(?:\w{8}|\w{7}|\w{6}|\w{5})!",  # 0.47 s
-    r".*(?:.{62}|.{61}|.{60}|.{59})!",  # 0.42 s
-    r".*(?:[a-z]{30}|b)!",  # 0.39 s
-    r".*(?:a{8}|a{7}|a{6}|a{5})!",  # each way counts: 34, where the widest way is 10
-    r".*a{2}a{2}a{2}a{2}a{2}a{2}a{2}!",  # a counted repeat is one step more: 22, else 15
-    r".*a{15}!",  # 17, where `.*a{14}!` (16) passes
-    r".*(?:a{2}){16}!",  # 1.2 s: a pass of a counted group counts 4 (0.07 s a pass)
-    r".*(?:a{3}){5}!",
-    r"(?i:[a-z])*(?:a{2}){5}!",  # 0.43 s at work 11 if a pass counted nothing
-    r"(?i:[^\d\s])*(?:.{2}){5}/{2}x",  # 0.45 s at work 13 likewise
-    r".*.{100}!",  # 0.10 s: one way, 101 characters
-    r".*\w{30}!",  # 0.27 s
-    r".*\w{4}!",  # a class counts 4: work 18, where `.*a{14}!` (16) passes
-    r".*(?:\w{4}|\w{3}|\w{2}|\w)!",  # 0.32 s at work 14 if a class counted 1
-    r"(?i).*(?:A|AA|AAA|AAAA)!",  # a cased letter under (?i) counts 4: work 32
-    r".*\B(?:a\B|aa\B)\B(?:a|aa)!",  # \b and \B count 4: work 30
-    r"\b.*\b(?:aa|a)(?:aa|a)\b!",
-    r"(?i).*(?:A{62}|A{61}|A{60}|A{59})!",  # 2.3 s
-    r"\w*(?:\w{62}|\w{61}|\w{60}|\w{59})!",  # 2.2 s
-    r".*?(?:.{256}|.{255}|.{254}|.{253})!",  # lazy: 0.92 s
-    r".{0,4096}(?:a{62}|a{61}|a{60}|a{59})!",  # bounded but long: 0.64 s
-    r".*(?:a{62}|a{61}|a{60}|a{59})$",
-    r".*\b(?:\w{256}|\w{255}|\w{254}|\w{253})\b!",
-    r".*(?:.{128}|.{127})(?:.{128}|.{127})!",  # 0.88 s
-    r".*(?:(?:a|b){31}|a{30})(?:a{30}|a{29})!",  # 0.92 s
-    r"(?:a{31}|a{30}).*(?:a{30}|a{29})!",  # ways before the repeat count too: 0.43 s
-    r"(?:aa|a)(?:aa|a).*\w{3}!",  # 4 ways before times 13
-    r"(.*)\w{30}!",  # the repeat inside a group: the tail runs on after it
-    r"(?:x(?:y.*))\w{30}!",  # nested two deep
-    r"(?:x|.*)(?:\w{8}|\w{7})!",  # inside a branch
-    r".*?\w{30}!",
-    r"(?:ab){0,2}\w{30}!",  # can run 4 characters: two of two
-    r".{0,4}\w{30}!",
-    # 1.2 s and 3.3 s at {2048} and {1000}, now over the size cap (FB-U15h)
-    r".{0,16}(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
-    r".{0,64}(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
-    # U15-E3: each fails when one calibrated guard alone is removed (P1 to P4).
-    r".*(.){14}!",  # P1: a capturing group is not one character (0.55 s if let through)
-    r".*(?:(.)(.)){7}!",  # P2: a longer body costs a pass (0.37 s)
-    r".*(?i:A{14})!",  # P3: a scoped flag reaches the tail (0.15 s)
-    r"(?i:.*A{14})!",  # P4: a scoped flag reaches the walk inside its group
-]
-# Common path rules and edge forms the work limit keeps: a short tail after a long repeat, a
-# repeat that can run at most 3 characters before a wide tail, no varying repeat at all.
-_WITHIN_THE_WORK_LIMIT = [
-    r"objects/[0-9a-f]{64}/",
-    r"^docs/.*\.md$",
-    r"(?:drafts|notes)/[^/]+\.txt$",
-    r"^(docs|notes|guides|api)/[^/]+\.md$",  # 4 ways times 4
-    r"docs/v(?P<version>[0-9.]+)/",
-    r"[\w.-]+\.(?:md|txt)$",
-    r"(?i)^releases/(?P<year>\d{4})/",
-    r"x?[0-9a-f]{64}/",
-    r"v[0-9]{1,3}/[0-9a-f]{64}/",
-    r"(?:abc)?\w{2000}!",
-    r".*a{14}!",
-    r".*\w{3}!",
-    r".{0,3}(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
-]
-_WORK_SAYS = "at most 16 work"
-
-
-def test_scope_path_rules_refuse_work_over_the_limit_after_a_long_repeat__ING_181__SEC_065() -> (
-    None
-):
-    """A path-rule regex whose one varying repeat can run past 3 characters has at most 16 work
-    after it: the characters each way of the alternation groups tests after that repeat, added
-    up, a character class, `\\b`, `\\B` or a cased letter under `(?i)` counting 4, a counted
-    repeat `{n}` one more and each pass of a counted group 4 more, and the ways before the
-    repeat multiplying it (the owner's choice A, 2026-12-18; FB-U15d's open invariant). The
-    repeat may sit in a group, nested groups or a branch, greedy or lazy. A repeat that can run
-    at most 3 characters, a regex with no varying repeat and a start-anchored regex (the next
-    test) have no work limit. The refusal names the limit and suggests a glob rule, never echoes
-    the regex (CFG-123), and is the same on the user and the corpus layer. The earlier limits
-    are checked first: a regex over two limits is refused with the earlier one's text."""
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    rules = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_WORK_LIMIT]
-    for layer in ("user", "corpus"):
-        assert registry.validate(scope, rules, layer) == rules
-    for bad in _OVER_THE_WORK_LIMIT:
-        for layer in ("user", "corpus"):
-            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-            expected = str(err.detail["expected"])
-            assert _WORK_SAYS in expected and "glob rule" in expected, (bad, expected)
-            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
-    # The check reads every entry: the third is the one refused.
-    _refused(scope, [rules[0], rules[1], {"regex": r".*\w{30}!", "key": "k", "value": "v"}])
-    # Over the work limit and an earlier one: the earlier limit's text, unchanged.
-    for bad, says in (
-        (r"(.+)+\w{30}!", "no repeat of varying count inside a repeat"),
-        (r".*.*\w{30}!", _COUNT_LIMIT_SAYS),
-        (r".*(?:ab|cd)(?:ef|gh)(?:ij|kl)\w{30}!", _CAP_SAYS),
-        (r"(?=x).*\w{30}!", "no lookahead or lookbehind"),
-    ):
-        expected = str(
-            _refused(scope, [{"regex": bad, "key": "k", "value": "v"}]).detail["expected"]
-        )
-        assert says in expected and _WORK_SAYS not in expected, (bad, expected)
-
-
-# Start-anchored path-rule regexes: `^` (or `\A`) as the first node, outside any group or
-# alternation, and no multiline flag anywhere. A search tries them at one start only, so they
-# have no work limit (the owner's choice, 2026-12-19); the other four limits still apply.
-_ANCHORED_EXEMPT = [
-    r"^docs/.*/\d{4}-\d{2}-\d{2}\.md$",  # work 44 unanchored
-    r"^[^/]+/objects/[0-9a-f]{64}/",
-    r"^(?:docs|notes|guides|api)/[^/]+/index\.html$",
-    r"^.*\w{30}!",
-    r"^.*(?:.{1000}|.{999}|.{998}|.{997})!",
-    r"(?x) ^ .* \w{30} !",  # verbose: flags are no node
-    r"(?:^.*)\w{30}!",  # `re` reads a plain non-capturing group as its contents
-    r"\A.*\w{30}!",
-]
-# The worst start-anchored forms built (FB-U15e's report): wide case-folded and captured tails,
-# counted groups of many passes, lazy, `(?s:.)`, ways before the repeat. The slowest took 0.18 s
-# on the eight paths of the timing test (development machine) at the counts FB-U15e built
-# ({2048}, {1000}); the counts are now cut to the size cap, which weighs the text a count covers
-# (FB-U15h).
-_TIMED_ANCHORED = [
-    r"^.*(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
-    r"^[^/]*(?:(?:(?i:[a-z]){16}){10}|(?:(?i:[a-z]){16}){9}|(?:(?i:[a-z]){15}){10}|(?i:[a-z]){1100})!",
-    r"^[^/]*(?:(.){1363}|(.){1362}|(.){1361}|(.){1360})!",
-    r"^[^/]*?(?:(.){1363}|(.){1362}|(.){1361}|(.){1360})!",
-    r"^(?s:.)*(?:(?:.{2}){455}|(?:.{2}){454}|(?:.{2}){453}|(?:.{2}){452})!",
-    r"^[^/]*(?:(?:a{2}){455}|(?:a{2}){454}|(?:a{2}){453}|(?:a{2}){452})!",
-    r"^(?:ab|a)[^/]*(?:(.){2048}|(.){2047})!",
-    r"\A[^/]*(?:(?i:[a-z]){410}|(?i:[a-z]){409}|(?i:[a-z]){408}|(?i:[a-z]){407})!",
-    r"^[^/]*(?:[^/]{62}|[^/]{61}|[^/]{60}|[^/]{59})!",
-    r"(?i)^.*(?:A{62}|A{61}|A{60}|A{59})!",
-    # A class of three members at the size cap (U15-G1, FB-U15h; FB-U15e's forms at {2048} and
-    # FB-U15g's at {1025} are now over it)
-    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){293}|((?i:[^\d\s])){292}|((?i:[^\d\s])){291}|((?i:[^\d\s])){290})!",
-    r"(?i)^([^\d\s])*?(?:([^\d\s]){455}|([^\d\s]){454}|([^\d\s]){453}|([^\d\s]){452})!",
-]
-# Anchored-looking forms the exemption does not cover, each over the work limit: a multiline
-# flag, global or scoped, anywhere (`^` then matches after every newline); `^` inside a
-# capturing or flag group, a branch or after another node.
-_ANCHORED_NOT_EXEMPT = [
-    r"(?m)^[^/]*(?:[^/]{62}|[^/]{61}|[^/]{60}|[^/]{59})!",  # 0.42 s on `a\n` repeated
-    r"(?m)^.*\w{30}!",
-    r"^.*\w{30}(?m:!)",
-    r"(?m)\A.*\w{30}!",
-    r"(^.*)\w{30}!",
-    r"(?i:^).*\w{30}!",
-    r"(?:^|x).*\w{30}!",
-    r"^a|.*\w{30}!",
-    r"x^.*\w{30}!",
-    r"\b^.*\w{30}!",
-]
-
-
-def test_scope_path_rules_start_anchored_regex_has_no_work_limit__ING_181__SEC_065() -> None:
-    """A path-rule regex whose first node is `^` or `\\A`, outside any group or alternation,
-    with no multiline flag, global `(?m)` or scoped `(?m:...)`, has no work limit: a search
-    tries it at one start only (the owner's choice, 2026-12-19). `^` inside a group or a branch,
-    after another node, or under a multiline flag gets the work limit, refused with its text.
-    The other four limits still apply to an anchored regex, each with its own text."""
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    rules = [{"regex": p, "key": "k", "value": "v"} for p in _ANCHORED_EXEMPT + _TIMED_ANCHORED]
-    for layer in ("user", "corpus"):
-        assert registry.validate(scope, rules, layer) == rules
-    for bad in _ANCHORED_NOT_EXEMPT:
-        for layer in ("user", "corpus"):
-            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-            expected = str(err.detail["expected"])
-            assert _WORK_SAYS in expected and "glob rule" in expected, (bad, expected)
-            assert "start the regex with ^ outside any group and without (?m)" in expected
-    for bad, says in (
-        (r"^(a+)+$", "no repeat of varying count inside a repeat"),
-        (r"^.*.*\w{30}!", _COUNT_LIMIT_SAYS),
-        (r"^.*(?:ab|cd)(?:ef|gh)(?:ij|kl)!", _CAP_SAYS),
-        (r"^(?=x).*\w{30}!", "no lookahead or lookbehind"),
-        (r"^(.+)\1x", "no backreference"),
-    ):
-        expected = str(
-            _refused(scope, [{"regex": bad, "key": "k", "value": "v"}]).detail["expected"]
-        )
-        assert says in expected, (bad, expected)
-
-
-# Capturing groups whose body is empty: `regex` takes time quadratic in a run of them when it
-# compiles (`(){8189}`, at the size cap: 0.3 s; `(?P<n>){4000}`: 71 ms; FB-U15h), and no path
-# rule needs one. A body is empty when it holds nothing but empty groups, repeats and
-# alternations of them: a comment, white space under (?x) or `(?:)` is no item. Refused as a
-# feature outside the allow-list, wherever the group sits.
-_EMPTY_GROUPS = [
-    r"()",
-    r"(){8189}",
-    r"docs/()x",
-    r"(?P<n>)",
-    r"(?P<n>){2339}",
-    r"((?:))",
-    r"((?i:))",  # a scoped flag group with nothing inside is no item
-    r"(?:()){2729}",
-    r"(?i:()){2339}",
-    r"((?#a comment)){1091}",
-    "(?x)( ){5458}",
-    r"((?:){3}){963}",
-    r"(|)",
-    r"(?:()|a)",
-    r"(()){100}",
-    r"x(?:a|(?P<v>))",
-]
-# Groups with an item in their body, and non-capturing empty groups, which `regex` compiles
-# fast (`(?:){4094}`: 0.1 ms), are kept.
-_NOT_EMPTY_GROUPS = [
-    r"(?:){4094}",
-    r"(?:(?:){2}){1091}",
-    r"(?i:){3275}",
-    r"(\b){4094}",
-    r"(^)x",
-    r"(a{0})x",
-    r"(a{0}){2729}",
-    r"(?P<n>x){2047}",
-]
-_EMPTY_SAYS = "no empty capturing group"
-
-
-def test_scope_path_rules_refuse_empty_capturing_groups__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A path-rule regex holds no capturing group, plain or named, whose body is empty
-    (FB-U15h): `regex` compiles a run of them in time quadratic in its length, up to 0.3 s within
-    the size cap. The refusal names the feature, suggests a glob rule, never echoes the regex
-    (CFG-123), is the same on the user and the corpus layer, and comes before `regex` is asked
-    to compile. A group with an item in its body, and an empty non-capturing group, are kept."""
-    import regex
-
-    from retrellysrag.config import keys_ingest
-
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    real = regex.compile
-
-    def never(pattern: str, *args: object, **kwargs: object) -> object:
-        raise AssertionError(f"regex.compile called on an empty group: {pattern[:40]}")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(keys_ingest.regex, "compile", never)
-        for bad in _EMPTY_GROUPS:
-            for layer in ("user", "corpus"):
-                err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-                expected = str(err.detail["expected"])
-                assert _EMPTY_SAYS in expected, (bad, expected)
-                assert _FEATURE_SAYS in expected and "glob rule" in expected, expected
-                assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
-    assert regex.compile is real  # restored
-    kept = [{"regex": p, "key": "k", "value": "v"} for p in _NOT_EMPTY_GROUPS]
-    for layer in ("user", "corpus"):
-        assert registry.validate(scope, kept, layer) == kept
-
-
-# Path-rule regexes that `re` and the `regex` library (VERSION0, which matches the rules) read
-# differently, each refused as a feature outside the allow-list with the word its refusal names:
-# a brace that is not a count is a fuzzy-matching constraint in `regex` (`{e<=1}`) and a literal
-# in `re`; a `[` inside a class opens a POSIX class (`[:alpha:]`) or a nested set in `regex`. The
-# check reads the text conservatively: a comment is read as regex text.
-_ENGINES_DIFFER = [
-    (r"(?:docs){e<=1}", "brace"),
-    (r"docs{e}", "brace"),
-    (r"(?:ab){i<=1,d<=1}", "brace"),
-    (r"\N{LATIN SMALL LETTER A}{e<=1}", "brace"),
-    ("(?x)a # a comment\nb{e<=1}", "brace"),
-    (r"a{1, 3}", "brace"),  # a literal in both engines, refused all the same: write \{
-    (r"x{", "brace"),
-    (r"[{]", "brace"),
-    (r"(?#{e<=1})a", "brace"),  # a comment is read as text
-    (r"(?#[)a{e<=1}", "brace"),
-    (r"[[:alpha:]]+", "[ inside a character class"),
-    (r"[[:digit:]]", "[ inside a character class"),
-    (r"[[a-z]]", "[ inside a character class"),
-    (r"[a-z--[aeiou]]", "[ inside a character class"),
-    # A `]` first in a class is a member, after an optional `^` (U15-G3): `re` reads
-    # `[][:alpha:]]` as one class of `]`, `[`, `:` and the letters of `alpha`, `regex` as `]` and
-    # the POSIX class; on `b]` the first finds no match under `re` and a match under `regex`.
-    (r"[][:alpha:]]", "[ inside a character class"),
-    (r"[^][:alpha:]]", "[ inside a character class"),
-]
-# Forms both engines read alike, kept.
-_ENGINES_AGREE = [
-    r"a\{1\}",
-    r"[\[\]]",
-    r"\N{LATIN SMALL LETTER A}x",
-    r"a{2}",
-    r"a{2,}x",
-    r"a{,3}",
-    r"a{2,3}",
-    r"[]a]",
-    r"[^]a]",
-    r"docs/\{draft\}/",
-    "(?x) docs / v{2} # a comment",
-]
-# Forms `re` compiles and the `regex` library refuses: a constraint after a repeat. The scan of
-# `_engine_feature` refuses them before `regex` is asked (U15-H1).
-_REGEX_REFUSES = [r"a*{e<=1}", r"a{2}{e<=1}", r"(?:ab)+{e<=1}"]
-
-
-def test_scope_path_rules_compile_with_the_matching_engine__ING_181__SEC_065() -> None:
-    """A path-rule regex is accepted only when the engine that matches it, the `regex` library
-    under VERSION0, compiles it (the owner's choice, 2026-12-19), so a rule accepted at write
-    compiles at match time: the known forms `re` compiles and `regex` refuses are refused before
-    `regex` is asked, as text the engines read differently (U15-H1; the refusal of a form that
-    `regex` alone refuses is tested with a stub). A form the two engines read differently is
-    refused as a feature outside
-    the allow-list (fuzzy constraints, POSIX classes and nested sets), never echoing the regex
-    (CFG-123); forms they read alike are kept, and every accepted rule compiles with `regex`."""
-    import regex
-
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    for bad in _REGEX_REFUSES:
-        re.compile(bad)  # `re` compiles it
-        with pytest.raises(regex.error):
-            regex.compile(bad, regex.VERSION0)
-        # Refused before `regex` is asked (U15-H1): the brace after the repeat is text the two
-        # engines read differently.
-        expected = str(
-            _refused(scope, [{"regex": bad, "key": "k", "value": "v"}]).detail["expected"]
-        )
-        assert "no brace" in expected and _FEATURE_SAYS in expected, (bad, expected)
-    for bad, feature in _ENGINES_DIFFER:
-        for layer in ("user", "corpus"):
-            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-            expected = str(err.detail["expected"])
-            assert f"no {feature}" in expected, (bad, expected)
-            assert _FEATURE_SAYS in expected and "glob rule" in expected, expected
-            assert bad not in err.message and bad not in str(err.detail), bad  # CFG-123
-    kept = [{"regex": p, "key": "k", "value": "v"} for p in _ENGINES_AGREE]
-    for layer in ("user", "corpus"):
-        assert registry.validate(scope, kept, layer) == kept
-    every = (
-        _ENGINES_AGREE
-        + _PLAIN_FEATURES
-        + _WITHIN_THE_WORK_LIMIT
-        + _TIMED_ACCEPTED
-        + _ANCHORED_EXEMPT
-        + _TIMED_ANCHORED
-        + _AT_MOST_ONE_VARYING
-        + _AT_THE_ALTERNATION_CAP
-        + _WITHIN_THE_SIZE_CAP
-    )
-    for pattern in every:
-        assert registry.validate(scope, [{"regex": pattern}], "corpus")
-        regex.compile(pattern, regex.VERSION0)
-
-
-# The size cap (FB-U15f, FB-U15h): the `regex` library writes a counted repeat out in full when
-# it compiles it (`a{1000000}`: 280 MB, `a{100000000}`: 26 GB), where `re` keeps a count. The size
-# is read from the regex's own text, never from a parser's view (U15-H1: `re`'s parse merges
-# duplicate class members and folds single-character alternatives into a class, both of which
-# `regex` writes out): each character counts once for every copy the repeats around it make (a
-# count's minimum, one more when it can vary, at least one), and the sum is at most 16,384
-# `[CAL]`, checked before `regex` compiles the regex. So `a{16377}` (16,377 for the `a` and 7 for
-# the count's own text) is at the cap.
-_CJK = "".join(chr(0x4E00 + 2 * i) for i in range(5000))  # every other code point: no ranges
-_NON_BMP = "".join(chr(0x20000 + 2 * i) for i in range(1000))
-_W, _D, _E9 = "\\w", "\\d", "\\xe9"
-_OVER_THE_SIZE_CAP = [
-    r"a{16378}",  # one over: 16,378 and the count's 7 characters
-    r"a{16385}",
-    r"a{1000000}",
-    r"a{4294967294}",
-    r"(?:a{2}){8193}",
-    r"(?:ab){8193}",
-    r"a{16384,}",  # a count that can vary counts one more
-    r"a{16376,}",  # 16,377 for the `a`, one more as the count varies, and 8 for `{16376,}`
-    r"(?:a){4000}",  # a group's text, `(?:` and `)` included, is copied with it
-    r"(?:a|b){2400}",  # `|` is text too
-    r"(.){8193}",
-    r"(?:a{20000}){0}",  # a repeat counts its body at least once
-    r"(?:\w{4000}|\w{3000}|\w{2000}|\w{8000})",
-    r"(?:(?:a{128}){128}){2}",
-    r"[ab]{8193}",
-    r"[^ab]{5462}",
-    r"[a-z0-9]{8193}",
-    r"[\w\d]{8193}",
-    f"[{_CJK[:4000]}]{{16000}}",  # U15-G1's form, within the length cap
-    f"[{_NON_BMP}]{{16000}}",
-    f"[{_CJK[:4000]}]{{5}}",
-    # FB-U15e's slowest start-anchored forms, and FB-U15g's replacements at {1025}
-    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){2048}|((?i:[^\d\s])){2047}|((?i:[^\d\s])){2046}|((?i:[^\d\s])){2045})!",
-    r"(?i)^([^\d\s])*?(?:([^\d\s]){2048}|([^\d\s]){2047}|([^\d\s]){2046}|([^\d\s]){2045})!",
-    r"^(?i:[^\d\s])*(?:((?i:[^\d\s])){1025}|((?i:[^\d\s])){1024}|((?i:[^\d\s])){1023}|((?i:[^\d\s])){1022})!",
-    r"(?i)^([^\d\s])*?(?:([^\d\s]){1025}|([^\d\s]){1024}|([^\d\s]){1023}|([^\d\s]){1022})!",
-    # U15-H1: what `re`'s parse merges and `regex` writes out. Duplicate class members (`re`
-    # keeps one `\w`; 4.3 GB to compile), and single-character alternatives `re` folds into a
-    # class (3.7 GB), each of size 16,000 or less by `re`'s parse.
-    f"[{_W * 2040}]{{16000}}",
-    f"docs/[{_D * 2040}]{{3000}}x",
-    f"[{_W * 2040}]{{2000}}",
-    f"[{'a-b' * 1360}]{{1000}}",
-    f"[{'a' * 4086}]{{16000}}",
-    f"[{_E9 * 1000}]{{16000}}",
-    f"[{'é' * 1000}]{{16000}}",
-    f"(?i)[{'aA' * 2000}]{{16}}",  # one member under case folding
-    "(?:" + "|".join(["a"] * 2000) + "){8000}",
-    "(?:" + "|".join([_W] * 1360) + "){8000}",
-    "(?:" + "|".join(_CJK[:2000]) + "){8000}",  # distinct single characters: one class
-    "(?:" + "|".join("a" + c for c in _CJK[:1300]) + "){4000}",  # a shared first character
-    # The text a count covers is delimited as both engines read it: an escape is all of its
-    # characters, a class ends at its first unescaped `]` that is not its first member, a comment
-    # `(?#...)` at its first unescaped `)`, and under (?x) a count follows white space and `#`
-    # comments to the item before them; global and scoped (?x) and (?-x) are both read.
-    r"\x41{4096}",
-    r"\U0001F600{1638}",  # `\U` and eight hex digits are one item (U15-J3, X1)
-    r"\N{LATIN SMALL LETTER A}{700}",
-    r"[]abcdefgh]{4000}",
-    r"[^]abcdefgh]{4000}",
-    r"[\]abcdefgh]{4000}",
-    r"(?:a(?#\))aaa){3000}",
-    r"(?:aaaa)(?#a comment){4000}",
-    r"(?:aaaaaaaaaaaa)(?#){1500}",  # the count covers the group, not the comment before it
-    r"a(?#cc){16377}",  # the comment counts once
-    "(?x)(?:aaaa) {4000}",
-    "(?x)(?:aaaa) # a comment\n{4000}",
-    "(?x)(?:aaaa#)\n){2000}",
-    "#(?:aaaaaaa){1000}\n(?x:(?:aaaaaa) {1000})",
-    "(?x)(?-x:#(?:aaaaaaa){1000}\n)(?:aaaaaa) {1000}",
-]
-_WITHIN_THE_SIZE_CAP = [
-    r"a{16377}",
-    r"a{0,4294967294}",  # a varying count is not written out
-    r".{0,100000}",
-    r"(?:a{2}){1819}",
-    r"(?:\w{3625}|\w{2725}|\w{1825}|b).*!",
-    r"(?:(?:a{20}){40})",
-    r"[ab]{4094}",
-    r"[^ab]{3275}",
-    r"[a-z0-9]{2047}",
-    r"(.){5459}",
-    f"[{_CJK[:4000]}]{{4}}",
-    f"[{_NON_BMP}]{{16}}",
-    f"[{_W * 2040}]{{4}}",
-    "(?:" + "|".join(_CJK[:2000]) + "){4}",  # `re` folds it into a class: no alternation
-    r"(?:aaaa)(?#a comment){1600}",
-    "(?x)(?:aaaa) # a comment\n{2000}",
-    # A verbose comment that holds a group opener and a count. Read without (?x), the opener is
-    # read whole, so the count follows no item and counts once (U15-J3, X3 and X4).
-    "(?x)#(?P<nm>{16384}",
-    "(?x)#(?i:{16384}",
-]
-_SIZE_SAYS = "counts expand to at most 16384"
-
-
-def test_scope_path_rules_refuse_counts_over_the_size_cap__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A path-rule regex whose text, each character counted once for every copy the repeats
-    around it make, adds up past 16,384 is refused with the size cap's text, after `re` compiles
-    it and before the `regex` library is asked to (which would write the counts out); regexes at
-    the cap are kept. The size is read from the text, so what `re`'s parse merges (duplicate
-    class members, single-character alternatives folded into a class) still counts (U15-H1). The
-    refusal never echoes the regex (CFG-123)."""
-    import regex
-
-    from retrellysrag.config import keys_ingest
-
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    compiled: list[str] = []
-    real = regex.compile
-
-    def never(pattern: str, *args: object, **kwargs: object) -> object:
-        # Never compiled for real: `a{4294967294}` would take all the memory there is.
-        raise AssertionError(f"regex.compile called before the size cap: {pattern[:20]}")
-
-    def spy(pattern: str, *args: object, **kwargs: object) -> object:
-        compiled.append(pattern)
-        return real(pattern, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(keys_ingest.regex, "compile", never)
-        for bad in _OVER_THE_SIZE_CAP:
-            err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], "corpus")
-            expected = str(err.detail["expected"])
-            assert _SIZE_SAYS in expected and "glob rule" in expected, (bad, expected)
-            assert bad not in err.message and bad not in str(err.detail), bad
-        patch.setattr(keys_ingest.regex, "compile", spy)
-        kept = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_SIZE_CAP]
-        assert registry.validate(scope, kept, "user") == kept
-        assert compiled == _WITHIN_THE_SIZE_CAP
-    assert regex.compile is real  # restored
-
-
-def test_scope_path_rules_refused_forms_never_reach_the_regex_compile__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The `regex` library compiles a path-rule regex only after every other check has passed
-    (U15-H1), so that a refused rule never costs that compile: each refused form of the lists
-    above, whichever check refuses it, is refused with `regex.compile` replaced by a stub that
-    fails the test when called. The forms `re` compiles and `regex` refuses are among them: the
-    scan of the text forms the two engines read differently refuses them first."""
-    import regex
-
-    from retrellysrag.config import keys_ingest
-
-    scope = "ingest.scope.path_rules"
-    real = regex.compile
-
-    def never(pattern: str, *args: object, **kwargs: object) -> object:
-        raise AssertionError(f"regex.compile called on a refused rule: {pattern[:40]}")
-
-    nested = [r"^(a+)+$", r"(a*)*b", r"(?:\w+\.)+$", r"^(a|a)*$", r"(?:ab|cd)+"]
-    refused = (
-        nested
-        + _TWO_OR_MORE_VARYING
-        + _OVER_THE_ALTERNATION_CAP
-        + [p for p, _ in _REFUSED_FEATURES]
-        + _OVER_THE_WORK_LIMIT
-        + _ANCHORED_NOT_EXEMPT
-        + [p for p, _ in _ENGINES_DIFFER]
-        + _REGEX_REFUSES
-        + _EMPTY_GROUPS
-        + _OVER_THE_SIZE_CAP
-        + _OVER_THE_LENGTH_CAP
-        + _OVER_THE_SPAN_CAP
-        + _OVER_THE_DEPTH_CAP
-    )
-    with monkeypatch.context() as patch:
-        patch.setattr(keys_ingest.regex, "compile", never)
-        for bad in refused:
-            _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], "corpus")
-    assert regex.compile is real  # restored
-
-
-def test_scope_path_rules_refuse_a_regex_the_matching_engine_refuses__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The last check is the `regex` library's compile: a rule that passes every other check
-    and that `regex` refuses is refused as a regex that does not compile, never propagated. No
-    real form is known that passes every check and that `regex` refuses (the forms `re` compiles
-    and `regex` refuses are refused earlier as text the engines read differently), so a stub
-    raises `regex.error` for one accepted rule."""
-    import regex
-
-    from retrellysrag.config import keys_ingest
-
-    scope = "ingest.scope.path_rules"
-    rule = {"regex": r"docs/v(?P<version>[0-9.]+)/", "key": "k", "value": "v"}
-    real = regex.compile
-
-    def refuses(pattern: str, *args: object, **kwargs: object) -> object:
-        raise regex.error("refused by the stub")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(keys_ingest.regex, "compile", refuses)
-        for layer in ("user", "corpus"):
-            expected = str(_refused(scope, [rule], layer).detail["expected"])
-            assert expected == "list of tables whose regex compiles", expected
-    assert regex.compile is real  # restored
-    assert default_registry().validate(scope, [rule], "user") == [rule]
-
-
-# The span cap (U15-J1): `re.compile` walks every code point a class range covers up to U+FFFF
-# (`re._compiler._optimize_charset`), about 25 ns each, so the ranges of a path-rule regex's
-# classes cover at most 262,144 code points together `[CAL]`, all a range covers above U+FFFF
-# counting one; read from `re`'s parse, before `re.compile`. The first form is the review's: 1,364
-# distinct ranges up to U+FFFF in 4,094 characters, 1.8 s in `re.compile`.
-_WIDE = "".join(chr(0x100 + i) + "-\uffff" for i in range(1364))
-_OVER_THE_SPAN_CAP = [
-    f"[{_WIDE}]",
-    f"(?i)[{_WIDE[: 3 * 1363]}]",  # 2.6 s
-    r"[\x00-\uffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x0a]",  # one over: 262,145
-    r"[\x00-\U0010ffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x09]",  # the part above counts one
-    r"(?i)[^\x00-\uffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x0a]",  # negated, case-folded
-    r"(x[\u0100-\uffff\u0101-\uffff\u0102-\uffff\u0103-\uffff\u0104-\uffff])",  # in a group
-    r"[\x00-\uffff]x[\x01-\uffff]y[\x02-\uffff]z[\x03-\uffff]w[\x04-\x0a]",  # over the classes
-]
-_WITHIN_THE_SPAN_CAP = [
-    r"[\x00-\uffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x09]",  # at the cap: 262,144
-    r"(?i)[\x00-\uffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x09]",
-    r"[\u4e00-\u9fff][a-zA-Z0-9]+",
-    "[" + "".join(f"\\U{0x10000 + i:08x}-\\U0010ffff" for i in range(180)) + "]",
-    f"[{_WIDE[:3]}]",  # one wide range
-]
-_SPAN_SAYS = "character class ranges cover at most 262144 characters"
-
-
-def test_scope_path_rules_refuse_class_ranges_over_the_span_cap__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A path-rule regex whose character class ranges cover more than 262,144 code points
-    together, a range's part above U+FFFF counting one, is refused with the span cap's text before
-    `re.compile` (which walks each code point: U15-J1), with or without (?i); five such rules in
-    one value are refused at the first, `re.compile` never called on any. Regexes at the cap are
-    kept. The refusal never echoes the regex (CFG-123)."""
-    import regex
-
-    from retrellysrag.config import keys_ingest
-
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    five = [
-        "[" + "".join(chr(0x100 + 1364 * k + i) + "-\uffff" for i in range(1364)) + "]"
-        for k in range(5)
-    ]
-    refused = set(_OVER_THE_SPAN_CAP + five)
-    real_re, real_regex = re.compile, regex.compile
-
-    def guarded(pattern: object, *args: object, **kwargs: object) -> object:
-        if isinstance(pattern, str) and pattern in refused:
-            raise AssertionError(f"re.compile called before the span cap: {pattern[:20]!r}")
-        return real_re(pattern, *args, **kwargs)  # type: ignore[call-overload]
-
-    def never(pattern: str, *args: object, **kwargs: object) -> object:
-        raise AssertionError("regex.compile called before the span cap")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(keys_ingest.re, "compile", guarded)
-        patch.setattr(keys_ingest.regex, "compile", never)
-        for bad in _OVER_THE_SPAN_CAP:
-            for layer in ("user", "corpus"):
-                err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-                expected = str(err.detail["expected"])
-                assert _SPAN_SAYS in expected and "glob rule" in expected, (bad[:20], expected)
-                assert bad not in err.message and bad not in str(err.detail)
-        err = _refused(scope, [{"regex": p, "key": "k", "value": "v"} for p in five])
-        assert _SPAN_SAYS in str(err.detail["expected"])
-    assert re.compile is real_re and regex.compile is real_regex  # restored
-    kept = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_SPAN_CAP]
-    for layer in ("user", "corpus"):
-        assert registry.validate(scope, kept, layer) == kept
-
-
-# The nesting cap (U15-J2): groups nest at most 32 deep `[CAL]`, read from the text before any
-# parse. The parsers recurse once or more per level (`regex`'s about three Python frames), so a
-# deep rule could compile at write and raise `RecursionError` where it is matched from a deeper
-# stack; within the cap every caller has hundreds of frames to spare. A class, an escaped
-# parenthesis and a comment are no group.
-_OVER_THE_DEPTH_CAP = [
-    "(" * 33 + "a" + ")" * 33,
-    "(?:" * 33 + "a" + ")" * 33,
-    "(" * 330 + "a" + ")" * 330,  # the review's rule: accepted or not by the caller's stack
-    "(?i:" * 17 + "(" * 16 + "a" + ")" * 33,
-    "x" + "(?:a|" * 33 + "b" + ")" * 33,
-    "(?x)" + "( " * 33 + "a" + ")" * 33,
-    "".join(f"(?P<g{i}>" for i in range(33)) + "a" + ")" * 33,
-    # Under (?x) the comment hides 20 closing parentheses, so the groups nest 33 deep; read
-    # without (?x), only 20.
-    "(?x)" + "(" * 20 + "#" + ")" * 20 + "\n" + "(" * 13 + "a" + ")" * 33,
-]
-_WITHIN_THE_DEPTH_CAP = [
-    "(" * 32 + "a" + ")" * 32,
-    "(?:" * 32 + "a" + ")" * 32,
-    "".join(f"(?P<g{i}>" for i in range(32)) + "a" + ")" * 32,
-    "(" * 32 + "a" + ")" * 32 + "(" * 32 + "b" + ")" * 32,  # depth, not count
-    "[" + "(" * 40 + "]",
-    "\\(" * 40,
-    "(?#" + "(" * 40 + ")a",
-]
-_DEPTH_SAYS = "nests groups at most 32 deep"
-
-
-def _at_depth(frames: int, call: Callable[[], object]) -> object:
-    """``call()`` run ``frames`` Python frames below the caller."""
-    return call() if frames <= 0 else _at_depth(frames - 1, call)
-
-
-def test_scope_path_rules_refuse_groups_nested_past_the_cap__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A path-rule regex whose groups nest more than 32 deep is refused with the nesting cap's
-    text before either engine parses it (U15-J2); regexes nested 32 deep are kept, and a class,
-    an escaped parenthesis or a comment is no group. Acceptance does not depend on the caller's
-    stack: half the recursion limit deeper, the same rules are kept and refused alike. The
-    refusal never echoes the regex (CFG-123)."""
-    import sys
-    from re import _parser
-
-    import regex
-
-    from retrellysrag.config import keys_ingest
-
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    refused = set(_OVER_THE_DEPTH_CAP)
-    real_re, real_parse, real_regex = re.compile, _parser.parse, regex.compile
-
-    def guarded(real: Callable[..., object]) -> Callable[..., object]:
-        def call(pattern: object, *args: object, **kwargs: object) -> object:
-            if isinstance(pattern, str) and pattern in refused:
-                raise AssertionError(f"parsed before the nesting cap: {pattern[:20]!r}")
-            return real(pattern, *args, **kwargs)
-
-        return call
-
-    with monkeypatch.context() as patch:
-        patch.setattr(keys_ingest.re, "compile", guarded(real_re))
-        patch.setattr(_parser, "parse", guarded(real_parse))
-        patch.setattr(keys_ingest.regex, "compile", guarded(real_regex))
-        for bad in _OVER_THE_DEPTH_CAP:
-            for layer in ("user", "corpus"):
-                err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-                expected = str(err.detail["expected"])
-                assert _DEPTH_SAYS in expected and "glob rule" in expected, (bad[:20], expected)
-                assert bad not in err.message and bad not in str(err.detail)
-        kept = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_DEPTH_CAP]
-        assert registry.validate(scope, kept, "user") == kept
-    assert re.compile is real_re and _parser.parse is real_parse and regex.compile is real_regex
-    deep = sys.getrecursionlimit() // 2
-    assert _at_depth(deep, lambda: registry.validate(scope, kept, "corpus")) == kept
-    bad = [{"regex": _OVER_THE_DEPTH_CAP[0], "key": "k", "value": "v"}]
-    with pytest.raises(RagError):
-        _at_depth(deep, lambda: registry.validate(scope, bad, "corpus"))
-
-
-# The length cap (U15-G1): a path-rule regex is at most 4,096 characters `[CAL]`, checked before
-# either engine compiles it. It bounds what the size cap does not model: the parse and the scans
-# of the checks, and a class's members (the review's `[<5,000 CJK characters>]{16000}`).
-_OVER_THE_LENGTH_CAP = [
-    "a" * 4097,
-    f"[{_CJK}]{{16000}}",
-    "(" * 5000,
-    "docs/" * 820,
-]
-_WITHIN_THE_LENGTH_CAP = ["a" * 4096, f"[{_CJK[:4094]}]", "docs/" * 819 + "x"]
-_LENGTH_SAYS = "regex is at most 4096 characters"
-
-
-def test_scope_path_rules_refuse_regex_text_over_the_length_cap__ING_181__SEC_065(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A path-rule regex longer than 4,096 characters is refused with the length cap's text
-    before `re` or the `regex` library compiles it; regexes of 4,096 characters are kept. The
-    refusal never echoes the regex (CFG-123)."""
-    import regex
-
-    from retrellysrag.config import keys_ingest
-
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    real_re, real_regex = re.compile, regex.compile
-
-    def never(pattern: object, *args: object, **kwargs: object) -> object:
-        if isinstance(pattern, str) and len(pattern) > 4096:
-            raise AssertionError("compiled before the length cap")
-        return real_re(pattern, *args, **kwargs)  # type: ignore[call-overload]
-
-    def never_regex(pattern: str, *args: object, **kwargs: object) -> object:
-        raise AssertionError("regex.compile called before the length cap")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(keys_ingest.re, "compile", never)
-        patch.setattr(keys_ingest.regex, "compile", never_regex)
-        for bad in _OVER_THE_LENGTH_CAP:
-            for layer in ("user", "corpus"):
-                err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
-                expected = str(err.detail["expected"])
-                assert _LENGTH_SAYS in expected and "glob rule" in expected, expected
-                assert bad not in err.message and bad not in str(err.detail)
-    assert re.compile is real_re and regex.compile is real_regex  # restored
-    kept = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_LENGTH_CAP]
-    assert registry.validate(scope, kept, "corpus") == kept
-
-
-def test_scope_path_rule_validation_leaves_the_regex_cache_alone__ING_181__SEC_065() -> None:
-    """Validating a path rule compiles it with the `regex` library and throws the result away,
-    so it does not enter that library's own cache of 500 compiled regexes (U15-G2): no process
-    that validates keeps a compiled rule."""
-    import uuid
-
-    import regex
-    import regex._main as regex_main
-
-    registry = default_registry()
-    scope = "ingest.scope.path_rules"
-    pattern = f"docs/{uuid.uuid4().hex}/(?P<v>[a-z]+)"
-    rule = [{"regex": pattern, "key": "k", "value": r"\g<v>"}]
-    assert registry.validate(scope, rule, "corpus") == rule
-    assert not any(pattern in key for key in list(regex_main._cache)), "kept in regex's cache"
-    regex.compile(pattern, regex.VERSION0)  # the probe sees a cached compile
-    assert any(pattern in key for key in list(regex_main._cache))
-    regex.purge()
+            assert layer.values["ingest.scope.path_rules"] == json.loads(globs)  # type: ignore[attr-defined]
 
 
 def test_tag_path_rules_refuse_other_fields_and_non_text__ING_183__CFG_121() -> None:
@@ -2455,10 +1348,8 @@ def test_pattern_validators_do_not_swallow_unknown_errors__CFG_103(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The checks map the errors they know (a refusal of the loader, a pattern past what `re`
-    holds) to `CFG_VALUE_INVALID`; any other error is a defect and propagates."""
-    import types
-
-    from retrellysrag.config import keys_ingest
+    holds) to `CFG_VALUE_INVALID`; any other error is a defect and propagates. (The path-rule
+    check compiles nothing since regex rules left this release: U15-D1.)"""
     from retrellysrag.security import secrets
 
     def boom(*args: object, **kwargs: object) -> object:
@@ -2470,13 +1361,7 @@ def test_pattern_validators_do_not_swallow_unknown_errors__CFG_103(
         for key in ("ingest.secrets.allowlist", "ingest.secrets.rules.extra"):
             with pytest.raises(RuntimeError):
                 registry.validate(key, [{"id": "x", "regex": "a", "reason": "r"}], "user")
-    stub = types.SimpleNamespace(compile=boom, error=re.error)
-    with monkeypatch.context() as patch:
-        patch.setattr(keys_ingest, "re", stub)
-        with pytest.raises(RuntimeError):
-            registry.validate("ingest.scope.path_rules", [{"regex": "a"}], "user")
     # Restored: the same values are checked normally again.
-    assert registry.validate("ingest.scope.path_rules", [{"regex": "a"}], "user")
     assert registry.validate(
         "ingest.secrets.allowlist", [{"reason": "r", "path_glob": "a"}], "user"
     )
