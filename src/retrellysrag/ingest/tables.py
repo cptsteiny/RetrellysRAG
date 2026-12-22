@@ -105,9 +105,12 @@ SUMMARY_ROWS: Final = 3  # [CAL] ING-144: `ingest.tables.summary_rows` when not 
 _LINE_BREAKS = re.compile("[\r\n\v\f\x1c-\x1e\x85  ]+")
 # The row under a Markdown table's header: cells of dashes with optional colons, between pipes.
 _DELIMITER = re.compile(r"\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*")
-# A line's block-quote markers, as CommonMark reads them: up to three spaces and `>`, repeated for
-# a quote inside a quote (the space after a marker is trimmed with the row, `_MD_TRIM`).
-_QUOTE = re.compile(r"(?:[ ]{0,3}>)+")
+# A line's container markers before a quoted table row: any white space and `>`, repeated for a
+# quote inside a quote. CommonMark allows up to three spaces before `>` past the content column of
+# the list item that holds the quote, so a line may start with more (U18-AA1); in a table block a
+# line whose first other character is `>` can only carry such markers, since a row starting with
+# `>` would end the table as a block quote. The space after a marker is trimmed with the row.
+_QUOTE = re.compile(r"(?:[ \t]*>)+")
 
 
 def tables_enabled(options: ParseOptions) -> bool:
@@ -309,9 +312,9 @@ def _markdown_lines(
     text: str, spans: list[tuple[int, int]], grid: TableGrid
 ) -> list[tuple[int, int]] | None:
     """The rows of a Markdown table, one line each, its delimiter row left out; None when the
-    lines are not one. A table in a block quote has each line after its quote markers (`>`, the
-    space after it, nested quotes), which the parser strips before it reads the table, so its
-    rows are read past them (U18-Z2)."""
+    lines are not one. A table in a block quote has each line after its quote markers (`>` and
+    the white space before it, nested quotes, list-item indents), which the parser strips
+    before it reads the table, so its rows are read past them (U18-Z2, U18-AA1)."""
     rows = []
     for a, b in spans:
         quote = _QUOTE.match(text, a, b)

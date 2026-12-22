@@ -1495,8 +1495,14 @@ def test_a_finding_across_the_delimiter_row_keeps_the_cell_range__ING_142() -> N
 
 
 def _lines_run(call: Callable[[], Any]) -> tuple[Any, int]:
-    """`call()` and the lines Python ran in `tables._secrets` and `tables._split` (and the
-    functions defined inside `_secrets`): the work of grouping secrets, counted, not timed."""
+    """`call()` and the lines Python ran in `tables.py` while `tables._secrets` was on the stack:
+    the work of grouping secrets (`_split`, the row matchers, any helper `_secrets` calls),
+    counted, not timed (U18-AA2). The code objects come from the module, so renaming `_secrets`
+    or `_split` fails here instead of silently counting nothing, and a loop moved into a helper
+    is still counted."""
+    secrets = tables._secrets.__code__
+    source = secrets.co_filename
+    assert tables._split.__code__.co_filename == source
     count = [0]
 
     def local(frame: Any, event: str, arg: Any) -> Any:
@@ -1505,8 +1511,12 @@ def _lines_run(call: Callable[[], Any]) -> tuple[Any, int]:
         return local
 
     def start(frame: Any, event: str, arg: Any) -> Any:
-        name = frame.f_code.co_qualname
-        return local if name.startswith(("_secrets", "_split")) else None
+        if frame.f_code.co_filename != source:
+            return None
+        caller = frame
+        while caller is not None and caller.f_code is not secrets:
+            caller = caller.f_back
+        return None if caller is None else local
 
     before = sys.gettrace()
     sys.settrace(start)
@@ -1519,34 +1529,36 @@ def _lines_run(call: Callable[[], Any]) -> tuple[Any, int]:
 
 
 def test_the_hidden_runs_are_found_by_bisection_over_many_tables__ING_103() -> None:
-    """U18-Z1 (`_split` from the first run; `touched` over every run): 400 small tables `| api_key
-    | b |` over a token, each with a hidden cell. Each row finds the hidden runs it touches by
-    bisection, so the lines run grouping the secrets grow with the tables (at most 250 a table;
-    124 measured), not with tables times runs (2,518 a table with a walk from the text's first
-    run, which took 27.6 s at 16,000 tables; 726 a table with `touched` over every run)."""
+    """U18-Z1 (`_split` from the first run; `touched` over every run): 400 small tables in the
+    serial form the Office and HTML parsers write, `| api_key | b |` over a token, each with a
+    hidden cell. Each row finds the hidden runs it touches by bisection, so the lines run in
+    `tables.py` while the secrets are grouped grow with the tables (380 a table measured; bound
+    600), not with tables times runs (2,774 a table with a walk from the text's first run,
+    which took 27.6 s at 16,000 tables; 982 with `touched` over every run). The floor (half the
+    measured count) fails a count that collapses, as when the counted code is not reached
+    (U18-AA2). The serial form keeps the matcher's share small (a Markdown row is read a
+    character at a time: 1,074 lines a table), so the faults stand out."""
     rng = random.Random("fb-u18f-z1")
     tokens = [_entropy_token(rng) for _ in range(400)]
     blocks = []
     for n, t in enumerate(tokens):
-        text = f"| api_key | b |\n|---|---|\n| {t} | x |"
-        blocks.append(
-            Block(
-                kind="table", text=text, table_id=f"t{n}", table=_grid([["api_key", "b"], [t, "x"]])
-            )
-        )
+        grid = _grid([["api_key", "b"], [t, "x"]])
+        text = "\n".join(serialize_rows(grid, wide_columns=12))
+        blocks.append(Block(kind="table", text=text, table_id=f"t{n}", table=grid))
     done = assemble(ParseResult(blocks=tuple(blocks)))
     found, lines = _lines_run(lambda: _secrets(done))
     assert len(found) == 400
-    assert lines <= 250 * len(tokens), lines
+    assert 190 * len(tokens) <= lines <= 600 * len(tokens), lines
 
 
 def test_a_cell_s_clear_places_find_their_groups_by_bisection__ING_103() -> None:
     """U18-Z1 (`EXTRA-from-zero`): a cell of 400 words merged over two rows, every word hidden on
     the first row (even words by one rule, odd by another) and only the odd words on the
     second. Each of the second row's 200 clear parts finds the groups over it by bisection, so
-    the lines run grow with the words (at most 200 a word; 104 measured), not with words times
-    groups (1,288 a word with a walk from the first group, which took 9.1 s for 3,400 words
-    over 20 rows)."""
+    the lines run in `tables.py` while the secrets are grouped grow with the words (127 a word
+    measured; bound 250), not with words times groups (1,311 a word with a walk from the first
+    group, which took 9.1 s for 3,400 words over 20 rows). The floor (half the measured count)
+    fails a count that collapses (U18-AA2)."""
     words = [f"w{n:03d}" for n in range(400)]
     cell = " ".join(words)
     cells = (
@@ -1570,7 +1582,7 @@ def test_a_cell_s_clear_places_find_their_groups_by_bisection__ING_103() -> None
     found, lines = _lines_run(lambda: _secrets(done, _fixed_scan(done, findings)))
     assert len(found) == 400  # each word one secret; the even ones gain the second row's place
     assert all(len(s.places) == 2 for s in found)
-    assert lines <= 200 * len(words), lines
+    assert 60 * len(words) <= lines <= 250 * len(words), lines
 
 
 @pytest.mark.parametrize("quote", ["> ", "> > ", "  >"])
@@ -1691,3 +1703,48 @@ def test_a_lower_header_line_of_a_table_with_no_layout_is_read_after_the_keyword
     done = _unlaid(rows, header_rows=2)
     assert TOKEN in _real_mask(done.text)
     assert TOKEN not in _with_context(done)
+
+
+# --- FB-U18g: block quotes in list items; cost tests bound to the module --------------------------
+
+# A block-quoted table in a list item: (the first line's prefix, every other line's prefix). The
+# quote marker may follow up to three spaces past the item's content column, so a line may hold
+# four or more spaces before `>` (U18-AA1).
+_LISTED_QUOTES = {
+    "ordered_10": ("10. > ", "    > "),
+    "nested_list": ("- x\n  - > ", "    > "),
+    "dash_wide": ("-   > ", "    > "),
+    "ordered_wide": ("1.  > ", "    > "),
+    "quote_list_quote": ("> 10. > ", ">     > "),
+    "tab_indent": ("-\t> ", "\t> "),
+}
+
+
+@pytest.mark.parametrize("form", list(_LISTED_QUOTES))
+def test_a_block_quoted_table_in_a_list_item_keeps_its_own_column__SEC_060__U18_D3(
+    form: str,
+) -> None:
+    """U18-AA1: the review's `Commit, Auth, Note` table quoted inside a list item whose content
+    starts at column 4 or more, so each continuation line holds four or more spaces (or a quote
+    and spaces, or a tab) before `>`. Its rows are read past every container marker, so it has
+    a layout: the tokens under `Auth` are masked, the hashes under `Commit` stay in clear, the
+    grid keeps every other cell and the one chunk covers `A1:C4` (before, the table had no
+    layout: every hash masked, every cell starred, the delimiter row counted)."""
+    first, rest = _LISTED_QUOTES[form]
+    rng = random.Random("fb-u18g-aa1")
+    tokens = [_entropy_token(rng) for _ in _HASHES]
+    rows = [["Commit", "Auth", "Note"]]
+    rows += [[h, t, "fixed the build"] for h, t in zip(_HASHES, tokens, strict=True)]
+    lines = ["| " + " | ".join(r) + " |" for r in rows]
+    lines.insert(1, "|---|---|---|")
+    source = "# Data\n\n" + first + lines[0] + "\n" + "".join(rest + x + "\n" for x in lines[1:])
+    done = _parsed("markdown", source)
+    plain = next(b.table for b in done.blocks if b.table is not None)
+    assert [c.text for c in plain.cells] == [t for r in rows for t in r]
+    masked = _with_context(done)
+    assert [t for t in tokens if t in masked] == []
+    assert [h for h in _HASHES if h in masked] == _HASHES
+    result = _chunk(done, masked)
+    want = [c.text if c.text not in tokens else "*" * 24 for c in plain.cells]
+    assert [c.text for c in result.plan.grid.cells] == want
+    assert [d.placement.cell_range for d in result.drafts] == ["A1:C4"]
