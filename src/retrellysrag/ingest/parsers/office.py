@@ -22,21 +22,24 @@ with the `lxml` options of SEC-091.
 too, is bounded by a charge to one work counter (`_Work`), so the work and memory of a document are
 bounded by `MAX_DOCUMENT_WORK` whatever the file's shape (owner, 2026-12-18 and 2026-12-19):
 
-- *Parts are counted before a library builds them.* `python-docx` and `python-pptx` build every
-  XML part of the package into a tree when they open it, and `python-docx`'s loader tests each
-  relationship against a list of the parts it visited. Before either opens a package, a package
-  of more than `MAX_PACKAGE_PARTS` members is refused, and each member is read by a streaming
-  pass (`lxml`'s `iterparse` with the options of SEC-091) that charges every element, comment
-  and processing instruction, frees each element once it ends, counts every node (attributes
-  included) against `MAX_LIBRARY_NODES` and every relationship against `MAX_RELATIONSHIPS`, and
-  refuses a relationships part that states one `Id` twice (`malformed_xml`); over a cap the
-  document is `document_too_large`, before any tree is built (U16-V3, U16-V4). The core
-  properties, the
-  package relationships and every Excel part are read only by that streaming reader: Excel's
-  content types, workbook, relationships, shared strings, styles, worksheets and table parts are
-  read by the parser itself, not by `openpyxl` (whose row builder held a whole row, and every
-  element it did not know, before the first charge: U16-T2). A worksheet row of more cells than a
-  sheet has columns (`MAX_ROW_CELLS`, 16,384) is refused as it arrives.
+- *Parts are counted before a library builds them.* `python-docx` and `python-pptx` build into
+  a tree each part they load whose content type their part factory maps to an XML part class
+  (`PartFactory.part_type_for`), with `[Content_Types].xml` and every relationships part; any
+  other part they keep as bytes. `python-docx`'s loader also tests each relationship against a
+  list of the parts it visited. Before either opens a package, a package of more than
+  `MAX_PACKAGE_PARTS` members is refused, and each member the library would build is read by a
+  streaming pass (`lxml`'s `iterparse` with the options of SEC-091) that charges every element,
+  comment, processing instruction and namespace declaration, frees each element once it ends,
+  counts every node (each of those and each attribute) against `MAX_LIBRARY_NODES` and every
+  relationship against `MAX_RELATIONSHIPS`, and refuses a relationships part that states one
+  `Id` twice (`malformed_xml`); over a cap the document is `document_too_large`, before any tree
+  is built (U16-V3, U16-V4, U16-X1). The text of a tree is not counted: the parse process's
+  memory limit bounds it. The core properties, the package relationships and every Excel part
+  are read only by that streaming reader: Excel's content types, workbook, relationships,
+  shared strings, styles, worksheets and table parts are read by the parser itself, not by
+  `openpyxl` (whose row builder held a whole row, and every element it did not know, before the
+  first charge: U16-T2). A worksheet row of more cells than a sheet has columns
+  (`MAX_ROW_CELLS`, 16,384) is refused as it arrives.
 - *Each part is read once into the parser's own records.* Word's styles part is indexed once:
   each style's children are walked once, charged, for its `basedOn`, name, own `w:vanish`,
   numbering, band sizes and conditional formats, and its chain, values and table rules are
@@ -66,7 +69,7 @@ expanded), a used range and a named table's `ref` are clipped to the extent of t
 that hold text, a merge to its table, and a Word `w:gridSpan` to the columns of `w:tblGrid`. One
 element is built whole before it is charged (a start tag with its attributes and namespace
 declarations, a text node up to `libxml2`'s 10 MB limit): that much is bounded by the part's
-size, not by the counter, and namespace declarations are not counted as nodes. Three limits:
+size, not by the counter. Three limits:
 
 - *A table* of more than `MAX_TABLE_CELLS` positions, or whose cells' spans (an Excel table's
   merges) cover more than that many positions counted with repeats (spans that overlap), is
@@ -171,7 +174,7 @@ if TYPE_CHECKING:
 
 __all__ = ["OfficeParser", "create_parser"]
 
-PARSER_REVISION = "7"  # the logic of this module; the library's version is added to it
+PARSER_REVISION = "8"  # the logic of this module; the library's version is added to it
 MAX_ARCHIVE_BYTES = 1024**3  # [CAL] SEC-092: `ingest.limits.max_archive_bytes` when not set
 MAX_ARCHIVE_RATIO = 100  # [CAL] SEC-092: `ingest.limits.max_archive_ratio` when not set
 # [CAL] ING-103, SEC-092: the most positions (rows x columns) one table or used range may have,
@@ -203,15 +206,17 @@ _CHARS_PER_STEP = 64  # the characters one step may scan or copy (a C loop over 
 # [LIT] ING-103 (U16-T2): Excel's columns, so the most cells one worksheet row can hold
 # (Microsoft, "Excel specifications and limits": 16,384 columns). A row of more is refused.
 MAX_ROW_CELLS = 16_384
-# [CAL] ING-103 (U16-V4; owner, 2026-12-19): the most nodes (elements, comments, processing
-# instructions and attributes) the XML members of a Word or PowerPoint package may hold, counted
-# before `python-docx` or `python-pptx` builds them into trees. Measured on one laptop (FB-U16f's
-# report): an opened package holds about 130 bytes resident an empty element and about 230 an
-# attribute (a million empty elements, 133 MB; 250,000 elements of three attributes, 208 MB), so
-# the trees stay near 100 MB, about 170 MB if every node but a few is an attribute. Honest
-# documents: Word, 3,000 paragraphs of four formatted runs, 222,000 nodes; 12,000 such paragraphs
-# (about 400 pages), 747,000 nodes, 142 MB opened; PowerPoint, 200 slides, 39,000 nodes.
-MAX_LIBRARY_NODES = 750_000
+# [CAL] ING-103 (U16-V4, U16-X1; owner, 2026-12-19 and 2026-12-20): the most nodes (elements,
+# attributes, namespace declarations, comments and processing instructions) the members a Word or
+# PowerPoint library builds into trees may hold, counted before it builds them. Measured on one
+# laptop (FB-U16g's report), whole parses at the budget under the parse child's 64 MiB answer
+# budget: empty elements 199 MiB, three attributes an element 313 MiB, namespace declarations 199
+# MiB, comments 223 MiB, the most paragraphs the answer allows with attributes for the rest 393
+# MiB; all under the parse process's limit (its memory at the request plus 512 MiB plus the
+# input). Honest Word files in Word's own markup reach it at about 227 pages of dense tables (40 x
+# 7 figures a page; 187 with run sizes), 2,660 pages of directly formatted prose, 6,280 of styled
+# prose, each at 321 to 406 MiB; PowerPoint, 200 slides, 39,000 nodes.
+MAX_LIBRARY_NODES = 1_500_000
 # [CAL] ING-103 (U16-V3): the most members a Word or PowerPoint package may hold, and the most
 # relationships its members may state. `python-docx`'s loader tests each relationship against a
 # list of the parts it visited (about 7.5 ns a pair, measured) and holds about 1.2 KB for each
@@ -291,23 +296,25 @@ def _too_large(positions: int) -> bool:
 # --- the streaming reader: every element charged as it arrives, freed once it ends ------------
 
 
-def _events(source: IO[bytes], work: _Work) -> Iterator[tuple[str, Element]]:
+def _events(
+    source: IO[bytes], work: _Work, *, declarations: bool = False
+) -> Iterator[tuple[str, Any]]:
     """Each event of the XML in `source`, in document order: `start` and `end` of every element,
-    `comment` and `pi`, read with the options of SEC-091, one step charged for each element (at
-    its start), comment and processing instruction. Once the caller resumes after an end, a
-    comment or a processing instruction, the node is cleared and unlinked from its parent, so the
-    tree held is the open elements and the attributes they carry: memory does not grow with the
-    part. An element's text is whole at its end, its attributes at its start. A malformed part
-    raises `XMLSyntaxError`."""
+    `comment` and `pi`, and with `declarations` a `start-ns` for each namespace declaration (its
+    `(prefix, uri)`, before the `start` of the element that declares it), read with the options of
+    SEC-091, one step charged for each element (at its start), comment, processing instruction
+    and declaration. Once the caller resumes after an end, a comment or a processing instruction,
+    the node is cleared and unlinked from its parent, so the tree held is the open elements and
+    the attributes they carry: memory does not grow with the part. An element's text is whole at
+    its end, its attributes at its start. A malformed part raises `XMLSyntaxError`."""
     from lxml import etree
 
-    for event, element in etree.iterparse(
-        source, events=("start", "end", "comment", "pi"), **_SEC_091
-    ):
+    kinds = ("start", "end", "comment", "pi", *(("start-ns",) if declarations else ()))
+    for event, element in etree.iterparse(source, events=kinds, **_SEC_091):
         if event != "end":
             work.charge()
         yield event, element
-        if event == "start":
+        if event in ("start", "start-ns"):
             continue
         parent = element.getparent()
         if event == "end":
@@ -319,30 +326,102 @@ def _events(source: IO[bytes], work: _Work) -> Iterator[tuple[str, Element]]:
 _RELATIONSHIP = f"{{{_PR}}}Relationship"
 
 
-def _count_parts(archive: zipfile.ZipFile, work: _Work) -> None:
+_CONTENT_TYPES = "[Content_Types].xml"
+
+
+def _built_types(format_id: str, work: _Work) -> frozenset[str]:
+    """The content types whose parts `python-docx` (`docx`) or `python-pptx` (`pptx`) builds into
+    a tree: those its part factory (`PartFactory.part_type_for`) maps to an XML part class. A
+    part of any other content type the library keeps as bytes (Word's `stylesWithEffects`, its
+    theme, custom XML, a picture)."""
+    if format_id == "docx":
+        from docx.opc.part import PartFactory as DocxFactory
+        from docx.opc.part import XmlPart as DocxXmlPart
+
+        registry: Mapping[str, type] = DocxFactory.part_type_for
+        xml_part: type = DocxXmlPart
+    else:
+        from pptx.opc.package import PartFactory as PptxFactory
+        from pptx.opc.package import XmlPart as PptxXmlPart
+
+        registry = PptxFactory.part_type_for
+        xml_part = PptxXmlPart
+    return frozenset(
+        content_type
+        for content_type, part_class in work.each(registry.items())
+        if issubclass(part_class, xml_part)
+    )
+
+
+def _content_types(archive: zipfile.ZipFile, work: _Work) -> tuple[dict[str, str], dict[str, str]]:
+    """`[Content_Types].xml`'s overrides by part name and defaults by extension, both lowered,
+    as the libraries read them (the last of a name or an extension kept: both fill a dict in
+    order). Empty when the package has none (the library then refuses it)."""
+    overrides: dict[str, str] = {}
+    defaults: dict[str, str] = {}
+    if _CONTENT_TYPES not in set(work.each(archive.namelist())):
+        return overrides, defaults
+    depth = 0
+    for event, element in _read_part(archive, _CONTENT_TYPES, work):
+        if event == "start":
+            depth += 1
+        elif event == "end":
+            if depth == 2 and element.tag in (f"{{{_CT}}}Override", f"{{{_CT}}}Default"):
+                override = element.tag == f"{{{_CT}}}Override"
+                key = (element.get("PartName" if override else "Extension") or "").lower()
+                value = element.get("ContentType") or ""
+                work.chars(2 * len(key) + len(value))
+                (overrides if override else defaults)[key] = value
+            depth -= 1
+    return overrides, defaults
+
+
+def _built_by_library(
+    name: str, overrides: Mapping[str, str], defaults: Mapping[str, str], built: frozenset[str]
+) -> bool:
+    """Whether the library builds the member `name` into a tree when it loads it:
+    `[Content_Types].xml`, a relationships member, or a part whose content type (its override,
+    else its extension's default, as the libraries look it up) is one it builds."""
+    if name == _CONTENT_TYPES or name.lower().endswith(".rels"):
+        return True
+    partname = "/" + name.lower()
+    content_type = overrides.get(partname)
+    if content_type is None:
+        extension = posixpath.splitext(partname)[1]
+        content_type = defaults.get(extension[1:] if extension.startswith(".") else extension)
+    return content_type in built
+
+
+def _count_parts(archive: zipfile.ZipFile, work: _Work, built: frozenset[str]) -> None:
     """Count the package before `python-docx` or `python-pptx` opens it (they parse each XML part
     they load whole into a tree, and `python-docx`'s loader is quadratic in relationships and
     parts: U16-V3, U16-V4). A package of more than `MAX_PACKAGE_PARTS` members fails
-    `document_too_large` before any member is read. Then every member is streamed (`_events`),
-    each element, comment and processing instruction charged to the work counter, and every node
-    (each of those and each attribute) counted against `MAX_LIBRARY_NODES` and every relationship
-    against `MAX_RELATIONSHIPS`: over either the package fails `document_too_large`, before any
-    tree is built. A relationships member stating one `Id` twice breaks the `Id`'s uniqueness (an
-    `xsd:ID` in the Open Packaging Conventions' schema) and fails `malformed_xml`. A member that
-    is not XML (a picture) ends its own count at its first error; the library refuses it in turn
-    if it reads it as XML."""
+    `document_too_large` before any member is read. Then every member the library builds into a
+    tree (`_built_by_library`: `[Content_Types].xml`, every relationships member, every part of a
+    content type in `built`) is streamed (`_events`), and every node of it, each element,
+    attribute, namespace declaration, comment and processing instruction, is counted against
+    `MAX_LIBRARY_NODES` and every relationship against `MAX_RELATIONSHIPS`: over either the
+    package fails `document_too_large`, before any tree is built (U16-X1; owner, 2026-12-20). A
+    member the library keeps as bytes is not read. A relationships member stating one `Id` twice
+    breaks the `Id`'s uniqueness (an `xsd:ID` in the Open Packaging Conventions' schema) and fails
+    `malformed_xml`. A counted member that is not XML ends its own count at its first error; the
+    library refuses it in turn if it loads it."""
     from lxml import etree
 
     names = archive.namelist()
     if len(names) > MAX_PACKAGE_PARTS:
         raise _failed("document_too_large")
+    overrides, defaults = _content_types(archive, work)
     nodes = 0
     relationships = 0
     for name in work.each(names):
+        work.chars(2 * len(name))  # lowered and looked up once
+        if not _built_by_library(name, overrides, defaults, built):
+            continue
         ids: set[str] = set()  # the relationship ids this member states
         with archive.open(name) as source:
             try:
-                for event, element in _events(source, work):
+                for event, element in _events(source, work, declarations=True):
                     if event == "end":
                         continue
                     nodes += 1
@@ -431,14 +510,17 @@ def _open(opener: Any, data: bytes) -> Any:
         raise _failed(cause) from None
 
 
-def _checked_core(data: bytes, options: ParseOptions, work: _Work, *, count: bool) -> _Core:
-    """SEC-092's check of the archive, then its core properties, and with `count` every member's
-    elements charged (`_count_parts`); the archive is closed."""
+def _checked_core(
+    data: bytes, options: ParseOptions, work: _Work, *, built: frozenset[str] | None
+) -> _Core:
+    """SEC-092's check of the archive, then its core properties, and with `built` (the content
+    types the library builds into trees) the package counted before the library opens it
+    (`_count_parts`); the archive is closed."""
     archive = _check_archive(data, options)
     try:
         core = _core(archive, work)
-        if count:
-            _count_parts(archive, work)
+        if built is not None:
+            _count_parts(archive, work, built)
         return core
     finally:
         archive.close()
@@ -1342,7 +1424,7 @@ def _parse_docx(data: bytes, options: ParseOptions) -> ParseResult:
     from docx import Document
 
     work = _Work()
-    core = _checked_core(data, options, work, count=True)
+    core = _checked_core(data, options, work, built=_built_types("docx", work))
     document = _open(Document, data)
     builder = _Builder(options, work)
     _DocxReader(document.element.body, document.styles.element, builder).read()
@@ -1610,7 +1692,7 @@ def _parse_pptx(data: bytes, options: ParseOptions) -> ParseResult:
     from pptx import Presentation
 
     work = _Work()
-    core = _checked_core(data, options, work, count=True)
+    core = _checked_core(data, options, work, built=_built_types("pptx", work))
     presentation = _open(Presentation, data)
     builder = _Builder(options, work)
     read: set[str] = set()  # the slide parts read, by part name (U16-S4)
@@ -2272,7 +2354,7 @@ def _parse_xlsx(data: bytes, options: ParseOptions) -> ParseResult:
     from openpyxl.utils.cell import get_column_letter
 
     work = _Work()
-    core = _checked_core(data, options, work, count=False)  # every part is streamed, charged
+    core = _checked_core(data, options, work, built=None)  # every part is streamed, charged
     sheets = _open(lambda stream: _read_xlsx(stream, work), data)
     builder = _Builder(options, work)
 

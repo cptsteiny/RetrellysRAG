@@ -668,7 +668,7 @@ def test_office_parsers_declare_name_and_version_from_the_library__ING_100() -> 
         assert parser.name == dist
         # The library's version enters the fingerprint, so an upgrade marks documents stale; so
         # does the module's revision, 5 since FB-U16d changed what Office files give (ING-105).
-        assert parser.version == f"7+{importlib.metadata.version(dist)}"
+        assert parser.version == f"8+{importlib.metadata.version(dist)}"
     assert parser_for("xlsx", ParseOptions()).name == parser_for("xlsx", ParseOptions()).name
 
 
@@ -3213,8 +3213,8 @@ def test_docx_basedon_cycle_stops_at_the_chain_limit__ING_103(
 ) -> None:
     """A `basedOn` cycle is a damaged file, not a hang: a chain stops at 64 styles, so a document
     whose two styles name each other parses in a few hundred steps more than its package costs
-    (about 26,500 steps, most of them `python-docx`'s template counted before it is opened; U16-T4,
-    fault X15: without the cap the chain runs to the work limit)."""
+    (about 17,000 steps, most of them the parts of `python-docx`'s template it builds, counted
+    before it opens them; U16-T4, fault X15: without the cap the chain runs to the work limit)."""
     from retrellysrag.ingest.parsers import office
 
     styles = (
@@ -3443,10 +3443,26 @@ def _docx_relationships(parts: int, rels: int, *, distinct: bool) -> bytes:
     return ob.pad_to_ratio(ob.edit_zip(ob.docx_bytes(lambda doc: None), edit))
 
 
-def _docx_attributes(elements: int = 250_000) -> bytes:
+def _docx_attributes(elements: int = 500_000) -> bytes:
     """U16-V4: `elements` empty elements of three attributes each in the Word body. Attributes
-    cost `python-docx` about 230 bytes resident each: 208 MB from 111 KB at 4b80c43."""
+    cost `python-docx` about 230 bytes resident each: 208 MB from 111 KB at 4b80c43 (250,000)."""
     return _docx_with("", '<w:x a="" b="" c=""/>' * elements)
+
+
+def _namespace_declarations(format_id: str, elements: int = 1_000, each: int = 2_000) -> bytes:
+    """U16-X1: `elements` empty elements of `each` namespace declarations in a part the library
+    builds (the Word body, a PowerPoint slide layout). A declaration is a node the library
+    builds: 252 MB from 651 KB at 20b9622, where the count saw one node an element."""
+    declarations = " ".join(f'xmlns:p{i}="u"' for i in range(each))
+    element = f"<w:x {declarations}/>" if format_id == "docx" else f"<p:x {declarations}/>"
+    if format_id == "docx":
+        return _docx_with("", element * elements)
+
+    def edit(members: dict[str, bytes]) -> None:
+        layout = "ppt/slideLayouts/slideLayout1.xml"
+        _replace_member(members, layout, "</p:sldLayout>", element * elements + "</p:sldLayout>")
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.pptx_bytes(lambda prs: None), edit))
 
 
 def _expect_cause(cause: str) -> Callable[[object], None]:
@@ -3491,22 +3507,34 @@ LIBRARY_CASES: dict[str, tuple[str, Callable[[], bytes], int, Callable[[object],
         128 * 1024,
         _expect_cause("malformed_xml"),
     ),
-    "docx_million_empty_elements": (
+    "docx_two_million_empty_elements": (
         "docx",
-        lambda: _unknown_in_part("docx", 1_000_000),
-        128 * 1024,
+        lambda: _unknown_in_part("docx", 2_000_000),
+        256 * 1024,
         _expect_document_too_large,
     ),
-    "pptx_million_empty_elements": (
+    "pptx_two_million_empty_elements": (
         "pptx",
-        lambda: _unknown_in_part("pptx", 1_000_000),
-        128 * 1024,
+        lambda: _unknown_in_part("pptx", 2_000_000),
+        256 * 1024,
         _expect_document_too_large,
     ),
     "docx_elements_of_many_attributes": (
         "docx",
         _docx_attributes,
-        128 * 1024,
+        256 * 1024,
+        _expect_document_too_large,
+    ),
+    "docx_namespace_declarations": (
+        "docx",
+        lambda: _namespace_declarations("docx"),
+        1024 * 1024,
+        _expect_document_too_large,
+    ),
+    "pptx_namespace_declarations": (
+        "pptx",
+        lambda: _namespace_declarations("pptx"),
+        1024 * 1024,
         _expect_document_too_large,
     ),
 }
@@ -3537,30 +3565,55 @@ def test_office_library_work_is_bounded_by_its_charge__ING_103__SEC_092(
     check(outcome)
 
 
-def _package_counts(data: bytes) -> tuple[int, int, int]:
-    """The test's own count of what a package holds: its members, the relationships its members
-    state, and the nodes of its XML members (elements, comments, processing instructions and
-    attributes)."""
-    import zipfile
+def _library_members(format_id: str, data: bytes) -> set[str]:
+    """The members `python-docx` or `python-pptx` builds into a tree when it opens `data`, as the
+    library itself reports them (the oracle of what `_count_parts` counts): `[Content_Types].xml`,
+    the relationships member of the package and of every part it loads, and every part it loads
+    as an XML part (any other part it keeps as bytes)."""
+    import posixpath
 
+    if format_id == "docx":
+        import docx
+        from docx.opc.part import XmlPart as DocxXmlPart
+
+        package: Any = docx.Document(io.BytesIO(data)).part.package
+        xml_part: type = DocxXmlPart
+    else:
+        import pptx
+        from pptx.opc.package import XmlPart as PptxXmlPart
+
+        package = pptx.Presentation(io.BytesIO(data)).part.package
+        xml_part = PptxXmlPart
+    built = {"[Content_Types].xml", "_rels/.rels"}
+    for part in package.iter_parts():
+        member = str(part.partname)[1:]
+        folder, base = posixpath.split(member)
+        built.add(posixpath.join(folder, "_rels", f"{base}.rels"))
+        if isinstance(part, xml_part):
+            built.add(member)
+    return built & set(ob.members_of(data))
+
+
+def _package_counts(format_id: str, data: bytes) -> tuple[int, int, int]:
+    """The test's own count of what a package holds: its members, the relationships the members
+    the library builds state, and the nodes of those members (elements, comments, processing
+    instructions, attributes and namespace declarations)."""
     from lxml import etree
 
     nodes = relationships = 0
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        names = archive.namelist()
-        for name in names:
-            try:
-                events = etree.iterparse(
-                    archive.open(name), events=("start", "comment", "pi"), resolve_entities=False
-                )
-                for event, element in events:
-                    nodes += 1
-                    if event == "start":
-                        nodes += len(element.attrib)
-                        relationships += element.tag == PACKAGE_RELATIONSHIP
-            except etree.XMLSyntaxError:
-                continue
-    return len(names), relationships, nodes
+    members = ob.members_of(data)
+    for name in _library_members(format_id, data):
+        events = etree.iterparse(
+            io.BytesIO(members[name]),
+            events=("start", "comment", "pi", "start-ns"),
+            resolve_entities=False,
+        )
+        for event, element in events:
+            nodes += 1
+            if event == "start":
+                nodes += len(element.attrib)
+                relationships += element.tag == PACKAGE_RELATIONSHIP
+    return len(members), relationships, nodes
 
 
 def _spy_opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -3590,20 +3643,44 @@ def _one_more_relationship(format_id: str, data: bytes) -> bytes:
     return ob.replace_in_part(data, part, "</Relationships>", rel + "</Relationships>")
 
 
-def _one_more_element(format_id: str, data: bytes) -> bytes:
-    return ob.replace_in_part(data, "docProps/app.xml", "</Properties>", "<x/></Properties>")
+def _main_part(format_id: str) -> tuple[str, str]:
+    """The main part of a package (a part the library builds) and its root's start tag."""
+    if format_id == "docx":
+        return "word/document.xml", "<w:document "
+    return "ppt/presentation.xml", "<p:presentation "
 
 
-def _one_more_attribute(format_id: str, data: bytes) -> bytes:
-    return ob.replace_in_part(data, "docProps/app.xml", "<Properties ", '<Properties extra="" ')
+def _in_main_part(content: str) -> Callable[[str, bytes], bytes]:
+    """An edit adding `content` at the end of the main part's root."""
+
+    def grow(format_id: str, data: bytes) -> bytes:
+        part, start = _main_part(format_id)
+        end = "</" + start[1:].strip() + ">"
+        return ob.edit_zip(data, lambda m: _replace_member(m, part, end, content + end))
+
+    return grow
+
+
+def _on_main_root(attribute: str) -> Callable[[str, bytes], bytes]:
+    """An edit adding `attribute` (an attribute or a namespace declaration) to the main part's
+    root."""
+
+    def grow(format_id: str, data: bytes) -> bytes:
+        part, start = _main_part(format_id)
+        return ob.edit_zip(data, lambda m: _replace_member(m, part, start, f"{start}{attribute} "))
+
+    return grow
 
 
 # (cap, its index in `_package_counts`, the edit adding one): each cap pinned at its boundary.
 PACKAGE_CAPS = {
     "members": ("MAX_PACKAGE_PARTS", 0, _one_more_member),
     "relationships": ("MAX_RELATIONSHIPS", 1, _one_more_relationship),
-    "nodes_an_element": ("MAX_LIBRARY_NODES", 2, _one_more_element),
-    "nodes_an_attribute": ("MAX_LIBRARY_NODES", 2, _one_more_attribute),
+    "nodes_an_element": ("MAX_LIBRARY_NODES", 2, _in_main_part("<x/>")),
+    "nodes_an_attribute": ("MAX_LIBRARY_NODES", 2, _on_main_root('extra=""')),
+    "nodes_a_namespace_declaration": ("MAX_LIBRARY_NODES", 2, _on_main_root('xmlns:zz="urn:z"')),
+    "nodes_a_comment": ("MAX_LIBRARY_NODES", 2, _in_main_part("<!---->")),
+    "nodes_a_processing_instruction": ("MAX_LIBRARY_NODES", 2, _in_main_part("<?a?>")),
 }
 
 
@@ -3613,17 +3690,19 @@ def test_office_package_caps_are_counted_before_a_library_opens_it__ING_103(
     cap: str, format_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A Word or PowerPoint package holding as many members, relationships or nodes as a cap
-    allows is read; one more (an attribute counts as a node) fails `document_too_large` before
-    `python-docx` or `python-pptx` opens it (U16-V3, U16-V4). The caps are lowered to the
-    package's own counts, made by the test's own reader."""
+    allows is read; one more fails `document_too_large` before `python-docx` or `python-pptx`
+    opens it (U16-V3, U16-V4). A node is an element, an attribute, a namespace declaration, a
+    comment or a processing instruction of a part the library builds (U16-X1, U16-X2; owner,
+    2026-12-20). The caps are lowered to the package's own counts, made by the test's own reader
+    over the members the library itself reports building (`_library_members`)."""
     from retrellysrag.ingest.parsers import office
 
     name, index, grow = PACKAGE_CAPS[cap]
     data = _wide_docx() if format_id == "docx" else _wide_pptx()
-    monkeypatch.setattr(office, name, _package_counts(data)[index])
+    monkeypatch.setattr(office, name, _package_counts(format_id, data)[index])
     assert isinstance(_parse(format_id, data), ParseResult)  # at the cap: read
     bigger = grow(format_id, data)
-    assert _package_counts(bigger)[index] == _package_counts(data)[index] + 1
+    assert _package_counts(format_id, bigger)[index] == _package_counts(format_id, data)[index] + 1
     opened = _spy_opens(monkeypatch)
     assert _cause(_fails(format_id, bigger)) == "document_too_large"
     assert opened == []
@@ -3936,22 +4015,147 @@ def test_pptx_field_text_is_read__ING_333() -> None:
 def test_office_parts_after_a_binary_member_are_counted__ING_103(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A member that is not XML (a picture) ends only its own count: the parts after it are
+    """A member counted as one the library builds that is not XML (here one no relationship
+    names, so the library never loads it) ends only its own count: the parts after it are
     counted before the library opens the package (U16-V6, fault F1: counting stopped at the
     first such member)."""
     from retrellysrag.ingest.parsers import office
 
+    types = {
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
+        "pptx": "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
+    }
     for format_id in ("docx", "pptx"):
+        name = f"{'word' if format_id == 'docx' else 'ppt'}/first.xml"
         members = ob.members_of(_unknown_in_part(format_id, 20_000))
-        picture = {f"{'word' if format_id == 'docx' else 'ppt'}/media/first.png": b"\x89PNG\r\n"}
-        data = ob.zip_of({**picture, **members})
-        assert next(iter(ob.members_of(data))).endswith("first.png")
+        override = f'<Override PartName="/{name}" ContentType="{types[format_id]}"/>'
+        _replace_member(members, "[Content_Types].xml", "</Types>", override + "</Types>")
+        data = ob.zip_of({name: b"\x89PNG\r\n", **members})
+        assert next(iter(ob.members_of(data))) == name
         assert isinstance(_parse(format_id, data), ParseResult)
         with monkeypatch.context() as patch:
             patch.setattr(office, "MAX_DOCUMENT_WORK", 15_000)
             opened = _spy_opens(patch)
             assert _cause(_fails(format_id, data)) == "document_too_large"
             assert opened == []
+
+
+BULK = 5_000  # the elements each case adds to one member
+
+
+def _noise() -> str:
+    """A comment of fixed random digits: a member `pad_to_ratio` does not pad (it pads `.xml`
+    and `.rels`) stays under SEC-092's ratio."""
+    import random
+
+    rng = random.Random(0)
+    return "<!--" + "".join(rng.choice("0123456789abcdef") for _ in range(2_000)) + "-->"
+
+
+def _bulk_in(part: str, end: str) -> Callable[[dict[str, bytes]], None]:
+    return lambda members: _replace_member(members, part, end, "<x/>" * BULK + end)
+
+
+def _xml_as_png(members: dict[str, bytes]) -> None:
+    """A PowerPoint member typed `image/png`, a type `python-pptx` registers to a part class it
+    keeps as bytes, whose bytes are XML."""
+    members["ppt/media/fake.png"] = ("<x>" + "<x/>" * BULK + _noise() + "</x>").encode()
+    override = '<Override PartName="/ppt/media/fake.png" ContentType="image/png"/>'
+    _replace_member(members, "[Content_Types].xml", "</Types>", override + "</Types>")
+
+
+def _header_by_extension(members: dict[str, bytes]) -> None:
+    """A Word header the document names, its content type given by its extension's default."""
+    header_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+    members["word/extra.hdr"] = (
+        f'<w:hdr xmlns:w="{ob.W_NS}"><w:p/>' + "<w:x/>" * BULK + _noise() + "</w:hdr>"
+    ).encode()
+    default = f'<Default Extension="hdr" ContentType="{header_type}"/>'
+    _replace_member(members, "[Content_Types].xml", "<Default ", default + "<Default ")
+    rel = f'<Relationship Id="zHdr" Type="{REL_NS}/header" Target="extra.hdr"/>'
+    rels = "word/_rels/document.xml.rels"
+    _replace_member(members, rels, "</Relationships>", rel + "</Relationships>")
+
+
+def _document_typed_twice(members: dict[str, bytes]) -> None:
+    """The document part's elements, with a first override typing it as plain XML (a type the
+    library keeps as bytes) before its real one: the libraries keep the last override of a
+    part name."""
+    _bulk_in("word/document.xml", "</w:document>")(members)
+    plain = '<Override PartName="/word/document.xml" ContentType="application/xml"/>'
+    _replace_member(members, "[Content_Types].xml", "<Override ", plain + "<Override ")
+
+
+# (format, edit, member, whether the library builds it): elements added to one member.
+COUNTED_SET_CASES: dict[str, tuple[str, Callable[[dict[str, bytes]], None], str, bool]] = {
+    "docx_part_kept_as_bytes": (
+        "docx",
+        _bulk_in("word/stylesWithEffects.xml", "</w:styles>"),
+        "word/stylesWithEffects.xml",
+        False,
+    ),
+    "pptx_xml_in_a_part_class_kept_as_bytes": (
+        "pptx",
+        _xml_as_png,
+        "ppt/media/fake.png",
+        False,
+    ),
+    "docx_part_built_by_its_override": (
+        "docx",
+        _bulk_in("word/document.xml", "</w:document>"),
+        "word/document.xml",
+        True,
+    ),
+    "docx_part_built_by_its_extension": ("docx", _header_by_extension, "word/extra.hdr", True),
+    "docx_part_built_by_its_last_override": (
+        "docx",
+        _document_typed_twice,
+        "word/document.xml",
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(COUNTED_SET_CASES))
+def test_office_only_parts_the_library_builds_are_counted__ING_103(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the members a library builds into a tree count against the node budget (owner,
+    2026-12-20; U16-X3 (b)): `[Content_Types].xml`, every relationships member, and each part
+    whose content type (its override, else its extension's default) the library's part factory
+    maps to an XML part class. 5,000 elements in a member the library keeps as bytes leave a
+    budget of the package's built nodes plus 100 untouched; in a member it builds they pass it.
+    The library itself reports which members it builds (`_library_members`)."""
+    from retrellysrag.ingest.parsers import office
+
+    format_id, edit, member, built = COUNTED_SET_CASES[case]
+    data = _wide_docx() if format_id == "docx" else _wide_pptx()
+    grown = ob.pad_to_ratio(ob.edit_zip(data, edit))
+    assert (member in _library_members(format_id, grown)) is built
+    monkeypatch.setattr(office, "MAX_LIBRARY_NODES", _package_counts(format_id, data)[2] + 100)
+    assert isinstance(_parse(format_id, data), ParseResult)
+    if built:
+        assert _cause(_fails(format_id, grown)) == "document_too_large"
+    else:
+        assert isinstance(_parse(format_id, grown), ParseResult)
+
+
+def test_xlsx_text_after_entities_is_charged_for_its_copy__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Joining the text around unexpanded entity references copies it, and the copy is charged
+    a step for every 64 characters (U16-X4, fault G4): a shared string of 1,000 references each
+    followed by 640 characters costs at least 10,000 steps more than the same 640,000
+    characters with no reference."""
+    entity = '[<!ENTITY e "">]>'
+    piece = "x" * 640
+    doctype = f"<!DOCTYPE sst {entity}"
+    with_refs = ob.pad_to_ratio(
+        _shared_strings(["<t>" + ("&e;" + piece) * 1_000 + "</t>"], doctype=doctype)
+    )
+    plain = ob.pad_to_ratio(_shared_strings(["<t>" + piece * 1_000 + "</t>"], doctype=doctype))
+    copied = _work_of("xlsx", with_refs, monkeypatch) - _work_of("xlsx", plain, monkeypatch)
+    assert copied >= 640_000 // 64
 
 
 def test_comments_and_processing_instructions_are_charged__ING_103(

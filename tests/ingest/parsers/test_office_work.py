@@ -16,7 +16,9 @@ as charged when it is:
    `_events` and `_read_part`, which charge every element of a part before they yield it);
 3. a `for` or `while` loop whose body calls `charge` on the counter (the same receivers),
    outside any function, class or comprehension the body holds, and not with a literal number
-   of steps below 1 (`work.charge(0)` charges nothing);
+   of steps below 1, read from the first argument or the `steps` keyword, with a unary minus
+   folded and a bool read as its integer (`work.charge(0)`, `charge(-1)`, `charge(False)` and
+   `charge(steps=0)` charge nothing);
 4. a loop over a fixed collection: a literal tuple, list, set or dict display in the loop
    itself, its items written out (a starred item `[*xs]` or a dict unpacking `{**m}` is not
    fixed); a module-level name bound to a non-empty tuple display of that kind or to
@@ -39,9 +41,10 @@ the charged loops above (owner, 2026-12-19). The scan refuses:
   call per paragraph, run, table or shape (`LIBRARY_LOOKUPS`: `style`, `pPr`, `name_val`,
   `shape_id`, `shapes`, `text_frame`, `cells` and the rest);
 - an import from `docx`, `pptx` or `openpyxl` outside the functions and names of
-  `LIBRARY_ENTRY_POINTS`: opening the package (once per document), the error classifier, a
-  style's display name (once per style) and pure functions of one value (a date serial, a
-  number format, a cell address or range, a column number).
+  `LIBRARY_ENTRY_POINTS`: opening the package (once per document), the library's part classes
+  (once per document, to know which parts it builds), the error classifier, a style's display
+  name (once per style) and pure functions of one value (a date serial, a number format, a cell
+  address or range, a column number).
 
 **Known limits** (each has a test showing a scan does not see it):
 
@@ -140,19 +143,32 @@ def _counter_call(node: ast.AST, method: str, in_counter: bool = False) -> bool:
     )
 
 
+def _literal_steps(node: ast.expr | None) -> float | None:
+    """The number a literal step count states: an integer or a float, a bool as its integer, a
+    unary minus or plus on one; None for anything else (a name, a call, a sum)."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub | ast.UAdd):
+        inner = _literal_steps(node.operand)
+        if inner is None:
+            return None
+        return -inner if isinstance(node.op, ast.USub) else inner
+    if isinstance(node, ast.Constant) and isinstance(node.value, int | float):
+        return float(node.value)  # a bool is an int: False is 0, True is 1
+    return None
+
+
 def _charges(node: ast.AST, in_counter: bool = False) -> bool:
     """A call of the counter's `charge` that charges: not with a literal number of steps below 1
-    (`work.charge(0)`)."""
+    (`work.charge(0)`, `charge(-1)`, `charge(False)`, `charge(steps=0)`), the steps read from the
+    first argument or the `steps` keyword."""
     if not _counter_call(node, "charge", in_counter):
         return False
     assert isinstance(node, ast.Call)
     steps = node.args[0] if node.args else None
-    return not (
-        isinstance(steps, ast.Constant)
-        and isinstance(steps.value, int | float)
-        and not isinstance(steps.value, bool)
-        and steps.value < 1
-    )
+    for keyword in node.keywords:
+        if keyword.arg == "steps":
+            steps = keyword.value
+    value = _literal_steps(steps)
+    return value is None or value >= 1
 
 
 _WRAPPERS = frozenset({"enumerate", "reversed", "sorted", "list", "tuple", "iter"})
@@ -340,6 +356,7 @@ LIBRARY_ENTRY_POINTS: dict[str, frozenset[str]] = {
     ),  # the error classifier
     "_parse_docx": frozenset({"Document"}),  # opens the package once
     "_parse_pptx": frozenset({"Presentation"}),  # opens the package once
+    "_built_types": frozenset({"PartFactory", "XmlPart"}),  # the library's part classes, once
     "_docx_style_name": frozenset({"BabelFish"}),  # a style's name, once per style
     "_xlsx_value": frozenset(
         {"from_excel", "from_ISO8601", "coordinate_to_tuple"}
@@ -469,6 +486,10 @@ PLANTED_UNCHARGED = {
     ),
     "dict_unpacking_in_a_display": "def f(m):\n    for k in {**m}:\n        print(k)\n",
     "charge_of_zero": "def f(work, xs):\n    for x in xs:\n        work.charge(0)\n",
+    # U16-X5: forms the scan of FB-U16f accepted.
+    "charge_of_minus_one": "def f(work, xs):\n    for x in xs:\n        work.charge(-1)\n",
+    "charge_of_keyword_zero": "def f(work, xs):\n    for x in xs:\n        work.charge(steps=0)\n",
+    "charge_of_false": "def f(work, xs):\n    for x in xs:\n        work.charge(False)\n",
     "charge_in_a_comprehension_over_nothing": (
         "def f(work, xs):\n    for x in xs:\n        [work.charge() for _ in ()]\n"
     ),
@@ -488,6 +509,7 @@ PLANTED_CHARGED = {
     ),
     "charge_in_body": "def f(work, xs):\n    for x in xs:\n        work.charge()\n",
     "charge_in_while": "def f(work, n):\n    while n:\n        work.charge()\n        n -= 1\n",
+    "charge_of_keyword_steps": "def f(work, xs):\n    for x in xs:\n        work.charge(steps=2)\n",
     "counter_own_each": (
         "class _Work:\n    def each(self, items):\n        for item in items:\n"
         "            self.charge()\n            yield item\n"
