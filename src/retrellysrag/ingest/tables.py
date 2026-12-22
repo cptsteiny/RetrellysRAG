@@ -105,6 +105,9 @@ SUMMARY_ROWS: Final = 3  # [CAL] ING-144: `ingest.tables.summary_rows` when not 
 _LINE_BREAKS = re.compile("[\r\n\v\f\x1c-\x1e\x85  ]+")
 # The row under a Markdown table's header: cells of dashes with optional colons, between pipes.
 _DELIMITER = re.compile(r"\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*")
+# A line's block-quote markers, as CommonMark reads them: up to three spaces and `>`, repeated for
+# a quote inside a quote (the space after a marker is trimmed with the row, `_MD_TRIM`).
+_QUOTE = re.compile(r"(?:[ ]{0,3}>)+")
 
 
 def tables_enabled(options: ParseOptions) -> bool:
@@ -284,13 +287,13 @@ def _lines(text: str, start: int, end: int) -> list[tuple[int, int]]:
 
 def _spans(blocks: Sequence[Block], text: str, grid: TableGrid) -> list[tuple[int, int]]:
     """The span of each row's text: one per block for a table of records, else one per line of
-    the block, without a Markdown table's delimiter row."""
+    the block; a Markdown table's lines without its delimiter row and its block-quote markers
+    (`_markdown_lines`)."""
     if len(blocks) > 1 or "row_range" in blocks[0].native:
         return [(b.char_start or 0, b.char_end or 0) for b in blocks]
     spans = _lines(text, blocks[0].char_start or 0, blocks[0].char_end or 0)
-    if _delimiter_at(text, spans, grid):
-        del spans[grid.header_rows]
-    return spans
+    found = _markdown_lines(text, spans, grid)
+    return spans if found is None else found
 
 
 def _delimiter_at(text: str, spans: list[tuple[int, int]], grid: TableGrid) -> bool:
@@ -300,6 +303,23 @@ def _delimiter_at(text: str, spans: list[tuple[int, int]], grid: TableGrid) -> b
         and 0 < h < len(spans)
         and _DELIMITER.fullmatch(text[spans[h][0] : spans[h][1]]) is not None
     )
+
+
+def _markdown_lines(
+    text: str, spans: list[tuple[int, int]], grid: TableGrid
+) -> list[tuple[int, int]] | None:
+    """The rows of a Markdown table, one line each, its delimiter row left out; None when the
+    lines are not one. A table in a block quote has each line after its quote markers (`>`, the
+    space after it, nested quotes), which the parser strips before it reads the table, so its
+    rows are read past them (U18-Z2)."""
+    rows = []
+    for a, b in spans:
+        quote = _QUOTE.match(text, a, b)
+        rows.append((a if quote is None else quote.end(), b))
+    if not _delimiter_at(text, rows, grid):
+        return None
+    del rows[grid.header_rows]
+    return rows
 
 
 def _layout(blocks: Sequence[Block], text: str, grid: TableGrid) -> _Layout | None:
@@ -312,10 +332,8 @@ def _layout(blocks: Sequence[Block], text: str, grid: TableGrid) -> _Layout | No
     spans = _lines(text, blocks[0].char_start or 0, blocks[0].char_end or 0)
     if len(spans) == rows:
         return _Layout("serial", spans)
-    if _delimiter_at(text, spans, grid):
-        del spans[grid.header_rows]
-        return _Layout("markdown", spans)
-    return None
+    found = _markdown_lines(text, spans, grid)
+    return None if found is None else _Layout("markdown", found)
 
 
 def _rows(blocks: Sequence[Block], text: str, grid: TableGrid) -> list[_Row]:
@@ -913,12 +931,13 @@ def _keyed_columns(grid: TableGrid, header: int) -> _Keyed | None:
     """The columns keyed by a header cell (one starting in the first `header` rows) that holds a
     keyword as a whole word or name: each such cell's columns, clipped to the grid, merged in
     column order (a column two of them cover takes the keyword of the one that starts first);
-    None when there are none."""
+    None when there are none. The allow marker's own text (`retrellys:allow-secret`, which holds
+    the word `secret`) is no keyword: the user's opt-out never keys a column (U18-Z3)."""
     columns = max(0, grid.columns)
     found: list[tuple[int, int, int, str]] = []  # (first column, cell, end column, keyword)
     for n, cell in enumerate(grid.cells):
         if cell.row < header:
-            word = _header_keyword(cell.text)
+            word = _header_keyword(cell.text.replace(ALLOW_MARKER, " "))  # U18-Z3
             lo, hi = max(0, cell.column), min(columns, cell.column + cell.col_span)
             if word is not None and lo < hi:
                 found.append((lo, n, hi, word))
@@ -1003,19 +1022,20 @@ def _keyword_lines(
     text: str,
     grid: TableGrid,
     rows: list[tuple[int, int]],
-    header: int,
     keyed: _Keyed,
     layout: _Layout | None,
     *,
     wide_columns: int,
 ) -> None:
-    """The header keyword's lines (U18-T2, U18-W4; owner): each body cell of a keyed column is
-    read on one line after its column's keyword and a space, and its findings are kept, so only
-    that column's cells are masked through the keyword. A body row whose cells have no place
-    (the table has no layout, as a block-quoted Markdown table, or its row's text is not the
-    row) is read whole after the table's first keyword, all its findings kept (the safe side,
-    U18-W7). A row holding the allow marker (SEC-063) keeps its secrets in clear, as the user
-    asked: its cells are not read, and read whole the marker on the line drops its findings."""
+    """The header keyword's lines (U18-T2, U18-W4; owner): each cell of a keyed column is read on
+    one line after its column's keyword and a space, and its findings are kept, so only that
+    column's cells are masked through the keyword. Header rows are read too, so a lower header
+    row's token under the keyword is masked even when the keyword's own row holds the allow
+    marker (U18-Z5; read with the header otherwise). A row whose cells have no place (the table
+    has no layout, or its row's text is not the row) is read whole after the table's first
+    keyword, all its findings kept (the safe side, U18-W7). A row holding the allow marker
+    (SEC-063) keeps its secrets in clear, as the user asked: its cells are not read, and read
+    whole the marker on the line drops its findings."""
     first = keyed.words[0]
 
     def whole(span: tuple[int, int]) -> None:  # a marker on the row silences the line itself
@@ -1023,13 +1043,10 @@ def _keyword_lines(
             contexts.line((), [span], keep_rows=True, prefix=first + " ")
 
     if layout is None:
-        for span in rows[header:]:
+        for span in rows:
             whole(span)
         return
-    body = _align_rows(
-        grid, layout, text, wide_columns=wide_columns, want=lambda r, _c, _s: r >= header
-    )
-    for cells, (a, b), fit in body:
+    for cells, (a, b), fit in _align_rows(grid, layout, text, wide_columns=wide_columns):
         if a >= b or ALLOW_MARKER in text[a:b]:
             continue
         if fit is None:
@@ -1260,16 +1277,19 @@ def scan_with_table_context(
     Ki characters (`[CAL]`, U18-T4), each holds one row; past it, the remaining rows go in
     groups of at least the header's length (and at least 4 Ki characters, `[CAL]`), one group
     a line. Every body row is context for the header. A row holding the allow marker (SEC-063)
-    is left out (on a group's line it would drop every finding); a header holding it gives
-    none, as its own line gives none, but its keyword still keys its columns.
+    is left out, a body row and a header row alike (on a context line it would drop every
+    finding); the marked line gives no finding, but a keyword on it still keys its columns
+    (U18-Z5).
 
     **Header keyword (owner, U18-T2, U18-W4).** A header cell that holds a keyword of the
     secret rules as a whole word or as its whole name (`_header_keyword`: `api_key`, `API Key`,
-    `token`, `password`, never `auth` in `Author`) keys its own columns: each body cell in them
-    is scanned on one line after that keyword and a space, and its findings are kept, so a
-    column named `api_key` over a token masks the token in every row, and a commit hash in
-    another column stays as the text's own scan leaves it. A row whose cells have no place is
-    read whole after the keyword (`_keyword_lines`).
+    `token`, `password`, never `auth` in `Author`, never the allow marker's own text) keys its
+    own columns: each cell in them, header rows included, is scanned on one line after that
+    keyword and a space, and its findings are kept, so a column named `api_key` over a token
+    masks the token in every row, and a commit hash in another column stays as the text's own
+    scan leaves it. A row whose cells have no place is read whole after the keyword; a row
+    holding the allow marker is not read (`_keyword_lines`). A Markdown table in a block quote
+    is read past its quote markers, so its cells have places (U18-Z2).
 
     **Every place.** A cell stands in the text once for each position it spans and, in the wide
     form, as its column's name on every row; the rules may mask it at one place only. Each of
@@ -1279,9 +1299,9 @@ def scan_with_table_context(
 
     Cost (U18-W9, ING-103). The lines handed to the scan beyond the text cost at most: the
     multi-line records, once each (at most the tables' text); the header contexts, at most
-    five times the tables' text plus 128 Ki characters; and the keyword lines, each keyed body
-    cell's text plus `len(keyword) + 2` characters (12 for `credential`, the longest), or a
-    row's text plus as much for a row with no place. A table of one-character cells under
+    five times the tables' text plus 128 Ki characters; and the keyword lines, each cell's text
+    in a keyed column plus `len(keyword) + 2` characters (12 for `credential`, the longest), or
+    a row's text plus as much for a row with no place. A table of one-character cells under
     `credential` is the costliest: about 13 characters a row beside the row's own 2. A table
     whose text does not hold one place per grid row adds no header context and no place, and
     a table with no header row adds no context. The masked text keeps every offset (SEC-070),
@@ -1320,13 +1340,14 @@ def scan_with_table_context(
             continue
         keyed = _keyed_columns(grid, h)
         if keyed is not None:  # the allow marker on the header line allows that line only
-            _keyword_lines(
-                contexts, text, grid, spans, h, keyed, placeable, wide_columns=wide_columns
-            )
-        if layout is None or any(ALLOW_MARKER in text[a:b] for a, b in head):
-            continue  # a marked header line gives no finding (SEC-063): no header context
+            _keyword_lines(contexts, text, grid, spans, keyed, placeable, wide_columns=wide_columns)
+        # A marked header row gives no finding (SEC-063) and is left out; the others are still
+        # read with each body row (U18-Z5).
+        head = [(a, b) for a, b in head if ALLOW_MARKER not in text[a:b]]
+        if layout is None or not head:
+            continue
         body = [(a, b) for a, b in spans[h:] if a < b and ALLOW_MARKER not in text[a:b]]
-        head_size = sum(b - a for a, b in head) + h - 1
+        head_size = sum(b - a for a, b in head) + len(head) - 1
         cap = max(head_size, _GROUP_ROWS)
         group: list[tuple[int, int]] = []
         group_size = 0

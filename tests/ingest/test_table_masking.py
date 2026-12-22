@@ -18,6 +18,7 @@ import heapq
 import io
 import random
 import string
+import sys
 import time
 import tracemalloc
 from collections.abc import Callable, Sequence
@@ -894,9 +895,9 @@ def test_header_keywords_are_the_rule_file_keywords__SEC_060() -> None:
 @pytest.mark.parametrize("form", ["markdown_quote", "markdown", "csv", "office"])
 def test_a_literal_star_in_a_table_masks_nothing__ING_144__SEC_071(form: str) -> None:
     """U18-T3: a star counts as masking only where the unmasked text had none. A Markdown table
-    inside a block quote has no place for its rows (its delimiter line starts with `>`) and its
-    text holds `**done**`: nothing was hidden, so every cell and the summary are as the table
-    has them (before, every cell was starred). The same cell placed in a Markdown, CSV or Office
+    inside a block quote (its rows placed past the quote markers, U18-Z2) holds `**done**`:
+    nothing was hidden, so every cell and the summary are as the table has them (before
+    FB-U18d, every cell was starred). The same cell placed in a Markdown, CSV or Office
     table's text is not starred either."""
     rows = [["Item", "Status"], ["build", "**done**"], ["docs", "open"]]
     if form == "csv":
@@ -942,14 +943,15 @@ def test_header_contexts_share_one_allowance_over_many_tables__SEC_065__ING_103(
     """U18-T4: 300 small tables. The single-row header contexts share one allowance for the
     whole text (twice the tables' text plus 64 Ki characters), not one a table, so the header
     contexts cost at most five times the tables' text plus 128 Ki characters (46 times before).
-    With a whole-word keyword in the header, each body cell of its column is read once more
-    after the keyword and a space: the cell and `len(keyword) + 2` characters (U18-W9). The
+    With a whole-word keyword in the header, each cell of its column (the header's own
+    included, U18-Z5) is read once more after the keyword and a space: the cell and
+    `len(keyword) + 2` characters (U18-W9). The
     longest keyword, `credential`, over one-character cells is the costliest case."""
     done = _small_tables(300, keyword, one_character=keyword == "credential")
     size = sum(
         (b.char_end or 0) - (b.char_start or 0) for b in done.blocks if b.table_id is not None
     )
-    keyed = [c.text for b in done.blocks if b.table for c in b.table.cells if c.row > 0]
+    keyed = [c.text for b in done.blocks if b.table for c in b.table.cells if c.column == 0]
     sizes: list[int] = []
 
     def spy(text: str) -> list[ScanFinding]:
@@ -1420,12 +1422,12 @@ def test_a_keyed_row_whose_text_is_not_the_row_is_read_whole__SEC_060__U18_D3() 
 def test_the_allow_marker_on_a_keyed_row_keeps_it_in_clear__SEC_063__SEC_060(form: str) -> None:
     """SEC-063: a row whose text holds the allow marker keeps its secrets in clear, so the header
     keyword does not read it: the token on the marked row stays as the text has it, the token
-    on the next row is masked (a CSV table whose cells are placed, and a block-quoted Markdown
-    table, whose rows have no place)."""
+    on the next row is masked (a CSV table whose cells are placed, and a table whose text has
+    no layout, whose rows are read whole)."""
     rng = random.Random(f"fb-u18e-allow-{form}")
     allowed, other = _entropy_token(rng), _entropy_token(rng)
     rows = [["api_key", "note"], [allowed, "retrellys:allow-secret"], [other, "x"]]
-    done = _csv(rows) if form == "placed" else _markdown(rows, "> ")
+    done = _csv(rows) if form == "placed" else _unlaid(rows)
     masked = _with_context(done)
     assert allowed in masked and other not in masked
 
@@ -1450,16 +1452,26 @@ def test_a_multi_line_record_is_read_on_one_line__SEC_060__ING_090(
     assert all(secret not in s for s in _stored(result))
 
 
-def test_a_block_quoted_keyed_table_masks_its_tokens__SEC_060__U18_D3() -> None:
-    """U18-W7: a Markdown table in a block quote has no place for its rows (its lines start with
-    `>`), so its columns are not known. With a keyword in its header, each body line is read
-    whole after the keyword and its findings kept (the safe side): every token under `api_key`
-    is masked in the text and the grid."""
+def _unlaid(rows: Sequence[Sequence[str]], header_rows: int = 1) -> Assembled:
+    """A table whose text has no layout: its lines are Markdown-like rows and one more line at the
+    end that is no delimiter row (`|===|`), so they are neither one line a row nor a Markdown
+    table, and no cell has a place."""
+    lines = ["| " + " | ".join(r) + " |" for r in rows]
+    lines.append("|" + "===|" * len(rows[0]))
+    grid = _grid(rows, header_rows=header_rows)
+    block = Block(kind="table", text="\n".join(lines), table_id="t1", table=grid)
+    return assemble(ParseResult(blocks=(block,)))
+
+
+def test_a_keyed_table_with_no_layout_is_read_line_by_line__SEC_060__U18_D3() -> None:
+    """U18-W7: a table whose text has no layout has no place for its cells, so its columns are not
+    known. With a keyword in its header, each line is read whole after the keyword and its
+    findings kept (the safe side): every token under `api_key` is masked in the text and the
+    grid."""
     rng = random.Random("fb-u18e-w7")
     tokens = [_entropy_token(rng) for _ in range(3)]
-    done = _markdown([["api_key", "user"], *[[t, f"u{i}"] for i, t in enumerate(tokens)]], "> ")
-    plain = next(b.table for b in done.blocks if b.table is not None)
-    assert [c.text for c in plain.cells][:2] == ["api_key", "user"]
+    done = _unlaid([["api_key", "user"], *[[t, f"u{i}"] for i, t in enumerate(tokens)]])
+    assert tokens[0] in _real_mask(done.text)
     masked = _with_context(done)
     assert [t for t in tokens if t in masked] == []
     result = _chunk(done, masked)
@@ -1477,3 +1489,205 @@ def test_a_finding_across_the_delimiter_row_keeps_the_cell_range__ING_142() -> N
     assert "|---|---|" in done.text and "|---|---|" not in masked
     result = _chunk(done, masked)
     assert [d.placement.cell_range for d in result.drafts] == ["A1:B4"]
+
+
+# --- FB-U18f: bisections counted, block quotes placed, the allow marker kept out --------------
+
+
+def _lines_run(call: Callable[[], Any]) -> tuple[Any, int]:
+    """`call()` and the lines Python ran in `tables._secrets` and `tables._split` (and the
+    functions defined inside `_secrets`): the work of grouping secrets, counted, not timed."""
+    count = [0]
+
+    def local(frame: Any, event: str, arg: Any) -> Any:
+        if event == "line":
+            count[0] += 1
+        return local
+
+    def start(frame: Any, event: str, arg: Any) -> Any:
+        name = frame.f_code.co_qualname
+        return local if name.startswith(("_secrets", "_split")) else None
+
+    before = sys.gettrace()
+    sys.settrace(start)
+    try:
+        result = call()
+    finally:
+        sys.settrace(before)
+    assert sys.gettrace() is before
+    return result, count[0]
+
+
+def test_the_hidden_runs_are_found_by_bisection_over_many_tables__ING_103() -> None:
+    """U18-Z1 (`_split` from the first run; `touched` over every run): 400 small tables `| api_key
+    | b |` over a token, each with a hidden cell. Each row finds the hidden runs it touches by
+    bisection, so the lines run grouping the secrets grow with the tables (at most 250 a table;
+    124 measured), not with tables times runs (2,518 a table with a walk from the text's first
+    run, which took 27.6 s at 16,000 tables; 726 a table with `touched` over every run)."""
+    rng = random.Random("fb-u18f-z1")
+    tokens = [_entropy_token(rng) for _ in range(400)]
+    blocks = []
+    for n, t in enumerate(tokens):
+        text = f"| api_key | b |\n|---|---|\n| {t} | x |"
+        blocks.append(
+            Block(
+                kind="table", text=text, table_id=f"t{n}", table=_grid([["api_key", "b"], [t, "x"]])
+            )
+        )
+    done = assemble(ParseResult(blocks=tuple(blocks)))
+    found, lines = _lines_run(lambda: _secrets(done))
+    assert len(found) == 400
+    assert lines <= 250 * len(tokens), lines
+
+
+def test_a_cell_s_clear_places_find_their_groups_by_bisection__ING_103() -> None:
+    """U18-Z1 (`EXTRA-from-zero`): a cell of 400 words merged over two rows, every word hidden on
+    the first row (even words by one rule, odd by another) and only the odd words on the
+    second. Each of the second row's 200 clear parts finds the groups over it by bisection, so
+    the lines run grow with the words (at most 200 a word; 104 measured), not with words times
+    groups (1,288 a word with a walk from the first group, which took 9.1 s for 3,400 words
+    over 20 rows)."""
+    words = [f"w{n:03d}" for n in range(400)]
+    cell = " ".join(words)
+    cells = (
+        TableCell(0, 0, "k", is_header=True),
+        TableCell(0, 1, "v", is_header=True),
+        TableCell(1, 0, "a"),
+        TableCell(1, 1, cell, row_span=2),
+        TableCell(2, 0, "b"),
+    )
+    done = _office(TableGrid(rows=3, columns=2, header_rows=1, cells=cells))
+    first = done.text.index(f"| a | {cell} |") + len("| a | ")
+    second = done.text.index(f"| b | {cell} |") + len("| b | ")
+    findings = []
+    for n, w in enumerate(words):
+        at = cell.index(w)
+        findings.append(
+            ScanFinding(first + at, first + at + 4, "r.even" if n % 2 == 0 else "r.odd")
+        )
+        if n % 2:
+            findings.append(ScanFinding(second + at, second + at + 4, "r.odd"))
+    found, lines = _lines_run(lambda: _secrets(done, _fixed_scan(done, findings)))
+    assert len(found) == 400  # each word one secret; the even ones gain the second row's place
+    assert all(len(s.places) == 2 for s in found)
+    assert lines <= 200 * len(words), lines
+
+
+@pytest.mark.parametrize("quote", ["> ", "> > ", "  >"])
+def test_a_block_quoted_table_keeps_findings_in_its_own_column__SEC_060__U18_D3(
+    quote: str,
+) -> None:
+    """U18-Z2: a Markdown table in a block quote has its rows placed past the quote markers (`>`,
+    the space after it, nested quotes), so the own-column rule applies: under `Commit, Auth,
+    Note` the tokens in the `Auth` column are masked, the 40-hex hashes in `Commit` stay in
+    clear, and the grid keeps every unmasked cell (before, every hash was masked and every cell,
+    the column names included, starred whole); the delimiter row is no row of the chunk."""
+    rng = random.Random("fb-u18f-z2")
+    tokens = [_entropy_token(rng) for _ in _HASHES]
+    rows = [
+        ["Commit", "Auth", "Note"],
+        *[[h, t, "fixed the build"] for h, t in zip(_HASHES, tokens, strict=True)],
+    ]
+    done = _markdown(rows, quote)
+    plain = next(b.table for b in done.blocks if b.table is not None)
+    assert [c.text for c in plain.cells] == [t for r in rows for t in r]
+    masked = _with_context(done)
+    assert [t for t in tokens if t in masked] == []
+    assert [h for h in _HASHES if h in masked] == _HASHES
+    result = _chunk(done, masked)
+    want = [c.text if c.text not in tokens else "*" * 24 for c in plain.cells]
+    assert [c.text for c in result.plan.grid.cells] == want
+    assert [d.placement.cell_range for d in result.drafts] == ["A1:C4"]  # no delimiter row
+
+
+@pytest.mark.parametrize("form", ["csv", "markdown"])
+def test_the_allow_marker_never_keys_a_column__SEC_063__SEC_060(form: str) -> None:
+    """U18-Z3: the allow marker `retrellys:allow-secret` holds the word `secret`, a keyword. It is
+    the user's opt-out, so it never keys a column: under `Commit, Notes retrellys:allow-secret`
+    the 40-hex hashes in `Notes` stay in clear, as under `Commit, Notes`."""
+    rows = [
+        ["Commit", "Notes retrellys:allow-secret"],
+        *[[f"c{i}", h] for i, h in enumerate(_HASHES)],
+    ]
+    done = _csv(rows) if form == "csv" else _markdown(rows)
+    masked = _with_context(done)
+    assert [h for h in _HASHES if h in masked] == _HASHES
+
+
+def test_a_body_cell_spanning_into_a_keyed_column_is_read__SEC_060__U18_D3() -> None:
+    """U18-Z4: a body cell that starts in an unkeyed column and spans into a keyed one is in the
+    keyed column: under `note, api_key`, three tokens each merged over both columns are
+    masked."""
+    rng = random.Random("fb-u18f-span")
+    tokens = [_entropy_token(rng) for _ in range(3)]
+    cells = [TableCell(0, 0, "note", is_header=True), TableCell(0, 1, "api_key", is_header=True)]
+    cells += [TableCell(r, 0, t, col_span=2) for r, t in enumerate(tokens, start=1)]
+    done = _office(TableGrid(rows=4, columns=2, header_rows=1, cells=tuple(cells)))
+    assert tokens[0] in _real_mask(done.text)
+    masked = _with_context(done)
+    assert [t for t in tokens if t in masked] == []
+
+
+def test_keyword_lines_never_walk_a_grid_far_larger_than_its_text__ING_103(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """U18-Z4: a grid whose cells cover far more row entries than its text has characters (400
+    cells over all 400 body rows of one column) is not the text's table, so its rows are not
+    matched, by the keyword lines either: no row index of the grid is built (U17-F3; before,
+    160,000 entries for 2.4 KB of text)."""
+    built = [0]
+    real = tables._cells_by_row
+
+    def counted(grid: TableGrid) -> dict[int, list[int]]:
+        out = real(grid)
+        built[0] += sum(len(v) for v in out.values())
+        return out
+
+    monkeypatch.setattr(tables, "_cells_by_row", counted)
+    rows = 400
+    cells = [TableCell(0, 0, "api_key", is_header=True)]
+    cells += [TableCell(1, 0, "x", row_span=rows) for _ in range(rows)]
+    grid = TableGrid(rows=rows + 1, columns=1, header_rows=1, cells=tuple(cells))
+    text = "\n".join(["| api_key |", *(["| x |"] * rows)])
+    done = assemble(
+        ParseResult(blocks=(Block(kind="table", text=text, table_id="t1", table=grid),))
+    )
+    tables.scan_with_table_context(done.text, done.blocks, _scan)
+    assert built[0] == 0, built[0]
+
+
+def test_a_single_record_spanning_lines_is_read_on_one_line__SEC_060__ING_090() -> None:
+    """U18-Z4: a CSV of one record (its header only) is one table block carrying
+    `native.row_range`; a field of it holding a line break is read on one line too, so the
+    keyword on its first line masks the token on its second."""
+    done = _csv([["api_key\nnote", TOKEN]])
+    blocks = [b for b in done.blocks if b.table_id == "t1"]
+    assert len(blocks) == 1 and "row_range" in blocks[0].native
+    assert TOKEN in _real_mask(done.text)
+    assert TOKEN not in _with_context(done)
+
+
+@pytest.mark.parametrize("keyword", ["above", "in_body"])
+def test_a_marked_header_row_silences_only_its_own_line__SEC_063__U18_D3(keyword: str) -> None:
+    """U18-Z5 (SEC-063: the marked line gives no finding, and only that line): two header rows,
+    the first holding the allow marker, the token on the second. With `api_key` on the marked
+    row, its keyword still keys its column, header rows below it included; with the keyword in
+    a body row, the second header row is still read with each body row. Either way the token,
+    on an unmarked line, is masked (before, the marker on one header row dropped the context
+    of both)."""
+    first = ["api_key" if keyword == "above" else "id", "note retrellys:allow-secret"]
+    body = [["r1", "x"], ["api_key" if keyword == "in_body" else "r2", "y"], ["r3", "z"]]
+    done = _office(_grid([first, [TOKEN, "h"], *body], header_rows=2))
+    assert TOKEN in _real_mask(done.text)
+    masked = _with_context(done)
+    assert TOKEN not in masked
+
+
+def test_a_lower_header_line_of_a_table_with_no_layout_is_read_after_the_keyword__SEC_060() -> None:
+    """U18-Z5: a table with no layout has no header context, so its lines, header lines included,
+    are read whole after its keyword. Two header rows, `api_key` on the first and a token on the
+    second: the token is masked, as the header context masks it in a table with a layout."""
+    rows = [["api_key", "user"], [TOKEN, "h"], ["a", "b"], ["c", "d"]]
+    done = _unlaid(rows, header_rows=2)
+    assert TOKEN in _real_mask(done.text)
+    assert TOKEN not in _with_context(done)
