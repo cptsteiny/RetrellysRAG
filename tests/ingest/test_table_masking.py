@@ -14,6 +14,7 @@ used throughout; the tables come from the real CSV and Markdown parsers, and fro
 from __future__ import annotations
 
 import csv
+import heapq
 import io
 import random
 import string
@@ -461,10 +462,10 @@ def test_a_caption_with_no_place_is_masked_alone_and_as_its_summary_line__ING_14
             [["a", "b"], [f"x://u:{TOKEN[:8]}", f"{TOKEN[8:]}@h"]],
             ["x://u:" + "*" * 8, "*" * 16 + "@h"],
         ),
-        # A quoted field with doubled quotes and a line break; the column is named `token` (a
-        # whole word), so the header context masks the token on the record's first line.
+        # A quoted field with doubled quotes and a line break; its column is named `token` (a
+        # whole word), so the header keyword masks the token on the record's first line.
         (
-            [["k", "token"], [f'say "{TOKEN}"\nnext', "v"]],
+            [["token", "k"], [f'say "{TOKEN}"\nnext', "v"]],
             ['say "' + "*" * 24 + '"\nnext', "v"],
         ),
     ],
@@ -837,6 +838,7 @@ def _entropy_token(rng: random.Random) -> str:
         ("password", True),
         ("access_token", True),
         ("accessToken", True),
+        ("oauth2Token", True),
         ("Client Secret", True),
         ("Author", False),
         ("tokens", False),
@@ -915,14 +917,15 @@ def test_a_literal_star_in_a_table_masks_nothing__ING_144__SEC_071(form: str) ->
     assert result.plan.summary == tables.summary_text(plain, summary_rows=3, wide_columns=12)
 
 
-def _small_tables(count: int, keyword: str) -> Assembled:
+def _small_tables(count: int, keyword: str, one_character: bool = False) -> Assembled:
     """`count` Markdown tables as the Markdown parser gives them (the file's lines, a delimiter
-    row under the header; built directly, since parsing 400 tables takes seconds): a header of
-    about 360 characters (`keyword` its first cell) over 180 one-cell rows."""
+    row under the header; built directly, since parsing hundreds of tables takes seconds): a
+    header of about 360 characters (`keyword` its first cell) over 180 one-cell rows (`x` each
+    with `one_character`)."""
     header = [keyword, *(f"column number {i:02d} name" for i in range(15))]
     blocks: list[Block] = []
     for n in range(count):
-        body = [f"r{n}x{i}" for i in range(180)]
+        body = ["x" if one_character else f"r{n}x{i}" for i in range(180)]
         lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
         lines += [f"| {t} |" for t in body]
         cells = [TableCell(0, c, t, is_header=True) for c, t in enumerate(header)]
@@ -932,18 +935,21 @@ def _small_tables(count: int, keyword: str) -> Assembled:
     return assemble(ParseResult(blocks=tuple(blocks)))
 
 
-@pytest.mark.parametrize("keyword", ["name", "token"])
+@pytest.mark.parametrize("keyword", ["name", "token", "credential"])
 def test_header_contexts_share_one_allowance_over_many_tables__SEC_065__ING_103(
     keyword: str,
 ) -> None:
-    """U18-T4: 400 small tables. The single-row header contexts share one allowance for the
-    whole text (twice the tables' text plus 64 Ki characters), not one a table, so the context
-    lines cost a small multiple of the tables' text (46 times before). With a whole-word keyword
-    in the header, each body row's line adds the keyword and a space."""
-    done = _small_tables(400, keyword)
+    """U18-T4: 300 small tables. The single-row header contexts share one allowance for the
+    whole text (twice the tables' text plus 64 Ki characters), not one a table, so the header
+    contexts cost at most five times the tables' text plus 128 Ki characters (46 times before).
+    With a whole-word keyword in the header, each body cell of its column is read once more
+    after the keyword and a space: the cell and `len(keyword) + 2` characters (U18-W9). The
+    longest keyword, `credential`, over one-character cells is the costliest case."""
+    done = _small_tables(300, keyword, one_character=keyword == "credential")
     size = sum(
         (b.char_end or 0) - (b.char_start or 0) for b in done.blocks if b.table_id is not None
     )
+    keyed = [c.text for b in done.blocks if b.table for c in b.table.cells if c.row > 0]
     sizes: list[int] = []
 
     def spy(text: str) -> list[ScanFinding]:
@@ -952,8 +958,10 @@ def test_header_contexts_share_one_allowance_over_many_tables__SEC_065__ING_103(
 
     tables.scan_with_table_context(done.text, done.blocks, spy)
     contexts = sum(sizes) - len(done.text)
-    bound = 5 * size if keyword == "name" else 6 * size
-    assert 0 < contexts <= bound + (1 << 17), (contexts, size)
+    bound = 5 * size + (1 << 17)
+    if keyword != "name":
+        bound += sum(len(keyword) + 2 + len(t) for t in keyed)
+    assert 0 < contexts <= bound, (contexts, size)
 
 
 def test_a_second_header_row_is_read_with_the_body__SEC_060__U18_D3() -> None:
@@ -1070,3 +1078,402 @@ def test_a_merged_cell_is_one_finding_with_a_place_a_row__ING_094__SEC_071() -> 
     assert tables.masking_findings([merged]) == [
         ScanFinding(a, b, merged.finding.rule_id) for a, b in merged.places
     ]
+
+
+# --- FB-U18e: one sweep, ranges, own-column keywords, one-line records ---------------------------
+
+
+def _markdown(rows: Sequence[Sequence[str]], quote: str = "") -> Assembled:
+    """A Markdown table through the real parser: a delimiter row under the first row, each line
+    after `quote`."""
+    lines = ["| " + " | ".join(r) + " |" for r in rows]
+    lines.insert(1, "|" + "---|" * len(rows[0]))
+    return _parsed("markdown", "# Data\n\n" + "\n".join(quote + x for x in lines) + "\n")
+
+
+class _CountingHeap:
+    """`heapq` as `tables` uses it, counting the findings pushed."""
+
+    def __init__(self) -> None:
+        self.pushes = 0
+
+    def heappush(self, heap: list[Any], item: Any) -> None:
+        self.pushes += 1
+        heapq.heappush(heap, item)
+
+    heappop = staticmethod(heapq.heappop)
+
+
+def test_many_small_keyed_tables_are_swept_once__ING_103(monkeypatch: pytest.MonkeyPatch) -> None:
+    """U18-W1: 400 two-row tables, each `| api_key | b |` over one token, so each has a hidden
+    cell. The findings are swept once for the whole text (the tables are disjoint, in text
+    order), so each finding enters the sweep once: before, each table restarted at the text's
+    first finding and the pushes grew with tables times findings (80,200 here; a 0.9 MB file of
+    16,000 such tables took 30 s)."""
+    rng = random.Random("fb-u18e-w1")
+    tokens = [_entropy_token(rng) for _ in range(400)]
+    blocks = []
+    for n, t in enumerate(tokens):
+        grid = _grid([["api_key", "b"], [t, "x"]])
+        text = f"| api_key | b |\n|---|---|\n| {t} | x |"
+        blocks.append(Block(kind="table", text=text, table_id=f"t{n}", table=grid))
+    done = assemble(ParseResult(blocks=tuple(blocks)))
+    counter = _CountingHeap()
+    monkeypatch.setattr(tables, "heapq", counter)
+    found = _secrets(done)
+    masked = mask_secrets(done.text, tables.masking_findings(found))
+    assert [t for t in tokens if t in masked] == []
+    assert len(found) == 400
+    assert 0 < counter.pushes <= 2 * len(tokens), counter.pushes
+
+
+def _merged_long_cell(rows: int) -> Assembled:
+    """U18-W2's shape, as the HTML parser writes it (`serialize_rows`): a header `k`, `v`, then a
+    cell of 4,801 characters (a token repeated, a pipe in the middle, which the row writes `\\|`)
+    merged over `rows` rows beside `api_key` on every row, so the text repeats the cell on every
+    line and the rules mask it on each."""
+    cells = [TableCell(0, 0, "k", is_header=True), TableCell(0, 1, "v", is_header=True)]
+    cells += [TableCell(1, 1, TOKEN * 100 + "|" + TOKEN * 100, row_span=rows)]
+    cells += [TableCell(r, 0, "api_key") for r in range(1, rows + 1)]
+    return _office(TableGrid(rows=rows + 1, columns=2, header_rows=1, cells=tuple(cells)))
+
+
+@pytest.mark.slow  # the secret scan of 1.4 MB under tracemalloc
+def test_a_merged_cell_costs_memory_linear_in_the_text__ING_103() -> None:
+    """U18-W2: a 4,800-character cell merged over 300 rows (1.4 MB of text from what an 80 KB
+    HTML file gives at 3,000 rows). Every place of every hidden cell character was a tuple, so
+    the review's 3,000-row case took 2 GB in the parent (about 200 MB traced here); places are
+    now runs, a few a place (the pipe's two characters in the row break one). The version's
+    scan traces a peak under twice the text and `chunk_table`, whose chunks
+    hold the text once more, under four times; the cell is starred whole in the grid."""
+    done = _merged_long_cell(300)
+    assert len(done.text) > 1_400_000
+    tracemalloc.start()
+    try:
+        found = _secrets(done)
+        _, scan_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    masked = mask_secrets(done.text, tables.masking_findings(found))
+    assert TOKEN not in masked
+    tracemalloc.start()
+    try:
+        result = _chunk(done, masked, _settings(target=200_000, maximum=400_000))
+        _, chunk_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert scan_peak < 2 * len(done.text), (scan_peak, len(done.text))
+    assert chunk_peak < 4 * len(done.text), (chunk_peak, len(done.text))
+    merged = [c.text for c in result.plan.grid.cells if c.row_span > 1]
+    assert merged == ["*" * 2400 + "|" + "*" * 2400]
+
+
+@pytest.mark.parametrize("form", ["csv", "markdown"])
+def test_a_keyword_in_a_body_row_keys_no_column__SEC_060__U18_D3(form: str) -> None:
+    """U18-W3 (Fa): only a header cell's keyword keys its column (owner, 2026-12-19). A `token`
+    cell in the first body row, above three 40-hex commit hashes in the same column, keys
+    nothing: the hashes stay in clear in the text, the chunks and the grid."""
+    rows = [["Commit", "Note"], ["token", "x"], *[[h, "fix"] for h in _HASHES]]
+    done = _csv(rows) if form == "csv" else _markdown(rows)
+    assert _secrets(done) == []
+    result = _chunk(done, _with_context(done))
+    assert {c.text for c in result.plan.grid.cells} >= set(_HASHES)
+
+
+def test_a_keyword_in_the_second_header_row_keys_its_column__SEC_060__U18_D3() -> None:
+    """U18-W3 (Fe): every header row is the header. With two header rows, `api_key` in the
+    second keys its column, so the token in each body row below it is masked."""
+    rng = random.Random("fb-u18e-fe")
+    tokens = [_entropy_token(rng) for _ in range(3)]
+    rows = [["g1", "g2"], ["api_key", "user"], *[[t, f"u{i}"] for i, t in enumerate(tokens)]]
+    done = _office(_grid(rows, header_rows=2))
+    masked = _with_context(done)
+    assert [t for t in tokens if t in masked] == []
+
+
+def _merged_pair() -> tuple[Assembled, int, int]:
+    """A table whose second column's cell `SECRETVALUE` is merged over two rows, and the offsets
+    of its two places in the text."""
+    cells = (
+        TableCell(0, 0, "k", is_header=True),
+        TableCell(0, 1, "v", is_header=True),
+        TableCell(1, 0, "a"),
+        TableCell(1, 1, "SECRETVALUE", row_span=2),
+        TableCell(2, 0, "b"),
+    )
+    done = _office(TableGrid(rows=3, columns=2, header_rows=1, cells=cells))
+    first = done.text.index("| a | SECRETVALUE |") + len("| a | ")
+    second = done.text.index("| b | SECRETVALUE |") + len("| b | ")
+    return done, first, second
+
+
+def _fixed_scan(done: Assembled, findings: list[ScanFinding]) -> Callable[[str], list[ScanFinding]]:
+    """A scan that finds `findings` in the version text and nothing on a context line."""
+    return lambda text: list(findings) if text == done.text else []
+
+
+def test_each_rule_over_a_merged_cell_is_one_secret__ING_094() -> None:
+    """U18-W3 (Fk): two rules find the merged cell on its first row, one of them on its second
+    too. Every finding over a cell character is joined with the others of its rule there, so
+    each rule is one secret: `r.two` with both places, `r.one` with its own (the second place is
+    `r.two`'s finding, so not a place the rules left in clear)."""
+    done, p1, p2 = _merged_pair()
+    findings = [
+        ScanFinding(p1, p1 + 11, "r.one"),
+        ScanFinding(p1, p1 + 11, "r.two"),
+        ScanFinding(p2, p2 + 11, "r.two"),
+    ]
+    found = _secrets(done, _fixed_scan(done, findings))
+    got = sorted((s.finding.rule_id, s.places) for s in found)
+    assert got == [("r.one", ((p1, p1 + 11),)), ("r.two", ((p1, p1 + 11), (p2, p2 + 11)))]
+
+
+@pytest.mark.parametrize("case", ["before_the_cell", "inside_the_cell"])
+def test_findings_that_only_touch_are_not_joined_through_a_cell__ING_094(case: str) -> None:
+    """U18-W3 (Fy): two findings of one rule that touch share no character, so a cell does not
+    join them. One ends just before the merged cell and the other covers it: two secrets, the
+    cell's with its second place (left in clear by the rules) added. Or the two split the cell
+    (`SECRET` and `VALUE`): two secrets, each with its part of the cell's second place."""
+    done, p1, p2 = _merged_pair()
+    if case == "before_the_cell":
+        start = p1 - len("| a | ")
+        findings = [ScanFinding(start, p1, "r.one"), ScanFinding(p1, p1 + 11, "r.one")]
+        want = [((start, p1),), ((p1, p1 + 11), (p2, p2 + 11))]
+    else:
+        findings = [ScanFinding(p1, p1 + 6, "r.one"), ScanFinding(p1 + 6, p1 + 11, "r.one")]
+        want = [((p1, p1 + 6), (p2, p2 + 6)), ((p1 + 6, p1 + 11), (p2 + 6, p2 + 11))]
+    found = _secrets(done, _fixed_scan(done, findings))
+    assert sorted(s.places for s in found) == want
+
+
+def test_a_merged_cell_hidden_in_parts_is_masked_whole_at_every_place__SEC_071__ING_094() -> None:
+    """Every place: the rules hide the merged cell's first part on its first row and its second
+    part on its second row. Each part is masked at both places, so neither row shows it; the
+    two findings stay two secrets (they share no character), each with both places."""
+    done, p1, p2 = _merged_pair()
+    findings = [ScanFinding(p1, p1 + 6, "r.one"), ScanFinding(p2 + 6, p2 + 11, "r.one")]
+    found = _secrets(done, _fixed_scan(done, findings))
+    assert sorted(s.places for s in found) == [
+        ((p1, p1 + 6), (p2, p2 + 6)),
+        ((p1 + 6, p1 + 11), (p2 + 6, p2 + 11)),
+    ]
+    masked = mask_secrets(done.text, tables.masking_findings(found))
+    assert "SECRET" not in masked and "VALUE" not in masked
+
+
+def test_a_literal_star_joins_no_findings_through_a_cell__ING_094__SEC_071() -> None:
+    """U18-T3 in the grouping: a `*` the document holds is never hidden (the mask leaves it as it
+    is). A finding over only the merged cell's leading `*` on its first row hides nothing there,
+    so it is not joined with the finding over the whole cell on its second row: two secrets, the
+    second with the first row's other characters as a place."""
+    cells = (
+        TableCell(0, 0, "k", is_header=True),
+        TableCell(0, 1, "v", is_header=True),
+        TableCell(1, 0, "a"),
+        TableCell(1, 1, "*SECRETVALUE", row_span=2),
+        TableCell(2, 0, "b"),
+    )
+    done = _office(TableGrid(rows=3, columns=2, header_rows=1, cells=cells))
+    p1 = done.text.index("| a | *SECRETVALUE |") + len("| a | ")
+    p2 = done.text.index("| b | *SECRETVALUE |") + len("| b | ")
+    findings = [ScanFinding(p1, p1 + 1, "r.one"), ScanFinding(p2, p2 + 12, "r.one")]
+    found = _secrets(done, _fixed_scan(done, findings))
+    assert sorted(s.places for s in found) == [((p1, p1 + 1),), ((p1 + 1, p1 + 12), (p2, p2 + 12))]
+
+
+def test_nested_findings_add_no_place_where_the_cell_is_hidden__ING_094() -> None:
+    """Every place counts a place once: on the merged cell's first row one rule's finding covers
+    the cell and another's lies inside it; the second row is left in clear. The cell is hidden
+    wholly on the first row, so each secret gains only the second row's span of its own part
+    (read as overlapping runs, the end of the outer finding would count as clear and add a
+    place inside its own span)."""
+    done, p1, p2 = _merged_pair()
+    findings = [ScanFinding(p1, p1 + 11, "r.two"), ScanFinding(p1 + 2, p1 + 5, "r.one")]
+    found = _secrets(done, _fixed_scan(done, findings))
+    assert sorted((s.finding.rule_id, s.places) for s in found) == [
+        ("r.one", ((p1 + 2, p1 + 5), (p2 + 2, p2 + 5))),
+        ("r.two", ((p1, p1 + 11), (p2, p2 + 11))),
+    ]
+
+
+def test_a_place_across_an_escaped_pipe_is_one_span__ING_094() -> None:
+    """A merged cell `AB|CD` stands as `AB\\|CD` in each row (both characters of `\\|` are the
+    cell's pipe). Hidden wholly on its first row and in clear on its second, the secret gains the
+    second row's six characters as one place, not one place a run of the cell's characters."""
+    cells = (
+        TableCell(0, 0, "k", is_header=True),
+        TableCell(0, 1, "v", is_header=True),
+        TableCell(1, 0, "a"),
+        TableCell(1, 1, "AB|CD", row_span=2),
+        TableCell(2, 0, "b"),
+    )
+    done = _office(TableGrid(rows=3, columns=2, header_rows=1, cells=cells))
+    p1 = done.text.index("| a | AB\\|CD |") + len("| a | ")
+    p2 = done.text.index("| b | AB\\|CD |") + len("| b | ")
+    found = _secrets(done, _fixed_scan(done, [ScanFinding(p1, p1 + 6, "r.one")]))
+    assert [s.places for s in found] == [((p1, p1 + 6), (p2, p2 + 6))]
+
+
+def test_the_allow_marker_on_the_header_line_allows_that_line_only__SEC_063__SEC_060() -> None:
+    """SEC-063: a line holding the allow marker produces no finding, and only that line. A header
+    `api_key` beside a cell holding the marker still keys its column, so each body token under
+    it is masked; the header line's own token stays as the text has it."""
+    rng = random.Random("fb-u18e-head-marker")
+    header_token, body = _entropy_token(rng), [_entropy_token(rng) for _ in range(3)]
+    rows = [["api_key", f"retrellys:allow-secret {header_token}"], *[[t, "x"] for t in body]]
+    done = _csv(rows)
+    masked = _with_context(done)
+    assert [t for t in body if t in masked] == []
+    assert header_token in masked
+
+
+def test_one_rule_s_secrets_stay_apart_inside_another_rule_s_finding__ING_094() -> None:
+    """U18-W6: a URL credential whose value holds two AWS key ids is three findings, two rules.
+    In a table cell the two key ids stay two secrets, as in prose: a cell joins the findings of
+    one rule only (before, the URL finding over both joined them into one)."""
+    k1, k2 = "AKIAIOSFODNN7EXAMPL1", "AKIAJ5Q2W7E9R3T6Y8U4"
+    value = f"x://u:{k1};{k2}@h"
+    prose = assemble(ParseResult(blocks=(Block(kind="paragraph", text=f"see {value}"),)))
+    table = _csv([["k", "v"], ["a", value]])
+    for done in (prose, table):
+        found = _secrets(done)
+        rules = sorted(s.finding.rule_id for s in found)
+        assert rules == ["secret.aws_key_id", "secret.aws_key_id", "secret.url_credential"]
+        assert all(len(s.places) == 1 for s in found)
+
+
+@pytest.mark.parametrize(
+    ("header", "keyed"),
+    [
+        (["Commit", "api_key_id"], 1),
+        (["Request ID", "token_type"], 1),
+        (["Endpoint", "Method", "Auth"], 2),
+        (["Commit", "Token Count"], 1),
+        (["Auth", "Commit"], 0),
+    ],
+)
+@pytest.mark.parametrize("form", ["csv", "markdown"])
+def test_a_header_keyword_keeps_findings_only_in_its_own_column__SEC_060__U18_D3(
+    header: list[str], keyed: int, form: str
+) -> None:
+    """U18-W4 (owner, 2026-12-19): a header cell's keyword keeps body findings only in its own
+    column. Each body row holds a token in the keyword's column and a 40-hex commit hash in the
+    first other column: the tokens are masked in the text and the grid, the hashes, beside them
+    in a column whose header holds no keyword, stay in clear everywhere."""
+    rng = random.Random(f"fb-u18e-w4-{header[keyed]}")
+    tokens = [_entropy_token(rng) for _ in _HASHES]
+    rows: list[list[str]] = [header]
+    for h, t in zip(_HASHES, tokens, strict=True):
+        row = ["GET"] * len(header)
+        row[keyed] = t
+        row[1 if keyed == 0 else 0] = h
+        rows.append(row)
+    done = _csv(rows) if form == "csv" else _markdown(rows)
+    masked = _with_context(done)
+    assert [t for t in tokens if t in masked] == []
+    assert [h for h in _HASHES if h in masked] == _HASHES
+    result = _chunk(done, masked)
+    stored = " ".join(_stored(result))
+    assert [t for t in tokens if t in stored] == []
+    assert {c.text for c in result.plan.grid.cells} >= set(_HASHES)
+
+
+@pytest.mark.parametrize("case", ["merged", "overlapping"])
+def test_a_header_keyword_keys_every_column_its_cell_covers__SEC_060__U18_D3(case: str) -> None:
+    """U18-W4: a header cell merged over columns keys each of them. `api_key` over the first two
+    columns masks a token in the second; with two header rows, `secret` over all three columns
+    and `api_key` over the middle one, a token in the third column is still keyed (the two
+    cells' columns merge in column order)."""
+    rng = random.Random(f"fb-u18e-span-{case}")
+    tokens = [_entropy_token(rng) for _ in range(3)]
+    if case == "merged":
+        cells = [TableCell(0, 0, "api_key", col_span=2, is_header=True)]
+        cells += [TableCell(0, 2, "note", is_header=True)]
+        header_rows, column = 1, 1
+    else:
+        cells = [TableCell(0, 0, "secret", col_span=3, is_header=True)]
+        cells += [TableCell(1, c, t, is_header=True) for c, t in enumerate(["a", "api_key", "c"])]
+        header_rows, column = 2, 2
+    for r, t in enumerate(tokens, start=header_rows):
+        cells += [TableCell(r, c, t if c == column else f"v{c}") for c in range(3)]
+    grid = TableGrid(rows=header_rows + 3, columns=3, header_rows=header_rows, cells=tuple(cells))
+    done = _office(grid)
+    masked = _with_context(done)
+    assert [t for t in tokens if t in masked] == []
+
+
+def test_a_keyed_row_whose_text_is_not_the_row_is_read_whole__SEC_060__U18_D3() -> None:
+    """U18-W4, the safe side: a body row of a keyed table whose line is not the grid's row has no
+    place for its cells, so its whole line is read after the keyword and every finding in it is
+    kept: the token on that line is masked."""
+    rng = random.Random("fb-u18e-noplace")
+    token = _entropy_token(rng)
+    grid = _grid([["api_key", "v"], ["one", "two"], ["three", "four"]])
+    rows = ["| api_key | v |", f"| something {token} |", "| three | four |"]
+    block = Block(kind="table", text="\n".join(rows), table_id="t1", table=grid)
+    done = assemble(ParseResult(blocks=(block,)))
+    assert token in _real_mask(done.text)
+    assert token not in _with_context(done)
+
+
+@pytest.mark.parametrize("form", ["placed", "no_place"])
+def test_the_allow_marker_on_a_keyed_row_keeps_it_in_clear__SEC_063__SEC_060(form: str) -> None:
+    """SEC-063: a row whose text holds the allow marker keeps its secrets in clear, so the header
+    keyword does not read it: the token on the marked row stays as the text has it, the token
+    on the next row is masked (a CSV table whose cells are placed, and a block-quoted Markdown
+    table, whose rows have no place)."""
+    rng = random.Random(f"fb-u18e-allow-{form}")
+    allowed, other = _entropy_token(rng), _entropy_token(rng)
+    rows = [["api_key", "note"], [allowed, "retrellys:allow-secret"], [other, "x"]]
+    done = _csv(rows) if form == "placed" else _markdown(rows, "> ")
+    masked = _with_context(done)
+    assert allowed in masked and other not in masked
+
+
+@pytest.mark.parametrize(
+    ("record", "secret"),
+    [(["api_key\nnote", TOKEN], TOKEN), (["password:\nhunter2hunter2", "x"], "hunter2hunter2")],
+)
+def test_a_multi_line_record_is_read_on_one_line__SEC_060__ING_090(
+    record: list[str], secret: str
+) -> None:
+    """U18-W5: a quoted CSV field may hold a line break, so one record spans lines and the rules,
+    which read a line, see its keyword on one and its secret on the next. Each such record is
+    read once more on one line (its line breaks spaces), and its findings are kept: the keyword
+    `api_key` on the first line masks the token on the second, and `password:` split from its
+    value masks the value (FB-U18c masked both; FB-U18d lost them)."""
+    done = _csv([["k", "v"], record])
+    assert secret in _real_mask(done.text)
+    masked = _with_context(done)
+    assert secret not in masked
+    result = _chunk(done, masked)
+    assert all(secret not in s for s in _stored(result))
+
+
+def test_a_block_quoted_keyed_table_masks_its_tokens__SEC_060__U18_D3() -> None:
+    """U18-W7: a Markdown table in a block quote has no place for its rows (its lines start with
+    `>`), so its columns are not known. With a keyword in its header, each body line is read
+    whole after the keyword and its findings kept (the safe side): every token under `api_key`
+    is masked in the text and the grid."""
+    rng = random.Random("fb-u18e-w7")
+    tokens = [_entropy_token(rng) for _ in range(3)]
+    done = _markdown([["api_key", "user"], *[[t, f"u{i}"] for i, t in enumerate(tokens)]], "> ")
+    plain = next(b.table for b in done.blocks if b.table is not None)
+    assert [c.text for c in plain.cells][:2] == ["api_key", "user"]
+    masked = _with_context(done)
+    assert [t for t in tokens if t in masked] == []
+    result = _chunk(done, masked)
+    stored = " ".join(_stored(result))
+    assert [t for t in tokens if t in stored] == []
+
+
+def test_a_finding_across_the_delimiter_row_keeps_the_cell_range__ING_142() -> None:
+    """U18-W8: a private-key block whose `BEGIN` line is in the header and `END` line in the first
+    body row masks the delimiter row between them. The rows are read in the unmasked text, so
+    the delimiter row is still no row and the one chunk of the four-row table covers `A1:B4`
+    (read in the masked text it counted as a row: `A1:B5`)."""
+    done = _markdown([[_BEGIN, "h"], [f"x {_END}", "v"], ["a", "b"], ["c", "d"]])
+    masked = _with_context(done)
+    assert "|---|---|" in done.text and "|---|---|" not in masked
+    result = _chunk(done, masked)
+    assert [d.placement.cell_range for d in result.drafts] == ["A1:B4"]

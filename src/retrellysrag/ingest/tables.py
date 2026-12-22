@@ -61,7 +61,7 @@ import bisect
 import heapq
 import re
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Final, Literal
 
 from retrellysrag.ingest.assemble import Assembled
@@ -79,7 +79,6 @@ from retrellysrag.ingest.drafts import (
 from retrellysrag.ingest.formats import ParseOptions
 from retrellysrag.models.sizing import SizingTokenizer
 from retrellysrag.security.secrets import ALLOW_MARKER, ScanFinding
-from retrellysrag.security.secrets import mask as mask_findings
 
 __all__ = [
     "SUMMARY_ROWS",
@@ -338,7 +337,7 @@ _GROUP_ROWS: Final = 4096  # [CAL] the least row text a grouped header context c
 _CSV_DELIMITERS: Final = (",", "\t", ";", "|")
 # What markdown-it's `mdTrim` strips from a table line and a cell (the parser's library).
 _MD_TRIM: Final = frozenset(
-    "\t\n\v\f\r \xa0   　  " + "".join(chr(c) for c in range(0x2000, 0x200B))
+    "\t\n\v\f\r \xa0   　  " + "".join(chr(c) for c in range(0x2000, 0x200B))
 )
 # The secret rules' keywords (`security/secret_rules.toml`, `keywords`: SEC-060's `secret.assigned`
 # names), which the rules do not export; `test_header_keywords_are_the_rule_file_keywords__SEC_060`
@@ -356,11 +355,30 @@ _KEYWORDS: Final = (
 )
 _CAMEL_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _NOT_WORD = re.compile(r"[^0-9a-z]+")
-# A cell character the masked text starred: (cell index, index in the cell's text, text offset).
-_Stars = list[tuple[int, int, int]]
-# Where cell characters asked for stand in the text: (text offset, cell index, index in the cell).
-_Hits = list[tuple[int, int, int]]
-_Targets = dict[int, set[int]]  # the characters asked for, by cell index
+# What `security.secrets.mask` changes inside a finding: every character but `*` and `\n`.
+_CHANGED = re.compile(r"[^*\n]+")
+# A run of a cell's characters at one of its places: (text offset, cell index, index in the
+# cell's text, length); the text offset and the index in the cell advance together.
+_Seg = tuple[int, int, int, int]
+
+
+@dataclass
+class _Fit:
+    """Where a row's cells stand in the unmasked text, once a matcher has read the row: every
+    place of every cell as runs (`segments`, a wide row's column names included), and each
+    cell's value on the row, from its first character to its last (`values`)."""
+
+    segments: list[_Seg] = field(default_factory=list)
+    values: dict[int, tuple[int, int]] = field(default_factory=dict)
+
+    def char(self, p: int, i: int, j: int) -> None:
+        """Cell `i`'s character `j` at text offset `p`, joined to the run it continues."""
+        if self.segments:
+            q, c, k, n = self.segments[-1]
+            if c == i and q + n == p and k + n == j:
+                self.segments[-1] = (q, c, k, n + 1)
+                return
+        self.segments.append((p, i, j, 1))
 
 
 def _line_form(text: str, *, pipes: bool) -> tuple[str, list[int] | None]:
@@ -453,17 +471,12 @@ def _starred_text(text: str, stars: set[int] | None, *, whole: bool) -> str:
 
 class _Aligner:
     """Walks the unmasked text `clear` from `at` to `end` against what a row's text must be: a
-    literal (separator, number name) and a cell's text must stand there exactly. A cell's
-    character is starred where the masked text differs from `clear` (the text hid it there), so
-    a `*` the document itself holds is never taken for a mask (U18-T3). With `targets`, the
-    text offsets of the cell characters asked for are collected too."""
+    literal (separator, number name) and a cell's text must stand there exactly; each cell's
+    place is recorded in `fit` as runs (U18-W2: a run, not a tuple a character)."""
 
-    def __init__(
-        self, clear: str, masked: str, at: int, end: int, targets: _Targets | None
-    ) -> None:
-        self.clear, self.masked, self.at, self.end, self.targets = clear, masked, at, end, targets
-        self.stars: _Stars = []
-        self.hits: _Hits = []
+    def __init__(self, clear: str, at: int, end: int) -> None:
+        self.clear, self.at, self.end = clear, at, end
+        self.fit = _Fit()
 
     def literal(self, want: str) -> bool:
         if not self.clear.startswith(want, self.at, self.end):
@@ -471,22 +484,17 @@ class _Aligner:
         self.at += len(want)
         return True
 
-    def cell(self, i: int, want: str, origin: list[int] | None) -> bool:
+    def cell(self, i: int, want: str, runs: list[tuple[int, int, int]], *, value: bool) -> bool:
+        """Cell `i` written `want` (its line form, whose `runs` map it to the cell's text); a
+        `value` place is the cell's own position, not its column's name."""
         at = self.at
         if not self.clear.startswith(want, at, self.end):
             return False
-        stop = at + len(want)
-        if self.masked[at:stop] != want:
-            masked = self.masked
-            for k in range(len(want)):
-                if masked[at + k] != want[k]:
-                    self.stars.append((i, k if origin is None else origin[k], at + k))
-        wanted = None if self.targets is None else self.targets.get(i)
-        if wanted:
-            for k in range(len(want)):
-                if (k if origin is None else origin[k]) in wanted:
-                    self.hits.append((at + k, i, k if origin is None else origin[k]))
-        self.at = stop
+        for k, j, n in runs:
+            self.fit.segments.append((at + k, i, j, n))
+        if value and want:
+            self.fit.values[i] = (at, at + len(want))
+        self.at = at + len(want)
         return True
 
 
@@ -527,29 +535,38 @@ def _name_sources(grid: TableGrid) -> list[int | str]:
 
 
 class _Forms:
-    """Each cell's text as a serialized row writes it (`_cell_line`), with its origins."""
+    """Each cell's text as a serialized row writes it (`_cell_line`), with the runs that map
+    the line form back to the cell's text: (offset in the line, index in the cell, length)."""
 
     def __init__(self, grid: TableGrid) -> None:
         self.cells = grid.cells
-        self._found: dict[int, tuple[str, list[int] | None]] = {}
+        self._found: dict[int, tuple[str, list[tuple[int, int, int]]]] = {}
 
-    def __call__(self, i: int) -> tuple[str, list[int] | None]:
+    def __call__(self, i: int) -> tuple[str, list[tuple[int, int, int]]]:
         found = self._found.get(i)
         if found is None:
-            found = self._found[i] = _line_form(self.cells[i].text, pipes=True)
+            line, origin = _line_form(self.cells[i].text, pipes=True)
+            runs: list[tuple[int, int, int]] = []
+            if origin is None:
+                runs = [(0, 0, len(line))] if line else []
+            else:
+                for k, j in enumerate(origin):
+                    if runs and runs[-1][1] + runs[-1][2] == j:
+                        runs[-1] = (runs[-1][0], runs[-1][1], runs[-1][2] + 1)
+                    else:
+                        runs.append((k, j, 1))
+            found = self._found[i] = (line, runs)
         return found
 
 
 def _serial_row(
     grid: TableGrid,
     clear: str,
-    masked: str,
     span: tuple[int, int],
     cells: list[int],
     names: list[int | str] | None,
     forms: _Forms,
-    targets: _Targets | None = None,
-) -> tuple[_Stars, _Hits] | None:
+) -> _Fit | None:
     """The row as `serialize_rows` writes it (the pipe form, or `name: value` with `names`),
     aligned with its line of the text; None when the line is not that row. The caller passes
     only a line at least as long as the row's separators (`_align_rows`), so the positions
@@ -561,7 +578,7 @@ def _serial_row(
         cell = grid.cells[i]
         for c in range(max(0, cell.column), min(columns, cell.column + cell.col_span)):
             positions[c] = i
-    m = _Aligner(clear, masked, a, b, targets)
+    m = _Aligner(clear, a, b)
     if names is None and not m.literal("| "):
         return None
     for c, i in enumerate(positions):
@@ -569,24 +586,23 @@ def _serial_row(
             return None
         if names is not None:
             name = names[c]
-            ok = m.literal(name) if isinstance(name, str) else m.cell(name, *forms(name))
+            ok = (
+                m.literal(name)
+                if isinstance(name, str)
+                else m.cell(name, *forms(name), value=False)
+            )
             if not ok or not m.literal(": "):
                 return None
-        if i >= 0 and not m.cell(i, *forms(i)):
+        if i >= 0 and not m.cell(i, *forms(i), value=True):
             return None
     if names is None and not m.literal(" |"):
         return None
-    return (m.stars, m.hits) if m.at == b else None
+    return m.fit if m.at == b else None
 
 
 def _markdown_row(
-    grid: TableGrid,
-    clear: str,
-    masked: str,
-    span: tuple[int, int],
-    cells: list[int],
-    targets: _Targets | None = None,
-) -> tuple[_Stars, _Hits] | None:
+    grid: TableGrid, clear: str, span: tuple[int, int], cells: list[int]
+) -> _Fit | None:
     """The row's line split as markdown-it splits a table row (trimmed; `|` between cells, `\\|`
     a pipe inside one; an empty first and last piece dropped; each piece trimmed), each cell
     aligned with its piece; None when a cell's text is not its piece."""
@@ -610,8 +626,7 @@ def _markdown_row(
         pieces.pop(0)
     if pieces and not pieces[-1]:
         pieces.pop()
-    stars: _Stars = []
-    hits: _Hits = []
+    fit = _Fit()
     for i in cells:
         cell = grid.cells[i]
         piece = pieces[cell.column] if 0 <= cell.column < len(pieces) else []
@@ -622,69 +637,60 @@ def _markdown_row(
             hi -= 1
         if hi - lo != len(cell.text):
             return None
-        wanted = None if targets is None else targets.get(i)
         for k, t in enumerate(piece[lo:hi]):
             if clear[t] != cell.text[k]:
                 return None
-            if wanted and k in wanted:
-                hits.append((t, i, k))
-            if masked[t] != clear[t]:
-                stars.append((i, k, t))
-    return stars, hits
+            fit.char(t, i, k)
+        if hi > lo:
+            fit.values[i] = (piece[lo], piece[hi - 1] + 1)
+    return fit
 
 
 def _csv_field(
-    clear: str,
-    masked: str,
-    t: int,
-    b: int,
-    i: int,
-    value: str,
-    quoted: bool,
-    wanted: set[int] | None,
-) -> tuple[int, _Stars, _Hits] | None:
+    clear: str, t: int, b: int, i: int, value: str, quoted: bool, fit: _Fit
+) -> int | None:
     """Field `value` (cell `i`, -1 for a gap) at `t` of the unmasked text, written plain or
-    quoted (`"` around it, `""` for a quote): where it ends, the characters the masked text
-    hid, and where the characters in `wanted` stand; None when it is not there."""
-    stars: _Stars = []
-    hits: _Hits = []
+    quoted (`"` around it, `""` for a quote), its place added to `fit`: where it ends, or None
+    when it is not there."""
     u = t
     if quoted:
         if t >= b or clear[t] != '"':
             return None
         u += 1
-    for k, w in enumerate(value):
-        for _ in range(2 if quoted and w == '"' else 1):
-            if u >= b or clear[u] != w:
-                return None
-            if wanted and k in wanted:
-                hits.append((u, i, k))
-            if masked[u] != w:
-                stars.append((i, k, u))
-            u += 1
+    first = u
+    if not (quoted and '"' in value):  # the value stands as it is: one run
+        if not clear.startswith(value, u, b):
+            return None
+        if value and i >= 0:
+            fit.segments.append((u, i, 0, len(value)))
+        u += len(value)
+    else:
+        for k, w in enumerate(value):
+            for _ in range(2 if w == '"' else 1):
+                if u >= b or clear[u] != w:
+                    return None
+                if i >= 0:
+                    fit.char(u, i, k)
+                u += 1
+    if i >= 0 and u > first:
+        fit.values[i] = (first, u)
     if quoted:
         if u >= b or clear[u] != '"':
             return None
         u += 1
-    return u, stars, hits
+    return u
 
 
 def _record_row(
-    grid: TableGrid,
-    clear: str,
-    masked: str,
-    span: tuple[int, int],
-    cells: list[int],
-    targets: _Targets | None = None,
-) -> tuple[_Stars, _Hits] | None:
+    grid: TableGrid, clear: str, span: tuple[int, int], cells: list[int]
+) -> _Fit | None:
     """The record's fields (its cells by column, a gap an empty field) read in the unmasked text
     under each delimiter the CSV parser chooses from, the first that reads the whole record
     winning. A field is quoted when its text starts with `"` (the CSV dialect's rule), plain
     otherwise, so a delimiter has one reading and each field is read once: the cost is linear in
     the record (U18-T1, where a masked record read alone had readings that doubled every two
     columns). Every delimiter that reads the record puts each field at the same offsets, so the
-    characters starred, those the masked text hid, do not depend on which wins. None when no
-    delimiter reads it."""
+    places do not depend on which wins. None when no delimiter reads it."""
     a, b = span
     by_column: dict[int, int] = {}
     for i in cells:
@@ -692,8 +698,7 @@ def _record_row(
     last = max(by_column, default=-1)
     for d in _CSV_DELIMITERS:
         t = a
-        stars: _Stars = []
-        hits: _Hits = []
+        fit = _Fit()
         for c in range(last + 1):
             if c:
                 if t >= b or clear[t] != d:
@@ -701,17 +706,14 @@ def _record_row(
                 t += 1
             i = by_column.get(c, -1)
             value = grid.cells[i].text if i >= 0 else ""
-            wanted = None if targets is None or i < 0 else targets.get(i)
             quoted = t < b and clear[t] == '"'
-            found = _csv_field(clear, masked, t, b, i, value, quoted, wanted)
+            found = _csv_field(clear, t, b, i, value, quoted, fit)
             if found is None:
                 break
-            t = found[0]
-            stars += found[1]
-            hits += found[2]
+            t = found
         else:
             if t == b:
-                return stars, hits
+                return fit
     return None
 
 
@@ -728,14 +730,13 @@ def _align_rows(
     grid: TableGrid,
     layout: _Layout,
     clear: str,
-    masked: str,
     *,
     wide_columns: int,
-    targets: _Targets | None = None,
-) -> Iterator[tuple[list[int], tuple[int, int], tuple[_Stars, _Hits] | None]]:
-    """For each grid row: the cells covering it, its span, and its alignment with the unmasked
-    text by the matcher of the layout's form, stars where the masked text differs (None: the
-    text there is not the row)."""
+    want: Callable[[int, list[int], tuple[int, int]], bool] | None = None,
+) -> Iterator[tuple[list[int], tuple[int, int], _Fit | None]]:
+    """For each grid row (each one `want` accepts, given its index, cells and span): the cells
+    covering it, its span, and where they stand in the unmasked text by the matcher of the
+    layout's form (None: the text there is not the row)."""
     by_row = _cells_by_row(grid)
     columns = max(0, grid.columns)
     wide = columns > wide_columns
@@ -747,17 +748,19 @@ def _align_rows(
     forms = _Forms(grid)
     for r, span in enumerate(layout.spans):
         found = by_row.get(r, [])
+        if want is not None and not want(r, found, span):
+            continue
         if layout.form == "serial":
             if span[1] - span[0] < shortest:
                 got = None
             else:
                 if wide and names is None:
                     names = _name_sources(grid)
-                got = _serial_row(grid, clear, masked, span, found, names, forms, targets)
+                got = _serial_row(grid, clear, span, found, names, forms)
         elif layout.form == "markdown":
-            got = _markdown_row(grid, clear, masked, span, found, targets)
+            got = _markdown_row(grid, clear, span, found)
         else:
-            got = _record_row(grid, clear, masked, span, found, targets)
+            got = _record_row(grid, clear, span, found)
         yield found, span, got
 
 
@@ -798,12 +801,16 @@ def _masked(
     if layout is None:
         no_place(range(len(cells)), [(b.char_start or 0, b.char_end or 0) for b in blocks])
     else:
-        for found, span, got in _align_rows(grid, layout, clear, masked, wide_columns=wide_columns):
-            if got is None:
+        for found, span, fit in _align_rows(grid, layout, clear, wide_columns=wide_columns):
+            if fit is None:
                 no_place(found, [span])
-            else:
-                for i, j, _ in got[0]:
-                    stars.setdefault(i, set()).add(j)
+                continue
+            for p, i, j, n in fit.segments:
+                if masked[p : p + n] != clear[p : p + n]:
+                    starred = stars.setdefault(i, set())
+                    for k in range(n):
+                        if masked[p + k] != clear[p + k]:
+                            starred.add(j + k)
     for i in sorted(alone - whole):
         if cells[i].text:
             starrer.segment(i, alone=True)
@@ -858,8 +865,8 @@ class SecretPlaces:
     finding row of ING-094 (`finding`: its rule and the earliest place a reading of the rules
     found it) and `places`, every span of the text masked for it (`finding`'s own span among
     them), in order. A cell that stands in the text at several places (a merged cell's rows, a
-    wide table's column name on every row) is one secret with a place at each; a place the
-    rules left in clear may come before `finding`."""
+    wide table's column name on every row) is one secret of each rule that masked it, with a
+    place at each; a place the rules left in clear may come before `finding`."""
 
     finding: ScanFinding
     places: tuple[tuple[int, int], ...]
@@ -876,21 +883,55 @@ def _header_keyword(name: str) -> str | None:
     or as its whole name, else None (U18-T2; owner's decision). Words break at each character
     that is not an ASCII letter or digit and where a lower-case letter or a digit meets an
     upper-case letter, and are compared without case, so `api_key`, `API Key`, `apiKey`,
-    `APIKEY`, `access_token` and `Client Secret` hold one and `Author`, `tokens` and `Secretary`
-    do not."""
+    `APIKEY`, `access_token`, `oauth2Token` and `Client Secret` hold one and `Author`, `tokens`
+    and `Secretary` do not."""
     words = "_" + _NOT_WORD.sub("_", _CAMEL_BREAK.sub("_", name).lower()) + "_"
     return next((k for k in _KEYWORDS if f"_{k}_" in words), None)
 
 
-def _table_keyword(grid: TableGrid, header: int) -> str | None:
-    """The keyword of the first header cell (one starting in the first `header` rows) that holds
-    one as a whole word or name, else None."""
-    for cell in grid.cells:
+@dataclass(frozen=True)
+class _Keyed:
+    """The columns whose header holds a keyword (U18-W4, owner): disjoint column ranges in order
+    (`starts`, `ends`) and the keyword of each."""
+
+    starts: list[int]
+    ends: list[int]
+    words: list[str]
+
+    def word(self, column: int, span: int) -> str | None:
+        """The keyword of a keyed column among `column` to `column + span - 1`, else None."""
+        k = bisect.bisect_right(self.starts, column) - 1
+        if k >= 0 and self.ends[k] > column:
+            return self.words[k]
+        k += 1
+        if k < len(self.starts) and self.starts[k] < column + span:
+            return self.words[k]
+        return None
+
+
+def _keyed_columns(grid: TableGrid, header: int) -> _Keyed | None:
+    """The columns keyed by a header cell (one starting in the first `header` rows) that holds a
+    keyword as a whole word or name: each such cell's columns, clipped to the grid, merged in
+    column order (a column two of them cover takes the keyword of the one that starts first);
+    None when there are none."""
+    columns = max(0, grid.columns)
+    found: list[tuple[int, int, int, str]] = []  # (first column, cell, end column, keyword)
+    for n, cell in enumerate(grid.cells):
         if cell.row < header:
-            found = _header_keyword(cell.text)
-            if found is not None:
-                return found
-    return None
+            word = _header_keyword(cell.text)
+            lo, hi = max(0, cell.column), min(columns, cell.column + cell.col_span)
+            if word is not None and lo < hi:
+                found.append((lo, n, hi, word))
+    if not found:
+        return None
+    keyed = _Keyed([], [], [])
+    for lo, _, hi, word in sorted(found):
+        end = keyed.ends[-1] if keyed.ends else 0
+        if hi > end:
+            keyed.starts.append(max(lo, end))
+            keyed.ends.append(hi)
+            keyed.words.append(word)
+    return keyed
 
 
 class _Contexts:
@@ -957,6 +998,51 @@ class _Contexts:
         self._pieces, self._kept, self._size = [], [], 0
 
 
+def _keyword_lines(
+    contexts: _Contexts,
+    text: str,
+    grid: TableGrid,
+    rows: list[tuple[int, int]],
+    header: int,
+    keyed: _Keyed,
+    layout: _Layout | None,
+    *,
+    wide_columns: int,
+) -> None:
+    """The header keyword's lines (U18-T2, U18-W4; owner): each body cell of a keyed column is
+    read on one line after its column's keyword and a space, and its findings are kept, so only
+    that column's cells are masked through the keyword. A body row whose cells have no place
+    (the table has no layout, as a block-quoted Markdown table, or its row's text is not the
+    row) is read whole after the table's first keyword, all its findings kept (the safe side,
+    U18-W7). A row holding the allow marker (SEC-063) keeps its secrets in clear, as the user
+    asked: its cells are not read, and read whole the marker on the line drops its findings."""
+    first = keyed.words[0]
+
+    def whole(span: tuple[int, int]) -> None:  # a marker on the row silences the line itself
+        if span[0] < span[1]:
+            contexts.line((), [span], keep_rows=True, prefix=first + " ")
+
+    if layout is None:
+        for span in rows[header:]:
+            whole(span)
+        return
+    body = _align_rows(
+        grid, layout, text, wide_columns=wide_columns, want=lambda r, _c, _s: r >= header
+    )
+    for cells, (a, b), fit in body:
+        if a >= b or ALLOW_MARKER in text[a:b]:
+            continue
+        if fit is None:
+            whole((a, b))
+            continue
+        for i in cells:
+            cell = grid.cells[i]
+            word = keyed.word(cell.column, cell.col_span)
+            place = fit.values.get(i)
+            if word is not None and place is not None:
+                contexts.line((), [place], keep_rows=True, prefix=word + " ")
+
+
 class _Union:
     """Disjoint sets of finding indexes: the findings of one secret."""
 
@@ -976,6 +1062,46 @@ class _Union:
             self.parent[max(x, y)] = min(x, y)
 
 
+def _hidden_runs(text: str, findings: Sequence[ScanFinding]) -> list[tuple[int, int]]:
+    """The runs of the text that `security.secrets.mask(text, findings)` changes, in order:
+    the findings' spans, merged, less each `*` and `\n` in them (the mask writes `*` for every
+    other character, SEC-070). `findings` are in order of their starts."""
+    runs: list[tuple[int, int]] = []
+    lo = hi = -1
+    for f in findings:
+        if f.start > hi:
+            if lo < hi:
+                runs.extend(m.span() for m in _CHANGED.finditer(text, lo, hi))
+            lo, hi = f.start, f.end
+        else:
+            hi = max(hi, f.end)
+    if lo < hi:
+        runs.extend(m.span() for m in _CHANGED.finditer(text, lo, hi))
+    return runs
+
+
+def _split(
+    runs: list[tuple[int, int]], starts: list[int], p: int, n: int
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """The text from `p` to `p + n` split into the parts inside `runs` (hidden) and the parts
+    outside them (clear)."""
+    hidden: list[tuple[int, int]] = []
+    clear: list[tuple[int, int]] = []
+    q, at = p + n, p
+    k = max(0, bisect.bisect_right(starts, p) - 1)
+    while k < len(runs) and runs[k][0] < q:
+        lo, hi = max(runs[k][0], p), min(runs[k][1], q)
+        if lo < hi:
+            if at < lo:
+                clear.append((at, lo))
+            hidden.append((lo, hi))
+            at = hi
+        k += 1
+    if at < q:
+        clear.append((at, q))
+    return hidden, clear
+
+
 def _secrets(
     text: str,
     found: set[ScanFinding],
@@ -987,80 +1113,119 @@ def _secrets(
 
     Findings of one rule that overlap are one secret. A table cell's character the findings mask
     at one of its places (a merged cell's positions, a wide table's names on every row) is the
-    same character at each: the findings that mask it at any place are one secret, and each of
-    its places the findings leave in clear is a place of that secret under each rule that
-    masked it (a run of such characters one place). Findings of different rules stay separate
-    secrets, as `scan` gives them."""
+    same character at each: the findings of one rule that mask it at any place are one secret
+    (U18-W6: a rule's findings are never joined through another rule's), and each of its places
+    the findings leave in clear is a place of that secret.
+
+    Cost (U18-W1, U18-W2): the places are runs of a cell's characters, never one entry a
+    character; the rows of a table are read only where the text hides something (and again,
+    for the clear places, only where a hidden cell stands); and the findings are swept once
+    over the hidden runs of every table in text order, each entering the sweep once. Time and
+    memory are linear in the text plus the findings, the pairs of a hidden run and a finding
+    over it, and the places they add."""
     findings = sorted(found, key=lambda f: (f.start, f.end, f.rule_id))
     n = len(findings)
     sets = _Union(n)
-    runs: dict[str, tuple[int, int]] = {}  # rule: (first finding of the open run, its end)
+    runs_of: dict[str, tuple[int, int]] = {}  # rule: (first finding of the open run, its end)
     for k, f in enumerate(findings):
-        open_run = runs.get(f.rule_id)
+        open_run = runs_of.get(f.rule_id)
         if open_run is not None and f.start < open_run[1]:
             sets.join(open_run[0], k)
-            runs[f.rule_id] = (open_run[0], max(open_run[1], f.end))
+            runs_of[f.rule_id] = (open_run[0], max(open_run[1], f.end))
         else:
-            runs[f.rule_id] = (k, f.end)
-    pending: list[tuple[int, set[str], list[int]]] = []  # a finding of the cell, rules, offsets
-    if tables and findings:
-        masked = mask_findings(text, findings)
-        for grid, layout in tables:
-            targets: _Targets = {}
-            hidden: list[tuple[int, int, int]] = []  # (offset, cell, index) masked there
-            for _, _, got in _align_rows(grid, layout, text, masked, wide_columns=wide_columns):
-                for i, j, p in got[0] if got else ():
-                    targets.setdefault(i, set()).add(j)
-                    hidden.append((p, i, j))
-            if not targets:
-                continue
-            clear: dict[tuple[int, int], list[int]] = {}  # places of a character left in clear
-            for _, _, got in _align_rows(
-                grid, layout, text, masked, wide_columns=wide_columns, targets=targets
-            ):
-                for p, i, j in got[1] if got else ():
-                    if masked[p] == text[p]:
-                        clear.setdefault((i, j), []).append(p)
-            # The findings over each hidden place, by a sweep in offset order.
-            hidden.sort()
-            first: dict[tuple[int, int], int] = {}
-            rules: dict[tuple[int, int], set[str]] = {}
-            active: list[tuple[int, int]] = []  # (end, finding) of the findings begun
-            k = 0
-            for p, i, j in hidden:
-                while k < n and findings[k].start <= p:
-                    heapq.heappush(active, (findings[k].end, k))
-                    k += 1
-                while active and active[0][0] <= p:
-                    heapq.heappop(active)
-                key = (i, j)
-                for _, f in active:
-                    if key in first:
-                        sets.join(first[key], f)
-                    else:
-                        first[key] = f
-                    rules.setdefault(key, set()).add(findings[f].rule_id)
-            pending += [(first[key], rules[key], clear[key]) for key in clear if key in first]
-    extra: dict[tuple[int, str], list[int]] = {}
-    for f, of_rules, offsets in pending:
-        r = sets.root(f)
-        for rule in of_rules:
-            extra.setdefault((r, rule), []).extend(offsets)
+            runs_of[f.rule_id] = (k, f.end)
+    runs = _hidden_runs(text, findings)
+    starts = [a for a, _ in runs]
+
+    def touched(span: tuple[int, int]) -> bool:
+        k = bisect.bisect_right(starts, span[1] - 1) - 1
+        return k >= 0 and runs[k][1] > span[0]
+
+    # Every hidden run of every place of a cell: (text start, end, table, cell, index in cell).
+    hidden: list[tuple[int, int, int, int, int]] = []
+    targets: dict[int, set[int]] = {}  # the cells hidden somewhere, by table
+    for t, (grid, layout) in enumerate(tables):
+        rows = _align_rows(
+            grid, layout, text, wide_columns=wide_columns, want=lambda _r, _c, s: touched(s)
+        )
+        for _, _, fit in rows:
+            for p, i, j, length in fit.segments if fit else ():
+                for x, y in _split(runs, starts, p, length)[0]:
+                    hidden.append((x, y, t, i, j + x - p))
+                    targets.setdefault(t, set()).add(i)
+    # One sweep of the findings over the hidden runs, in text order (the tables are disjoint).
+    hidden.sort()
+    cover: dict[tuple[int, int, str], list[tuple[int, int, int]]] = {}
+    active: list[tuple[int, int]] = []  # (end, finding) of the findings begun
+    k = 0
+    for x, y, t, i, j in hidden:
+        while k < n and findings[k].start < y:
+            heapq.heappush(active, (findings[k].end, k))
+            k += 1
+        while active and active[0][0] <= x:
+            heapq.heappop(active)
+        for end, f in active:
+            lo, hi = max(findings[f].start, x), min(end, y)
+            cover.setdefault((t, i, findings[f].rule_id), []).append((j + lo - x, j + hi - x, f))
+    # A rule's findings over one cell's characters: those that share a character are joined.
+    groups: dict[tuple[int, int], list[tuple[str, list[int], list[tuple[int, int]]]]] = {}
+    for (t, i, rule), spans in cover.items():
+        spans.sort()
+        lows: list[int] = []
+        parts: list[tuple[int, int]] = []  # (end, finding) of each group, by its start
+        for lo, hi, f in spans:
+            if parts and lo < parts[-1][0]:
+                sets.join(parts[-1][1], f)
+                parts[-1] = (max(parts[-1][0], hi), parts[-1][1])
+            else:
+                lows.append(lo)
+                parts.append((hi, f))
+        groups.setdefault((t, i), []).append((rule, lows, parts))
+    # Each place a hidden cell's characters are left in clear: a place of each group over them.
+    extra: list[tuple[int, str, int, int]] = []  # (finding, rule, start, end)
+    for t, (grid, layout) in enumerate(tables):
+        cells = targets.get(t)
+        if not cells:
+            continue
+        named = grid.columns > wide_columns and not cells.isdisjoint(
+            i for i in _name_sources(grid) if isinstance(i, int)
+        )  # a header cell hidden as a column's name stands on every row
+        rows = _align_rows(
+            grid,
+            layout,
+            text,
+            wide_columns=wide_columns,
+            want=None if named else lambda _r, c, _s, cells=cells: any(i in cells for i in c),
+        )
+        for _, _, fit in rows:
+            for p, i, j, length in fit.segments if fit else ():
+                if i not in cells:
+                    continue
+                for x, y in _split(runs, starts, p, length)[1]:
+                    c0, c1 = j + x - p, j + y - p
+                    for rule, lows, parts in groups[(t, i)]:
+                        g = max(0, bisect.bisect_right(lows, c0) - 1)
+                        while g < len(lows) and lows[g] < c1:
+                            lo, hi = max(lows[g], c0), min(parts[g][0], c1)
+                            if lo < hi:
+                                extra.append((parts[g][1], rule, x + lo - c0, x + hi - c0))
+                            g += 1
+    added: dict[tuple[int, str], list[tuple[int, int]]] = {}
+    for f, rule, a, b in extra:
+        added.setdefault((sets.root(f), rule), []).append((a, b))
     members: dict[tuple[int, str], list[int]] = {}
     for k, f in enumerate(findings):
         members.setdefault((sets.root(k), f.rule_id), []).append(k)
     out: list[SecretPlaces] = []
     for key, of_secret in members.items():
         places = {(findings[k].start, findings[k].end) for k in of_secret}
-        offsets = sorted(set(extra.get(key, ())))
-        m = 0
-        while m < len(offsets):
-            begin = end = offsets[m]
-            while m + 1 < len(offsets) and offsets[m + 1] == end + 1:
-                m += 1
-                end += 1
-            places.add((begin, end + 1))
-            m += 1
+        merged: list[tuple[int, int]] = []
+        for a, b in sorted(added.get(key, ())):  # a run of such characters is one place
+            if merged and a <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        places.update(merged)
         out.append(SecretPlaces(findings[of_secret[0]], tuple(sorted(places))))
     return sorted(out, key=lambda s: (s.finding.start, s.finding.end, s.finding.rule_id))
 
@@ -1078,36 +1243,48 @@ def scan_with_table_context(
     27 masks the version text with `security.secrets.mask(text, masking_findings(secrets))` in
     place of `scan(text)` alone; `scan` is the corpus's scan (`security.secrets.scan` with its
     rules and the source's path), `wide_columns` the setting the parsers serialized with. The
-    findings come from four readings:
+    findings come from five readings:
 
     **The text.** `scan(text)`.
 
-    **Header context.** The rules read a line, so a token in a header cell whose keyword is in a
-    body row only is no finding on either line. Each table's header rows are scanned on one line
-    with its body rows (the header rows' texts, each followed by a space, then the rows' texts;
-    a line break inside a CSV record read as a space), and only findings in the header rows are
-    kept. While these lines cost at most one allowance for the whole text, twice the tables'
-    text plus 64 Ki characters (`[CAL]`, U18-T4), each holds one row; past it, the remaining
-    rows go in groups of at least the header's length (and at least 4 Ki characters, `[CAL]`),
-    one group a line. Every body row is context for the header; the whole costs at most about
-    five times the tables' text. A row holding the allow marker (SEC-063) is left out (on a
-    group's line it would drop every finding); a header holding it gives none.
+    **A record on one line (U18-W5).** The rules read a line, and a quoted CSV field may hold a
+    line break, so one record can span lines. Each such record is read once more on one line
+    (its line breaks spaces) and its findings are kept: the rules' own reading of the record,
+    as they read a record on one line in the text.
 
-    **Header keyword (owner, U18-T2).** A table whose header cell holds a keyword of the secret
-    rules as a whole word or as its whole name (`_header_keyword`: `api_key`, `API Key`, `token`,
-    `password`, never `auth` in `Author`) has each body row scanned on one line after that
-    keyword and a space, and the findings in the row are kept: a column named `api_key` over a
-    token masks the token in every row. The line holds the keyword, not the header, so the cost
-    is the row and a few characters, linear in the table and with no cut-off.
+    **Header context.** A token in a header cell whose keyword is in a body row only is no
+    finding on either line. Each table's header rows are scanned on one line with its body rows
+    (the header rows' texts, each followed by a space, then the rows' texts; a line break
+    inside a CSV record read as a space), and only findings in the header rows are kept. While
+    these lines cost at most one allowance for the whole text, twice the tables' text plus 64
+    Ki characters (`[CAL]`, U18-T4), each holds one row; past it, the remaining rows go in
+    groups of at least the header's length (and at least 4 Ki characters, `[CAL]`), one group
+    a line. Every body row is context for the header. A row holding the allow marker (SEC-063)
+    is left out (on a group's line it would drop every finding); a header holding it gives
+    none, as its own line gives none, but its keyword still keys its columns.
+
+    **Header keyword (owner, U18-T2, U18-W4).** A header cell that holds a keyword of the
+    secret rules as a whole word or as its whole name (`_header_keyword`: `api_key`, `API Key`,
+    `token`, `password`, never `auth` in `Author`) keys its own columns: each body cell in them
+    is scanned on one line after that keyword and a space, and its findings are kept, so a
+    column named `api_key` over a token masks the token in every row, and a commit hash in
+    another column stays as the text's own scan leaves it. A row whose cells have no place is
+    read whole after the keyword (`_keyword_lines`).
 
     **Every place.** A cell stands in the text once for each position it spans and, in the wide
     form, as its column's name on every row; the rules may mask it at one place only. Each of
     its characters masked at one place is masked at all of them (a place of the same secret),
     so no chunk shows what another chunk hides, and the stored grid (`chunk_table`) matches
-    the text at every place.
+    the text at every place (`_secrets`).
 
-    A table whose text does not hold one place per grid row adds nothing, and a table with no
-    header row or no body row adds no context. The masked text keeps every offset (SEC-070),
+    Cost (U18-W9, ING-103). The lines handed to the scan beyond the text cost at most: the
+    multi-line records, once each (at most the tables' text); the header contexts, at most
+    five times the tables' text plus 128 Ki characters; and the keyword lines, each keyed body
+    cell's text plus `len(keyword) + 2` characters (12 for `credential`, the longest), or a
+    row's text plus as much for a row with no place. A table of one-character cells under
+    `credential` is the costliest: about 13 characters a row beside the row's own 2. A table
+    whose text does not hold one place per grid row adds no header context and no place, and
+    a table with no header row adds no context. The masked text keeps every offset (SEC-070),
     which the chunk spans rely on."""
     found = set(scan(text))
     groups: dict[str, list[Block]] = {}
@@ -1115,28 +1292,40 @@ def scan_with_table_context(
         if b.kind == "table" and b.table_id is not None:
             if b.char_start is not None and b.char_end is not None:
                 groups.setdefault(b.table_id, []).append(b)
-    laid: list[tuple[TableGrid, _Layout, int]] = []
+    contexts = _Contexts(text, scan, found)
+    laid: list[tuple[list[Block], TableGrid, _Layout | None, list[tuple[int, int]], int]] = []
     for table in groups.values():
         grid = next((b.table for b in table if b.table is not None), None)
-        layout = None if grid is None else _layout(table, text, grid)
-        if grid is not None and layout is not None:
-            laid.append((grid, layout, sum(b - a for a, b in layout.spans)))
-    contexts = _Contexts(text, scan, found)
-    placed: list[tuple[TableGrid, _Layout]] = []
-    budget = 2 * sum(size for _, _, size in laid) + _CONTEXT_SLACK  # one for the whole text
-    spent = 0
-    for grid, layout, size in laid:
-        if _placeable(grid, layout, size) is not None:
-            placed.append((grid, layout))
-        h = min(max(0, grid.header_rows), len(layout.spans))
-        head = layout.spans[:h]
-        if not head or any(ALLOW_MARKER in text[a:b] for a, b in head):
+        if grid is None:
             continue
-        body = [(a, b) for a, b in layout.spans[h:] if a < b and ALLOW_MARKER not in text[a:b]]
-        keyword = _table_keyword(grid, h)
-        if keyword is not None:
-            for span in body:
-                contexts.line((), [span], keep_rows=True, prefix=keyword + " ")
+        if len(table) > 1 or "row_range" in table[0].native:  # records: one block a row
+            for b in table:
+                a, z = b.char_start or 0, b.char_end or 0
+                if text.find("\n", a, z) >= 0:
+                    contexts.line((), [(a, z)], keep_rows=True)
+        layout = _layout(table, text, grid)
+        spans = layout.spans if layout is not None else _spans(table, text, grid)
+        laid.append((table, grid, layout, spans, sum(b - a for a, b in spans)))
+    placed: list[tuple[TableGrid, _Layout]] = []
+    budget = 2 * sum(size for _, _, layout, _, size in laid if layout is not None)
+    budget += _CONTEXT_SLACK  # one allowance for the whole text
+    spent = 0
+    for _, grid, layout, spans, size in laid:
+        h = min(max(0, grid.header_rows), len(spans))
+        placeable = _placeable(grid, layout, size)
+        if placeable is not None:
+            placed.append((grid, placeable))
+        head = spans[:h]
+        if not head:
+            continue
+        keyed = _keyed_columns(grid, h)
+        if keyed is not None:  # the allow marker on the header line allows that line only
+            _keyword_lines(
+                contexts, text, grid, spans, h, keyed, placeable, wide_columns=wide_columns
+            )
+        if layout is None or any(ALLOW_MARKER in text[a:b] for a, b in head):
+            continue  # a marked header line gives no finding (SEC-063): no header context
+        body = [(a, b) for a, b in spans[h:] if a < b and ALLOW_MARKER not in text[a:b]]
         head_size = sum(b - a for a, b in head) + h - 1
         cap = max(head_size, _GROUP_ROWS)
         group: list[tuple[int, int]] = []
@@ -1222,7 +1411,7 @@ def chunk_table(
             mask, summary_text(grid, summary_rows=summary_rows, wide_columns=settings.wide_columns)
         ),
     )
-    rows = _rows(blocks, text, grid)
+    rows = _rows(blocks, unmasked, grid)  # the layout of the unmasked text (U18-W8)
     header = [r for r in rows if r.index < grid.header_rows]
     index_header = "\n".join(text[r.start : r.end] for r in header) or None
     packs = pack(
