@@ -49,11 +49,20 @@ ready, the pool takes the pid it reports (the child itself, or on Windows the in
 launcher starts under it; any other pid fails the start) and notes its resident memory. While a
 request runs, the waiting caller samples that resident memory every `MEMORY_POLL_S` (0.01 s
 `[CAL]`); past the memory as the request was sent plus `PARSE_MEMORY_BYTES` (8 times
-`ANSWER_LIMIT_BYTES`, 512 MiB `[CAL]`) plus the input file's size, the parse is ended. The
-parent samples, so a parser holding the GIL in a C call cannot stall the check. The overshoot is
-what the child allocates in one interval and the kill: a parser builds at most a few hundred MiB
-a second (about 1 to 5 MiB an interval), and a single C allocation written at memory speed
-(about 20 GiB a second measured) can pass the limit by up to some 200 MiB before it is seen.
+`ANSWER_LIMIT_BYTES`, 512 MiB `[CAL]`) plus the input file's size, the parse is stopped at once
+and ended. The parent samples, so a parser holding the child's GIL in a C call cannot stall the
+check; the parent's own GIL can. The overshoot past the limit is what the child allocates
+between two samples. With the parent free, that is one interval and the stop: a parser builds
+at most a few hundred MiB a second (about 1 to 5 MiB an interval; 1 to 21 MiB past the limit
+measured), and a single C allocation written at memory speed (about 20 GiB a second measured)
+passes by up to some 200 MiB. While another thread of the parent holds the GIL in one long C
+call, no sample is taken. The longest such hold on the pool's path is decoding another child's
+answer (`json.loads` of up to 64 MiB, one at a time): measured at 0.20 s for an answer of block
+objects and 0.36 s for one of integer columns (a code unit table), longer on a slower machine.
+With 0.18 s stalls, a Markdown file of 2,000,000 paragraphs grew 151 MiB past the limit (669 MiB
+against 518 MiB). At a C-level build rate (1 to 3 GB a second) one such stall can let a child
+pass the limit by about 0.4 to 1 GB. That is the bound with more than one worker: on Linux and
+Windows the static limit below still holds it; on macOS nothing else does (U17-Y1).
 Resident memory counts what a child keeps of memory it freed, so a child idle with more than
 `HELD_MEMORY_BYTES` (128 MiB `[CAL]`) above its memory at ready is replaced before its next
 request, like a dead one (that memory is not the next document's). The static limit,

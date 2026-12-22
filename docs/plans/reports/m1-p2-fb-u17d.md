@@ -210,8 +210,10 @@ Changed (mine): `src/retrellysrag/ingest/blocks.py`, `parse_child.py`, `parse_po
 `tests/ingest/test_parse_pool.py`. `office.py`, `rtf.py`, `tables.py`, `keys_ingest.py` and
 `metadata.py` are untouched by me (other agents changed some of them during this batch).
 
-Parser revisions: none. The HTML guard and the code rewrite change no output (byte-identical), and
-`superseded` changes only the charge.
+Parser revisions: the code parser goes from revision 1 to 2, since the syntax bound changes the
+output for files over 2 MiB. HTML: none, since its guard changes no output. The code rewrite is
+byte-identical below the bound, and `superseded` changes only the charge. (Corrected by FB-U17e,
+U17-Y5.)
 
 ## Requirement IDs covered by passing tests
 

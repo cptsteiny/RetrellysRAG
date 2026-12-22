@@ -25,6 +25,7 @@ from retrellysrag.ingest.codechunk import (
     SYNTAX_MAX_BYTES,
     WARNING_SYNTAX_TOO_LARGE,
     expand_units,
+    missing_grammars,
     nested_unit,
     skip_reason,
     source_encoding,
@@ -407,6 +408,32 @@ def test_code_file_at_the_syntax_bound_is_parsed_into_units__ING_243__ING_103(
         b = statements[k]
         assert b.text == rows[k].rstrip("\n")
         assert data[b.byte_start : b.byte_end].decode("utf-8") == b.text
+
+
+def test_minified_file_over_the_syntax_bound_is_skipped_as_generated__ING_245() -> None:
+    """U17-Y3: the generated check comes before the syntax bound. A minified bundle over 2 MiB
+    (lines far past `GENERATED_LINE_CHARS`) is flagged `generated` for the caller to skip
+    (ING-245), not read for the fallback."""
+    line = "var a=1;" * (GENERATED_LINE_CHARS // 4)
+    data = ((line + "\n") * (SYNTAX_MAX_BYTES // len(line) + 1)).encode()
+    assert len(data) > SYNTAX_MAX_BYTES
+    result = _parse("javascript", data)
+    assert _root(result).native["generated"] is True
+    assert result.warnings == ("generated",)
+    assert skip_reason(result) == "generated"
+
+
+def test_file_over_the_syntax_bound_with_no_grammar_gives_the_notice__ING_246() -> None:
+    """U17-Y3: the missing-grammar check comes before the syntax bound. A file over 2 MiB in a
+    language with no bundled grammar still gives `grammar_missing=<language>`, from which the
+    ING-246 notice is built, and `grammar` is `missing`."""
+    data = b"       DISPLAY 'HELLO'.\n" * (SYNTAX_MAX_BYTES // 24 + 1)
+    assert len(data) > SYNTAX_MAX_BYTES
+    options = ParseOptions()
+    result = expand_units(code_parser.create_parser("code:cobol").parse(data, options))
+    assert result.warnings == ("grammar_missing=cobol",)
+    assert missing_grammars(result) == ("cobol",)
+    assert _root(result).native["grammar"] == "missing"
 
 
 def test_code_file_just_over_the_syntax_bound_takes_the_fallback__ING_243__ING_103() -> None:

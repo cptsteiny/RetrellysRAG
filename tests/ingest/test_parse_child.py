@@ -788,3 +788,35 @@ def test_office_hidden_paragraphs_after_a_long_one_cost_linear_time__ING_103(
         assert result.blocks[0].native.get("flags") == ["hidden_text_dropped"]
         counts.append(texts.count(MIB))
     assert counts[0] == counts[1], counts
+
+
+def test_superseded_refuses_a_change_past_the_limit__ING_103() -> None:
+    """U17-Y2: a replacement whose changed fields would pass the budget is not made: `superseded`
+    raises `answer_too_large` before it builds it, nothing is charged, the old block keeps its
+    charge and the budget stays passed."""
+    from retrellysrag.model.errors import RagError
+
+    with blocks.output_budget(2 * MIB) as budget:
+        block = Block(kind="paragraph", text="b" * 1000)
+        before = budget.used
+        with pytest.raises(RagError) as caught:
+            blocks.superseded(block, text="t" * (3 * MIB))
+        assert caught.value.detail == {"cause": "answer_too_large"}
+        assert budget.used == before == blocks.json_size(block)
+        assert budget.tripped
+
+
+def test_superseded_refuses_once_the_budget_is_passed__ING_103() -> None:
+    """U17-Y2: once a charge has passed the budget, `superseded` refuses even a change that
+    would fit, so a parser that catches `answer_too_large` cannot go on replacing blocks (the
+    replacement's own charge is the one `superseded` makes, so this check is the only one)."""
+    from retrellysrag.model.errors import RagError
+
+    with blocks.output_budget(2 * MIB) as budget:
+        block = Block(kind="paragraph", text="small")
+        with pytest.raises(RagError):
+            Block(kind="paragraph", text="x" * (3 * MIB))
+        assert budget.tripped
+        with pytest.raises(RagError) as caught:
+            blocks.superseded(block, native={"flags": ["x"]})
+        assert caught.value.detail == {"cause": "answer_too_large"}
