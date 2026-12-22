@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -982,7 +983,7 @@ def test_pattern_keys_refuse_values_that_do_not_compile__CFG_103() -> None:
         [{"regex": 5, "key": "k", "value": "v"}],
         [{"glob": 5, "key": "k", "value": "v"}],
         [{"regex": "(" * 5000, "key": "k", "value": "v"}],  # over the length cap
-        [{"regex": "(" * 1000, "key": "k", "value": "v"}],  # RecursionError, within it
+        [{"regex": "(" * 1000, "key": "k", "value": "v"}],  # over the nesting cap
         [{"regex": "a{99999999999}", "key": "k", "value": "v"}],  # OverflowError
         ["docs/**"],
     ):
@@ -1866,6 +1867,7 @@ _OVER_THE_SIZE_CAP = [
     # `(?#...)` at its first unescaped `)`, and under (?x) a count follows white space and `#`
     # comments to the item before them; global and scoped (?x) and (?-x) are both read.
     r"\x41{4096}",
+    r"\U0001F600{1638}",  # `\U` and eight hex digits are one item (U15-J3, X1)
     r"\N{LATIN SMALL LETTER A}{700}",
     r"[]abcdefgh]{4000}",
     r"[^]abcdefgh]{4000}",
@@ -1897,6 +1899,10 @@ _WITHIN_THE_SIZE_CAP = [
     "(?:" + "|".join(_CJK[:2000]) + "){4}",  # `re` folds it into a class: no alternation
     r"(?:aaaa)(?#a comment){1600}",
     "(?x)(?:aaaa) # a comment\n{2000}",
+    # A verbose comment that holds a group opener and a count. Read without (?x), the opener is
+    # read whole, so the count follows no item and counts once (U15-J3, X3 and X4).
+    "(?x)#(?P<nm>{16384}",
+    "(?x)#(?i:{16384}",
 ]
 _SIZE_SAYS = "counts expand to at most 16384"
 
@@ -1972,6 +1978,8 @@ def test_scope_path_rules_refused_forms_never_reach_the_regex_compile__ING_181__
         + _EMPTY_GROUPS
         + _OVER_THE_SIZE_CAP
         + _OVER_THE_LENGTH_CAP
+        + _OVER_THE_SPAN_CAP
+        + _OVER_THE_DEPTH_CAP
     )
     with monkeypatch.context() as patch:
         patch.setattr(keys_ingest.regex, "compile", never)
@@ -2006,6 +2014,159 @@ def test_scope_path_rules_refuse_a_regex_the_matching_engine_refuses__ING_181__S
             assert expected == "list of tables whose regex compiles", expected
     assert regex.compile is real  # restored
     assert default_registry().validate(scope, [rule], "user") == [rule]
+
+
+# The span cap (U15-J1): `re.compile` walks every code point a class range covers up to U+FFFF
+# (`re._compiler._optimize_charset`), about 25 ns each, so the ranges of a path-rule regex's
+# classes cover at most 262,144 code points together `[CAL]`, all a range covers above U+FFFF
+# counting one; read from `re`'s parse, before `re.compile`. The first form is the review's: 1,364
+# distinct ranges up to U+FFFF in 4,094 characters, 1.8 s in `re.compile`.
+_WIDE = "".join(chr(0x100 + i) + "-\uffff" for i in range(1364))
+_OVER_THE_SPAN_CAP = [
+    f"[{_WIDE}]",
+    f"(?i)[{_WIDE[: 3 * 1363]}]",  # 2.6 s
+    r"[\x00-\uffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x0a]",  # one over: 262,145
+    r"[\x00-\U0010ffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x09]",  # the part above counts one
+    r"(?i)[^\x00-\uffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x0a]",  # negated, case-folded
+    r"(x[\u0100-\uffff\u0101-\uffff\u0102-\uffff\u0103-\uffff\u0104-\uffff])",  # in a group
+    r"[\x00-\uffff]x[\x01-\uffff]y[\x02-\uffff]z[\x03-\uffff]w[\x04-\x0a]",  # over the classes
+]
+_WITHIN_THE_SPAN_CAP = [
+    r"[\x00-\uffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x09]",  # at the cap: 262,144
+    r"(?i)[\x00-\uffff\x01-\uffff\x02-\uffff\x03-\uffff\x04-\x09]",
+    r"[\u4e00-\u9fff][a-zA-Z0-9]+",
+    "[" + "".join(f"\\U{0x10000 + i:08x}-\\U0010ffff" for i in range(180)) + "]",
+    f"[{_WIDE[:3]}]",  # one wide range
+]
+_SPAN_SAYS = "character class ranges cover at most 262144 characters"
+
+
+def test_scope_path_rules_refuse_class_ranges_over_the_span_cap__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A path-rule regex whose character class ranges cover more than 262,144 code points
+    together, a range's part above U+FFFF counting one, is refused with the span cap's text before
+    `re.compile` (which walks each code point: U15-J1), with or without (?i); five such rules in
+    one value are refused at the first, `re.compile` never called on any. Regexes at the cap are
+    kept. The refusal never echoes the regex (CFG-123)."""
+    import regex
+
+    from retrellysrag.config import keys_ingest
+
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    five = [
+        "[" + "".join(chr(0x100 + 1364 * k + i) + "-\uffff" for i in range(1364)) + "]"
+        for k in range(5)
+    ]
+    refused = set(_OVER_THE_SPAN_CAP + five)
+    real_re, real_regex = re.compile, regex.compile
+
+    def guarded(pattern: object, *args: object, **kwargs: object) -> object:
+        if isinstance(pattern, str) and pattern in refused:
+            raise AssertionError(f"re.compile called before the span cap: {pattern[:20]!r}")
+        return real_re(pattern, *args, **kwargs)  # type: ignore[call-overload]
+
+    def never(pattern: str, *args: object, **kwargs: object) -> object:
+        raise AssertionError("regex.compile called before the span cap")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(keys_ingest.re, "compile", guarded)
+        patch.setattr(keys_ingest.regex, "compile", never)
+        for bad in _OVER_THE_SPAN_CAP:
+            for layer in ("user", "corpus"):
+                err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+                expected = str(err.detail["expected"])
+                assert _SPAN_SAYS in expected and "glob rule" in expected, (bad[:20], expected)
+                assert bad not in err.message and bad not in str(err.detail)
+        err = _refused(scope, [{"regex": p, "key": "k", "value": "v"} for p in five])
+        assert _SPAN_SAYS in str(err.detail["expected"])
+    assert re.compile is real_re and regex.compile is real_regex  # restored
+    kept = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_SPAN_CAP]
+    for layer in ("user", "corpus"):
+        assert registry.validate(scope, kept, layer) == kept
+
+
+# The nesting cap (U15-J2): groups nest at most 32 deep `[CAL]`, read from the text before any
+# parse. The parsers recurse once or more per level (`regex`'s about three Python frames), so a
+# deep rule could compile at write and raise `RecursionError` where it is matched from a deeper
+# stack; within the cap every caller has hundreds of frames to spare. A class, an escaped
+# parenthesis and a comment are no group.
+_OVER_THE_DEPTH_CAP = [
+    "(" * 33 + "a" + ")" * 33,
+    "(?:" * 33 + "a" + ")" * 33,
+    "(" * 330 + "a" + ")" * 330,  # the review's rule: accepted or not by the caller's stack
+    "(?i:" * 17 + "(" * 16 + "a" + ")" * 33,
+    "x" + "(?:a|" * 33 + "b" + ")" * 33,
+    "(?x)" + "( " * 33 + "a" + ")" * 33,
+    "".join(f"(?P<g{i}>" for i in range(33)) + "a" + ")" * 33,
+    # Under (?x) the comment hides 20 closing parentheses, so the groups nest 33 deep; read
+    # without (?x), only 20.
+    "(?x)" + "(" * 20 + "#" + ")" * 20 + "\n" + "(" * 13 + "a" + ")" * 33,
+]
+_WITHIN_THE_DEPTH_CAP = [
+    "(" * 32 + "a" + ")" * 32,
+    "(?:" * 32 + "a" + ")" * 32,
+    "".join(f"(?P<g{i}>" for i in range(32)) + "a" + ")" * 32,
+    "(" * 32 + "a" + ")" * 32 + "(" * 32 + "b" + ")" * 32,  # depth, not count
+    "[" + "(" * 40 + "]",
+    "\\(" * 40,
+    "(?#" + "(" * 40 + ")a",
+]
+_DEPTH_SAYS = "nests groups at most 32 deep"
+
+
+def _at_depth(frames: int, call: Callable[[], object]) -> object:
+    """``call()`` run ``frames`` Python frames below the caller."""
+    return call() if frames <= 0 else _at_depth(frames - 1, call)
+
+
+def test_scope_path_rules_refuse_groups_nested_past_the_cap__ING_181__SEC_065(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A path-rule regex whose groups nest more than 32 deep is refused with the nesting cap's
+    text before either engine parses it (U15-J2); regexes nested 32 deep are kept, and a class,
+    an escaped parenthesis or a comment is no group. Acceptance does not depend on the caller's
+    stack: half the recursion limit deeper, the same rules are kept and refused alike. The
+    refusal never echoes the regex (CFG-123)."""
+    import sys
+    from re import _parser
+
+    import regex
+
+    from retrellysrag.config import keys_ingest
+
+    registry = default_registry()
+    scope = "ingest.scope.path_rules"
+    refused = set(_OVER_THE_DEPTH_CAP)
+    real_re, real_parse, real_regex = re.compile, _parser.parse, regex.compile
+
+    def guarded(real: Callable[..., object]) -> Callable[..., object]:
+        def call(pattern: object, *args: object, **kwargs: object) -> object:
+            if isinstance(pattern, str) and pattern in refused:
+                raise AssertionError(f"parsed before the nesting cap: {pattern[:20]!r}")
+            return real(pattern, *args, **kwargs)
+
+        return call
+
+    with monkeypatch.context() as patch:
+        patch.setattr(keys_ingest.re, "compile", guarded(real_re))
+        patch.setattr(_parser, "parse", guarded(real_parse))
+        patch.setattr(keys_ingest.regex, "compile", guarded(real_regex))
+        for bad in _OVER_THE_DEPTH_CAP:
+            for layer in ("user", "corpus"):
+                err = _refused(scope, [{"regex": bad, "key": "k", "value": "v"}], layer)
+                expected = str(err.detail["expected"])
+                assert _DEPTH_SAYS in expected and "glob rule" in expected, (bad[:20], expected)
+                assert bad not in err.message and bad not in str(err.detail)
+        kept = [{"regex": p, "key": "k", "value": "v"} for p in _WITHIN_THE_DEPTH_CAP]
+        assert registry.validate(scope, kept, "user") == kept
+    assert re.compile is real_re and _parser.parse is real_parse and regex.compile is real_regex
+    deep = sys.getrecursionlimit() // 2
+    assert _at_depth(deep, lambda: registry.validate(scope, kept, "corpus")) == kept
+    bad = [{"regex": _OVER_THE_DEPTH_CAP[0], "key": "k", "value": "v"}]
+    with pytest.raises(RagError):
+        _at_depth(deep, lambda: registry.validate(scope, bad, "corpus"))
 
 
 # The length cap (U15-G1): a path-rule regex is at most 4,096 characters `[CAL]`, checked before

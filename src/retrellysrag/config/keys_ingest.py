@@ -332,7 +332,7 @@ def _engine_feature(pattern: str) -> str | None:
 # [CAL] The `regex` library writes a counted repeat out in full when it compiles it, where `re`
 # keeps a count: `a{1000000}` took 280 MB and `a{100000000}` 26 GB on the development machine. So
 # a path-rule regex's text, each character counted once for every copy the repeats around it make
-# (`_expanded_size`), is at most this, checked before `regex` compiles it (FB-U15f). The size is
+# (`_text_scan`), is at most this, checked before `regex` compiles it (FB-U15f). The size is
 # read from the text, never from a parser's view: `re`'s parse merges duplicate class members and
 # folds single-character alternatives into a class, and `regex` writes both out (U15-H1: a
 # `[<\w 2,040 times>]{16000}` of size 16,000 by `re`'s parse took 4.3 GB). Each counted
@@ -347,13 +347,41 @@ _SCOPE_SIZE_EXPECTED = (
 )
 # [CAL] The longest path-rule regex, in characters, checked before either engine compiles it
 # (U15-G1). An honest rule is under 200 characters (the longest accepted form in the tests is
-# under 200); 4,096 is twenty times that. It bounds what the size cap does not model: the time of
-# the parse and of the checks' scans, which read the text a few times.
+# under 200); 4,096 is twenty times that. With the span cap and the nesting cap below it bounds
+# what the size cap does not model: the time of the parse, of `re.compile` and of the checks'
+# scans, which read the text a few times.
 _LENGTH_CAP = 4096
 _SCOPE_LENGTH_EXPECTED = (
     f"list of tables whose regex is at most {_LENGTH_CAP} characters long; use a glob rule instead"
 )
-# The scan of `_expanded_size`: white space that (?x) skips, a count's text (`{}`, a literal in
+# [CAL] How deep the groups of a path-rule regex nest, read from the text before either engine
+# parses it (U15-J2). Both parsers recurse for each level (`regex`'s about three Python frames,
+# `re`'s about two, and the checks' own walks one or two), so without a cap a rule nested a few
+# hundred deep compiles or not by the depth of the caller's stack: accepted at write, it raised
+# `RecursionError` where the worker matched it. At 32, a validation and a match each need about
+# 150 frames of the default limit of 1,000 (FB-U15i's report), so every caller has hundreds to
+# spare; no path rule needs more than a few levels.
+_DEPTH_CAP = 32
+_SCOPE_DEPTH_EXPECTED = (
+    f"list of tables whose regex nests groups at most {_DEPTH_CAP} deep; use a glob rule instead"
+)
+# [CAL] How many code points the character class ranges of a path-rule regex cover together, read
+# from `re`'s parse before `re.compile` (U15-J1). `re.compile` walks every code point a range
+# covers up to U+FFFF (`re._compiler._optimize_charset`, about 22 ns each, 31 under (?i)); the
+# part above U+FFFF costs one step, so it counts one. 1,364 distinct ranges up to U+FFFF fit in
+# 4,094 characters and took 1.8 s, 2.6 s under (?i). At 262,144, four times the BMP, the slowest
+# accepted `re.compile` measured is about 16 ms (uncased ranges under (?i), which `re` walks
+# twice); an honest class covers a script or a few (`[\u4e00-\u9fff]`: 20,992). What the length
+# cap still allows: about 1,000 small classes under (?i) cost `re.compile` up to about 40 ms, a
+# fixed cost per class (FB-U15i's report). The parse removes only exact duplicates, and this
+# counts what the parse hands `re.compile`, so no merge can hide a range from it.
+_SPAN_CAP = 262144
+_SCOPE_SPAN_EXPECTED = (
+    f"list of tables whose regex's character class ranges cover at most {_SPAN_CAP} characters "
+    "together (a range counting each character it covers up to U+FFFF and one for all it covers "
+    "above); use a glob rule or narrower ranges instead"
+)
+# The scan of `_text_scan`: white space that (?x) skips, a count's text (`{}`, a literal in
 # both engines, scans as a count of one, the same size), and the flag groups. A lazy `?` after a
 # count scans as a count of one too, the same size again.
 _VERBOSE_SPACE = " \t\n\r\v\f"
@@ -363,8 +391,11 @@ _ESCAPE_DIGITS = {"x": (2, "0123456789abcdefABCDEF"), "u": (4, "0123456789abcdef
 _ESCAPE_DIGITS["U"] = (8, _ESCAPE_DIGITS["x"][1])
 
 
-def _expanded_size(pattern: str) -> int:
-    """The size of ``pattern`` that `_SIZE_CAP` bounds, read from its text (U15-H1): each
+def _text_scan(pattern: str) -> tuple[int, int]:
+    """The size of ``pattern`` that `_SIZE_CAP` bounds and the depth its groups nest to
+    (`_DEPTH_CAP`), both read from its text before either engine parses it (U15-H1, U15-J2).
+
+    The size: each
     character counts once for every copy the repeats around it make, a repeat making its
     minimum count of copies, one more when its count can vary, at least one; the counts of
     nested repeats multiply. A count's own text counts as text outside its body. So `a{3}` is 6
@@ -377,9 +408,12 @@ def _expanded_size(pattern: str) -> int:
     at its first unescaped `)`, and under (?x) a count reaches back over white space and `#`
     comments to the item before them. Comments and that white space count once, outside the
     body. Since a global (?x) may be read either way, the text is scanned with and without it
-    and the larger size is kept; scoped (?x:...) and (?-x:...) are followed. ``pattern``
-    compiles with `re`, so every count fits in a machine word."""
-    return max(_scan_size(pattern, False), _scan_size(pattern, True))
+    and the larger size and depth are kept; scoped (?x:...) and (?-x:...) are followed. The
+    depth counts groups only: a comment, a class or an escaped parenthesis opens none. The scan
+    reads any text: ``pattern`` is at most `_LENGTH_CAP` characters, so a count's digits always
+    convert, and an unbalanced parenthesis only ends the scan's groups early or late."""
+    plain, verbose = _scan_size(pattern, False), _scan_size(pattern, True)
+    return max(plain[0], verbose[0]), max(plain[1], verbose[1])
 
 
 class _Frame:
@@ -407,12 +441,12 @@ class _Frame:
         return min(cap, self.done + (self.last or 0) + self.gap)
 
 
-def _scan_size(pattern: str, verbose: bool) -> int:
-    """`_expanded_size` with (?x) on or off at the start of ``pattern``."""
+def _scan_size(pattern: str, verbose: bool) -> tuple[int, int]:
+    """`_text_scan` with (?x) on or off at the start of ``pattern``."""
     cap = _SIZE_CAP + 1
     n = len(pattern)
     stack = [_Frame(verbose, 0)]
-    i = 0
+    i = depth = 0
     while i < n:
         frame, char = stack[-1], pattern[i]
         count = _COUNT_PARTS_RE.match(pattern, i) if char == "{" else None
@@ -453,6 +487,7 @@ def _scan_size(pattern: str, verbose: bool) -> int:
             i += 1
         elif char == "(":
             i = _open_group(pattern, i, stack, cap)
+            depth = max(depth, len(stack) - 1)
         elif char == ")" and len(stack) > 1:
             group = stack.pop()
             stack[-1].item(group.opener + group.total(cap) + 1, cap)
@@ -463,7 +498,26 @@ def _scan_size(pattern: str, verbose: bool) -> int:
     while len(stack) > 1:  # unclosed: `re` refuses it, so this only keeps the scan total
         group = stack.pop()
         stack[-1].item(group.opener + group.total(cap), cap)
-    return stack[0].total(cap)
+    return stack[0].total(cap), depth
+
+
+def _class_span(pattern: str) -> int:
+    """How many code points the character class ranges of ``pattern`` cover together, as
+    `_SPAN_CAP` counts them: each range its code points up to U+FFFF, and one for all it covers
+    above. Read from `re`'s parse, the input of `re.compile`, which walks those code points; a
+    single character or a category such as `\\w` costs `re.compile` one step and is not counted.
+    ``pattern`` nests no deeper than `_DEPTH_CAP`."""
+    from re import _constants as constants  # type: ignore[attr-defined]
+
+    span = 0
+    for op, av in _nodes(pattern):
+        if op != constants.IN:
+            continue
+        for member, value in av:
+            if member == constants.RANGE:
+                low, high = value
+                span += max(0, min(high, 0xFFFF) - low + 1) + (high > 0xFFFF)
+    return span
 
 
 def _open_group(pattern: str, i: int, stack: list[_Frame], cap: int) -> int:
@@ -483,7 +537,7 @@ def _open_group(pattern: str, i: int, stack: list[_Frame], cap: int) -> int:
     verbose = frame.verbose
     flags = _FLAG_GROUP_RE.match(pattern, i)
     if flags is not None:
-        if flags[3] == ")":  # a global flag: (?x) is read both ways by `_expanded_size`
+        if flags[3] == ")":  # a global flag: (?x) is read both ways by `_text_scan`
             frame.loose(flags.end() - i, cap)
             return flags.end()
         verbose = (verbose or "x" in flags[1]) and "x" not in (flags[2] or "")
@@ -800,7 +854,9 @@ def _nodes(pattern: str) -> list[tuple[object, Any]]:
 def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     """`ingest.scope.path_rules` (ING-181): each entry is a table of `glob` or `regex`, `key`
     and `value` and no other field, each text; a `regex` is at most `_LENGTH_CAP` characters,
-    compiles with `re`, its counts expand to at most `_SIZE_CAP` (`_expanded_size`, read from
+    nests its groups at most `_DEPTH_CAP` deep (read from its text), its class ranges cover at
+    most `_SPAN_CAP` code points (`_class_span`, read from `re`'s parse), it compiles with `re`,
+    its counts expand to at most `_SIZE_CAP` (`_text_scan`, read from
     its text), passes SEC-065's check (no nested quantifier, no alternation under a
     repeat), the one `ingest.secrets.*` regexes pass, holds at most one repeat whose count can
     vary (U15-R1), its alternation groups allow at most `_ALTERNATION_LIMIT` ways together
@@ -810,9 +866,9 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
     owner's work limit) unless it is anchored at its start (`_start_anchored`), and last it
     compiles with the `regex` library under VERSION0, the engine that matches the rules. The
     limits are checked in that order and the first broken one is named. Each refusal says what
-    is wrong. The length cap comes before either compile, and every other check before
-    `regex`'s (U15-H1), so that validating a rule costs bounded time and memory and a refused
-    rule is never compiled by `regex`.
+    is wrong. The length, nesting and span caps come before either compile (U15-J1, U15-J2), and
+    every other check before `regex`'s (U15-H1), so that validating a rule costs bounded time
+    and memory and a refused rule is never compiled by `regex`.
 
     These limits are a first line, read from `re`'s parse and calibrated on `re`'s engine: the
     accepted forms of the timing tests of `tests/config/test_keys_ingest.py` search a
@@ -836,13 +892,19 @@ def _scope_rules_problem(value: object, view: EffectiveView) -> str | None:
         if pattern is not None:
             if len(pattern) > _LENGTH_CAP:
                 return _SCOPE_LENGTH_EXPECTED
+            size, depth = _text_scan(pattern)
+            if depth > _DEPTH_CAP:
+                return _SCOPE_DEPTH_EXPECTED
             try:
-                re.compile(pattern)
-                size = _expanded_size(pattern)
+                span = _class_span(pattern)
+                if span <= _SPAN_CAP:
+                    re.compile(pattern)
             # RecursionError and OverflowError: a pattern nested or counted beyond what the
             # parser holds. Anything else is a defect and propagates.
             except (re.error, RecursionError, OverflowError):
                 return "list of tables whose regex compiles"
+            if span > _SPAN_CAP:
+                return _SCOPE_SPAN_EXPECTED
             if size > _SIZE_CAP:
                 return _SCOPE_SIZE_EXPECTED
             try:

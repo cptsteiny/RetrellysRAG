@@ -1411,8 +1411,8 @@ def test_scope_rule_errors_outside_the_listed_ones_propagate__ING_181(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A path rule's errors are counted only when they are the listed ones (`regex.error`,
-    `IndexError` from the template, `TimeoutError` from the budget); any other error of the
-    search propagates."""
+    `IndexError` from the template, `RecursionError` from a deep compile, `TimeoutError` from
+    the budget); any other error of the search propagates."""
 
     def boom(*args: object, **kwargs: object) -> None:
         raise RuntimeError("defect")
@@ -1425,6 +1425,31 @@ def test_scope_rule_errors_outside_the_listed_ones_propagate__ING_181(
             run("", rel_path="docs/v1/a.md", settings=conf)
     assert metadata._search is search
     assert hints_of(run("", rel_path="docs/v1/a.md", settings=conf)) == {"version": ("1", "path")}
+
+
+def test_a_rule_whose_compile_recurses_too_deep_is_counted__ING_181(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A regex path rule whose compile raises `RecursionError` (a nesting the registry would
+    refuse, or a matching stack deeper than the validating one: U15-J2) counts as `scope_rule`
+    like a regex the library refuses; the document goes on and the other rules apply."""
+    import uuid
+
+    real = metadata._compiled
+    nested = f"(?#{uuid.uuid4().hex})x(y)"  # unique: never kept by an earlier test
+
+    def deep(pattern: str) -> object:
+        if pattern == nested:
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(pattern)
+
+    rules = [{"regex": nested, "key": "k", "value": "v"}, VERSION_RULE]
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "_compiled", deep)
+        m = run("", rel_path="docs/v1/a.md", settings=settings(ingest__scope__path_rules=rules))
+    assert m.failures == {"scope_rule": 1}
+    assert hints_of(m) == {"version": ("1", "path")}
+    assert metadata._compiled is real  # restored
 
 
 def test_metadata_is_a_pure_function_of_its_inputs__ING_181() -> None:

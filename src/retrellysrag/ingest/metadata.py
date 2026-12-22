@@ -65,8 +65,9 @@ language) and the document goes on (DAT-031's rule). Any other exception propaga
   corrupt.
 
 - `regex` (path rules, counted as `scope_rule`): `regex.error`, a regex or a template escape it
-  refuses, and `IndexError`, a template naming a group the regex lacks; `TimeoutError`, the
-  budget spent, counted as `scope_rule_timeout`.
+  refuses, `IndexError`, a template naming a group the regex lacks, and `RecursionError`, a regex
+  nested deeper than the stack lets the library parse; `TimeoutError`, the budget spent, counted
+  as `scope_rule_timeout`.
 
 Other counts: `date_unparsed` (a parser's date text, or a time stamp, that is not a date),
 `scope_rule` and `tag_rule` (an entry of `ingest.scope.path_rules` or `ingest.tags.path_rules`
@@ -752,7 +753,9 @@ def _path_rule(
     except TimeoutError:
         budget.timed_out.append(index)
         return None, None
-    except (regex.error, IndexError):
+    # RecursionError: a regex nested deeper than this stack lets the library parse (the
+    # registry caps nesting, so only a stack far deeper than the validating one; U15-J2).
+    except (regex.error, IndexError, RecursionError):
         return _skip(failures, "scope_rule")
 
 
