@@ -16,7 +16,16 @@ stays off), no formula (a cell's value is the one Excel cached, its `<v>`), no f
 embedded object; no external link is followed and no sub-resource is fetched. The core-properties
 part is the one the package relationship in `_rels/.rels` names (type ending
 `/metadata/core-properties`), else `docProps/core.xml`; every part the parser reads itself is read
-with the `lxml` options of SEC-091.
+with the `lxml` options of SEC-091. **No DTD** (SEC-091; owner, 2026-12-21; U16-Y1): every member
+the parser or a library reads, `[Content_Types].xml` and the relationships parts included, is
+scanned before `libxml2` reads it (`_check_prolog`): its prolog, decoded as `libxml2` would
+decode it (a byte order mark, UTF-16 or UTF-32 found by its first characters, a declared
+encoding), may hold only white space, the XML declaration, comments and processing
+instructions before the root element. A DOCTYPE in any case, any other `<!`, a prolog that does
+not start with `<`, and a declared encoding that is unknown or does not read and write ASCII as
+ASCII (UTF-7) fail `malformed_xml`. Office writes no DTD; without one every entity is predefined
+or a character reference, which `libxml2` folds into the text, so no entity-reference or
+declaration node exists for the count to miss.
 
 **Bounded work** (ING-103, SEC-092's intent). Every step of a parse, inside the libraries
 too, is bounded by a charge to one work counter (`_Work`), so the work and memory of a document are
@@ -30,16 +39,17 @@ bounded by `MAX_DOCUMENT_WORK` whatever the file's shape (owner, 2026-12-18 and 
   `MAX_PACKAGE_PARTS` members is refused, and each member the library would build is read by a
   streaming pass (`lxml`'s `iterparse` with the options of SEC-091) that charges every element,
   comment, processing instruction and namespace declaration, frees each element once it ends,
-  counts every node (each of those and each attribute) against `MAX_LIBRARY_NODES` and every
-  relationship against `MAX_RELATIONSHIPS`, and refuses a relationships part that states one
-  `Id` twice (`malformed_xml`); over a cap the document is `document_too_large`, before any tree
-  is built (U16-V3, U16-V4, U16-X1). The text of a tree is not counted: the parse process's
-  memory limit bounds it. The core properties, the package relationships and every Excel part
-  are read only by that streaming reader: Excel's content types, workbook, relationships,
-  shared strings, styles, worksheets and table parts are read by the parser itself, not by
-  `openpyxl` (whose row builder held a whole row, and every element it did not know, before the
-  first charge: U16-T2). A worksheet row of more cells than a sheet has columns
-  (`MAX_ROW_CELLS`, 16,384) is refused as it arrives.
+  counts every node (each of those and each attribute; with no DTD these are all the nodes a
+  tree holds) against `MAX_LIBRARY_NODES` and every relationship against `MAX_RELATIONSHIPS`,
+  `[Content_Types].xml`'s entries as they are read, and refuses a relationships part that states
+  one `Id` twice (`malformed_xml`); over a cap the document is `document_too_large`, before any
+  tree is built (U16-V3, U16-V4, U16-X1, U16-Y4). The text of a tree is not counted: the parse
+  process's memory limit bounds it. The core properties, the package relationships and every
+  Excel part are read only by that streaming reader: Excel's content types, workbook,
+  relationships, shared strings, styles, worksheets and table parts are read by the parser
+  itself, not by `openpyxl` (whose row builder held a whole row, and every element it did not
+  know, before the first charge: U16-T2). A worksheet row of more cells than a sheet has
+  columns (`MAX_ROW_CELLS`, 16,384) is refused as it arrives.
 - *Each part is read once into the parser's own records.* Word's styles part is indexed once:
   each style's children are walked once, charged, for its `basedOn`, name, own `w:vanish`,
   numbering, band sizes and conditional formats, and its chain, values and table rules are
@@ -147,6 +157,7 @@ paragraphs, from 0); PowerPoint `slide` (from 1), `shape_id` and `notes`; Excel 
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata
 import io
 import posixpath
@@ -174,7 +185,7 @@ if TYPE_CHECKING:
 
 __all__ = ["OfficeParser", "create_parser"]
 
-PARSER_REVISION = "8"  # the logic of this module; the library's version is added to it
+PARSER_REVISION = "9"  # the logic of this module; the library's version is added to it
 MAX_ARCHIVE_BYTES = 1024**3  # [CAL] SEC-092: `ingest.limits.max_archive_bytes` when not set
 MAX_ARCHIVE_RATIO = 100  # [CAL] SEC-092: `ingest.limits.max_archive_ratio` when not set
 # [CAL] ING-103, SEC-092: the most positions (rows x columns) one table or used range may have,
@@ -327,6 +338,8 @@ _RELATIONSHIP = f"{{{_PR}}}Relationship"
 
 
 _CONTENT_TYPES = "[Content_Types].xml"
+_CT_OVERRIDE = f"{{{_CT}}}Override"
+_CT_ENTRIES = frozenset({_CT_OVERRIDE, f"{{{_CT}}}Default"})
 
 
 def _built_types(format_id: str, work: _Work) -> frozenset[str]:
@@ -353,29 +366,6 @@ def _built_types(format_id: str, work: _Work) -> frozenset[str]:
     )
 
 
-def _content_types(archive: zipfile.ZipFile, work: _Work) -> tuple[dict[str, str], dict[str, str]]:
-    """`[Content_Types].xml`'s overrides by part name and defaults by extension, both lowered,
-    as the libraries read them (the last of a name or an extension kept: both fill a dict in
-    order). Empty when the package has none (the library then refuses it)."""
-    overrides: dict[str, str] = {}
-    defaults: dict[str, str] = {}
-    if _CONTENT_TYPES not in set(work.each(archive.namelist())):
-        return overrides, defaults
-    depth = 0
-    for event, element in _read_part(archive, _CONTENT_TYPES, work):
-        if event == "start":
-            depth += 1
-        elif event == "end":
-            if depth == 2 and element.tag in (f"{{{_CT}}}Override", f"{{{_CT}}}Default"):
-                override = element.tag == f"{{{_CT}}}Override"
-                key = (element.get("PartName" if override else "Extension") or "").lower()
-                value = element.get("ContentType") or ""
-                work.chars(2 * len(key) + len(value))
-                (overrides if override else defaults)[key] = value
-            depth -= 1
-    return overrides, defaults
-
-
 def _built_by_library(
     name: str, overrides: Mapping[str, str], defaults: Mapping[str, str], built: frozenset[str]
 ) -> bool:
@@ -387,9 +377,93 @@ def _built_by_library(
     partname = "/" + name.lower()
     content_type = overrides.get(partname)
     if content_type is None:
-        extension = posixpath.splitext(partname)[1]
-        content_type = defaults.get(extension[1:] if extension.startswith(".") else extension)
+        content_type = defaults.get(_extension(partname))
     return content_type in built
+
+
+def _lowered(text: str, work: _Work) -> str:
+    """`text.lower()`, charged for the characters it copies."""
+    work.chars(len(text))
+    return text.lower()
+
+
+def _extension(partname: str) -> str:
+    """A part name's extension as the libraries read it (`PackURI.ext`): no dot, "" for none."""
+    extension = posixpath.splitext(partname)[1]
+    return extension[1:] if extension.startswith(".") else extension
+
+
+class _PackageCount:
+    """The nodes and relationships of a Word or PowerPoint package counted so far
+    (`_count_parts`): past `MAX_LIBRARY_NODES` nodes or `MAX_RELATIONSHIPS` relationships the
+    package fails `document_too_large`, as the node arrives."""
+
+    __slots__ = ("nodes", "relationships")
+
+    def __init__(self) -> None:
+        self.nodes = 0
+        self.relationships = 0
+
+    def add(self, event: str, element: Any, ids: set[str], work: _Work) -> None:
+        """Count one event of `_events` (an element at its start, an attribute, a namespace
+        declaration, a comment, a processing instruction); `ids` holds the relationship ids the
+        member has stated, and one stated twice fails `malformed_xml`."""
+        if event == "end":
+            return
+        self.nodes += 1
+        if event == "start":
+            self.nodes += len(element.attrib)
+            if element.tag == _RELATIONSHIP:
+                self.relationships += 1
+                if self.relationships > MAX_RELATIONSHIPS:
+                    raise _failed("document_too_large")
+                rel_id = element.get("Id") or ""
+                work.chars(len(rel_id))  # hashed and compared once
+                if rel_id in ids:
+                    raise _failed("malformed_xml")
+                ids.add(rel_id)
+        if self.nodes > MAX_LIBRARY_NODES:
+            raise _failed("document_too_large")
+
+
+def _content_types(
+    archive: zipfile.ZipFile, work: _Work, count: _PackageCount
+) -> tuple[dict[str, str], dict[str, str]]:
+    """`[Content_Types].xml`'s overrides by part name and defaults by extension, both lowered,
+    as the libraries read them (the last of a name or an extension kept: both fill a dict in
+    order), each node counted (`count`) as it is read. Only an entry that names a member of the
+    package, or an extension one has, is kept, so the dicts hold at most a few entries a member
+    (U16-Y4). Empty when the package has none (the library then refuses it); a damaged member is
+    `malformed_xml`."""
+    from lxml import etree
+
+    overrides: dict[str, str] = {}
+    defaults: dict[str, str] = {}
+    names = set(work.each(archive.namelist()))
+    if _CONTENT_TYPES not in names:
+        return overrides, defaults
+    parts = {_lowered("/" + name, work) for name in work.each(names)}
+    extensions = {_extension(part) for part in work.each(parts)}
+    ids: set[str] = set()
+    depth = 0
+    with _opened(archive, _CONTENT_TYPES, work) as source:
+        try:
+            for event, element in _events(source, work, declarations=True):
+                count.add(event, element, ids, work)
+                if event == "start":
+                    depth += 1
+                elif event == "end":
+                    if depth == 2 and element.tag in _CT_ENTRIES:
+                        override = element.tag == _CT_OVERRIDE
+                        key = (element.get("PartName" if override else "Extension") or "").lower()
+                        value = element.get("ContentType") or ""
+                        work.chars(2 * len(key) + len(value))
+                        if key in (parts if override else extensions):  # names a member
+                            (overrides if override else defaults)[key] = value
+                    depth -= 1
+        except etree.XMLSyntaxError:
+            raise _failed("malformed_xml") from None
+    return overrides, defaults
 
 
 def _count_parts(archive: zipfile.ZipFile, work: _Work, built: frozenset[str]) -> None:
@@ -397,56 +471,197 @@ def _count_parts(archive: zipfile.ZipFile, work: _Work, built: frozenset[str]) -
     they load whole into a tree, and `python-docx`'s loader is quadratic in relationships and
     parts: U16-V3, U16-V4). A package of more than `MAX_PACKAGE_PARTS` members fails
     `document_too_large` before any member is read. Then every member the library builds into a
-    tree (`_built_by_library`: `[Content_Types].xml`, every relationships member, every part of a
-    content type in `built`) is streamed (`_events`), and every node of it, each element,
-    attribute, namespace declaration, comment and processing instruction, is counted against
-    `MAX_LIBRARY_NODES` and every relationship against `MAX_RELATIONSHIPS`: over either the
-    package fails `document_too_large`, before any tree is built (U16-X1; owner, 2026-12-20). A
-    member the library keeps as bytes is not read. A relationships member stating one `Id` twice
-    breaks the `Id`'s uniqueness (an `xsd:ID` in the Open Packaging Conventions' schema) and fails
-    `malformed_xml`. A counted member that is not XML ends its own count at its first error; the
-    library refuses it in turn if it loads it."""
+    tree (`_built_by_library`: `[Content_Types].xml`, read first, every relationships member,
+    every part of a content type in `built`) is streamed (`_events`, after the prolog scan of
+    `_opened` refused any DOCTYPE), and every node of it, each element, attribute, namespace
+    declaration, comment and processing instruction, is counted against `MAX_LIBRARY_NODES` and
+    every relationship against `MAX_RELATIONSHIPS` (`_PackageCount`): over either the package
+    fails `document_too_large`, before any tree is built (U16-X1; owner, 2026-12-20). With no
+    DTD, every node `libxml2` builds is one `_events` reports (U16-Y1). A member the library keeps
+    as bytes is not read. A counted member the streaming reader cannot read fails `malformed_xml`:
+    the libraries parse a member whole, and read some forms the streaming reader does not (UTF-32
+    with a byte order mark), so a member skipped here could be built uncounted (FB-U16h)."""
     from lxml import etree
 
     names = archive.namelist()
     if len(names) > MAX_PACKAGE_PARTS:
         raise _failed("document_too_large")
-    overrides, defaults = _content_types(archive, work)
-    nodes = 0
-    relationships = 0
+    count = _PackageCount()
+    overrides, defaults = _content_types(archive, work, count)
     for name in work.each(names):
         work.chars(2 * len(name))  # lowered and looked up once
-        if not _built_by_library(name, overrides, defaults, built):
+        if name == _CONTENT_TYPES or not _built_by_library(name, overrides, defaults, built):
             continue
         ids: set[str] = set()  # the relationship ids this member states
-        with archive.open(name) as source:
+        with _opened(archive, name, work) as source:
             try:
                 for event, element in _events(source, work, declarations=True):
-                    if event == "end":
-                        continue
-                    nodes += 1
-                    if event == "start":
-                        nodes += len(element.attrib)
-                        if element.tag == _RELATIONSHIP:
-                            relationships += 1
-                            if relationships > MAX_RELATIONSHIPS:
-                                raise _failed("document_too_large")
-                            rel_id = element.get("Id") or ""
-                            work.chars(len(rel_id))  # hashed and compared once
-                            if rel_id in ids:
-                                raise _failed("malformed_xml")
-                            ids.add(rel_id)
-                    if nodes > MAX_LIBRARY_NODES:
-                        raise _failed("document_too_large")
+                    count.add(event, element, ids, work)
             except etree.XMLSyntaxError:
-                continue
+                raise _failed("malformed_xml") from None
+
+
+# [CAL] U16-Y1: the bytes the prolog scan reads at a time, and the longest XML declaration it
+# reads (a real one is about 55 characters).
+_PROLOG_CHUNK = 65_536
+_MAX_DECLARATION = 1_024
+# The first bytes of a member and the encoding `libxml2` reads it in (XML 1.0, appendix F): a
+# byte order mark (skipped), else UTF-32 or UTF-16 found by the first characters `<` or `<?`; any
+# other start is read as an encoding that writes markup as ASCII. Longest first. (`libxml2` reads
+# no UTF-32 with a byte order mark; such a member starts with a byte that is not `<` and is
+# refused.)
+_SIGNATURES = (
+    (b"\x00\x00\x00<", "utf-32-be", 0),
+    (b"<\x00\x00\x00", "utf-32-le", 0),
+    (b"\xef\xbb\xbf", "utf-8", 3),
+    (b"\xfe\xff", "utf-16-be", 2),
+    (b"\xff\xfe", "utf-16-le", 2),
+    (b"\x00<\x00?", "utf-16-be", 0),
+    (b"<\x00?\x00", "utf-16-le", 0),
+)
+_MARKUP = '<?xml version="1.0"?><!DOCTYPE x><!-- --><x/>'  # written alike by an ASCII encoding
+_ASCII_BYTES = bytes(range(128))
+
+
+def _ascii(encoding: str) -> bool:
+    """Whether the encoding `encoding` reads and writes ASCII as ASCII: markup the scan reads
+    as bytes is then the markup `libxml2` reads (UTF-7 writes `<` as `<`, but reads `+ADw-` as
+    `<`, so it is not)."""
+    import codecs
+
+    try:
+        name = codecs.lookup(encoding).name
+        return _MARKUP.encode(name) == _MARKUP.encode("ascii") and _ASCII_BYTES.decode(
+            name
+        ) == _ASCII_BYTES.decode("ascii")
+    except (LookupError, UnicodeError):
+        return False
+
+
+_ENCODING = re.compile(r"""encoding\s*=\s*["']([^"']*)["']""")
+_SPACE = " \t\r\n"
+
+
+class _Prolog:
+    """The text of a member from its start, decoded as `libxml2` would read it, held one chunk
+    at a time: `text` is what is not yet scanned."""
+
+    def __init__(self, source: IO[bytes], work: _Work) -> None:
+        import codecs
+
+        self.source = source
+        self.work = work
+        head = source.read(4)
+        self.codec: str | None = None
+        skip = 0
+        for lead, codec, length in _SIGNATURES:
+            if head.startswith(lead):
+                self.codec, skip = codec, length
+                break
+        self.decoder = codecs.getincrementaldecoder(self.codec or "latin-1")()
+        self.eof = False
+        self.text = self._decode(head[skip:])
+
+    def _decode(self, data: bytes, final: bool = False) -> str:
+        try:
+            return str(self.decoder.decode(data, final))
+        except UnicodeDecodeError:
+            raise _failed("malformed_xml") from None
+
+    def more(self, keep: int) -> bool:
+        """Read the next chunk, keeping the last `keep` characters of the text not scanned;
+        False at the end of the member."""
+        if self.eof:
+            return False
+        chunk = self.source.read(_PROLOG_CHUNK)
+        self.work.chars(len(chunk))
+        tail = self.text[len(self.text) - keep :] if keep else ""
+        if not chunk:
+            self.eof = True
+            self.text = tail + self._decode(b"", final=True)
+            return bool(self.text)
+        self.text = tail + self._decode(chunk)
+        return True
+
+    def until(self, end: str, start: int) -> bool:
+        """Drop the text through the first `end` at or after `start` (reading on as needed);
+        False when the member ends first."""
+        while True:
+            self.work.charge()
+            _, found, rest = self.text[start:].partition(end)
+            if found:
+                self.text = rest
+                return True
+            start = 0
+            if not self.more(len(end) - 1):
+                return False
+
+    def ahead(self, count: int) -> str:
+        """The next `count` characters not scanned (fewer at the end of the member)."""
+        while len(self.text) < count and self.more(len(self.text)):
+            self.work.charge()
+        return self.text[:count]
+
+
+def _check_prolog(source: IO[bytes], work: _Work) -> None:
+    """Refuse a member that states a DTD, before `libxml2` reads it (owner, 2026-12-21; U16-Y1):
+    its prolog is read in the encoding `libxml2` would use (`_Prolog`) up to the start of its
+    root element, past white space, the XML declaration, comments and processing instructions;
+    any other `<!` (a DOCTYPE, whatever its case) fails `malformed_xml`, as does a prolog that
+    does not start with `<` (not XML, or an encoding `libxml2` would read some other way) and a
+    declared encoding that is unknown or does not write markup as ASCII (UTF-7, in which a
+    DOCTYPE could hide). A member that ends before its root is left to `libxml2`, which refuses
+    it."""
+    prolog = _Prolog(source, work)
+    first = True
+    while True:
+        work.charge()
+        stripped = prolog.text.lstrip(_SPACE)
+        work.chars(len(prolog.text) - len(stripped))
+        prolog.text = stripped
+        if not stripped:
+            if not prolog.more(0):
+                return
+            continue
+        if stripped[0] != "<":
+            raise _failed("malformed_xml")
+        opening = prolog.ahead(6)
+        if opening.startswith("<?"):
+            if first and opening.startswith("<?xml") and opening[5:6] in ("", *_SPACE, "?"):
+                declaration, found, _ = prolog.ahead(_MAX_DECLARATION).partition("?>")
+                if not found:
+                    raise _failed("malformed_xml")
+                match = _ENCODING.search(declaration)
+                if match is not None and prolog.codec is None and not _ascii(match.group(1)):
+                    raise _failed("malformed_xml")
+            if not prolog.until("?>", 2):
+                return
+        elif opening.startswith("<!--"):
+            if not prolog.until("-->", 4):
+                return
+        elif opening.startswith("<!"):
+            raise _failed("malformed_xml")  # a DOCTYPE, or a declaration outside any element
+        else:
+            return  # the root element's start tag: no DTD can follow it
+        first = False
+
+
+@contextlib.contextmanager
+def _opened(archive: zipfile.ZipFile, name: str, work: _Work) -> Iterator[IO[bytes]]:
+    """The member `name`, opened for `libxml2` once its prolog scan found no DTD
+    (`_check_prolog`)."""
+    with archive.open(name) as scanned:
+        _check_prolog(scanned, work)
+    with archive.open(name) as source:
+        yield source
 
 
 def _read_part(archive: zipfile.ZipFile, name: str, work: _Work) -> Iterator[tuple[str, Element]]:
-    """The charged events of one member (`_events`); a malformed member is `malformed_xml`."""
+    """The charged events of one member (`_events`), after its prolog scan (`_opened`); a
+    malformed member is `malformed_xml`."""
     from lxml import etree
 
-    with archive.open(name) as source:
+    with _opened(archive, name, work) as source:
         try:
             yield from _events(source, work)
         except etree.XMLSyntaxError:
@@ -1828,25 +2043,6 @@ class _Rich:
         return "".join(parts)
 
 
-def _node_text(element: Element, work: _Work) -> str | None:
-    """The text of an ended element read by `_events`: its text, then the text after each entity
-    reference it holds (SEC-091 leaves a reference unexpanded, and the text after it is the
-    reference's tail; the reference itself reads as nothing, U16-V9). Its child elements,
-    comments and processing instructions were unlinked by `_events` before its end, their tails
-    with them, as `openpyxl` read only an element's `text`: a child left that is not an element
-    (its tag not a string) is an entity reference. None when it holds no text."""
-    if next(iter(element), None) is None:  # no child: the usual `<t>` and `<v>`
-        return element.text
-    pieces = [element.text] if element.text is not None else []
-    for child in work.each(element.iterchildren()):
-        if not isinstance(child.tag, str) and child.tail is not None:
-            pieces.append(child.tail)
-    if len(pieces) < 2:
-        return pieces[0] if pieces else None
-    work.chars(sum(len(piece) for piece in work.each(pieces)))
-    return "".join(pieces)
-
-
 def _rich_text(
     rich: _Rich, parent: str, grandparent: str | None, element: Element, work: _Work
 ) -> None:
@@ -1854,9 +2050,9 @@ def _rich_text(
     string being read: a `<t>` of the string itself or of one of its runs `<r>`."""
     tag = element.tag
     if tag == _s("t") and parent in (_s("si"), _s("is")):
-        rich.plain = _node_text(element, work)
+        rich.plain = element.text
     elif tag == _s("t") and parent == _s("r") and grandparent in (_s("si"), _s("is")):
-        rich.run = _node_text(element, work)
+        rich.run = element.text
     elif tag == _s("r") and parent in (_s("si"), _s("is")):
         rich.pieces.append(rich.run)
         rich.run = None
@@ -2091,7 +2287,7 @@ def _xlsx_sheet(
             if work.strip(text):
                 cells.values[(row, column)] = text
         elif role == "value":
-            stack[-1].value = _node_text(element, work) or None
+            stack[-1].value = element.text or None
         elif role == "inline":
             stack[-1].inline = frame.inline
             inline = None

@@ -668,7 +668,7 @@ def test_office_parsers_declare_name_and_version_from_the_library__ING_100() -> 
         assert parser.name == dist
         # The library's version enters the fingerprint, so an upgrade marks documents stale; so
         # does the module's revision, 5 since FB-U16d changed what Office files give (ING-105).
-        assert parser.version == f"8+{importlib.metadata.version(dist)}"
+        assert parser.version == f"9+{importlib.metadata.version(dist)}"
     assert parser_for("xlsx", ParseOptions()).name == parser_for("xlsx", ParseOptions()).name
 
 
@@ -768,8 +768,8 @@ def test_comments_absent_from_pptx_and_xlsx_and_text_box_shapes_read__ING_333() 
 
 def test_entities_in_office_parts_are_inert__SEC_091(tmp_path: Path) -> None:
     """An external entity naming a file and a nested (billion-laughs) entity in a part, and in the
-    core properties, read no file and expand nothing: the file is a parse failure or its text is
-    empty, and in no case holds the file's marker or an expansion."""
+    core properties, read no file and expand nothing: a member holding a DOCTYPE is refused,
+    `malformed_xml`, before `libxml2` reads it (owner, 2026-12-21; U16-Y1)."""
     from pptx.util import Inches
 
     secret = tmp_path / "secret.txt"
@@ -807,13 +807,7 @@ def test_entities_in_office_parts_are_inert__SEC_091(tmp_path: Path) -> None:
     for format_id, part, root, built in files:
         data = inject("docProps/core.xml", "cp:coreProperties", inject(part, root, built))
         assert b"SYSTEM" in ob.members_of(data)[part]  # the fixture carries the entity
-        try:
-            result = _parse(format_id, data)
-        except RagError as error:
-            assert error.code == "ING_PARSE_FAILED", format_id
-            continue
-        seen = [_all_text(result), result.title or "", result.author or ""]
-        assert not any("FILE-MARKER-XYZ" in t or "AAAA" in t for t in seen), format_id
+        assert _cause(_fails(format_id, data)) == "malformed_xml", format_id  # owner, 2026-12-21
 
 
 # --- DAT-003: core properties -----------------------------------------------------------------
@@ -3046,12 +3040,15 @@ _WARM = {
 }
 
 
-def _bounded_in_child(format_id: str, data: bytes, work_dir: Path) -> tuple[object, int, float]:
+def _bounded_in_child(
+    format_id: str, data: bytes, work_dir: Path, *, seconds: float = CASE_SECONDS
+) -> tuple[object, int, float]:
     """Parse `data` in a fresh Python process (`_PROBE_CHILD`), so that resident memory is
     measured from a known start: memory a test worker freed earlier would be reused without
-    growing. Fails the test when the parse passes `PEAK_BYTES` of resident memory or
-    `CASE_SECONDS`. Returns the outcome (a `ParseResult` or the `RagError`), the larger of the
-    resident growth and the traced peak, and the time taken (untraced)."""
+    growing. Fails the test when the parse passes `PEAK_BYTES` of resident memory or `seconds`
+    (`CASE_SECONDS` unless a case states its own). Returns the outcome (a `ParseResult` or the
+    `RagError`), the larger of the resident growth and the traced peak, and the time taken
+    (untraced)."""
     from retrellysrag.ingest.blocks import from_json
     from retrellysrag.ingest.parsers import office
     from retrellysrag.model.errors import make_error
@@ -3061,7 +3058,7 @@ def _bounded_in_child(format_id: str, data: bytes, work_dir: Path) -> tuple[obje
     probe, warm = work_dir / f"probe.{format_id}", work_dir / f"warm.{format_id}"
     probe.write_bytes(data)
     warm.write_bytes(_WARM[format_id]())
-    args = [str(src), format_id, str(probe), str(warm), str(PEAK_BYTES), str(CASE_SECONDS)]
+    args = [str(src), format_id, str(probe), str(warm), str(PEAK_BYTES), str(seconds)]
     child = subprocess.Popen(
         [sys.executable, "-I", "-c", _PROBE_CHILD, *args],
         stdout=subprocess.PIPE,
@@ -3449,6 +3446,65 @@ def _docx_attributes(elements: int = 500_000) -> bytes:
     return _docx_with("", '<w:x a="" b="" c=""/>' * elements)
 
 
+def _with_doctype(members: dict[str, bytes], part: str, root: str, subset: str) -> None:
+    """`members[part]` with `<!DOCTYPE <root> [<subset>]>` before its root element."""
+    text = members[part].decode()
+    at = text.index(f"<{root}")
+    members[part] = (text[:at] + f"<!DOCTYPE {root} [{subset}]>" + text[at:]).encode()
+
+
+def _docx_entity_references(references: int = 1_000_000) -> bytes:
+    """U16-Y1: a DTD declaring `e`, and one Word text of `&e;x` repeated: each reference is a node
+    no event reports (273 MiB from 93 KB at c2050e4). A DOCTYPE is now refused before `libxml2`
+    reads it."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        body = "<w:p><w:r><w:t>" + "&e;x" * references + "</w:t></w:r></w:p>"
+        _replace_member(members, "word/document.xml", "<w:sectPr", body + "<w:sectPr")
+        _with_doctype(members, "word/document.xml", "w:document", '<!ENTITY e "">')
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.docx_bytes(lambda doc: None), edit))
+
+
+def _xlsx_entity_references(references: int = 1_000_000) -> bytes:
+    """U16-Y1, Excel: the same references in one element of the sheet, which the streaming reader
+    holds until its end (782 MiB from 175 KB at c2050e4, 3,000,000 references)."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        bulk = "<x>" + "&e;x" * references + "</x>"
+        _replace_member(members, SHEET, "</worksheet>", bulk + "</worksheet>")
+        _with_doctype(members, SHEET, "worksheet", '<!ENTITY e "">')
+
+    return _xlsx_members_edit(edit)
+
+
+def _docx_dtd_declarations(declarations: int = 150_000) -> bytes:
+    """U16-Y1: `declarations` distinct `ATTLIST` declarations in the Word body's internal subset,
+    each built into the DTD (350 MiB from 828 KB at c2050e4, 300,000)."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        subset = "".join(f'<!ATTLIST w{i} a CDATA "">' for i in range(declarations))
+        _with_doctype(members, "word/document.xml", "w:document", subset)
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.docx_bytes(lambda doc: None), edit))
+
+
+def _content_types_overrides(overrides: int = 600_000) -> bytes:
+    """U16-Y4: `[Content_Types].xml` of `overrides` distinct overrides (three nodes each, so over
+    the budget), read into dicts before the count at c2050e4 (394 MiB at 3,000,000)."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        extra = "".join(f'<Override PartName="/{i}" ContentType="a"/>' for i in range(overrides))
+        _replace_member(members, "[Content_Types].xml", "</Types>", extra + "</Types>")
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.docx_bytes(lambda doc: None), edit))
+
+
+def _expect_malformed(outcome: object) -> None:
+    assert isinstance(outcome, RagError), outcome
+    assert outcome.code == "ING_PARSE_FAILED" and _cause(outcome) == "malformed_xml"
+
+
 def _namespace_declarations(format_id: str, elements: int = 1_000, each: int = 2_000) -> bytes:
     """U16-X1: `elements` empty elements of `each` namespace declarations in a part the library
     builds (the Word body, a PowerPoint slide layout). A declaration is a node the library
@@ -3537,7 +3593,23 @@ LIBRARY_CASES: dict[str, tuple[str, Callable[[], bytes], int, Callable[[object],
         1024 * 1024,
         _expect_document_too_large,
     ),
+    "docx_entity_references": ("docx", _docx_entity_references, 128 * 1024, _expect_malformed),
+    "xlsx_entity_references": ("xlsx", _xlsx_entity_references, 128 * 1024, _expect_malformed),
+    "docx_dtd_declarations": ("docx", _docx_dtd_declarations, 512 * 1024, _expect_malformed),
+    "docx_content_types_overrides": (
+        "docx",
+        _content_types_overrides,
+        2 * 1024 * 1024,
+        _expect_document_too_large,
+    ),
 }
+
+
+# The cases whose power is memory: they stream 1.5 million events through Python before the
+# refusal (0.75 s on a fast core; 2.1 s on this machine's efficiency cores, U16-Y2), so they get
+# a time bound with room for a slow runner. Fault N2 (declarations uncounted) and the red run at
+# 4b80c43 overran the memory bound, which stays.
+SLOW_CASE_SECONDS = {"docx_two_million_empty_elements": 8.0, "pptx_two_million_empty_elements": 8.0}
 
 
 @pytest.mark.slow  # each starts a Python process
@@ -3560,8 +3632,9 @@ def test_office_library_work_is_bounded_by_its_charge__ING_103__SEC_092(
     data = build()
     assert len(data) < size
     check_zip(data, max_total_bytes=1024**3, max_ratio=100).close()  # not refused as a bomb
-    outcome, peak, elapsed = _bounded_in_child(format_id, data, tmp_path)
-    assert peak < PEAK_BYTES and elapsed < CASE_SECONDS
+    seconds = SLOW_CASE_SECONDS.get(case, CASE_SECONDS)
+    outcome, peak, elapsed = _bounded_in_child(format_id, data, tmp_path, seconds=seconds)
+    assert peak < PEAK_BYTES and elapsed < seconds
     check(outcome)
 
 
@@ -4012,32 +4085,77 @@ def test_pptx_field_text_is_read__ING_333() -> None:
 # --- U16-V6, V8, V9 ----------------------------------------------------------------------------
 
 
-def test_office_parts_after_a_binary_member_are_counted__ING_103(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A member counted as one the library builds that is not XML (here one no relationship
-    names, so the library never loads it) ends only its own count: the parts after it are
-    counted before the library opens the package (U16-V6, fault F1: counting stopped at the
-    first such member)."""
-    from retrellysrag.ingest.parsers import office
+def _utf32_body(members: dict[str, bytes]) -> None:
+    """The Word body written in UTF-32 with a byte order mark, 5,000 elements in it: `lxml`'s
+    streaming reader cannot read that form, `python-docx`'s parser can."""
+    text = members["word/document.xml"].decode()
+    text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text).replace(
+        "<w:sectPr", "<w:x/>" * 5_000 + "<w:sectPr"
+    )
+    members["word/document.xml"] = b"\xff\xfe\x00\x00" + text.encode("utf-32-le")
 
+
+def _unread_member_not_xml(format_id: str) -> Callable[[dict[str, bytes]], None]:
+    """A member no relationship names, typed as one the library builds, that is not well-formed
+    XML (so the library never loads it)."""
     types = {
         "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
         "pptx": "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
     }
-    for format_id in ("docx", "pptx"):
+
+    def edit(members: dict[str, bytes]) -> None:
         name = f"{'word' if format_id == 'docx' else 'ppt'}/first.xml"
-        members = ob.members_of(_unknown_in_part(format_id, 20_000))
+        members[name] = b"<x><y></x>"
         override = f'<Override PartName="/{name}" ContentType="{types[format_id]}"/>'
         _replace_member(members, "[Content_Types].xml", "</Types>", override + "</Types>")
-        data = ob.zip_of({name: b"\x89PNG\r\n", **members})
-        assert next(iter(ob.members_of(data))) == name
-        assert isinstance(_parse(format_id, data), ParseResult)
-        with monkeypatch.context() as patch:
-            patch.setattr(office, "MAX_DOCUMENT_WORK", 15_000)
-            opened = _spy_opens(patch)
-            assert _cause(_fails(format_id, data)) == "document_too_large"
-            assert opened == []
+
+    return edit
+
+
+UNREADABLE_MEMBERS = {
+    "docx_body_in_utf32": ("docx", _utf32_body),
+    "docx_member_not_well_formed": ("docx", _unread_member_not_xml("docx")),
+    "pptx_member_not_well_formed": ("pptx", _unread_member_not_xml("pptx")),
+}
+
+
+@pytest.mark.parametrize("case", list(UNREADABLE_MEMBERS))
+def test_office_counted_member_the_streaming_reader_cannot_read_is_refused__ING_103(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member the library would build that the counting pass's streaming reader cannot read
+    fails `malformed_xml` before the library opens the package: `python-docx` reads a body in
+    UTF-32 with a byte order mark, which `lxml`'s streaming reader does not, so a member skipped
+    by the count could be built uncounted (FB-U16h; at c2050e4 the body parsed, 200,000 elements
+    built, none counted)."""
+    format_id, edit = UNREADABLE_MEMBERS[case]
+    data = ob.edit_zip(_wide_docx() if format_id == "docx" else _wide_pptx(), edit)
+    opened = _spy_opens(monkeypatch)
+    assert _cause(_fails(format_id, data)) == "malformed_xml"
+    assert opened == []
+
+
+# Members the scan cannot read as markup in any encoding it knows, a DOCTYPE in each: UTF-32
+# with a byte order mark (read by `python-docx`'s parser, not by the scan's table) and EBCDIC.
+UNKNOWN_STARTS: dict[str, bytes] = {
+    "utf32le_bom": b"\xff\xfe\x00\x00" + '<!DOCTYPE r [<!ENTITY e "E">]><r/>'.encode("utf-32-le"),
+    "utf32be_bom": b"\x00\x00\xfe\xff" + '<!DOCTYPE r [<!ENTITY e "E">]><r/>'.encode("utf-32-be"),
+    "ebcdic": '<!DOCTYPE r [<!ENTITY e "E">]><r/>'.encode("cp037"),
+}
+
+
+@pytest.mark.parametrize("case", list(UNKNOWN_STARTS))
+def test_prolog_scan_refuses_a_start_it_cannot_read__SEC_091(case: str) -> None:
+    """The prolog scan refuses a member whose first character, in the encoding it found, is not
+    `<`: an encoding it does not know could hide a DOCTYPE from it (fault D3; `python-docx`
+    reads UTF-32 with a byte order mark and builds its DTD)."""
+    import io as io_module
+
+    from retrellysrag.ingest.parsers import office
+
+    with pytest.raises(RagError) as caught:
+        office._check_prolog(io_module.BytesIO(UNKNOWN_STARTS[case]), office._Work())
+    assert _cause(caught.value) == "malformed_xml"
 
 
 BULK = 5_000  # the elements each case adds to one member
@@ -4086,6 +4204,24 @@ def _document_typed_twice(members: dict[str, bytes]) -> None:
     _replace_member(members, "[Content_Types].xml", "<Override ", plain + "<Override ")
 
 
+def _document_override_in_capitals(members: dict[str, bytes]) -> None:
+    """The document part's elements, its override's part name written in capitals: both
+    libraries compare part names without case (U16-Y3, fault L3)."""
+    _bulk_in("word/document.xml", "</w:document>")(members)
+    _replace_member(
+        members,
+        "[Content_Types].xml",
+        'PartName="/word/document.xml"',
+        'PartName="/WORD/DOCUMENT.XML"',
+    )
+
+
+def _header_by_extension_in_capitals(members: dict[str, bytes]) -> None:
+    """`_header_by_extension` with the default's extension written in capitals."""
+    _header_by_extension(members)
+    _replace_member(members, "[Content_Types].xml", 'Extension="hdr"', 'Extension="HDR"')
+
+
 # (format, edit, member, whether the library builds it): elements added to one member.
 COUNTED_SET_CASES: dict[str, tuple[str, Callable[[dict[str, bytes]], None], str, bool]] = {
     "docx_part_kept_as_bytes": (
@@ -4107,6 +4243,18 @@ COUNTED_SET_CASES: dict[str, tuple[str, Callable[[dict[str, bytes]], None], str,
         True,
     ),
     "docx_part_built_by_its_extension": ("docx", _header_by_extension, "word/extra.hdr", True),
+    "docx_part_built_by_its_override_in_capitals": (
+        "docx",
+        _document_override_in_capitals,
+        "word/document.xml",
+        True,
+    ),
+    "docx_part_built_by_its_extension_in_capitals": (
+        "docx",
+        _header_by_extension_in_capitals,
+        "word/extra.hdr",
+        True,
+    ),
     "docx_part_built_by_its_last_override": (
         "docx",
         _document_typed_twice,
@@ -4140,22 +4288,16 @@ def test_office_only_parts_the_library_builds_are_counted__ING_103(
         assert isinstance(_parse(format_id, grown), ParseResult)
 
 
-def test_xlsx_text_after_entities_is_charged_for_its_copy__ING_103(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Joining the text around unexpanded entity references copies it, and the copy is charged
-    a step for every 64 characters (U16-X4, fault G4): a shared string of 1,000 references each
-    followed by 640 characters costs at least 10,000 steps more than the same 640,000
-    characters with no reference."""
-    entity = '[<!ENTITY e "">]>'
-    piece = "x" * 640
-    doctype = f"<!DOCTYPE sst {entity}"
-    with_refs = ob.pad_to_ratio(
-        _shared_strings(["<t>" + ("&e;" + piece) * 1_000 + "</t>"], doctype=doctype)
-    )
-    plain = ob.pad_to_ratio(_shared_strings(["<t>" + piece * 1_000 + "</t>"], doctype=doctype))
-    copied = _work_of("xlsx", with_refs, monkeypatch) - _work_of("xlsx", plain, monkeypatch)
-    assert copied >= 640_000 // 64
+def test_xlsx_rich_string_join_is_charged_for_its_copy__ING_103() -> None:
+    """Joining a string's runs copies their text, and the copy is charged a step for every 64
+    characters (U16-X4, rebuilt without a DTD: no entity reference can split a text now that a
+    DOCTYPE is refused): 1,000 runs of 640 characters cost at least 10,000 steps (fault G5)."""
+    from retrellysrag.ingest.parsers import office
+
+    work = office._Work()
+    text = office._Rich(pieces=["x" * 640] * 1_000).content(work)
+    assert len(text) == 640_000
+    assert work.done >= 640_000 // 64
 
 
 def test_comments_and_processing_instructions_are_charged__ING_103(
@@ -4185,17 +4327,125 @@ def test_xlsx_row_of_every_column_is_read_and_one_more_refused__ING_103() -> Non
     assert _cause(_fails("xlsx", over)) == "document_too_large"
 
 
-def test_xlsx_text_after_an_unexpanded_entity_is_kept__SEC_091() -> None:
-    """An entity reference stays unexpanded (SEC-091), and the text after it is kept: a shared
-    string and an inline string `x&e;y` read `xy` (U16-V9; at 4b80c43 they read `x`)."""
+# --- U16-Y1: a DOCTYPE is refused in every Office member before libxml2 reads it (owner,
+# 2026-12-21) -------------------------------------------------------------------------------------
 
-    entity = '[<!ENTITY e "EXPANDED">]>'
-    data = _shared_strings(["<t>x&e;y</t>"], doctype=f"<!DOCTYPE sst {entity}")
+DOCTYPE = '<!DOCTYPE {root} [<!ENTITY e "E">]>'
 
-    def edit(members: dict[str, bytes]) -> None:
-        _replace_member(members, SHEET, "<worksheet", f"<!DOCTYPE worksheet {entity}<worksheet")
-        inline = '<c r="A2" t="inlineStr"><is><t>p&e;q&e;r</t></is></c>'
-        _replace_member(members, SHEET, "</row>", '</row><row r="2">' + inline + "</row>")
 
-    data = ob.edit_zip(data, edit)
-    assert _expect_texts("S", "| xy |\n| pqr |")(_parse("xlsx", data)) is None
+def _declaration(encoding: str) -> str:
+    return f'<?xml version="1.0" encoding="{encoding}"?>'
+
+
+# A comment whose `-->` starts on the last byte of the scan's third chunk (the scan reads 4
+# bytes, then chunks of `_PROLOG_CHUNK`): its end is split across two chunks.
+_COMMENT_TO_BOUNDARY = 4 + 3 * 65_536 - 1 - 4
+
+
+# How a member's XML is written as bytes: each of the forms `libxml2` reads (a byte order mark,
+# UTF-16 and UTF-32 found by their first characters, a declared encoding) and the forms around a
+# DOCTYPE (comments and a processing instruction before it, a comment longer than the scan's
+# chunk, the keyword in lower case).
+ENCODED_FORMS: dict[str, Callable[[str, str], bytes]] = {
+    "utf8": lambda head, body: (head + body).encode(),
+    "utf8_bom": lambda head, body: b"\xef\xbb\xbf" + (head + body).encode(),
+    "utf16le_bom": lambda head, body: b"\xff\xfe" + (head + body).encode("utf-16-le"),
+    "utf16be_bom": lambda head, body: b"\xfe\xff" + (head + body).encode("utf-16-be"),
+    "utf16le_declared": lambda head, body: (_declaration("UTF-16") + head + body).encode(
+        "utf-16-le"
+    ),
+    "utf16be_declared": lambda head, body: (_declaration("UTF-16") + head + body).encode(
+        "utf-16-be"
+    ),
+    "utf32le_declared": lambda head, body: (_declaration("UTF-32") + head + body).encode(
+        "utf-32-le"
+    ),
+    "utf32be_declared": lambda head, body: (_declaration("UTF-32") + head + body).encode(
+        "utf-32-be"
+    ),
+    "latin1_declared": lambda head, body: (_declaration("ISO-8859-1") + head + body).encode(
+        "latin-1"
+    ),
+    "comment_and_pi_first": lambda head, body: (
+        _declaration("UTF-8") + "<!-- first -->\n<?app note?>" + head + body
+    ).encode(),
+    "comment_across_chunks": lambda head, body: (
+        "<!--" + "c" * _COMMENT_TO_BOUNDARY + "-->" + head + body
+    ).encode(),
+}
+
+
+@pytest.mark.parametrize("form", list(ENCODED_FORMS))
+def test_doctype_is_refused_in_every_encoding_before_libxml2_reads_it__SEC_091(form: str) -> None:
+    """A worksheet written in each form `libxml2` reads parses; the same worksheet with a DOCTYPE
+    before its root fails `malformed_xml` (owner, 2026-12-21; U16-Y1): the parser scans each
+    member's prolog in the encoding `libxml2` would use and refuses any `<!` that does not open a
+    comment. Each form pins one branch of the scan both ways."""
+    from retrellysrag.ingest.parsers import office
+
+    assert office._PROLOG_CHUNK == 65_536  # `_COMMENT_TO_BOUNDARY` is computed from it
+    text = ob.members_of(_xlsx_cells({"A1": "a"}))[SHEET].decode()
+    body = re.sub(r"^\s*<\?xml[^>]*\?>", "", text)
+
+    def with_sheet(head: str) -> bytes:
+        def edit(members: dict[str, bytes]) -> None:
+            members[SHEET] = ENCODED_FORMS[form](head, body)
+
+        return ob.pad_to_ratio(ob.edit_zip(_xlsx_cells({"A1": "a"}), edit))
+
+    assert _expect_texts("S", "| a |")(_parse("xlsx", with_sheet(""))) is None
+    assert _cause(_fails("xlsx", with_sheet(DOCTYPE.format(root="worksheet")))) == "malformed_xml"
+
+
+# Members holding a DOCTYPE the parser refuses outright: a declared encoding that does not write
+# markup as ASCII (UTF-7, which `libxml2` decodes, so a DOCTYPE could hide in it), the keyword in
+# lower case, and a text before the root (not XML, or an encoding the scan does not know).
+REFUSED_PROLOGS: dict[str, bytes] = {
+    "utf7_declared": _declaration("UTF-7").encode() + "<worksheet/>".encode("utf-7"),
+    "unknown_declared_encoding": _declaration("X-NO-SUCH").encode() + b"<worksheet/>",
+    "doctype_in_lower_case": b"<!doctype worksheet><worksheet/>",
+    "cdata_before_the_root": b"<![CDATA[x]]><worksheet/>",
+    "text_before_the_root": b"x<worksheet/>",
+}
+
+
+@pytest.mark.parametrize("case", list(REFUSED_PROLOGS))
+def test_prologs_the_scan_cannot_read_as_ascii_markup_are_refused__SEC_091(case: str) -> None:
+    """A worksheet whose prolog the scan cannot read as markup, or that opens a declaration other
+    than a comment, fails `malformed_xml` before `libxml2` reads it (owner, 2026-12-21)."""
+    data = ob.edit_zip(
+        _xlsx_cells({"A1": "a"}), lambda members: members.__setitem__(SHEET, REFUSED_PROLOGS[case])
+    )
+    assert _cause(_fails("xlsx", data)) == "malformed_xml"
+
+
+# (format, member, root element): a member of each kind the parser or a library reads.
+DOCTYPE_MEMBERS = {
+    "docx_content_types": ("docx", "[Content_Types].xml", "Types"),
+    "docx_package_relationships": ("docx", "_rels/.rels", "Relationships"),
+    "docx_document_relationships": ("docx", "word/_rels/document.xml.rels", "Relationships"),
+    "docx_document": ("docx", "word/document.xml", "w:document"),
+    "docx_core_properties": ("docx", "docProps/core.xml", "cp:coreProperties"),
+    "pptx_content_types": ("pptx", "[Content_Types].xml", "Types"),
+    "pptx_slide_layout": ("pptx", "ppt/slideLayouts/slideLayout1.xml", "p:sldLayout"),
+    "xlsx_content_types": ("xlsx", "[Content_Types].xml", "Types"),
+    "xlsx_workbook": ("xlsx", "xl/workbook.xml", "workbook"),
+    "xlsx_workbook_relationships": ("xlsx", WORKBOOK_RELS, "Relationships"),
+    "xlsx_styles": ("xlsx", "xl/styles.xml", "styleSheet"),
+    "xlsx_core_properties": ("xlsx", "docProps/core.xml", "cp:coreProperties"),
+}
+
+
+@pytest.mark.parametrize("case", list(DOCTYPE_MEMBERS))
+def test_doctype_is_refused_in_every_member__SEC_091(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A DOCTYPE in any member the parser or a library reads, `[Content_Types].xml` and the
+    relationships members included, fails `malformed_xml`, and a Word or PowerPoint package is
+    refused before the library opens it (owner, 2026-12-21; U16-Y1)."""
+    format_id, member, root = DOCTYPE_MEMBERS[case]
+    base = {"docx": _wide_docx, "pptx": _wide_pptx, "xlsx": lambda: _xlsx_cells({"A1": "a"})}
+    data = ob.edit_zip(base[format_id](), lambda m: _with_doctype(m, member, root, ""))
+    opened = _spy_opens(monkeypatch)
+    assert _cause(_fails(format_id, data)) == "malformed_xml"
+    assert opened == []
