@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-13 (CH-091) |
+| Last changed | 2026-12-22 (CH-131) |
 | Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-030, D-037 (provenance parts); D-075, D-077; D-101, D-109 |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
@@ -78,7 +78,7 @@ Corpus settings used here: `store_originals`, `history_searchable` (spec 07 owns
 | original | `content_sha256` | hex | Key. Shared by every version in the corpus with identical bytes. |
 | | `size_bytes`, `stored_at`, `ref_count` | | `ref_count` is the number of versions with `original_state = stored` that use it. |
 | | `storage_ref` | text | Location in the corpus directory (spec 02). |
-| secret finding | `source_version_id`, `rule_id`, `rules_version` | id, text, text | One row per finding of the secret scan in a version: the rule that matched and the rule-set version (SEC-072). |
+| secret finding | `source_version_id`, `rule_id`, `rules_version` | id, text, text | One row per finding of the secret scan in a version: the rule that matched and the rule-set version (SEC-072). A secret that a table's readings mask at several places is one row per rule that masked it, at the earliest place that rule found it (spec 15, section 5.4; CH-131). |
 | | `char_start`, `char_end`, `line_start`, `line_end` | integers | Where the finding sits in the extracted text. No value, hash or character of the secret is kept. |
 | ledger event | `event_id`, `at` | UUIDv7, timestamp | Append-only; never deleted while the corpus exists. |
 | | `source_id`, `source_version_id` | ids | |
@@ -316,13 +316,13 @@ provides `text_quote` (research 04, section 12.3; decisions D-030, D-037).
 | PDF, scanned, OCR extra | Y | Y | - | Y: OCR line boxes | - | - |
 | Word | Y | **-** | Y: styles | - | Y: table, row, column | paragraph index |
 | PowerPoint | Y | - | P: slide title | - | P: table cell | slide, shape id, notes flag |
-| Excel | Y | - | - | - | Y: named table | sheet, cell range |
+| Excel | Y | - | - | - | Y: each named table, or the used range of a sheet with none | sheet, cell range |
 | HTML | Y | - | Y | - | P | DOM path |
 | Markdown | Y | - | Y | - | P | front-matter flag |
-| EPUB | Y | - | Y | - | - | spine item |
-| Email | Y | - | - | - | - | Message-ID, part index, attachment name |
-| Jupyter | Y | - | P: Markdown cell headings | - | - | cell index, cell type, line range in cell |
-| CSV | Y | - | - | - | - | row range, column names |
+| EPUB | Y | - | Y | - | P: as HTML, through its spine items (CH-131) | spine item |
+| Email | Y | - | - | - | P: tables of an HTML body, through the HTML parser (CH-131) | Message-ID, part index, attachment name |
+| Jupyter | Y | - | P: Markdown cell headings | - | P: tables of Markdown cells, through the Markdown parser (CH-131) | cell index, cell type, line range in cell |
+| CSV | Y | - | - | - | Y: the file is one table (CH-131) | row range, column names |
 | JSON, YAML, XML | Y | - | - | - | - | JSON pointer, YAML mark, XML line |
 | RTF, plain text | Y | - | - | - | - | - |
 | Source code | Y | - | - | - | - | `symbol_path`, `byte_range`, language; path and commit from the origin record |
@@ -342,10 +342,29 @@ provides `text_quote` (research 04, section 12.3; decisions D-030, D-037).
 
 ### 7.4 Native address and table identifiers
 
-`native` keys are those in the last column of 7.2. Spec 03 may add keys for a
-format; it may not rename these. A `table_id` or `figure_id` is `t<n>` or `f<n>`,
-numbered in reading order from 1, unique within a version and stable while the
-version and parser version are unchanged.
+The last column of 7.2 names the parts of each format's native address. Spec 03
+(section 8.3) names the `native` key that holds each part and may add keys for a
+format; it does not drop a part named there (CH-131). A `table_id` or `figure_id` is
+`t<n>` or `f<n>`, numbered in reading order from 1, unique within a version and
+stable while the version and parser version are unchanged.
+
+A placement's `cell_range` is not its `native` cell range: the Excel parser's
+`native.cell_range` is the range of the block it is on (a table, or a row outside
+named tables), while the placement's `cell_range` names the rows its chunk covers.
+Spec 03 records it (ING-142) in this form (CH-131):
+
+- It is set on a table's row-group chunks only; every other chunk has `cell_range`
+  null. A piece of a split row (ING-143) carries that row's range.
+- It names the whole rows the chunk covers, across every column of the table, in
+  spreadsheet form `<column><row>:<column><row>`.
+- For an Excel table, whose block's `native.cell_range` holds a sheet address, it is
+  the sheet's own range of those rows, offset from the table's first cell: a table at
+  `C5:E11` gives `C5:E6` for its first two rows and `C7:E8` for the next two.
+- For every other table it is relative to the table: column `A` is its first column
+  and row 1 its first row, header rows counted and a Markdown delimiter row not, so
+  `A2:C5` is rows 2 to 5 of a three-column table.
+- Rows are counted as the unmasked extracted text lays them out, so a mask never
+  shifts a range.
 
 ## 8. Derived artifacts
 
