@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-22 (CH-144, CH-146) |
+| Last changed | 2026-12-22 (CH-155) |
 | Implements decisions | D-039; the security posture of D-038; the guardrails of D-028; the privacy side of D-018 and D-023; observes D-009, D-010, D-045, D-054, D-025, D-034, D-035, D-040; D-041, D-059 to D-061, D-064, D-065; D-068, D-074, D-090; implements D-107, D-108, D-115 to D-117, D-119 to D-124 (SEC-301) |
 | Requirement prefix | `SEC` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`, `02-storage.md`, `03-ingestion.md`, `04-retrieval-tiers.md`, `05-query-pipeline.md`, `07-corpora-and-subscriptions.md`, `08-conflict-resolution.md`, `09-models-and-providers.md`, `13-operations.md`, `14-evaluation-and-telemetry.md`; interfaces to 10, 11, 12 (section 21) |
@@ -165,7 +165,7 @@ Only the value is a finding. The key name stays readable, so masked text still s
 
 ### 5.4 Tables
 
-This section is the one statement of how a table's text is scanned and masked; spec 03 applies it to a version's extracted text (ING-090, ING-094, ING-144) and does not restate it. It is tested under SEC-060, SEC-063, SEC-071, SEC-072 and ING-094 (CH-132, CH-144).
+This section is the one statement of how a table's text is scanned and masked; spec 03 applies it to a version's extracted text (ING-090, ING-094, ING-144), which name only the facts they need where they apply it (CH-155). It is tested under SEC-060, SEC-063, SEC-071, SEC-072 and ING-094 (CH-132, CH-144).
 
 The rules read a line at a time (SEC-060), and a table spreads what belongs together over lines: a column's name sits on the header line and its values on body lines, and a merged cell or a wide table's column name stands at several places. So the version text is scanned with the readings below, each a line handed to `scan` whose findings map back to the text. The result is one entry per secret: its finding (SEC-072) and every place in the text it is masked at. The version text is masked at every place.
 
@@ -181,7 +181,7 @@ A table that is not laid out gets neither reading 3 nor reading 5, and reading 4
 
 **The allow marker** (SEC-063). A row whose line holds the marker gives no finding and is left out of readings 3 and 4, a header row and a body row alike. A place in it that reading 5 ties to a secret found outside the row is still masked. A keyword in a marked header row still keys its columns, and the marker's own text is removed before the keyword test.
 
-**Cells, caption and summary** (SEC-071; spec 03, ING-144). The stored cell grid takes its mask from the masked version text: a cell's character is in clear in the grid only where it is in clear in the masked text at the cell's place. A character counts as masked only where the masked text differs from the unmasked text, so a `*` the document itself holds is not a mask. A cell whose row's text is not the grid's row is starred whole when the masked text differs anywhere in that row, else it is masked by itself. The caption, which the text does not hold, is masked by itself and as the summary's line; the summary is built from the masked grid and masked again as a whole. A CSV chunk's `native.columns` holds the header names as the masked grid has them.
+**Cells, caption and summary** (SEC-071; spec 03, ING-144). The stored cell grid takes its mask from the masked version text: a cell's character is in clear in the grid only where it is in clear in the masked text at the cell's place. A character counts as masked only where the masked text differs from the unmasked text, so a `*` the document itself holds is not a mask. A cell whose row's text is not the grid's row is masked whole (every character replaced by `*`) when the masked text differs anywhere in that row, else it is masked by itself. The caption, which the text does not hold, is masked by itself and as the summary's line; the summary is built from the masked grid and masked again as a whole. A CSV chunk's `native.columns` holds the header names as the masked grid has them.
 
 **Cost and failure.** The readings take time and memory linear in the text plus the findings, the pairs of a masked run and a finding over it, and the places they add (ING-103). An error the scan raises in any reading is a scan failure (ING-094); the text is never stored unscanned.
 
@@ -220,7 +220,7 @@ A member that ends before its root element is left to `libxml2`, which refuses i
 
 The list `[CAL]`: the encodings in which, as `libxml2` decodes them, every byte below 0x80 is that ASCII character on its own and no byte combines with the next, so no byte sequence can hide markup from the scan. A declared name is allowed when, compared without regard to case and with `-`, `_` and white space removed, it is one of these names: `UTF-8`; `US-ASCII`, `ASCII`, `ANSI_X3.4-1968`, `ISO646-US`, `US`; `ISO-8859-n` for n = 1 to 11 and 13 to 16; `LATINn` and `Ln` for n = 1 to 8 and 10; `CYRILLIC`, `ARABIC`, `GREEK`, `HEBREW`; `IBM819`, `CP819`, `ISO-IR-100`, `csISOLatin1`; `windows-n` and `CPn` for n = 1250 to 1254, 1256 and 1257. Any other name is refused, even an alias `libxml2` would accept (`LATIN-9`, `CP367`). So is every multi-byte encoding (Shift_JIS, EUC, GB, Big5, JOHAB, UHC, ISO-2022, UTF-7), where a lead byte or a shift can take a markup character, and windows-1255 and windows-1258, whose decoders combine a letter with a following mark.
 
-The scan charges a step for every 64 characters it reads to the document's work counter, so its cost is linear in the member's size (ING-103). Office writes UTF-8 or UTF-16 and no DTD, so an honest file is not refused.
+The scan charges a step for every 64 bytes `[CAL]` it reads to the document's work counter, so its cost is linear in the member's size (ING-103). Office writes UTF-8 or UTF-16 and no DTD, so an honest file is not refused.
 
 ## 7. Model-file safety (D-028, D-038)
 

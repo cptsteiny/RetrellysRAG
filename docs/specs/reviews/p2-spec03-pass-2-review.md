@@ -204,3 +204,84 @@ All findings confirmed.
 | F8 | Spec 03 states that Email and Jupyter set `has_tables`, so the table settings mark them stale; their parsers are built to it. |
 | F10 | Name the Email and Jupyter `native` keys now; open point 13 closes. |
 | Minor 1 to 9 | Fix the text. |
+
+## Re-review of the fix round
+
+Scope: `git diff cae77b1 18922f9 -- docs/specs docs/plans/2026-11-29-m1-phases.md` (commits `c093acc`, `5800bfe`, `18922f9`; CH-143 to CH-146, CH-148 to CH-154), against both audits and both writers' "Fix round" sections. Code: `ingest/tables.py`, `ingest/parsers/office.py` at `eed2728` (unchanged in `src/` since), `parsers/html.py` `_SKIPPED`, `parsers/csv.py` `_delimiter`, `codechunk.py` `MAX_NESTING`, `tests/ingest/test_fingerprint.py`, `tools/trace_check.py`.
+
+| Command | Exit | Result |
+|---|---|---|
+| `uv run python tools/spec_check.py` | 0 | Defined: 1894; duplicates: none; undefined: 0. Ranges: 396; problems: 0 |
+| `uv run pytest -q --suite docs --suite config --suite pipeline` | 0 | `2944 passed in 43.19s` |
+
+| Severity | Count |
+|---|---|
+| must fix | 0 |
+| should fix | 4 |
+| minor | 8 |
+
+### Audited findings: resolved as decided
+
+| Finding | State |
+|---|---|
+| Spec 03 F1; specs 01/15/16 F4 | Resolved. **Tables in the scan** is one paragraph pointing to spec 15 5.4; its list of readings matches 5.4's five readings and the allow marker. Nothing spec 03 needed was lost: block-quote markers, the marker's removal before the keyword test, the leftmost-keyword fallback, the cost, the `*` rule and every place are all in 5.4 now (but see S4 for the restated masking rule) |
+| Spec 03 F2 | Resolved. Section 4 writes zero positionally; the golden rows `0.0` and `-0.0` match `test_fingerprint.py` lines 141 and 142 |
+| Spec 03 F3 | Resolved. No "owner, 2026-..." left in specs 01, 03, 15 or 16 |
+| Spec 03 F5; specs 01/15/16 F10 | Resolved: SEC-091 keeps the parser options, and section 6.1 holds the scan with the three-row table the audit asked for (six rows). Spec 03's pointer text is S3 |
+| Spec 03 F6, F7, F9, F10, F11 | Resolved. ING-022 and ING-245 state the `generated` effects; the CSV rule matches `_delimiter` (30 lines, fewer than two fields passed over, score (matching records, field count), tie to the earlier candidate, default `,`); step 4 states `MAX_NESTING` 32 `[CAL]` and the chunker version; Email and Jupyter keys named, open point 13 removed and listed as used; heading reworded (minor M8) |
+| Spec 03 F8 | Resolved in the spec (9.1 `tables` row, 8.3 rows). `formats.py` has no `eml`, `msg` or `ipynb` entry yet; Task 21 builds them, as the writer's item 4 says |
+| Spec 03 minors 1 to 9 | Resolved. The HTML row matches `_SKIPPED` exactly; minor 7 fell away with the list now in 6.1, which reads "n = 1 to 11 and 13 to 16" |
+| Specs 01/15/16 F1, F2 (must) | Resolved. 6.1's name list and comparison rule match `_DECLARABLE` and `_NAME_SEPARATORS` (`[-_\s]`, upper-cased). Its encoding table matches `_SIGNATURES`: UTF-32 only by a first `<`, UTF-16 without a mark only by `<?`, a UTF-32 mark refused because the prolog then does not start with `<` |
+| Specs 01/15/16 F9 (FB-S3) | Resolved. 6.1's first row ("UTF-8 byte order mark: must be on the list") matches `_check_prolog`'s `prolog.codec in (None, "utf-8")` at `eed2728` |
+| Specs 01/15/16 F3 (must) | Resolved. SEC-063 and 5.4 "The allow marker" name readings 3 and 4 only, with reading 5's places still masked. This matches `_keyword_lines` and the header filter, and `_secrets` never checks the marker |
+| Specs 01/15/16 F5, F6 | Resolved as decided: the exit test sits in ING-181 with `[CAL]` bounds and the U15 list by series; spec 16's map row and 11.2 point to it; phase map 5.2 has both M2 rows. Leftovers are S1, S2, M5 and M6 |
+| Specs 01/15/16 F7 | Resolved. The fallback bullet matches `_spans`/`_rows`: every line is numbered (`enumerate` over all lines), blank lines get no unit but count, and a Markdown delimiter row is counted. The `tables`-off parenthetical has been added |
+| Specs 01/15/16 F8 | Resolved by citation ("tested under ING-142"; "tested under SEC-060, SEC-063, SEC-071, SEC-072 and ING-094") |
+| Specs 01/15/16 F11 | Resolved. The allowance counts only laid-out tables (`budget` sums `layout is not None`), both terms are `[CAL]`, and the grouping matches the loop (`not group and spent + cost <= budget`; group read at `max(head_size, _GROUP_ROWS)`). The cost sentence matches `_secrets` |
+| Specs 01/15/16 F12, minors 1 to 8 | Resolved. "Laid out" is defined once; its rule that readings 4 and 5 drop a table whose grid has more row entries than twice its text plus 64 Ki matches `_placeable`, with reading 3 still using `layout`. The keyword test order (camel break, then lower-case, then split) matches `_header_keyword` |
+
+### Should fix
+
+**S1 (should fix). Spec 03 section 21 and open point 12 still say spec 16 holds the M2 exit test.**
+- **Where.** Section 21, line 720: "(spec 16 marks these requirements `parts` and holds their exit test, section 11.2)". Open point 12: "spec 16 section 11.2 holds the exit test", "U15-R1 to U15-K2", and "the bounds on validating and matching it" listed as unsettled.
+- **What is wrong.** After CH-145 and CH-154, spec 16 11.2 says the exit test is "the M2 exit test that ING-181 states". So spec 03 and spec 16 now point at each other. The audit of specs 01/15/16 F6 also asked for the same list by series in open point 12, and the ambiguous range "U15-R1 to U15-K2" is still there. ING-181 now gives `[CAL]` bounds, so "the bounds" are no longer wholly unsettled.
+- **Fix.** Section 21: "(spec 16 marks these requirements `parts`; ING-181 holds their M2 exit test)". Open point 12: "M2, with spec 08's scope work; ING-181 holds the exit test. The syntax a rule may hold and how its `value` template is read (U15-F10), within ING-181's `[CAL]` bounds", and either the series list or "the cases ING-181 lists".
+
+**S2 (should fix). ING-181's M2 exit test: a wall-clock refusal, and two bounds with no outcome.**
+- **Where.** ING-181, "**M2 (exit test; CH-154).**"
+- **What is wrong.**
+  1. A rule is "refused with `CFG_VALUE_INVALID` unless ... it validates in at most 0.1 s". So whether a setting is valid depends on machine speed and load. The same layer can be accepted at write and become an invalid value at load on a busy machine, which then drops the layer's whole list under CFG-110.
+  2. "All rules of one list share one per-path budget of 1 s" does not say what happens when the budget runs out: which rules are skipped, and whether they are counted as `scope_rule`.
+  3. "Compiled rules ... stay under 64 MiB" does not say what happens at the cap: eviction, or a refusal.
+- **Fix.** State validation as a structural or work bound ("validation does work linear in the pattern's length") and keep 0.1 s `[CAL]` as the test's bound over the listed cases, not as a refusal condition. Add: "a rule not reached within the per-path budget gives no hint and is counted as `scope_rule`". Add the cache's behaviour at 64 MiB (for example, least recently used rules are dropped and compiled again).
+
+**S3 (should fix). Spec 03's Office prolog row cites a label that no longer exists.**
+- **Where.** Section 8.1, "Office prolog": "as SEC-091 (**No DTD in Office files**) states".
+- **What is wrong.** CH-146 removed that bold label from SEC-091. The scan is now spec 15 section 6.1, "The Office prolog scan (SEC-091)". A reader searching for the label finds nothing.
+- **Fix.** "as spec 15 section 6.1 (SEC-091) states".
+
+**S4 (should fix). Spec 15 5.4 says spec 03 "does not restate it", but ING-144 and Tables in the scan do.**
+- **Where.** Spec 15 5.4, opening line and "Cells, caption and summary". Spec 03 ING-144, **Masking**, and **Tables in the scan**, last sentence.
+- **What is wrong.** Both files state the grid, caption and summary mask and the `*` rule, and the wording has already drifted. Spec 03 says "every character replaced by `*`" and "scanned and masked on its own" (its minor 8). Spec 15 keeps the shorthand "starred whole" and "masked by itself" that minor 8 replaced. The two say the same thing today. That is the two-owner pattern F1 and F4 set out to end.
+- **Fix.** Pick one owner. Either ING-144's **Masking** reads "The stored cell grid, the caption and the summary are masked as spec 15 section 5.4 (**Cells, caption and summary**) states", and Tables in the scan drops its `*` clause; or 5.4 drops "and does not restate it" and points to ING-144 for that paragraph. In either case, use the plain wording in spec 15.
+
+### Minor
+
+1. **6.1, the charge.** "A step for every 64 characters it reads": `_Prolog.more` charges `work.chars(len(chunk))` on the bytes read, plus one step per loop. For UTF-16 or UTF-32 that is more steps per character than the spec says. Write "for every 64 bytes it reads, and a step per construct". The 64 carries `[CAL]` in spec 03's Office work row but no mark in 6.1.
+2. **6.1, the encoding table.** `FF FE 00 00` matches both the UTF-16 byte order mark row and the UTF-32 row. The outcome is the same (read as UTF-16 it gives U+0000, not `<`), but say "the first row that matches", or note that a UTF-32-LE mark reads as UTF-16 and gives U+0000.
+3. **5.4 reading 4, a tie.** "The one that starts further left" leaves two keyed header cells starting at one column, in different header rows, undecided. The code takes the earlier one in the grid's cell order (`sorted((lo, n, ...))`). Add "or, starting together, the one in the upper row" if the grid orders cells by row.
+4. **Spec 01 open point 3 against spec 03 8.3.** The open point asks whether an attachment's tables give the email "table ids (and `has_tables`)". Spec 03 already says `eml` and `msg` declare `has_tables` without condition. Drop "(and `has_tables`)", or note that the capability is settled and only the attachment blocks' table ids are open.
+5. **ING-181 exit test wording.** "Refused with `CFG_VALUE_INVALID` ... when its layer is loaded": at load a value is invalid and handled as CFG-110 states, not refused with a code (the next paragraph, **Refused at write and at load**, says this correctly). Also, "refused or held within these bounds" does not decide U15-F10's expected outcome (is `value = 'C:\docs'` kept as written, or refused?). Open point 12 can carry that (S1).
+6. **Tracing the M2 exit test.** The audit's reason ("so the M2 trace check asks for it") does not hold. `trace_check.py` selects IDs by the map's milestone (`milestone_ids`), and ING-181 is M1, so `--milestone M2` never lists it, exactly as for SEC-093. The test's real homes are phase map 5.2 and the M2 plan. No spec change is needed; the M2 kickoff should name it.
+7. **CH-147 is unused.** `docs/changes.md` runs CH-146, then CH-148. That is harmless, but a later writer may take the gap for a lost row. Consider a note in the kickoff.
+8. **Open points lead line.** "Each point names who settles it and by when", yet point 10 names no milestone. Point 9 reads "M1, checked in Word ... Not checked in Word.": drop the last sentence or say "Not yet checked".
+
+### In place
+
+The headers read `2026-12-22 (CH-143)` for spec 01, `(CH-144, CH-146)` for spec 15, `(CH-145)` for spec 16 and `(CH-154)` for spec 03, and each CH row is in `docs/changes.md`. The fix round added no dated notes, addenda or placeholders. Open point 13 is removed, its number is listed as used, and no living file cites it.
+
+Ready for approval
+
+## Audit of the re-review of the fix round
+
+No must-fix. S1 to S4 confirmed and fixed directly by the coordinator (CH-155): pointers to spec 15 section 6.1 and to ING-181; open point 12 reduced to the design; ING-181's exit test no longer makes validity depend on a clock and states what happens past the budget and the cap; spec 15 5.4 wording and "masked whole"; the 64-byte charge marked `[CAL]`. Minor: the trace-check reason in the earlier audit was wrong (ING-181 is an M1 ID; the exit test is carried by phase map 5.2 and the M2 plan, as SEC-093's is), accepted as is; CH-147 stays unused. Specs 01, 03, 15 and 16 stay `approved`: the changes clarify inside approved decisions, after a spec review with no must-fix left; the owner is told at check-in C3.
