@@ -766,6 +766,33 @@ def test_comments_absent_from_pptx_and_xlsx_and_text_box_shapes_read__ING_333() 
     assert "cell" in _all_text(result)
 
 
+def test_pptx_modern_threaded_comment_absent__ING_333() -> None:
+    """PowerPoint's modern threaded comments (`ppt/comments/modernComment_*.xml`) are other parts
+    and are not read (CH-137): the fixture holds one, its text is absent from the extracted text,
+    and the slide's own shape text is still read."""
+    from pptx.util import Inches
+
+    def fill(prs: Any) -> None:
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
+        slide.shapes.title.text = "T"
+        slide.shapes.add_textbox(
+            Inches(1), Inches(2), Inches(2), Inches(1)
+        ).text_frame.text = "MODERN-SLIDE-TEXT-IS-READ"
+
+    base = ob.pptx_bytes(fill)
+    data = ob.add_modern_ppt_comment(base, "MODERN-COMMENT-X")
+    members = ob.members_of(data)  # the fixture holds the comment (the test is not vacuous)
+    assert (
+        ob.MODERN_COMMENT_PART in members and b"MODERN-COMMENT-X" in members[ob.MODERN_COMMENT_PART]
+    )
+    assert not _holds(base, "MODERN-COMMENT-X")
+    result = _parse("pptx", data)
+    assert "MODERN-COMMENT-X" not in _all_text(result)
+    assert "MODERN-COMMENT-X" not in assemble(result).text
+    assert "MODERN-SLIDE-TEXT-IS-READ" in _all_text(result)
+    assert _shape(result) == _shape(_parse("pptx", base))  # the comment changes nothing read
+
+
 def test_entities_in_office_parts_are_inert__SEC_091(tmp_path: Path) -> None:
     """An external entity naming a file and a nested (billion-laughs) entity in a part, and in the
     core properties, read no file and expand nothing: a member holding a DOCTYPE is refused,
@@ -4432,6 +4459,14 @@ REFUSED_PROLOGS: dict[str, bytes] = {
     # U16-Z1: in JOHAB the lead byte 0xD9 takes `?` as its second byte, so the instruction's end
     # the scan would see is inside a character for `libxml2`, which then reads the DOCTYPE.
     "johab_hides_a_pi_end": _declaration("JOHAB").encode()
+    + b"<?a \xd9?><worksheet>?>"
+    + b'<!DOCTYPE worksheet [<!ENTITY e "">]><worksheet>&e;x</worksheet>',
+    # U16-Z3: the XML grammar writes the declaration's `=` with white space around it (`Eq`) and
+    # either quote; `libxml2` honours both, so the scan's regex must find the JOHAB name in both.
+    "johab_declared_in_single_quotes": b"<?xml version='1.0' encoding='JOHAB'?>"
+    + b"<?a \xd9?><worksheet>?>"
+    + b'<!DOCTYPE worksheet [<!ENTITY e "">]><worksheet>&e;x</worksheet>',
+    "johab_declared_with_spaces_around_equals": b'<?xml version="1.0" encoding = "JOHAB"?>'
     + b"<?a \xd9?><worksheet>?>"
     + b'<!DOCTYPE worksheet [<!ENTITY e "">]><worksheet>&e;x</worksheet>',
     # U16-Z2, fault Fc: a declaration that does not close inside the scan's limit; with its

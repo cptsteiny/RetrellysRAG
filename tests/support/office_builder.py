@@ -31,6 +31,10 @@ REL_ENDNOTES = "http://schemas.openxmlformats.org/officeDocument/2006/relationsh
 CT_ENDNOTES = "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"
 REL_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
 CT_PPT_COMMENTS = "application/vnd.openxmlformats-officedocument.presentationml.comments+xml"
+REL_MODERN_COMMENTS = "http://schemas.microsoft.com/office/2018/10/relationships/comments"
+CT_MODERN_COMMENTS = "application/vnd.ms-powerpoint.comments+xml"
+REL_AUTHORS = "http://schemas.microsoft.com/office/2018/10/relationships/authors"
+CT_AUTHORS = "application/vnd.ms-powerpoint.authors+xml"
 REL_DRAWING = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"
 CT_DRAWING = "application/vnd.openxmlformats-officedocument.drawing+xml"
 
@@ -312,6 +316,60 @@ def add_ppt_comment(data: bytes, text: str) -> bytes:
         relationship_type=REL_COMMENTS,
         relationships_part="ppt/slides/_rels/slide1.xml.rels",
         target="../comments/comment1.xml",
+    )
+
+
+MODERN_COMMENT_PART = "ppt/comments/modernComment_100_ABCDEF01.xml"
+P188_NS = "http://schemas.microsoft.com/office/powerpoint/2018/8/main"
+_AUTHOR_ID = "{00000000-0000-4000-8000-000000000001}"
+
+
+def modern_comment_part(text: str) -> str:
+    """A modern (threaded) PowerPoint comment list holding one comment of `text`: the form
+    PowerPoint 365 writes, with its text in a `p188:txBody` of DrawingML paragraphs."""
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<p188:cmLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        f'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        f'xmlns:p188="{P188_NS}">'
+        f'<p188:cm id="{{00000000-0000-4000-8000-000000000002}}" authorId="{_AUTHOR_ID}" '
+        'created="2024-01-01T00:00:00.000">'
+        '<ac:deMkLst xmlns:ac="http://schemas.microsoft.com/office/drawing/2013/main/command">'
+        "</ac:deMkLst>"
+        f"<p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>{text}</a:t></a:r></a:p>"
+        "</p188:txBody></p188:cm></p188:cmLst>"
+    )
+
+
+def _authors_part() -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<p188:authorLst xmlns:p188="{P188_NS}">'
+        f'<p188:author id="{_AUTHOR_ID}" name="Al" initials="A" userId="al" providerId="None"/>'
+        "</p188:authorLst>"
+    )
+
+
+def add_modern_ppt_comment(data: bytes, text: str) -> bytes:
+    """`data` with a modern threaded comment part on slide 1, and the authors part PowerPoint
+    writes beside it (ING-333)."""
+    with_authors = add_part(
+        data,
+        "ppt/authors.xml",
+        _authors_part(),
+        content_type=CT_AUTHORS,
+        relationship_type=REL_AUTHORS,
+        relationships_part="ppt/_rels/presentation.xml.rels",
+        target="authors.xml",
+    )
+    return add_part(
+        with_authors,
+        MODERN_COMMENT_PART,
+        modern_comment_part(text),
+        content_type=CT_MODERN_COMMENTS,
+        relationship_type=REL_MODERN_COMMENTS,
+        relationships_part="ppt/slides/_rels/slide1.xml.rels",
+        target="../comments/modernComment_100_ABCDEF01.xml",
     )
 
 

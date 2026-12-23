@@ -24,12 +24,14 @@ from retrellysrag.ingest.blocks import Block, ParseResult, to_json
 from retrellysrag.ingest.codechunk import (
     GENERATED_LINE_CHARS,
     GRAMMAR_EXTRA,
+    GRAMMAR_MISSING_CODE,
     SKIP_GENERATED,
     SYNTAX_MAX_BYTES,
     UNIT_STATEMENT,
     UnitRow,
     chunk_code,
     expand_units,
+    grammar_notice,
     grammar_notice_message,
     missing_grammars,
     nested_unit,
@@ -41,6 +43,7 @@ from retrellysrag.ingest.drafts import ChunkDraft, ChunkSettings, PlacementIndex
 from retrellysrag.ingest.formats import FORMATS, ParseOptions
 from retrellysrag.ingest.parsers import code as code_parser
 from retrellysrag.ingest.parsers import parser_for
+from retrellysrag.model.errors import catalog
 from tests.ingest.parsers.test_code import GRAMMAR_FIXTURES
 
 
@@ -640,6 +643,23 @@ def test_missing_grammar_falls_back_with_notice__ING_246(monkeypatch: pytest.Mon
     assert drafts[0].text == "import os"
     # Another grammar still loads.
     assert missing_grammars(_parse("go", b"package p\nfunc F() {}\n")) == ()
+
+
+def test_missing_grammar_notice_carries_the_catalogue_code__ING_246(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run's notice for a missing grammar has the code `ING_GRAMMAR_MISSING`, registered in
+    the catalogue as a notice, and a message that names the language and the `[codepack]` extra
+    (ING-246, ING-352, CH-139)."""
+    monkeypatch.setitem(sys.modules, "tree_sitter_python", None)
+    _, _, result = _chunk(PY_CLASS.encode("utf-8"), target=2, maximum=50)
+    (language,) = missing_grammars(result)
+    notice = grammar_notice(language)
+    assert GRAMMAR_MISSING_CODE == "ING_GRAMMAR_MISSING" and notice.code == GRAMMAR_MISSING_CODE
+    assert catalog()["ING_GRAMMAR_MISSING"].kind == "notice"
+    assert notice.message == grammar_notice_message("python")
+    assert "python" in notice.message and "[codepack]" in notice.message
+    assert notice.to_wire() == {"code": "ING_GRAMMAR_MISSING", "message": notice.message}
 
 
 def test_notice_only_for_missing_grammars__ING_246() -> None:

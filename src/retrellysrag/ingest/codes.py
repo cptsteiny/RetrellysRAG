@@ -7,8 +7,9 @@ Retryable are `ING_FILE_UNSTABLE`, `ING_FILE_UNREADABLE` and `ING_URL_FETCH_FAIL
 says "others are not retryable". `ING_CASE_COLLISION` (ING-019, a run-report warning),
 `ING_NAME_UNDECODABLE` (a run-report warning: a file whose name is not valid Unicode is skipped,
 U8-F7) `ING_MASS_REMOVAL_BLOCKED` (ING-041, reported per root and not fatal) and `ING_GIT_FALLBACK`
-(ING-015: the in-house matcher read a work-tree folder without the global excludes; CH-103) are
-notices.
+(ING-015: the in-house matcher read a work-tree folder without the global excludes; CH-103) and
+`ING_GRAMMAR_MISSING` (ING-246: a code file's language has no grammar, so the fallback ran; CH-139)
+are notices.
 The spec gives no hint text; each hint names the next step. A hint names a parameter in plain
 words, and a tool in backticks, so the hint check of `tests/model/test_errors.py` finds only
 real tools.
@@ -201,5 +202,14 @@ CODES: tuple[ErrorDef, ...] = (
         False,
         "Install git and put it on PATH to apply the global excludes as well",
         "git could not list the folder, so it was read without the global git excludes.",
+    ),
+    ErrorDef(
+        "ING_GRAMMAR_MISSING",
+        "notice",
+        False,
+        "Install the `codepack` extra to add grammars for more languages; the files were "
+        "chunked at blank lines meanwhile",
+        "No grammar for {language} is installed, so its files were chunked at blank lines "
+        "without symbols; the [{extra}] extra adds grammars for more languages.",
     ),
 )

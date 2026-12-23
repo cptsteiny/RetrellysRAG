@@ -80,11 +80,13 @@ from retrellysrag.ingest.drafts import (
     pack,
     placement_for,
 )
+from retrellysrag.model.notices import Notice, make_notice
 from retrellysrag.models.sizing import SizingTokenizer
 
 __all__ = [
     "GENERATED_LINE_CHARS",
     "GRAMMAR_EXTRA",
+    "GRAMMAR_MISSING_CODE",
     "MAX_NESTING",
     "SKIP_GENERATED",
     "SYNTAX_MAX_BYTES",
@@ -92,6 +94,7 @@ __all__ = [
     "UnitTableWriter",
     "chunk_code",
     "expand_units",
+    "grammar_notice",
     "grammar_notice_message",
     "grammar_warning",
     "missing_grammars",
@@ -113,6 +116,7 @@ SYNTAX_MAX_BYTES: Final = 2 * 1024 * 1024
 MAX_NESTING: Final = 32  # [CAL]
 SKIP_GENERATED: Final = "generated"  # ING-245's skip reason
 GRAMMAR_EXTRA: Final = "codepack"  # the extra that adds grammars (spec 03 section 8.4)
+GRAMMAR_MISSING_CODE: Final = "ING_GRAMMAR_MISSING"  # ING-246's notice (ING-352)
 
 # Warnings of the code parser.
 WARNING_GENERATED: Final = "generated"
@@ -147,12 +151,15 @@ def missing_grammars(result: ParseResult) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def grammar_notice(language: str) -> Notice:
+    """ING-246's notice for `language`: the code `ING_GRAMMAR_MISSING`, its message naming the
+    language and the extra that adds grammars (ING-352)."""
+    return make_notice(GRAMMAR_MISSING_CODE, language=language, extra=GRAMMAR_EXTRA)
+
+
 def grammar_notice_message(language: str) -> str:
     """The text of ING-246's notice for `language`, naming the extra that adds grammars."""
-    return (
-        f"No grammar for {language} is installed, so its files were chunked at blank lines "
-        f"without symbols; the [{GRAMMAR_EXTRA}] extra adds grammars for more languages."
-    )
+    return grammar_notice(language).message
 
 
 def nested_unit(block: Block) -> bool:
