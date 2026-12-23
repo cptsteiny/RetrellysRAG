@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-22 (CH-131) |
-| Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-030, D-037 (provenance parts); D-075, D-077; D-101, D-109 |
+| Last changed | 2026-12-22 (CH-143) |
+| Implements decisions | D-016, D-017, D-020, D-021 (date candidates), D-030, D-037 (provenance parts); D-075, D-076 (c) (table ids, 7.2), D-077; D-101, D-109 |
 | Requirement prefix | `DAT` |
 | Depends on | `00-master-spec.md`; interfaces to 02, 03, 04, 05, 07, 08, 13, 15 |
 
@@ -319,10 +319,10 @@ provides `text_quote` (research 04, section 12.3; decisions D-030, D-037).
 | Excel | Y | - | - | - | Y: each named table, or the used range of a sheet with none | sheet, cell range |
 | HTML | Y | - | Y | - | P | DOM path |
 | Markdown | Y | - | Y | - | P | front-matter flag |
-| EPUB | Y | - | Y | - | P: as HTML, through its spine items (CH-131) | spine item |
-| Email | Y | - | - | - | P: tables of an HTML body, through the HTML parser (CH-131) | Message-ID, part index, attachment name |
-| Jupyter | Y | - | P: Markdown cell headings | - | P: tables of Markdown cells, through the Markdown parser (CH-131) | cell index, cell type, line range in cell |
-| CSV | Y | - | - | - | Y: the file is one table (CH-131) | row range, column names |
+| EPUB | Y | - | Y | - | P: as HTML, through its spine items (D-076; CH-131) | spine item |
+| Email | Y | - | - | - | P: tables of the HTML body when the message has no plain-text part, through the HTML parser; attachments are open point 3 (D-076; CH-131, CH-143) | Message-ID, part index, attachment name |
+| Jupyter | Y | - | P: Markdown cell headings | - | P: tables of Markdown cells, through the Markdown parser (D-076; CH-131) | cell index, cell type, line range in cell |
+| CSV | Y | - | - | - | Y: the file is one table (D-076; CH-131) | row range, column names |
 | JSON, YAML, XML | Y | - | - | - | - | JSON pointer, YAML mark, XML line |
 | RTF, plain text | Y | - | - | - | - | - |
 | Source code | Y | - | - | - | - | `symbol_path`, `byte_range`, language; path and commit from the origin record |
@@ -349,9 +349,10 @@ format; it does not drop a part named there (CH-131). A `table_id` or `figure_id
 stable while the version and parser version are unchanged.
 
 A placement's `cell_range` is not its `native` cell range: the Excel parser's
-`native.cell_range` is the range of the block it is on (a table, or a row outside
-named tables), while the placement's `cell_range` names the rows its chunk covers.
-Spec 03 records it (ING-142) in this form (CH-131):
+`native.cell_range` is the range of the block it is on (a table; a row outside named
+tables, or every row when `ingest.special.tables` is off), while the placement's
+`cell_range` names the rows its chunk covers. Spec 03 records it (ING-142) in this
+form, tested under ING-142 (CH-131, CH-143):
 
 - It is set on a table's row-group chunks only; every other chunk has `cell_range`
   null. A piece of a split row (ING-143) carries that row's range.
@@ -365,6 +366,11 @@ Spec 03 records it (ING-142) in this form (CH-131):
   `A2:C5` is rows 2 to 5 of a three-column table.
 - Rows are counted as the unmasked extracted text lays them out, so a mask never
   shifts a range.
+- When a table held in one block does not have one line per grid row (nor, for
+  Markdown, one per grid row besides the delimiter row), each line of the block
+  counts as a row, in order, blank lines included in the count, and the range counts
+  those lines; the row numbers can then pass the grid's row count, and a Markdown
+  delimiter row is counted. The columns still span the grid's columns.
 
 ## 8. Derived artifacts
 
@@ -647,4 +653,9 @@ synced, the tool says so and does not parse it.
 
 ## Open points
 
-None. (Numbers 1 and 2 were used; they are not reused.)
+Numbers 1 and 2 were used; they are not reused.
+
+3. **Tables in an email's attachments.** Spec 03 reads an email's attachments one
+   level deep. Whether a table in an attached Word, Excel, HTML or other file gives
+   the email's version table ids (and `has_tables`), or only the attachment's own
+   blocks, is settled by M1 P2 Task 21 (email and notebooks) with 7.2's Email row.
