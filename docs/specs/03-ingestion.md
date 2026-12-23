@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | approved |
-| Last changed | 2026-12-22 (CH-152) |
+| Last changed | 2026-12-22 (CH-153) |
 | Implements decisions | D-006, D-010, D-030, D-037, D-038, D-041, D-045; ingestion parts of D-016, D-017, D-020, D-022, D-032, D-033; D-075 to D-077; D-092 for the end-of-run `embed` job and the consent of a `cpu-heavy` run (ING-290); D-101 and D-103 for the processing fingerprint's bytes; D-108; D-114 |
 | Requirement prefix | `ING` |
 | Depends on | `00-master-spec.md`, `01-data-model-and-provenance.md`; interfaces to 02, 04, 07, 08, 09, 13, 15 (section 22) |
@@ -139,8 +139,10 @@ Settings that choose the parser (`ingest.layout.*`, `ingest.parsers.<format_id>`
 | `0.00001` | `1e-05` | `0b9585f1e2fe637e5e37955d8a6af1c6106a83ff27399cf9da1f9429d45331ea` |
 | `0.0001` | `0.0001` | `be696e25cef4586de5b6d86bd0811cdb55295d3be335379c0e87fde4644d6759` |
 | `9999999999999998.0` | `9999999999999998.0` | `72321c78d8c15dc9b1eab5936d718252635d4b5158569f6baa493b2e2d772ff0` |
+| `0.0` | `0.0` | `7dc7747e79a05858d9b93226e8ce125b1029f950c004c1942531dad2f1889deb` |
+| `-0.0` | `-0.0` | `49ce4426d4ae94b360831e5ea05cb426812f90acb3ae69a1519926ac021fc19c` |
 
-Zero and negative zero (CH-149): the same inputs with `ingest.pdf.heading_size_ratio` given as `0.0` and as `-0.0` give the `processing` array above with `0.0` and `-0.0` in place of `1.15`; the test asserts those bytes and pins the SHA-256 of each array beside the rows above.
+Zero and negative zero are written positionally (CH-149, CH-153).
 
 The test also checks that changing the entry's `reason` leaves both values unchanged and that listing `disabled` in the other order gives the same values.
 

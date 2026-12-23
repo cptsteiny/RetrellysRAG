@@ -126,7 +126,8 @@ def test_golden_vectors__ING_045__MST_126() -> None:
 
 # Floats a key accepts but no default holds, with the bytes Python's `repr` writes (what
 # `json.dumps` gives) and the hash of the processing array that holds them (spec 03 review F4):
-# exponent form from 1e16 up and below 1e-4, with a two-digit exponent at least.
+# exponent form from 1e16 up and below 1e-4, with a two-digit exponent at least; zero and
+# negative zero positional (spec 03 pass 2 review F2).
 EXPONENT_FLOATS = (
     (1e16, "1e+16", "dfa63e7bbc00258823c861faebc14bf8c259978257e13f0e873a7eba81ccc489"),
     (10**16, "1e+16", "dfa63e7bbc00258823c861faebc14bf8c259978257e13f0e873a7eba81ccc489"),
@@ -137,6 +138,8 @@ EXPONENT_FLOATS = (
         "9999999999999998.0",
         "72321c78d8c15dc9b1eab5936d718252635d4b5158569f6baa493b2e2d772ff0",
     ),
+    (0.0, "0.0", "7dc7747e79a05858d9b93226e8ce125b1029f950c004c1942531dad2f1889deb"),
+    (-0.0, "-0.0", "49ce4426d4ae94b360831e5ea05cb426812f90acb3ae69a1519926ac021fc19c"),
 )
 
 
