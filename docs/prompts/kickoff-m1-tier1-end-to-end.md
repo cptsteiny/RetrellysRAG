@@ -238,7 +238,7 @@ sub-agent in flight, all audited, committed and pushed, `ci.yml` run on the push
 | C5 | Waves 9 and 10; U25 to U27 | The `ingest`, `sync`, `document_remove` and `expiry_pass` jobs with resume, retries, run reports, the end-of-run `embed` job and the P3 seams; the operations |
 | C6 | Wave 11; U28 | Completion checks done; the kickoff points to P2's close |
 
-**Resume here:** P2 waves 0 to 4 done, U7 to U14 closed, check-in C2 reached: `main` at `956bc27` on `public`, CI run 49983319093 green on all six legs. Next: waves 5 and 6 (review units U15 to U18) toward check-in C3, from wave 5; P3's plan is written in its own session. Re-dispatch a stopped agent from its report and the files on disk.
+**Resume here:** P2 waves 0 to 6 done, U7 to U18 closed (U15 to U18 fix cycles closed; spec pass 2 for specs 01, 03, 15, 16 reviewed, re-reviewed and committed, CH-131 to CH-155), check-in C3 reached: `main` at `1166fb0` on `public`, CI run 51251975377 started by the push (lint, 4,230 passed, serial 10, Python 3.12 4,230 locally). Next: waves 7 and 8 (Tasks 21, 24, 26, 32, then 27, 28; review units U19 to U24) toward check-in C4, from wave 7, after the owner's answers at C3; P3's waves may run beside P2's from here, never mixing files. Confirm run 51251975377 is green on all six legs first (U16-Z4: the Windows iconv may not know some allow-listed encoding names). Use `--repo cptsteiny/RetrellysRAG` with every `gh` command: the default repository is the archive. Re-dispatch a stopped agent from its report and the files on disk.
 
 ## The next step
 
