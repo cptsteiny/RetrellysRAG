@@ -73,3 +73,61 @@ New: 9 (Word defaults absolute against a paragraph style's `w:val="0"`, unverifi
 ## Mapping of the CH placeholders
 
 The spec text carries the real numbers (coordinator's instruction): A1 = CH-135, A2 = CH-136, A3 = CH-137, A4 = CH-138, A5 = CH-139, A6 = CH-140, A7 = CH-141.
+
+## Fix round
+
+Against `docs/specs/reviews/p2-spec03-pass-2-review.md` (its audit) and the audit rows F4, F5/F6 and minor 8 of `docs/specs/reviews/p2-specs-01-15-16-pass-2-review.md`. The file is 756 lines with 145 requirement rows; status stays `approved` (F4: no change); "Last changed" is `2026-12-22 (CH-152)`. The CH numbers are CH-148 to CH-152, written into the text.
+
+### Checks
+
+| Command | Exit | Result |
+|---|---|---|
+| `uv run python tools/spec_check.py` | 0 | clean |
+| `uv run python tools/doc_check.py decisions` | 0 | clean |
+| `uv run python tools/doc_check.py open-items` | 0 | spec 03 open points 5, 6, 8 to 12 |
+| `uv run python tools/trace_check.py --milestone M1 --report-only` | 0 | report only |
+| `uv run pytest -q --suite docs --suite config --suite pipeline` | 0 | `2942 passed in 50.13s` |
+
+### Findings and where they landed
+
+| Finding | Change | CH |
+|---|---|---|
+| F1; other review F4 | **Tables in the scan** is now one paragraph pointing to spec 15 section 5.4 for the readings, their rules and their cost. It keeps spec 03's own facts: rows and places found in the unmasked text as ING-142 lays them out; one finding per secret and rule (ING-094); grid and summary masked from the masked text, with `*` a mask only where the unmasked text had none (ING-144) | 148 |
+| F5; other review F4 and minor 8 | The **Office prolog** row points to SEC-091 (**No DTD in Office files**) and keeps spec 03's facts: cause `malformed_xml`, and the scan charged to the Office work counter. Minor 7 (`ISO-8859-12`) falls away here, since the list now lives only in SEC-091. SEC-091 still reads "ISO-8859-1 to ISO-8859-16", so that is for the specs 01/15/16 writer | 148 |
+| F2 | Section 4: positional when the magnitude is zero or from 1e-4 up to below 1e16 (`0.0`; negative zero `-0.0`, which a minimum of 0 accepts). A paragraph after the golden table states the bytes for `0.0` and `-0.0` | 149 |
+| F3 | Every dated owner citation is replaced by its CH number: Tables in the scan and ING-144 (CH-140, now pointer text), the Office prolog row (gone with F5), path rules and section 21 (CH-135), section 12 step 1 (CH-139) | 152 |
+| F6 | ING-022: "A file with no parser, or one its parser refuses as generated (ING-245)". ING-245: the `tmp/` copy is deleted and nothing of the version is stored; a current source keeps its previous version; the run report lists the file `generated`; no skip record is kept, so a later sync reads the file again | 150 |
+| F7 | 8.3 CSV row: the delimiter rule as `csv._delimiter` has it. The first 30 lines `[CAL]` are read as records with each candidate, in the order `,`, tab, `;`, `\|`; a first record of fewer than two fields passes the candidate over; the score is records matching the first record's field count, then that count; a tie goes to the earlier candidate; the default is `,`; `.tsv` does not force tab | 150 |
+| F8 | 9.1 `tables` row names email (HTML body) and Jupyter (Markdown cells); the 8.3 Email and Jupyter rows say `eml`, `msg` and `ipynb` declare `has_tables` (ING-100), so the table settings enter their fingerprint. **Code follow-up:** `formats.py` gives the three formats `has_tables` | 151 |
+| F9 | Section 12 step 4: a definition nested more than 32 `[CAL]` definitions deep is a statement of its enclosing definition; a change to the bound raises the chunker version (ING-207) | 150 |
+| F10 | Native keys: Email `message_id`, `part_index` (depth-first MIME walk, from 0), `attachment_name`; Jupyter `cell` (from 0), `cell_type`, `cell_lines` (`[start, end]`, 1-based within the cell). Open point 13 removed; the footer names it as used | 151 |
+| F11 | Open points lead line is "Unsettled; each point names who settles it and by when". Each point now starts with its owner or milestone: 5 and 6 owner, M1; 8 M1; 9 M1, checked in Word; 10 owner; 11 M1; 12 M2 with spec 08's scope work, its exit test in spec 16 section 11.2 | 151 |
+| Minor 1 | 64 characters a step `[CAL]`; `em` and `rem` at 16 `[CAL]`; 96 px to the inch `[LIT]` (CSS Values and Units); `text-indent` "at or below the same bound" | 152 |
+| Minor 2 | The `libxml2` `[LIT]` names `xmlParserMaxDepth` 256, the HTML parser's 255 and `XML_MAX_TEXT_LENGTH` 10,000,000, in `libxml2` 2.14 bundled by the locked `lxml` 6.2 | 152 |
+| Minor 3 | ING-105 says an `lxml` update changes Excel text without marking it stale; open point 8 now also asks whether the Office parsers' versions carry `lxml`'s | 152 |
+| Minor 4 | A slide whose `show` is present and not `1`, `true` or `on`, in any case | 152 |
+| Minor 5 | The page and MiB figures of "Office package" and the overshoot figures of **The parse memory limit** are marked "Measured on one laptop, not a requirement" | 152 |
+| Minor 6 | The `regex` skip says when it can happen: settings handed to the metadata step without the registry's load | 152 |
+| Minor 8 | ING-144: "every character replaced by `*`" and "scanned and masked on its own" | 152 |
+| Minor 9 | The 8.3 HTML row lists the image and media elements of `_SKIPPED`, `hr` and `wbr` | 152 |
+
+### Open for the coordinator
+
+1. **ING-181's M2 exit test.** The spot for it is the ING-181 row (section 10.3), after the sentence "In M1 a path rule is a glob rule; rules with a `regex` field arrive in M2 (section 21; CH-135)." No marker is left in the text. Once you forward the other writer's wording, it goes there as one more sentence, or as a "**M2 exit test** (CH-NNN)." clause.
+2. **The hashes for `0.0` and `-0.0`.** I could not compute them: the brief allows no other command, and `test_fingerprint.py`'s `EXPONENT_FLOATS` holds no zero row. So the spec states the bytes, and the hashes are not in the golden table. Code follow-up: add both rows to `EXPONENT_FLOATS`. If you want them in the spec table, the coordinator or the follow-up writes the two hashes the test computes into it.
+3. **F6's behaviour is not built yet.** It belongs to Tasks 27 and 29, as the review's "Known, not a finding" says for `SkipReason.GENERATED`.
+4. **F8 needs a code change** (`has_tables` for `eml`, `msg` and `ipynb` in `formats.py`) before the Email and Jupyter parsers land (Task 21).
+5. **FB-S3** (the declared encoding checked after a UTF-8 byte order mark) needs nothing in spec 03: the row points to SEC-091.
+6. ING-352 already holds `ING_GRAMMAR_MISSING` (FB-S2, CH-142); I did not touch it.
+
+### Proposed CH rows
+
+| CH | Files | Change | Why |
+|---|---|---|---|
+| CH-148 | `docs/specs/03-ingestion.md` (section 7 **Tables in the scan**, 8.1 **Parse limits** "Office prolog") | The table readings and the Office prolog scan are stated once, in spec 15 (section 5.4, SEC-091). Spec 03 points to them and keeps only its own facts: rows found in the unmasked text, one finding per secret and rule, masks taken from the masked text, cause `malformed_xml`, scan charged to the work counter | Spec 03 review F1, F5 (`docs/specs/reviews/p2-spec03-pass-2-review.md`); specs 01/15/16 review F4, minor 8 (`docs/specs/reviews/p2-specs-01-15-16-pass-2-review.md`) |
+| CH-149 | `docs/specs/03-ingestion.md` (section 4) | Float form: zero is positional (`0.0`, `-0.0`); the bytes for zero and negative zero are stated with the golden vectors | Spec 03 review F2 |
+| CH-150 | `docs/specs/03-ingestion.md` (ING-022, ING-245, 8.3 CSV row, section 12 step 4) | A `generated` file is skipped after parsing: its copy deleted, a current source kept, no skip record. The CSV delimiter rule as the code has it (first 30 lines `[CAL]`). Definitions nested more than 32 `[CAL]` deep are statements, a chunker-version change | Spec 03 review F6, F7, F9 |
+| CH-151 | `docs/specs/03-ingestion.md` (9.1 `tables`, 8.3 Email and Jupyter rows, native keys, open points) | Email and Jupyter declare `has_tables`, so the table settings mark them stale. Their `native` keys are named (`part_index`; `cell`, `cell_type`, `cell_lines`). Open point 13 is settled and removed (question: the key names of the email part index and the Jupyter cell parts; answer: those keys). The open-points lead line names who settles each point | Spec 03 review F8, F10, F11 |
+| CH-152 | `docs/specs/03-ingestion.md` (several rows) | Dated owner citations replaced by CH numbers. Unmarked numbers marked. The `libxml2` `[LIT]` source named. Excel's `lxml` gap stated and added to open point 8. Slide `show` wording. Measured figures marked as notes. The `regex` skip's case. ING-144's mask wording. The HTML skip list completed | Spec 03 review F3, minors 1 to 6, 8, 9 |
+
+No other file cites spec 03 open point 13 (it was added in pass 2 and no living document refers to it).
