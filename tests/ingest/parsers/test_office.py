@@ -668,7 +668,7 @@ def test_office_parsers_declare_name_and_version_from_the_library__ING_100() -> 
         assert parser.name == dist
         # The library's version enters the fingerprint, so an upgrade marks documents stale; so
         # does the module's revision, 5 since FB-U16d changed what Office files give (ING-105).
-        assert parser.version == f"10+{importlib.metadata.version(dist)}"
+        assert parser.version == f"11+{importlib.metadata.version(dist)}"
     assert parser_for("xlsx", ParseOptions()).name == parser_for("xlsx", ParseOptions()).name
 
 
@@ -4399,6 +4399,10 @@ _COMMENT_TO_BOUNDARY = 4 + 3 * 65_536 - 1 - 4
 ENCODED_FORMS: dict[str, Callable[[str, str], bytes]] = {
     "utf8": lambda head, body: (head + body).encode(),
     "utf8_bom": lambda head, body: b"\xef\xbb\xbf" + (head + body).encode(),
+    # FB-S3: a UTF-8 byte order mark with the declaration Office writes (an allowed name).
+    "utf8_bom_declared": lambda head, body: (
+        b"\xef\xbb\xbf" + (_declaration("UTF-8") + head + body).encode()
+    ),
     "utf16le_bom": lambda head, body: b"\xff\xfe" + (head + body).encode("utf-16-le"),
     "utf16be_bom": lambda head, body: b"\xfe\xff" + (head + body).encode("utf-16-be"),
     "utf16le_declared": lambda head, body: (_declaration("UTF-16") + head + body).encode(
@@ -4469,6 +4473,11 @@ REFUSED_PROLOGS: dict[str, bytes] = {
     "johab_declared_with_spaces_around_equals": b'<?xml version="1.0" encoding = "JOHAB"?>'
     + b"<?a \xd9?><worksheet>?>"
     + b'<!DOCTYPE worksheet [<!ENTITY e "">]><worksheet>&e;x</worksheet>',
+    # FB-S3 (pass-2 review F9): after a UTF-8 byte order mark the declared encoding is checked
+    # against the allow-list too, so the scan does not rely on `libxml2` ignoring a multi-byte
+    # declaration there (releases before 2.12 switched to it).
+    "utf8_bom_johab_declared": b"\xef\xbb\xbf" + _declaration("JOHAB").encode() + b"<worksheet/>",
+    "utf8_bom_utf7_declared": b"\xef\xbb\xbf" + _declaration("UTF-7").encode() + b"<worksheet/>",
     # U16-Z2, fault Fc: a declaration that does not close inside the scan's limit; with its
     # encoding (UTF-7) past the limit, the scan would read the member as ASCII and end an
     # instruction at a literal `?>` that `libxml2`, reading UTF-7, reads as text.
