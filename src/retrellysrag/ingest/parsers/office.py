@@ -22,8 +22,10 @@ scanned before `libxml2` reads it (`_check_prolog`): its prolog, decoded as `lib
 decode it (a byte order mark, UTF-16 or UTF-32 found by its first characters, a declared
 encoding), may hold only white space, the XML declaration, comments and processing
 instructions before the root element. A DOCTYPE in any case, any other `<!`, a prolog that does
-not start with `<`, and a declared encoding that is unknown or does not read and write ASCII as
-ASCII (UTF-7) fail `malformed_xml`. Office writes no DTD; without one every entity is predefined
+not start with `<`, an XML declaration that does not close within `_MAX_DECLARATION` characters,
+and, on a member read byte by byte, a declared encoding off the allow-list `_DECLARABLE` (UTF-8,
+US-ASCII and single-byte ASCII supersets; every multi-byte encoding is off it, U16-Z1) fail
+`malformed_xml`. Office writes no DTD; without one every entity is predefined
 or a character reference, which `libxml2` folds into the text, so no entity-reference or
 declaration node exists for the count to miss.
 
@@ -185,7 +187,7 @@ if TYPE_CHECKING:
 
 __all__ = ["OfficeParser", "create_parser"]
 
-PARSER_REVISION = "9"  # the logic of this module; the library's version is added to it
+PARSER_REVISION = "10"  # the logic of this module; the library's version is added to it
 MAX_ARCHIVE_BYTES = 1024**3  # [CAL] SEC-092: `ingest.limits.max_archive_bytes` when not set
 MAX_ARCHIVE_RATIO = 100  # [CAL] SEC-092: `ingest.limits.max_archive_ratio` when not set
 # [CAL] ING-103, SEC-092: the most positions (rows x columns) one table or used range may have,
@@ -519,23 +521,36 @@ _SIGNATURES = (
     (b"\x00<\x00?", "utf-16-be", 0),
     (b"<\x00?\x00", "utf-16-le", 0),
 )
-_MARKUP = '<?xml version="1.0"?><!DOCTYPE x><!-- --><x/>'  # written alike by an ASCII encoding
-_ASCII_BYTES = bytes(range(128))
+# [CAL] U16-Z1: the encodings a member read byte by byte may declare, by their names with case,
+# `-`, `_` and white space dropped. Each is UTF-8 or a single-byte ASCII superset in which, as
+# `libxml2` decodes it (checked by
+# `test_allowed_single_byte_encodings_read_one_byte_as_one_character__SEC_091`), every byte below
+# 0x80 is that ASCII character and no byte combines with the next: the scan then reads the markup
+# `libxml2` reads. UTF-8 qualifies as its multi-byte sequences use bytes from 0x80 only. Listed:
+# US-ASCII, ISO-8859-1 to -16 (there is no -12), windows-1250 to -1257 but -1255, and the aliases
+# of them `libxml2` accepts. Off the list: every multi-byte encoding (in JOHAB a lead byte takes
+# `?`, `<` or `>` as its second byte; Shift_JIS, EUC, GB, Big5, ISO-2022 and UTF-7 likewise or by
+# shift sequences) and windows-1255 and -1258, whose decoders compose a letter with a following
+# mark. Office writes UTF-8 or UTF-16, which is found by its first characters.
+_DECLARABLE = frozenset(
+    {
+        "UTF8",
+        *("USASCII", "ASCII", "ANSIX3.41968", "ISO646US", "US"),
+        *(f"ISO8859{n}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16)),
+        *(f"LATIN{n}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 10)),
+        *(f"L{n}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 10)),
+        *("CYRILLIC", "ARABIC", "GREEK", "HEBREW"),
+        *("IBM819", "CP819", "ISOIR100", "CSISOLATIN1"),
+        *(f"WINDOWS{n}" for n in (1250, 1251, 1252, 1253, 1254, 1256, 1257)),
+        *(f"CP{n}" for n in (1250, 1251, 1252, 1253, 1254, 1256, 1257)),
+    }
+)
+_NAME_SEPARATORS = re.compile(r"[-_\s]")
 
 
-def _ascii(encoding: str) -> bool:
-    """Whether the encoding `encoding` reads and writes ASCII as ASCII: markup the scan reads
-    as bytes is then the markup `libxml2` reads (UTF-7 writes `<` as `<`, but reads `+ADw-` as
-    `<`, so it is not)."""
-    import codecs
-
-    try:
-        name = codecs.lookup(encoding).name
-        return _MARKUP.encode(name) == _MARKUP.encode("ascii") and _ASCII_BYTES.decode(
-            name
-        ) == _ASCII_BYTES.decode("ascii")
-    except (LookupError, UnicodeError):
-        return False
+def _declared_encoding_allowed(encoding: str) -> bool:
+    """Whether a member read byte by byte may declare `encoding` (`_DECLARABLE`)."""
+    return _NAME_SEPARATORS.sub("", encoding).upper() in _DECLARABLE
 
 
 _ENCODING = re.compile(r"""encoding\s*=\s*["']([^"']*)["']""")
@@ -608,10 +623,11 @@ def _check_prolog(source: IO[bytes], work: _Work) -> None:
     its prolog is read in the encoding `libxml2` would use (`_Prolog`) up to the start of its
     root element, past white space, the XML declaration, comments and processing instructions;
     any other `<!` (a DOCTYPE, whatever its case) fails `malformed_xml`, as does a prolog that
-    does not start with `<` (not XML, or an encoding `libxml2` would read some other way) and a
-    declared encoding that is unknown or does not write markup as ASCII (UTF-7, in which a
-    DOCTYPE could hide). A member that ends before its root is left to `libxml2`, which refuses
-    it."""
+    does not start with `<` (not XML, or an encoding `libxml2` would read some other way), an XML
+    declaration that does not close within `_MAX_DECLARATION` characters, and, on a member read
+    byte by byte, a declared encoding off the allow-list `_DECLARABLE` (U16-Z1: in JOHAB a lead
+    byte takes `?` as its second byte, hiding an instruction's end from a byte-by-byte scan). A
+    member that ends before its root is left to `libxml2`, which refuses it."""
     prolog = _Prolog(source, work)
     first = True
     while True:
@@ -632,7 +648,11 @@ def _check_prolog(source: IO[bytes], work: _Work) -> None:
                 if not found:
                     raise _failed("malformed_xml")
                 match = _ENCODING.search(declaration)
-                if match is not None and prolog.codec is None and not _ascii(match.group(1)):
+                if (
+                    match is not None
+                    and prolog.codec is None
+                    and not _declared_encoding_allowed(match.group(1))
+                ):
                     raise _failed("malformed_xml")
             if not prolog.until("?>", 2):
                 return

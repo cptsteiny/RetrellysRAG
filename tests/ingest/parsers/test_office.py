@@ -668,7 +668,7 @@ def test_office_parsers_declare_name_and_version_from_the_library__ING_100() -> 
         assert parser.name == dist
         # The library's version enters the fingerprint, so an upgrade marks documents stale; so
         # does the module's revision, 5 since FB-U16d changed what Office files give (ING-105).
-        assert parser.version == f"9+{importlib.metadata.version(dist)}"
+        assert parser.version == f"10+{importlib.metadata.version(dist)}"
     assert parser_for("xlsx", ParseOptions()).name == parser_for("xlsx", ParseOptions()).name
 
 
@@ -3478,6 +3478,28 @@ def _xlsx_entity_references(references: int = 1_000_000) -> bytes:
     return _xlsx_members_edit(edit)
 
 
+def _docx_johab_references(references: int = 1_000_000) -> bytes:
+    """U16-Z1: the Word body declared in JOHAB, an instruction whose `?>` the scan reads but
+    `libxml2` reads as part of a character (`\\xd9?`), then a DOCTYPE and `&e;x` repeated:
+    261 MiB from 93 KB at a5882fe, the scan passing it."""
+
+    def edit(members: dict[str, bytes]) -> None:
+        text = members["word/document.xml"].decode()
+        text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text)
+        root = text[: text.index(">", text.index("<w:document")) + 1]
+        body = "<w:p><w:r><w:t>" + "&e;x" * references + "</w:t></w:r></w:p>"
+        text = text.replace("<w:sectPr", body + "<w:sectPr", 1)
+        members["word/document.xml"] = (
+            _declaration("JOHAB").encode()
+            + b"<?a \xd9?>"
+            + root.encode()
+            + b'?><!DOCTYPE w:document [<!ENTITY e "">]>'
+            + text.encode()
+        )
+
+    return ob.pad_to_ratio(ob.edit_zip(ob.docx_bytes(lambda doc: None), edit))
+
+
 def _docx_dtd_declarations(declarations: int = 150_000) -> bytes:
     """U16-Y1: `declarations` distinct `ATTLIST` declarations in the Word body's internal subset,
     each built into the DTD (350 MiB from 828 KB at c2050e4, 300,000)."""
@@ -3596,6 +3618,7 @@ LIBRARY_CASES: dict[str, tuple[str, Callable[[], bytes], int, Callable[[object],
     "docx_entity_references": ("docx", _docx_entity_references, 128 * 1024, _expect_malformed),
     "xlsx_entity_references": ("xlsx", _xlsx_entity_references, 128 * 1024, _expect_malformed),
     "docx_dtd_declarations": ("docx", _docx_dtd_declarations, 512 * 1024, _expect_malformed),
+    "docx_johab_hides_a_pi_end": ("docx", _docx_johab_references, 128 * 1024, _expect_malformed),
     "docx_content_types_overrides": (
         "docx",
         _content_types_overrides,
@@ -4406,6 +4429,19 @@ REFUSED_PROLOGS: dict[str, bytes] = {
     "doctype_in_lower_case": b"<!doctype worksheet><worksheet/>",
     "cdata_before_the_root": b"<![CDATA[x]]><worksheet/>",
     "text_before_the_root": b"x<worksheet/>",
+    # U16-Z1: in JOHAB the lead byte 0xD9 takes `?` as its second byte, so the instruction's end
+    # the scan would see is inside a character for `libxml2`, which then reads the DOCTYPE.
+    "johab_hides_a_pi_end": _declaration("JOHAB").encode()
+    + b"<?a \xd9?><worksheet>?>"
+    + b'<!DOCTYPE worksheet [<!ENTITY e "">]><worksheet>&e;x</worksheet>',
+    # U16-Z2, fault Fc: a declaration that does not close inside the scan's limit; with its
+    # encoding (UTF-7) past the limit, the scan would read the member as ASCII and end an
+    # instruction at a literal `?>` that `libxml2`, reading UTF-7, reads as text.
+    "declaration_longer_than_read": (
+        b'<?xml version="1.0"' + b" " * 2_000 + b'encoding="UTF-7"?>'
+        b"<?a +AD8APg-+ADw-!DOCTYPE r +AFs-+ADw-!ENTITY h +ACI-?><r>+ACI-+AD4-"
+        b"+ADw-!ENTITY e +ACI-E+ACI-+AD4-+AF0-+AD4-<r>&e;x</r>"
+    ),
 }
 
 
@@ -4449,3 +4485,120 @@ def test_doctype_is_refused_in_every_member__SEC_091(
     opened = _spy_opens(monkeypatch)
     assert _cause(_fails(format_id, data)) == "malformed_xml"
     assert opened == []
+
+
+# --- U16-Z1: the encodings a member read byte by byte may declare (an allow-list) -----------------
+
+# Each single-byte encoding the allow-list holds, by the name `libxml2` reads it under, with the
+# aliases of it `libxml2` accepts (each checked here).
+ALLOWED_SINGLE_BYTE: dict[str, tuple[str, ...]] = {
+    "US-ASCII": ("us-ascii", "ASCII", "ANSI_X3.4-1968", "ISO646-US", "US"),
+    "ISO-8859-1": ("ISO8859-1", "ISO_8859-1", "latin1", "L1", "IBM819", "CP819", "ISO-IR-100",
+                   "CSISOLATIN1"),
+    "ISO-8859-2": ("ISO_8859-2", "LATIN2", "L2"),
+    "ISO-8859-3": ("ISO8859-3", "LATIN3", "L3"),
+    "ISO-8859-4": ("ISO8859-4", "LATIN4", "L4"),
+    "ISO-8859-5": ("ISO8859-5", "CYRILLIC"),
+    "ISO-8859-6": ("ISO8859-6", "ARABIC"),
+    "ISO-8859-7": ("ISO8859-7", "GREEK"),
+    "ISO-8859-8": ("ISO8859-8", "HEBREW"),
+    "ISO-8859-9": ("ISO8859-9", "LATIN5", "L5"),
+    "ISO-8859-10": ("ISO8859-10", "LATIN6", "L6"),
+    "ISO-8859-11": ("ISO8859-11",),
+    "ISO-8859-13": ("ISO8859-13", "LATIN7", "L7"),
+    "ISO-8859-14": ("ISO8859-14", "LATIN8", "L8"),
+    "ISO-8859-15": ("ISO8859-15", "iso-8859-15"),
+    "ISO-8859-16": ("ISO8859-16", "LATIN10", "L10"),
+    "windows-1250": ("CP1250", "WINDOWS-1250"),
+    "windows-1251": ("CP1251",),
+    "windows-1252": ("CP1252", "cp1252"),
+    "windows-1253": ("CP1253",),
+    "windows-1254": ("CP1254",),
+    "windows-1256": ("CP1256",),
+    "windows-1257": ("CP1257",),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("encoding", list(ALLOWED_SINGLE_BYTE))
+def test_allowed_single_byte_encodings_read_one_byte_as_one_character__SEC_091(
+    encoding: str,
+) -> None:
+    """Each single-byte encoding on the allow-list, as `libxml2` decodes it (the decoding that
+    matters, not Python's): every byte below 0x80 is that ASCII character, and no byte combines
+    with the next into one character, so the scan, reading the member byte by byte, sees the
+    markup `libxml2` sees (U16-Z1). Each alias is accepted by `libxml2` and by the allow-list."""
+    from lxml import etree
+
+    from retrellysrag.ingest.parsers import office
+
+    def text(name: str, body: bytes) -> str | None:
+        head = f'<?xml version="1.0" encoding="{name}"?><r>'.encode()
+        try:
+            return str(etree.fromstring(head + body + b"</r>").text or "")
+        except etree.XMLSyntaxError:
+            return None
+
+    for byte in range(0x20, 0x80):
+        if chr(byte) not in "<&":
+            assert text(encoding, bytes([byte])) == chr(byte)
+    defined = [b for b in range(0x80, 0x100) if text(encoding, bytes([b])) is not None]
+    assert defined == [] if encoding == "US-ASCII" else len(defined) >= 80  # 7 bits, or 8
+    for first in defined:
+        pairs = b"".join(bytes([first, second]) + b"?" for second in [*defined, *b"a->"])
+        assert len(text(encoding, pairs) or "") == 3 * (len(defined) + 3)
+    for name in (encoding, *ALLOWED_SINGLE_BYTE[encoding]):
+        assert text(name, b"x") == "x", name
+        assert office._declared_encoding_allowed(name), name
+
+
+@pytest.mark.parametrize("encoding", ["UTF-8", "utf8", "US-ASCII", "ISO-8859-1", "windows-1252"])
+def test_an_allowed_declared_encoding_reads_and_a_doctype_in_it_is_refused__SEC_091(
+    encoding: str,
+) -> None:
+    """A worksheet declared in an encoding on the allow-list parses, and the same worksheet with a
+    DOCTYPE is refused (U16-Z1)."""
+    text = ob.members_of(_xlsx_cells({"A1": "a"}))[SHEET].decode()
+    body = re.sub(r"^\s*<\?xml[^>]*\?>", "", text)
+
+    def with_sheet(head: str) -> bytes:
+        member = (_declaration(encoding) + head + body).encode("ascii")
+        return ob.edit_zip(_xlsx_cells({"A1": "a"}), lambda m: m.__setitem__(SHEET, member))
+
+    assert _expect_texts("S", "| a |")(_parse("xlsx", with_sheet(""))) is None
+    assert _cause(_fails("xlsx", with_sheet(DOCTYPE.format(root="worksheet")))) == "malformed_xml"
+
+
+# Declared encodings refused on a member read byte by byte: every multi-byte one (a lead byte can
+# take a markup character as its second byte, or a shift sequence changes what bytes mean), the
+# single-byte ones whose decoders compose a letter with a following mark (windows-1255 and -1258,
+# measured in `libxml2`), and UTF-16 or UTF-32 named on bytes that are not.
+REFUSED_ENCODINGS = (
+    "JOHAB", "CP1361", "UHC", "CP949", "Shift_JIS", "SJIS", "CP932", "EUC-JP", "EUC-KR",
+    "EUC-CN", "EUC-TW", "GB2312", "GBK", "GB18030", "Big5", "Big5-HKSCS", "ISO-2022-JP",
+    "ISO-2022-KR", "ISO-2022-CN", "HZ-GB-2312", "UTF-7", "windows-1255", "windows-1258", "CP1258",
+    "UTF-16", "UTF-32", "ISO-10646-UCS-2", "ISO-8859-12", "TIS-620", "KOI8-R",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("encoding", REFUSED_ENCODINGS)
+def test_a_declared_encoding_off_the_allow_list_is_refused__SEC_091(encoding: str) -> None:
+    """A worksheet of ASCII bytes declaring an encoding off the allow-list fails `malformed_xml`
+    before `libxml2` reads it, whatever that encoding would make of the bytes (U16-Z1)."""
+    from retrellysrag.ingest.parsers import office
+
+    member = _declaration(encoding).encode() + b'<worksheet xmlns="x"/>'
+    data = ob.edit_zip(_xlsx_cells({"A1": "a"}), lambda m: m.__setitem__(SHEET, member))
+    assert _cause(_fails("xlsx", data)) == "malformed_xml"
+    assert not office._declared_encoding_allowed(encoding)
+
+
+def test_prolog_scan_charges_the_characters_it_reads__ING_103() -> None:
+    """The scan charges a step for every 64 characters it reads, chunk by chunk (U16-Z2, fault
+    Fa): a comment of 1,000,000 characters before the root costs at least 15,625 steps."""
+    import io as io_module
+
+    from retrellysrag.ingest.parsers import office
+
+    work = office._Work()
+    office._check_prolog(io_module.BytesIO(b"<!--" + b"c" * 1_000_000 + b"--><r/>"), work)
+    assert work.done >= 1_000_000 // 64
